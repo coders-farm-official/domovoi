@@ -350,3 +350,57 @@ def test_the_lifespan_teardown_is_bounded_even_by_a_plugin_that_hangs(monkeypatc
     assert [name for name, _ in stopped] == ["core", "timer delivery"]
     # plugins: 0.3 + 1 s step, + the 0.5 s cancel grace; then the rest.
     assert stopped[-1][1] - t0 < 3.0, stopped[-1][1] - t0
+
+
+def test_turn_writes_are_drained_first_even_when_a_plugin_eats_the_budget(monkeypatch) -> None:
+    """A turn's write still running at the stop is cancelled (and so rolls
+    back) by the teardown's first step, before a hung plugin can use up the
+    budget and leave that step only the cancel grace (review of cb464b367:
+    run after the plugins, it was itself cancelled before it could cancel
+    the write)."""
+    import asyncio
+
+    from fastapi.testclient import TestClient
+
+    from domovoi import main as core_main
+    from domovoi import streaming
+    from domovoi.plugins_runtime.loader import LOADER
+
+    events: list[str] = []
+
+    async def _hung_shutdown(**_kw) -> None:
+        events.append("plugins")
+        end = time.monotonic() + 6.0
+        while time.monotonic() < end:
+            try:
+                await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                continue
+
+    monkeypatch.setattr(LOADER, "shutdown", _hung_shutdown)
+    monkeypatch.setattr(core_main, "_STOP_WORKERS_SEC", 0.3)
+    monkeypatch.setattr(core_main, "TURN_WRITES_DRAIN_SEC", 0.5)
+    # Room for the drain (0.5 s) and its cancel, not for the plugin's step
+    # (0.3 + 1 s, + the 0.5 s cancel grace) as well.
+    monkeypatch.setattr(settings, "shutdown_teardown_sec", 1.5)
+
+    async def _write() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            events.append("write cancelled")
+            raise
+
+    async def _start_write() -> None:
+        task = asyncio.create_task(_write())
+        streaming._TIMING_WRITES.add(task)
+        task.add_done_callback(streaming._TIMING_WRITES.discard)
+        await asyncio.sleep(0)
+
+    client = TestClient(core_main.app)
+    client.__enter__()
+    client.portal.call(_start_write)
+    client.__exit__(None, None, None)
+    # Cancelled by the teardown, before the plugins' step: not by the
+    # loop's own cancel-everything once the teardown is over.
+    assert events == ["write cancelled", "plugins"]

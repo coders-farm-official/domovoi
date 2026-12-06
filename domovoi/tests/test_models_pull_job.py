@@ -208,3 +208,28 @@ def test_a_cancel_flag_between_lines_marks_cancelled(job_writes, monkeypatch):
     assert _finish_of(job_writes)["status"] == "cancelled"
     assert 9 not in models_api._cancelled
     assert 9 not in models_api._pull_tasks
+
+
+# ─── F-045 ────────────────────────────────────────────────────────────────
+
+
+def test_switching_a_model_is_gated_before_anything_is_asked() -> None:
+    """An anonymous POST /api/models/active was answered 409 ("not
+    installed") or 401 depending on the model it named: the web hop asked
+    Ollama before the core checked who was asking. It carries the core's
+    security tier itself now."""
+    from domovoi.admin_auth import require_admin_security
+    from web.backend.api import models as models_api
+
+    route = next(r for r in models_api.router.routes
+                 if getattr(r, "path", "").endswith("/active") and "POST" in r.methods)
+    assert require_admin_security in [d.call for d in route.dependant.dependencies]
+
+
+def test_cancelling_a_pull_that_never_was_is_a_404() -> None:
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "web" / "backend" / "api" / "models.py").read_text(encoding="utf-8")
+    body = src[src.index("async def cancel_pull"):src.index("async def cancel_pull") + 1600]
+    assert 'raise HTTPException(status_code=404, detail=f"no pull {job_id}")' in body
+    assert 'return {"cancelled": None, "status": row[0]}' in body

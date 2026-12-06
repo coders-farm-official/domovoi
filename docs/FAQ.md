@@ -513,7 +513,7 @@ different program and is exact when it is clear.
 ## How do I make Domovoi forget my face?
 
 Faces are off unless an admin turned on **Recognize faces**. If they are on,
-open **Faces** on the dashboard from the phone or browser that is yours
+open **Photos → People** on the dashboard from the phone or browser that is yours
 (press **this is me** if you haven't), open your page and press **Forget my
 face**; an admin can do it for anyone. Every saved face of yours is deleted
 and a pattern tied to nobody is kept, so new photos of you aren't grouped

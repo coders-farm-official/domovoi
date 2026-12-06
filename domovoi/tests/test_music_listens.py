@@ -1005,18 +1005,22 @@ async def test_dont_keep_prunes_again_a_minute_later(clean, monkeypatch) -> None
     monkeypatch.setattr(music_listens, "SECOND_PRUNE_AFTER_SEC", 0.3)
     await _insert(ids["t1"], ids["alex"])
     music_listens.schedule_prune_now()
-    await asyncio.sleep(0.1)
-    assert await _listens() == []
+
+    async def gone() -> list:
+        # Waited for, not slept on: a busy CI runner ran the first prune
+        # later than a fixed 0.1 s, and the second later than 0.6 s.
+        left = await _listens()
+        for _ in range(100):
+            if not left:
+                break
+            await asyncio.sleep(0.05)
+            left = await _listens()
+        return left
+
+    assert await gone() == []
     # A row a player landed after the first prune...
     await _insert(ids["t2"], ids["sam"])
-    # ...goes with the second (waited for, not slept on: a busy CI runner
-    # ran the second prune later than a fixed 0.6 s).
-    left = await _listens()
-    for _ in range(100):
-        if not left:
-            break
-        await asyncio.sleep(0.05)
-        left = await _listens()
-    assert left == []
+    # ...goes with the second.
+    assert await gone() == []
     for t in list(music_listens._PRUNE_TASKS):
         await t

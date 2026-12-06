@@ -50,7 +50,19 @@ def _scenario(compact: bool, script: str) -> dict:
 
 SCENARIOS = {
     # Enter opens the read-back; nothing is sent; focus is on Send.
-    "enter": _scenario(True, f"await h.key({BOX}, 'Enter'); return snap();"),
+    # Focus moves only once the key event is over (a browser's Enter
+    # activation pressed a Send focused inside it): not yet right after it.
+    # "during" is read synchronously, before the event loop turns: h.key()
+    # settles (setImmediate x4), and on a slow CI runner the dialog's
+    # setTimeout(0) focus fired inside that wait, so "during" saw Send
+    # focused (#128 CI, pytest 1/6). The handler is called and the tree
+    # re-rendered with no await in between, which is the "inside the key
+    # event" the browser sees.
+    "enter": _scenario(True, f"const box = h.find({BOX});"
+                             " box.props.onKeyDown({ key: 'Enter', preventDefault: () => {} });"
+                             " h.rerender(); const during = snap();"
+                             " await new Promise((r) => setTimeout(r, 20)); await h.settle(); h.rerender();"
+                             " return { ...snap(), during };"),
     # Escape in the read-back cancels; nothing is sent.
     "escape": _scenario(True, f"await h.key({BOX}, 'Enter'); await h.key({DIALOG}, 'Escape'); return snap();"),
     "cancel": _scenario(True, "await h.click((e) => e.type === 'button' && e.props['aria-label'] === 'announce in every room');"
@@ -85,6 +97,21 @@ def test_enter_reads_it_back_and_sends_nothing(driven) -> None:
     assert e["dialog"] is True
     assert READ_BACK in e["texts"], e["texts"]
     assert e["focused"] and "Send" in e["focused"][-1]
+    # Not inside the key event that opened it (HOME-01 on a real browser).
+    assert not (e["during"]["focused"] and "Send" in e["during"]["focused"][-1]), e["during"]["focused"]
+
+
+def test_enter_in_the_box_stops_the_browsers_own_enter() -> None:
+    """In a browser the Enter that opened the read-back went on to press
+    the Send it had just focused: "supper in five" + Enter spoke in every
+    room (Testing's web board, 2026-12-04). The box stops Enter's default
+    action, in both forms."""
+    src = (REPO_ROOT / "web" / "static" / "satellites.jsx").read_text(encoding="utf-8")
+    handler = src[src.index("const askOnEnter = (e) => {"):]
+    handler = handler[:handler.index("};") + 2]
+    assert "e.preventDefault()" in handler and "ask();" in handler
+    assert src.count("onKeyDown={askOnEnter}") == 2
+    assert "onKeyDown={e => { if (e.key === 'Enter') ask(); }}" not in src
 
 
 def test_escape_and_cancel_send_nothing(driven) -> None:

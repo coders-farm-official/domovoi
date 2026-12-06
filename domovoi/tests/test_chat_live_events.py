@@ -48,6 +48,51 @@ async def test_the_chat_event_is_content_free_and_still_moves() -> None:
 
 @requires_db
 @pytest.mark.asyncio
+async def test_a_rename_archive_or_share_moves_the_digest_without_reordering() -> None:
+    """F-036: renaming a chat bumped no count, time or id, so no
+    chat.changed went out and every other open rail kept the old name.
+    The digest folds in each thread's title and flags; updated_at (the
+    rail's order) is left alone."""
+    from domovoi.db.session import session_scope
+
+    async with session_scope() as s:
+        tid = (await s.execute(text("INSERT INTO chat_threads (title) VALUES ('Old name') RETURNING id"))
+               ).scalar_one()
+        await s.commit()
+    try:
+        seen = [await realtime._snapshot_chat()]
+        for change in ("title = 'New name'", "archived = true", "shared = true", "internet_allowed = true"):
+            async with session_scope() as s:
+                stamp = (await s.execute(text("SELECT updated_at FROM chat_threads WHERE id = :t"),
+                                         {"t": tid})).scalar_one()
+                await s.execute(text(f"UPDATE chat_threads SET {change} WHERE id = :t"), {"t": tid})
+                await s.commit()
+            now = await realtime._snapshot_chat()
+            assert now not in seen, change
+            assert "New name" not in json.dumps(now)
+            seen.append(now)
+            async with session_scope() as s:
+                assert (await s.execute(text("SELECT updated_at FROM chat_threads WHERE id = :t"),
+                                        {"t": tid})).scalar_one() == stamp
+    finally:
+        async with session_scope() as s:
+            await s.execute(text("DELETE FROM chat_threads WHERE id = :t"), {"t": tid})
+            await s.commit()
+
+
+def test_renaming_leaves_the_rails_order_alone() -> None:
+    """The fix is in the digest, not a bumped updated_at: the rail is by
+    updated_at, and a rename must not move a chat to the top."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "web" / "backend" / "api" / "chat.py").read_text(encoding="utf-8")
+    patch = src[src.index("async def patch_thread"):]
+    patch = patch[:patch.index("\nasync def ", 10) if "\nasync def " in patch[10:] else len(patch)]
+    assert "updated_at" not in patch.split("_notify_chat")[0]
+
+
+@requires_db
+@pytest.mark.asyncio
 async def test_the_deliveries_push_never_carries_a_chat_title() -> None:
     from domovoi.db.session import session_scope
 

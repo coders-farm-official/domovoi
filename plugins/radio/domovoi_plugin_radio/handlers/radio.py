@@ -146,6 +146,13 @@ _STOP_STREAM_RE = re.compile(
 # message instead of falling through to MusicHandler's `play X`.
 _PLAY_FREQUENCY_RE = re.compile(r"^play (\d{2,4}(?:\.\d)?)\s?(fm|am)$")
 _TUNE_RE = re.compile(r"^tune (?:to |in to |in )?(.+)$")
+# "tune THE RADIO TO ninety point five": the radio is what is tuned, not
+# the station's name (RAD-13: "I don't have an FM station called the radio
+# to ninety point five").
+_TUNE_LEAD_RE = re.compile(
+    r"^(?:(?:the|my|our) radio(?: station)?(?: (?:to|in to|into|on to|onto))?"
+    r"|radio(?: station)? (?:to|in to|into|on to|onto))(?:\s+|\Z)"
+)  # never a bare "radio …": "tune to radio paradise" names a station
 # "play the station lofi 24/7", "play radio station kexp", "play the radio
 # station called the river".
 _PLAY_STATION_RE = re.compile(
@@ -305,10 +312,21 @@ class RadioHandler(Handler):
     # ─── Fast-path adapters ─────────────────────────────────────────────
 
     async def _stream_from_match(self, m, ctx, session):
-        return await self._stream_by_name(m.group(1).strip(), ctx, session)
+        return await self._name_or_frequency(m.group(1).strip(), ctx, session)
 
     async def _tune_from_match(self, m, ctx, session):
-        return await self._stream_by_name(m.group(1).strip(), ctx, session)
+        said = _TUNE_LEAD_RE.sub("", m.group(1).strip()).strip()
+        if not said:
+            return self._reply(ctx, "Which station?")
+        return await self._name_or_frequency(said, ctx, session)
+
+    async def _name_or_frequency(self, said: str, ctx, session, **kw):
+        """A frequency said any way ("ninety point five", "101.1 fm") is
+        tuned as one; anything else is a station's name."""
+        freq = spoken_fm_frequency(said)
+        if freq is not None:
+            return await self._stream_by_frequency(freq, ctx, session)
+        return await self._stream_by_name(said, ctx, session, **kw)
 
     async def _play_station_from_match(self, m, ctx, session):
         return await self._stream_by_name(
@@ -371,7 +389,7 @@ class RadioHandler(Handler):
         query = (args.get("query") or "").strip()
         if not query:
             return self._reply(ctx, "Which station?")
-        return await self._stream_by_name(query, ctx, session)
+        return await self._name_or_frequency(query, ctx, session)
 
     async def fallback_offline(
         self, intent: Intent, ctx: Context, session: AsyncSession
@@ -389,7 +407,9 @@ class RadioHandler(Handler):
             except ValueError:
                 pass
         query = _name_query(transcript) or transcript
-        return await self._stream_by_name(
+        if _TUNE_RE.match(transcript):
+            query = _TUNE_LEAD_RE.sub("", query).strip() or query
+        return await self._name_or_frequency(
             query, ctx, session, fm_only=True, directory=False
         )
 
@@ -1073,6 +1093,101 @@ class RadioHandler(Handler):
 
 
 _NAME_PATTERNS = (_STREAM_RE, _TUNE_RE, _PLAY_STATION_RE, _PLAY_X_RADIO_RE, _PLAY_RADIO_X_RE)
+
+
+# ─── Spoken FM frequencies (RAD-13) ─────────────────────────────────────
+
+_FM_LOW, _FM_HIGH = 87.5, 108.0
+_DIGIT_WORDS = {
+    "zero": 0, "oh": 0, "o": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+}
+_TEEN_WORDS = {
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_TENS_WORDS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+               "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_BAND_WORDS_RE = re.compile(
+    r"\s*(?:\b(?:fm|f\.? ?m\.?|on fm|on the fm|mhz|megahertz|mega hertz)\b\.?\s*)+\Z"
+)
+
+
+def _small(words: list[str]) -> int | None:
+    """0..99 from words or one digit token: "eight", "ninety five", "95"."""
+    if len(words) == 1 and words[0].isdigit():
+        return int(words[0])
+    if len(words) == 1:
+        w = words[0]
+        if w in _DIGIT_WORDS and w not in ("oh", "o"):
+            return _DIGIT_WORDS[w]
+        return _TEEN_WORDS.get(w, _TENS_WORDS.get(w))
+    if len(words) == 2 and words[0] in _TENS_WORDS and words[1] in _DIGIT_WORDS \
+            and words[1] not in ("zero", "oh", "o"):
+        return _TENS_WORDS[words[0]] + _DIGIT_WORDS[words[1]]
+    return None
+
+
+def _whole_mhz(words: list[str]) -> int | None:
+    """The part before "point": "ninety", "ninety five", "one oh one",
+    "one zero eight", "a hundred and one", "one hundred", "101"."""
+    words = [w for w in words if w != "and"]
+    if not words:
+        return None
+    if words[0] in ("one", "a") and len(words) >= 2 and words[1] == "hundred":
+        rest = words[2:]
+        if not rest:
+            return 100
+        n = _small(rest)
+        return 100 + n if n is not None and n < 10 else None
+    if words[0] == "one" and len(words) == 3 and words[1] in ("oh", "o", "zero") \
+            and words[2] in _DIGIT_WORDS:
+        return 100 + _DIGIT_WORDS[words[2]]
+    return _small(words)
+
+
+def spoken_fm_frequency(said: str) -> float | None:
+    """An FM frequency said in words or digits, in MHz, or None.
+
+    "ninety point five" -> 90.5, "ninety five point one" -> 95.1,
+    "one oh one point one" -> 101.1, "a hundred and one point one fm" ->
+    101.1, "90.5 fm" -> 90.5, "one oh one fm" -> 101.0. A whole number is a
+    frequency only with "fm" or "megahertz" after it ("hot 97" stays a
+    name), and only inside the FM band (87.5-108)."""
+    t = (said or "").strip().lower().replace("-", " ").rstrip(".!?")
+    t = re.sub(r"^(?:to |on |the )+", "", t)
+    banded = bool(_BAND_WORDS_RE.search(t))
+    t = _BAND_WORDS_RE.sub("", t).strip()
+    if not t:
+        return None
+    m = re.fullmatch(r"(\d{2,3})(?:\.(\d))?", t)
+    if m:
+        whole, tenth = int(m.group(1)), m.group(2)
+        freq = whole + (int(tenth) / 10 if tenth is not None else 0.0)
+        if tenth is None and not banded:
+            return None
+    else:
+        parts = re.split(r"\s+(?:point|dot)\s+", t)
+        if len(parts) > 2:
+            return None
+        whole = _whole_mhz(parts[0].split())
+        if whole is None:
+            return None
+        if len(parts) == 2:
+            dec = parts[1].split()
+            if len(dec) != 1:
+                return None
+            d = dec[0]
+            tenth_n = int(d) if d.isdigit() and len(d) == 1 else _DIGIT_WORDS.get(d)
+            if tenth_n is None:
+                return None
+            freq = whole + tenth_n / 10
+        else:
+            if not banded:
+                return None
+            freq = float(whole)
+    freq = round(freq, 1)
+    return freq if _FM_LOW <= freq <= _FM_HIGH else None
 
 
 def _name_query(transcript: str) -> str | None:

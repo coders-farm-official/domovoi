@@ -23,7 +23,10 @@
  * only as React text children (never HTML), and a caption is shown as
  * "Might show: …" because a small model sometimes sees things that aren't
  * there. The search box only shows once something has been understood
- * (no misleading controls); Media ▸ Photos (photos.jsx) is the full page.
+ * (no misleading controls); Media ▸ Photos (photos.jsx) is the full page
+ * for photos, and a video found here plays in the Videos page's player
+ * (videos.jsx VideoOverlay) at the moment that matched: videos are on
+ * Videos, not Photos (owner, 2026-12-06).
  */
 
 const muCount = (n) => (typeof n === 'number' ? n.toLocaleString() : '0');
@@ -129,8 +132,9 @@ const muThumb = (hit) => withDeviceToken(
   `${API_BASE}/api/images/thumb?library_id=${encodeURIComponent(hit.library_id)}`
   + `&path=${encodeURIComponent(hit.path)}&size=s`);
 
-/* One search hit. Every string from the server is a text child. */
-const MuHit = ({ hit }) => (
+/* One search hit. Every string from the server is a text child. A video
+ * has a play button (`onPlay`: the player, from its best moment). */
+const MuHit = ({ hit, onPlay }) => (
   <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontSize: 13 }}>
     {hit.kind === 'image'
       ? <img src={muThumb(hit)} alt="" loading="lazy" width={64} height={64}
@@ -156,6 +160,13 @@ const MuHit = ({ hit }) => (
         </span>
       )}
       {!hit.analysed && <span style={{ color: 'var(--fg-muted)', fontSize: 12 }}>Not looked at yet: found by its name.</span>}
+      {hit.kind === 'video' && onPlay && (
+        <span>
+          <Button type="button" icon="play" aria-label={`play ${hit.name}`} onClick={() => onPlay(hit)}>
+            {hit.at_s != null && Number.isFinite(Number(hit.at_s)) ? `play from ${fmtDur(hit.at_s)}` : 'play'}
+          </Button>
+        </span>
+      )}
     </div>
   </div>
 );
@@ -165,6 +176,12 @@ const MuSearch = () => {
   const [res, setRes] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
+  const [playing, setPlaying] = React.useState(null);   // { video, startSec }
+  const canPlay = typeof VideoOverlay === 'function';
+  const play = (h) => setPlaying({
+    video: { library_id: h.library_id, rel: h.path, name: h.name, title: h.name },
+    startSec: h.at_s != null && Number.isFinite(Number(h.at_s)) ? Number(h.at_s) : null,
+  });
   const run = async (e) => {
     if (e) e.preventDefault();
     if (!q.trim()) return;
@@ -186,13 +203,17 @@ const MuSearch = () => {
       <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
         {err && <div style={{ fontSize: 13, color: 'var(--danger, #b00)' }}>{err}</div>}
         {res && items.length === 0 && <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>Nothing found.</div>}
-        {items.map((h) => <MuHit key={h.id} hit={h}/>)}
+        {items.map((h) => <MuHit key={h.id} hit={h} onPlay={canPlay ? play : null}/>)}
         {items.length > 0 && (
           <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
             Descriptions are a computer’s guess at what a picture shows, and are sometimes wrong.
           </div>
         )}
       </div>
+      {playing && canPlay && (
+        <VideoOverlay video={playing.video} resumeSec={0} startSec={playing.startSec}
+                      onClose={() => setPlaying(null)}/>
+      )}
     </Card>
   );
 };

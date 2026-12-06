@@ -312,3 +312,23 @@ def test_pending_marks_already_adopted_mac(client, volume):
     r = client.get("/api/satellites/pending")
     assert r.status_code == 200
     assert r.json()[0]["already_adopted_as"] == "den"
+
+
+@pytest.mark.parametrize(("sent", "kept"), [(None, "Living Room"), ("", "Living Room"), ("Den", "Den")])
+def test_a_wifi_retry_keeps_the_rooms_name(admin_client, volume, monkeypatch, sent, kept):
+    """F-027: "Re-enter Wi-Fi" on a wifi_failed room re-adopts the same
+    device with force and no label, and the preseed then named the room
+    after its id. With no label sent, the room keeps its own; a label
+    sent is used."""
+    calls = _fake_admin_hops(monkeypatch)
+
+    async def fake_meta():
+        return {"den": {"mac": "b8:27:eb:aa:bb:cc", "room_label": "Living Room"}}
+
+    monkeypatch.setattr(sat_api, "_list_satellite_meta", fake_meta)
+    admin_client.get("/api/satellites/pending")
+    body = {**ADOPT_BODY, "room_label": sent, "force": True}
+    r = admin_client.post(f"/api/satellites/pending/{NONCE}/adopt", json=body)
+    assert r.status_code == 200, r.text
+    (_, preseed), = calls["preseed"]
+    assert preseed["room_label"] == kept

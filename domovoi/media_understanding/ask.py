@@ -53,22 +53,12 @@ CARD_TEXT_MAX = 300
 OFF_TEXT = "Photo understanding is off; an admin can turn it on in Settings."
 PEOPLE_REFUSED_TEXT = "I can only look for photos of a person for someone I recognize."
 SHARED_SCREEN_TEXT = "Photos of people aren't shown on a shared screen."
-#: Where the results are. Photos only shows photos (owner, 2026-12-06), so
-#: videos are on the Videos page, and a mix is on both.
+#: Where the results are: the Photos page lists photos only, the Videos
+#: page the videos (owner, 2026-12-06), so the answer names the page that
+#: has what was found (:func:`_where`).
 WHERE_PAGE = "the Photos page"
 WHERE_VIDEOS = "the Videos page"
 WHERE_BOTH = "the Photos and Videos pages"
-
-
-def where_page(kind: str | None, cards: list[dict] | None = None) -> str:
-    """The page a reply points to: by the kind asked for, else by the cards."""
-    kinds = {kind} if kind in ("image", "video") else {c.get("kind") for c in (cards or [])}
-    kinds &= {"image", "video"}
-    if kinds == {"video"}:
-        return WHERE_VIDEOS
-    if kinds == {"image", "video"}:
-        return WHERE_BOTH
-    return WHERE_PAGE
 
 # ─── the words that ask ──────────────────────────────────────────────────
 
@@ -322,6 +312,15 @@ def _noun(kind: str | None, n: int, cards: list[dict[str, Any]]) -> str:
     return "photo or video" if n == 1 else "photos and videos"
 
 
+def _where(kind: str | None, cards: list[dict[str, Any]]) -> str:
+    """The page the results are on: Photos for photos, Videos for
+    videos, both when the search found both kinds."""
+    kinds = {kind} if kind in ("image", "video") else {c.get("kind") for c in cards}
+    if kinds == {"video"}:
+        return WHERE_VIDEOS
+    return WHERE_BOTH if "video" in kinds else WHERE_PAGE
+
+
 def _kind_words(kind: str | None) -> str:
     return {"image": "photos", "video": "videos"}.get(kind or "", "photos and videos")
 
@@ -379,7 +378,7 @@ def answer_text(ans: Answer, req: Request | None = None) -> str:
     if best is not None and best["kind"] == "video" and best.get("at_s") is not None and best["at_s"] >= 1:
         out += f" The best match is about {_clock(best['at_s'])} in."
     pronoun = "It's" if n == 1 and not ans.more else "They're"
-    return f"{out} {pronoun} on {where_page(q.kind, ans.cards)}."
+    return f"{out} {pronoun} on {_where(q.kind, ans.cards)}."
 
 
 # ─── the chat model's view of results (untrusted, fenced) ────────────────

@@ -69,3 +69,23 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
         except Exception:
             await s.rollback()
             raise
+        except BaseException:
+            # Cancelled, or closed from outside: at loop shutdown the loop
+            # closes this generator while its task is still waiting on a
+            # statement. The transaction must not outlive us either way. A
+            # plain rollback does it when the connection is free; mid-
+            # statement it can't ("another operation is in progress"), and
+            # the connection is dropped instead, which ends the transaction
+            # on the server. Left alone, that connection stayed "idle in
+            # transaction" holding its row locks for as long as anything
+            # referenced the task (CI flake 2026-12-04: every later
+            # TRUNCATE on that test worker timed out behind an UPDATE of
+            # conversation_log).
+            try:
+                await s.rollback()
+            except Exception:  # noqa: BLE001 — the drop below is the fallback
+                try:
+                    await s.invalidate()
+                except Exception:  # noqa: BLE001 — nothing more can be done here
+                    pass
+            raise

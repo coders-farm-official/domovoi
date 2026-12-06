@@ -248,6 +248,17 @@ _WEB_BACKEND_CORE_IMPORTS = (
     # print lookup's word splitter, lazily. Refused, the claim logged an
     # error on every such message and planned it as no fast path.
     "domovoi.printing.lookup",
+    # "Prepare a room's SD card" runs the satellite media fetchers in this
+    # process, and they import these lazily: the Pi wheel hashes
+    # (fetchers.pi_wheel_hashes), the package-name rule, and the kit note
+    # an internet-off refresh adds. Loaded here, before the guard, as every
+    # core module this process uses is (SAT-11: the fetch failed 3 s in
+    # with "'domovoi.kit_builder' is not importable"). The guard still
+    # refuses every module NOT listed to a plugin's web module.
+    # test_web_guard_satellite_media.py tries every lazy import there.
+    "domovoi.kit_builder.wheels",
+    "domovoi.satellite_linux",
+    "domovoi.kit_rooms",
 )
 
 

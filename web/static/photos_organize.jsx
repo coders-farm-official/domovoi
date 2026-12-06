@@ -13,7 +13,8 @@
  *   #photos/places           — towns, "At home", "No town found";
  *   #photos/place/<name|home|none>;
  *   #photos/similar/<id>     — More like this (30 at a time, Load more).
- * People links to #faces (faces on, not a shared screen). Places only while
+ * People is #photos/people, photos.jsx's People section (faces on, not a
+ * shared screen; #faces lands there). Places only while
  * photo locations are on and not on a shared screen. Favorites never on a
  * shared screen (who liked what is the household's alone). More like this
  * only while understanding and AI are on: the server says so per photo
@@ -91,7 +92,7 @@ const PhotosOrgTabs = ({ at }) => {
   const tabs = [{ id: 'timeline', label: 'Timeline', href: '#photos' }];
   if (!shared) tabs.push({ id: 'favorites', label: 'Favorites', href: '#photos/favorites' });
   tabs.push({ id: 'albums', label: 'Albums', href: '#photos/albums' });
-  if (faces && !shared) tabs.push({ id: 'people', label: 'People', href: '#faces' });
+  if (faces && !shared) tabs.push({ id: 'people', label: 'People', href: '#photos/people' });
   if (sw.places && !shared) tabs.push({ id: 'places', label: 'Places', href: '#photos/places' });
   return (
     <nav className="photos-org-tabs" aria-label="photos views">

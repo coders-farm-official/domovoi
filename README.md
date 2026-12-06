@@ -787,9 +787,10 @@ RTL-SDR, with station search, favorites, live tuning, and passive song
 detection that feeds the media-acquisition queue.
 The bundled **[games](plugins/games)** hub and **[cards](plugins/cards)**
 (Coders Farm, MIT) add the Play page: device-only player profiles, rooms
-with a join code, and Countdown, Go Fish and Spades. Like radio they are
-on by default and can be removed on the Plugins page. Playing with a
-friend house stays off until an admin turns it on for that friend.
+with a join code, Countdown, Go Fish, Spades and Euchre, and Klondike
+and FreeCell solitaire. Like radio they are on by default and can be
+removed on the Plugins page. Playing with a friend house stays off until
+an admin turns it on for that friend.
 
 Installing (dashboard → Plugins, admin login required):
 

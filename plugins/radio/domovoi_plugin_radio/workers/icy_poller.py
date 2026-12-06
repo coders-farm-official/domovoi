@@ -119,6 +119,9 @@ class RadioIcyPoller(Worker):
         # Per-station consecutive-miss count — in-memory ON PURPOSE, see
         # module docstring.
         self._misses: dict[int, int] = {}
+        # The address each miss count is about: a station whose URL changed
+        # starts counting again (RAD-W03).
+        self._miss_urls: dict[int, str] = {}
 
     @property
     def _config(self) -> Any:
@@ -184,6 +187,9 @@ class RadioIcyPoller(Worker):
             await self._do_poll(row)
 
     async def _do_poll(self, row: _StationRow) -> None:
+        if self._miss_urls.get(row.id) != row.stream_url:
+            self._misses.pop(row.id, None)
+            self._miss_urls[row.id] = row.stream_url
         deadline = float(self._config.icy_request_timeout_sec) * POLL_DEADLINE_READS
         try:
             result = await asyncio.wait_for(self._client().fetch(row.stream_url), deadline)

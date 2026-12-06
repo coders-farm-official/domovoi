@@ -99,6 +99,22 @@ lands.
   the update). `ollama_keep_alive` is now the Always ready value and the
   most Smart ever asks for; a pinned `OLLAMA_KEEP_ALIVE` still caps it.
 
+## Unreleased — Photos shows photos only; Faces is Photos ▸ People
+
+* **Photos lists photos only.** Its grid, search, counts and progress line
+  leave videos out (the page asks `GET /api/media/search` with
+  `kind=image`). Every video is on the Videos page, which has always
+  listed the clips in the Pictures folder too.
+* **Faces is the People tab of Photos.** No Faces entry on any launcher;
+  the tab shows under the same rule the page had ("Recognize faces" on,
+  not a guest, not a shared screen, not when the server refuses).
+  `#faces`, `#faces/person/<id>`, `#faces/group/<id>` and `#faces/hidden`
+  open `#photos/people/…`. A saved menu layout or phone bar that names
+  `faces` simply drops it.
+* **The answer names the right page.** A chat or voice search that found
+  only videos says "They're on the Videos page."; photos and videos, "the
+  Photos and Videos pages". A video found by the search in Settings plays.
+
 ## 2026-11-30 — 1.5.0
 
 Version 1.5.0: the server, the Windows Setup (1.5.0, with the Windows

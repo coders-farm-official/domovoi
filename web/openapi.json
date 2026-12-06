@@ -31396,7 +31396,7 @@
           "models"
         ],
         "summary": "Cancel Pull",
-        "description": "Request cancellation of an in-flight pull. Cooperative: the streaming\ntask checks the cancel flag between progress lines, aborts the transfer,\nand marks the job ``cancelled``. Admin tier, like the pull it stops.",
+        "description": "Request cancellation of an in-flight pull. Cooperative: the streaming\ntask checks the cancel flag between progress lines, aborts the transfer,\nand marks the job ``cancelled``. Admin tier, like the pull it stops.\n``404`` for a job id there is no pull for (F-045: it answered 200\n``{cancelled: N}`` for any number); a pull that already ended answers\n``{cancelled: null, status}``: nothing was stopped.",
         "operationId": "cancel_pull_api_models_pull__job_id__cancel_post",
         "parameters": [
           {
@@ -31441,7 +31441,7 @@
           "models"
         ],
         "summary": "Get Ai Features",
-        "description": "The AI switch for the Models page and the shell. Open (the answer is\nin ``/api/capabilities`` too). ``models``: the qa / tool / vision role\nmodels with ``installed`` (None when Ollama or the config couldn't be\nasked) and ``download_gb`` (None for a model whose size the repo\ndoesn't record); ``missing_gb``: what turning AI on would download,\nNone when part of it is unknown.",
+        "description": "The AI switch, tiered by who asks (security review R7: the open\nanswer named the house's models and its internet answer).\n\n* Anyone (signed out, the household device token, a member's phone):\n  ``{\"enabled\": bool}`` only, what the dashboard needs before sign-in.\n  The shell's Chat link reads ``features.ai`` in ``/api/capabilities``;\n  the phone apps don't call this route.\n* An admin (the admin read tier): the Models card's whole state,\n  :func:`_ai_state`. The page reads it again on sign-in.",
         "operationId": "get_ai_features_api_models_ai_get",
         "responses": {
           "200": {

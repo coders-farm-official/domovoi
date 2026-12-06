@@ -273,6 +273,33 @@ def _cmd_dev(args: argparse.Namespace) -> int:
         return 0
 
 
+def pack_target(output: str | None, name: str) -> Path:
+    """Where ``pack`` writes the zip named ``name``. No ``-o``: the current
+    folder. An ``-o`` that ends with a path separator (``dist/``, and
+    ``dist\\`` on any system) or names a folder that exists: the zip goes
+    inside it (made, parents too, when it ends with a separator). Anything
+    else is the zip's own path, as before, and its folder must exist.
+    Raises ``ValueError`` with what to do."""
+    if not output:
+        return Path(name).resolve()
+    if output.endswith(("/", "\\")):
+        folder = Path(output.rstrip("/\\") or output[:1])
+        if folder.exists() and not folder.is_dir():
+            raise ValueError(f"{folder} is a file, not a folder: remove it or pick another -o")
+        folder.mkdir(parents=True, exist_ok=True)
+        return (folder / name).resolve()
+    target = Path(output)
+    if target.is_dir():
+        return (target / name).resolve()
+    parent = target.resolve().parent
+    if not parent.is_dir():
+        raise ValueError(
+            f"the folder {parent} doesn't exist: make it first, or end -o with a "
+            f"path separator ({output}/) to have pack make it and put the zip inside"
+        )
+    return target.resolve()
+
+
 def _cmd_pack(args: argparse.Namespace) -> int:
     path = Path(args.path).resolve()
     try:
@@ -281,9 +308,11 @@ def _cmd_pack(args: argparse.Namespace) -> int:
         print(f"validation failed: {e}", file=sys.stderr)
         return 1
     _print_accent_warnings(manifest)
-    out = Path(
-        args.output or f"{manifest.slug}-{manifest.version}.zip"
-    ).resolve()
+    try:
+        out = pack_target(args.output, f"{manifest.slug}-{manifest.version}.zip")
+    except ValueError as e:
+        print(f"pack: {e}", file=sys.stderr)
+        return 1
     # Never stage dev/build detritus into the installable zip. An in-tree
     # virtualenv (thousands of entries with deep paths) both bloats the
     # package and trips Windows' MAX_PATH during staging (WinError 206).
@@ -296,8 +325,8 @@ def _cmd_pack(args: argparse.Namespace) -> int:
             if f.is_dir():
                 continue
             rel = f.relative_to(path)
-            if any(part in skip_dirs for part in rel.parts):
-                continue
+            if any(part in skip_dirs for part in rel.parts) or f.resolve() == out:
+                continue                       # (never the zip being written, when -o is inside the plugin)
             zf.write(f, rel.as_posix())
     # Plain ASCII output — Windows consoles default to cp1252 (host is
     # Windows-first; an arrow glyph here crashes the command).
@@ -328,7 +357,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p_pack = psub.add_parser("pack", help="produce the installable zip")
     p_pack.add_argument("path")
-    p_pack.add_argument("-o", "--output")
+    p_pack.add_argument(
+        "-o", "--output",
+        help="the zip's path, or a folder to put it in (end it with / to have it made)",
+    )
     p_pack.set_defaults(fn=_cmd_pack)
 
     args = parser.parse_args(argv)

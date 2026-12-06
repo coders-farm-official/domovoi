@@ -456,7 +456,7 @@ def driven(tmp_path_factory) -> dict:
 
 
 def test_the_household_order_sets_the_top_level(driven):
-    # (Photos since 1.5.0; Faces only while faces are on, which they aren't here)
+    # (Photos since 1.5.0; Faces is on no launcher: Photos ▸ People since 2026-12-06)
     media = {"group": "media", "label": "Media", "items": ["music", "podcasts", "audiobooks", "videos", "photos", "stations"]}
     tools = {"group": "tools", "label": "Tools", "items": ["news", "calendar", "lists", "routines", "recipes", "files"]}
     # Kids is empty, so not drawn; the rest in the household's order.
@@ -479,7 +479,7 @@ def test_the_edit_operations(driven):
     end = o["end"]
     groups = {g["id"]: g for g in end["groups"]}
     assert set(groups) == {"media", "kids"}                      # tools deleted
-    assert groups["media"]["items"] == ["podcasts", "music", "audiobooks", "videos", "photos", "faces", "chat"]
+    assert groups["media"]["items"] == ["podcasts", "music", "audiobooks", "videos", "photos", "chat"]
     assert groups["kids"] == {"id": "kids", "label": "Kids", "items": ["files"]}
     # Tools' pages went to the top level where Tools was; the unknown move did nothing.
     assert end["order"] == ["group:media", "news", "calendar", "lists", "routines", "recipes", "group:kids", "plugins"]
@@ -506,7 +506,7 @@ def test_the_moves_produce_the_expected_layout(driven):
     body = put[0]["body"]
     assert body["version"] == 1
     groups = {g["id"]: g for g in body["groups"]}
-    assert groups["media"]["items"] == ["music", "audiobooks", "podcasts", "videos", "photos", "faces", "stations", "chat"]
+    assert groups["media"]["items"] == ["music", "audiobooks", "podcasts", "videos", "photos", "stations", "chat"]
     assert groups["tools"] == {"id": "tools", "label": "Office", "items": ["calendar", "lists", "routines", "recipes"]}
     assert groups["new-group"] == {"id": "new-group", "label": "Kids", "items": ["files"]}
     assert body["top"] == ["plugins", "news"]

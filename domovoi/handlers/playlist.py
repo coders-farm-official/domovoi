@@ -139,7 +139,7 @@ class PlaylistHandler(Handler):
 
     async def execute_from_tool(
         self, args: dict[str, Any], ctx: Context, session: AsyncSession
-    ) -> Response:
+    ) -> Response | None:
         action = args.get("action")
         name = (args.get("playlist_name") or "").strip()
         if action == "play":
@@ -154,7 +154,10 @@ class PlaylistHandler(Handler):
             return await self._create_playlist(name, ctx, session)
         if action == "add_current":
             return await self._add_current_to_named(name, ctx, session)
-        return self._reply(ctx, f"I don't know how to {action} a playlist.")
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ─────────────────────────────────────────────
 
@@ -400,6 +403,7 @@ class PlaylistHandler(Handler):
             session_id=ctx.session_id,
             matched_handler=self.name,
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
             data={
                 "playlist_id": playlist_id,
@@ -645,7 +649,8 @@ class PlaylistHandler(Handler):
         if not name:
             return self._reply(ctx, "Which playlist?")
         if not ctx.room_id:
-            return self._reply(ctx, "I don't know which room you're in.")
+            # Asked in words (COMM-13): the chat tool can name the room.
+            return self._reply(ctx, "Which room is it playing in?")
         mpd = get_mpd_client_for(ctx.room_id)
         try:
             song = await mpd.current_song()

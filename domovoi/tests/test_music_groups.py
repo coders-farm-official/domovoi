@@ -492,6 +492,44 @@ async def test_play_this_in_the_garage_too(house) -> None:
     assert _sat(ctx, "garage").started == [mpd_module.own_stream_url_for("dining_room")]
 
 
+@pytest.mark.parametrize("said,room", [
+    ("play this in the living room", "living_room"),
+    ("play it in jordan's office", "jordan_office"),
+    ("put the music on in the garage", "garage"),
+    ("play this in the garage", "garage"),
+])
+async def test_play_this_in_a_room_shares_it_without_too(house, said, room) -> None:
+    """Owner, 2026-12-05: "play this in <room>" is "play this in <room>
+    too" — what plays here, shared — never a search for a song called
+    "this"."""
+    await _playing(house, "dining_room")
+    ctx = _ctx()
+    resp = await _say(said, ctx, FakeDB())
+    await drain()
+    assert resp is not None and resp.text.startswith("Playing this in ")
+    assert music_groups.host_of(room) == "dining_room"
+    assert _sat(ctx, room).started == [mpd_module.own_stream_url_for("dining_room")]
+    assert house.lib.played == []
+
+
+async def test_a_song_called_this_still_plays_in_the_room(house) -> None:
+    from domovoi.tests.test_music_rooms import EntityRef
+
+    house.lib.names["this"] = EntityRef(type="title", key="this|analark", label="This",
+                                        artist_label="Ana Lark")
+    await _playing(house, "dining_room")
+    resp = await _say("play this in the garage", _ctx(), FakeDB())
+    await drain()
+    assert house.lib.played and house.lib.played[0][0] == "This"
+    assert music_groups.share_of("dining_room") is None
+    assert resp is not None and "This" in resp.text
+
+
+async def test_play_this_in_a_room_with_nothing_playing_says_so(house) -> None:
+    resp = await _say("play this in the garage", _ctx(), FakeDB())
+    assert resp is not None and resp.text == "Nothing is playing here to share."
+
+
 async def test_share_this_with_the_group_and_play_this_everywhere(house) -> None:
     await _playing(house, "dining_room")
     _group(1, "Upstairs", ("garage", "jordan_office"))
@@ -742,3 +780,31 @@ async def test_a_member_rooms_card_is_its_hosts_song(monkeypatch) -> None:
     assert card.stream_url.endswith(":8051")
     assert card.group is not None and card.group.host_room == "garage"
     assert card.group.name == "Upstairs"
+
+
+# INT-68: "shuffle X everywhere" answered "I couldn't play that" — no fast
+# path takes "shuffle weezer", and the here-step never tried "play weezer".
+
+async def test_shuffle_x_everywhere_plays_and_every_room_hears_it(house) -> None:
+    resp = await _say("shuffle weezer everywhere", _ctx(), FakeDB())
+    assert resp.text == "Playing Weezer everywhere, shuffled."
+    assert resp.music_action == "start"
+    sh = music_groups.share_of("dining_room")
+    assert sh is not None and sh.host == "dining_room" and sh.everywhere
+
+
+async def test_shuffle_x_in_a_named_group_plays_and_the_group_hears_it(house) -> None:
+    _group(1, "Upstairs", ("dining_room", "garage", "jordan_office"))
+    resp = await _say("shuffle weezer upstairs", _ctx(), FakeDB())
+    assert resp.text == "Playing Weezer upstairs, shuffled."
+    assert resp.music_action == "start"
+    sh = music_groups.share_of("dining_room")
+    assert sh.group_id == 1 and set(sh.members) == {"garage", "jordan_office"}
+
+
+async def test_shuffle_x_in_a_group_from_outside_it(house) -> None:
+    _group(1, "The north wing", ("garage", "jordan_office"))
+    resp = await _say("shuffle weezer in the north wing", _ctx(), FakeDB())
+    assert resp.text == "Playing Weezer in the north wing, shuffled."
+    sh = music_groups.share_of("garage")
+    assert sh is not None and set(sh.rooms) == {"garage", "jordan_office"}

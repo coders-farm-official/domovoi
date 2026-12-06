@@ -326,7 +326,9 @@ domovoi plugin pack ./compliments
 `pack` runs full validation first — including the hashed-lockfile check if
 you declared Python requirements — then zips the tree (skipping
 `__pycache__`, `.git`, and pytest/mypy caches). Use `-o path.zip` to choose
-the output name.
+the output name, or `-o dist/` to put the zip in a folder (made when the
+`-o` ends with `/` or `\`; an existing folder works without it). A zip path
+in a folder that doesn't exist is refused with a message saying so.
 
 ### 2.7 Install via the dashboard
 
@@ -1289,6 +1291,9 @@ from domovoi.sdk import (
 | 1.21 | `playback.relay_file(room_id, path)`: a room's music player plays a file from your plugin's own data folder through the core's relay, so your audio never has to live in the music library (§4.5, "Your own audio files") |
 | 1.22 | `ctx.on_uninstall(cb)` and `ctx.cleanup_only`, the manifest's `[uninstall]` table (`hook`, `keep`, `purge`): clean up what your plugin runs outside the core when it is uninstalled, and say so in the uninstall dialog (§3, §4.23) |
 | 1.23 | `core_config.ollama_keep_alive` and `core_config.ollama_num_ctx`: send them with every call you make to `ollama_model`, so your call never makes Ollama reload the model the household's voice turns use (§4.13) |
+| 1.24 | `FieldSpec(min=, max=)` for `int` and `float` settings, enforced on every save; unset, a `*_port` name is 1-65535 and any other number is never below 0 (§4.13) |
+| 1.25 | `sdk.rooms`: `await rooms()` (every room: `{room_id, name, spoken, online, has_player}`), `await resolve(spoken, here_room_id=None)` (what the words name, by the core's own rules: `{kind, said, rooms}`, `kind` `rooms`/`group`/`here`/`everywhere`/`unknown`/`none`) and `spoken(room_id, name)` ("the living room"). Match rooms with it, never by id alone (§4.13) |
+| 1.26 | A plugin websocket opens with the household token as the `domovoi.device-token-b64.<base64url>` subprotocol, kept out of the URL; the core echoes it on your `accept()` (§4.15) |
 | 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()` (containers), `ctx.docker_volume_labels()` (volumes: the house label only, never anything that can change), `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
@@ -1891,7 +1896,12 @@ ctx.add_config(MySettings, FIELDSPECS)
 `FieldSpec`: `name` (must be a real field of the model), `label`, `help`,
 `group`, `tier` (`"hot"` default \| `"reapply"` \| `"restart"`), `kind`
 (`"text"` \| `"int"` \| `"float"` \| `"bool"` \| `"select"` \| `"secret"`),
-`choices` (required for `select`). Secrets are masked in every read and
+`choices` (required for `select`; a save outside them is refused), `min` /
+`max` (SDK 1.24, `int` and `float`: a save outside them is refused; unset,
+a name ending in `_port` is 1-65535 and any other number is never below 0,
+so declare `min=` for one that may be). A refused save comes back under the
+field's own name with why (`"must be one of: mp3, m4a, opus"`, `"must be
+between 1 and 65535"`). Secrets are masked in every read and
 redacted from validation errors. FieldSpecs may not target satellite config
 fields. Values persist to `~/.domovoi/plugins/<slug>.env`; **OS environment
 variables shadow the file**.
@@ -2123,8 +2133,14 @@ never runs) when:
   sockets follow; a client that sends no `Origin`, like the phone apps, is
   not a browser);
 * the caller has no household credential: the household token as the
-  `X-Device-Token` header, or as `?token=<household token>` from a browser
-  (which cannot set headers on an upgrade), or an admin `Bearer`. This is
+  `X-Device-Token` header, or from a browser (which cannot set headers on
+  an upgrade) as the subprotocol
+  `domovoi.device-token-b64.<base64url(token), no padding>` (SDK 1.26;
+  data.js's `wsDeviceSubprotocols(token)` builds it, and the core names it
+  on your `ws.accept()` for you, as a browser requires), or an admin
+  `Bearer`. `?token=<household token>` is still read, but a page should
+  not send it: a URL shows up in the browser's console when a socket
+  fails, and in any proxy's log. This is
   the HTTP device tier's rule exactly: the pre-setup grace applies, the
   dashboard cookie alone is refused, and wrong tokens count toward the same
   per-device backoff. `?device_token=` (the media reads' parameter) is not

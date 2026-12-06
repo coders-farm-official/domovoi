@@ -397,6 +397,12 @@ class Response(BaseModel):
     # speaks its reply after ``text`` (router._answer_choice). Set only by a
     # handle_choice_reply. Never serialized.
     then_route: str | None = Field(default=None, exclude=True)
+    # This start replaced the room's queue with something new (a song, a
+    # playlist, a book, a plugin's stream), as against next / previous /
+    # resume, which carry on the queue the room already had. A barge-in
+    # over the reply undoes only a replacing start (TURN-18, streaming.py
+    # `_undo_music_start`). Never serialized.
+    replaced_queue: bool = Field(default=False, exclude=True)
     # What the phone itself should do for a phone turn (Context.from_phone):
     # the media a satellite would have played in its room, played on the
     # phone with the app's own player, and the transport and volume
@@ -438,3 +444,8 @@ class HandlerInfo(BaseModel):
     # (handlers/base.py example_phrases_of) — what the web manual page,
     # Home's hint and "what can you do" render from (design §12).
     example_phrases: list[str] = Field(default_factory=list)
+    # Whether chat mode offers it as a tool (Handler.chat_exposed). A
+    # plugin's is its manifest's [[handlers]] chat_exposed, which the
+    # loader cross-checks against its code (contracts.py): LC-13, F-P014
+    # read the tool schema with no way to tell.
+    chat_exposed: bool = False

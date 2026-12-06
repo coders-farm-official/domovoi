@@ -397,12 +397,23 @@ def test_the_code_and_the_device_token_never_leave_the_device(tmp_path):
     for house in (a, b):
         hello = house.hellos[-1]
         assert "approval_code" not in hello and "prev_health" not in hello
-        assert CODE not in json.dumps(hello)
-        assert hello["pairing_token"] != MASTER
+        # The frame carries exactly these fields. The two long hex values
+        # are accounted for exactly: the token is the house's own HMAC
+        # (checked below), and approval_pake is one encoded group element
+        # (the PAKE's blinded message, random every run: a 512-digit hex
+        # string holds any given six digits now and then, which failed CI
+        # once with the code at offset ~10 of it). With those two pinned
+        # to their formats, the code must appear nowhere else in the frame.
+        assert set(hello) == {"type", "room_id", "pairing_token", "approval_pake"}
         assert pairing_proof.decode(hello["approval_pake"]) is not None
+        assert hello["approval_pake"] == pairing_proof.encode(pairing_proof.decode(hello["approval_pake"]))
+        rest = {k: v for k, v in hello.items() if k not in ("pairing_token", "approval_pake")}
+        assert CODE not in json.dumps(rest)
+        assert hello["pairing_token"] != MASTER
     # Each house gets its own token.
     assert a.hellos[-1]["pairing_token"] != b.hellos[-1]["pairing_token"]
     assert a.hellos[-1]["pairing_token"] == house_pairing.house_token(MASTER, FP1)
+    assert b.hellos[-1]["pairing_token"] == house_pairing.house_token(MASTER, FP2)
 
 
 # ─── only a proven approval counts ─────────────────────────────────────────

@@ -864,7 +864,7 @@ class ReminderHandler(Handler):
 
     async def execute_from_tool(
         self, args: dict, ctx: Context, session: AsyncSession
-    ) -> Response:
+    ) -> Response | None:
         action = args.get("action")
         if action == "create":
             absolute = _absolute_from_tool_message(args.get("message"))
@@ -896,11 +896,10 @@ class ReminderHandler(Handler):
             return await self._cancel(
                 _cancel_phrase_from_tool(args.get("message")), ctx, session
             )
-        return Response(
-            text=f"I don't know how to {action} a reminder.",
-            session_id=ctx.session_id,
-            matched_handler=self.name,
-        )
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ───────────────────────────────────────────
     async def _create_from_match(
