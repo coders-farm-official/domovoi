@@ -383,7 +383,8 @@ async def test_the_minute_look_never_takes_a_new_identity(monkeypatch, tmp_path)
 
     monkeypatch.setattr(dn, "reidentify", no)
     assert await dn.check_home_copy(list_stamped=clear, may_reidentify=False) is False
-    assert dn._STATE.home_problem == "an open doubt"
+    # Still said, naming what holds it now (never a new identity here).
+    assert dn._STATE.home_problem == dn.doubt_line([(NAME, str(a))]) and dn.unresolved()
 
 
 async def test_a_decoder_pool_makes_kills_and_removes_nothing_while_open(monkeypatch, tmp_path) -> None:
