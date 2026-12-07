@@ -188,3 +188,21 @@ house -> frame(IK msg 2)   payload: HOUSE_HELLO (proto u16 = 2, max_picture u32)
 A house restored without its key (from a backup made before 1.6.0) does not quietly make a new
 one when friends (or phones) may have pinned the old commitment: it says so, and an admin can make
 a new key, after which those friends friend this house again.
+
+## Share offers: `KIND_SHARE` (1.6.0)
+
+Photos (and later files) between friend houses are offered in a small
+signed envelope of kind 4, sent as a normal `MESSAGE` so it waits in the
+outbox like a text message. It is signed under its own context,
+`domovoi-fh-share-v1`, and a listener takes it only after a `CAPS` saying
+fast transfer (proto 3 or later), charged to the fast-transfer signalling
+budget. The body layout (offer and answer), its bounds and the order of
+refusals are in `domovoi/friend_houses/share_wire.py`. The photos
+themselves never travel over Tor: they move over fast transfer, where the
+first message on the share is its index (per item: size and the SHA-256 of
+its chunk-hash list), whose SHA-256 must equal the `hashlist` in the
+signed offer before anything else moves.
+
+Shared albums ride the shared-state layer as a space of kind 2 (album),
+with the ops `share`, `add`, `remove`, `title` and `leave`; the receiving
+house applies only the ops of the house that shared the album.

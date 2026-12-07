@@ -1,0 +1,244 @@
+/* Photos between friend houses (1.6.0, P2; design note FRIEND-SHARES).
+ * Loaded after photos_organize.jsx and before friend_houses.jsx. Every
+ * top-level name starts FhShare / FHSHARE (one shared Babel scope).
+ *
+ *  - FhShareSheet: the share sheet for an album or a few selected photos:
+ *    the friend, "Make photos smaller", what leaves the house, what is left
+ *    out and why, photos of children, the responsibility lines. The server
+ *    says all of it (POST /api/photos/share-preview); the page shows it.
+ *  - FhShareAlbumBar: on an album page: "Share with a friend house" (only
+ *    where /api/friend-houses/shares/available says this person may share,
+ *    never on an album that follows a friend's: hidden, not greyed), who it
+ *    is shared with and "Stop sharing", or "Follows <friend>'s album" and
+ *    "Stop following".
+ *  - FhShareSendButton: "Send to a friend" in Photos' select mode.
+ *  - FhShareOwnCopy: "Make my own copy" on a received photo's details.
+ *  - FhSharesCard: Friend Houses → Shares (in and out), with Accept /
+ *    Decline / Later, the "allow this sender" step (admins), Cancel and the
+ *    adult check of photos of children (admins). The server sends each
+ *    share's sentence; the page never maps codes.
+ */
+
+const FHSHARE_OWN_COPY = 'Make my own copy. It’s saved in your Pictures and becomes yours, so you can share it like your own photos.';
+
+const fhShareErr = (e) => {
+  if (!e) return 'something went wrong';
+  const d = (e.body && (e.body.detail || e.body.message)) || e.detail || e.message;
+  return typeof d === 'string' ? d : 'something went wrong';
+};
+
+const fhShareCode = (e) => (e && e.body && e.body.code) || null;
+
+const useFhShareAvailable = () => useApiObject('/api/friend-houses/shares/available', { quiet: true });
+
+const FhShareSheet = ({ albumId = null, itemIds = null, onClose }) => {
+  const avail = useFhShareAvailable();
+  const friends = ((avail.data && avail.data.friends) || []).filter((f) => f.ready);
+  const [friendId, setFriendId] = React.useState('');
+  const [smaller, setSmaller] = React.useState(true);
+  const [notice, setNotice] = React.useState(false);
+  const [pre, setPre] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState('');
+  const pick = friendId || (friends[0] && friends[0].id) || '';
+  React.useEffect(() => {
+    let live = true;
+    const body = albumId ? { album_id: albumId } : { item_ids: itemIds };
+    if (pick) body.friend_id = pick;
+    apiPost('/api/photos/share-preview', body)
+      .then((r) => { if (live) setPre(r); })
+      .catch((e) => { if (live) setMsg(fhShareErr(e)); });
+    return () => { live = false; };
+  }, [albumId, pick, (itemIds || []).join(',')]);
+  const friend = friends.find((f) => f.id === pick);
+  const send = async () => {
+    setBusy(true);
+    setMsg('');
+    const body = { friend_id: pick, resize: smaller, accept_notice: notice };
+    try {
+      const r = albumId
+        ? await apiPost(`/api/photos/albums/${albumId}/share`, body)
+        : await apiPost('/api/photos/send-to-friend', { ...body, item_ids: itemIds });
+      const left = (r.left_out || []).join(' ');
+      onClose(`${albumId ? 'Shared' : 'Sent'}: ${r.count} photos.${r.checking ? ` ${r.checking} wait for an adult to check them.` : ''}${left ? ` ${left}` : ''}`);
+    } catch (e) {
+      setMsg(fhShareErr(e));
+    } finally { setBusy(false); }
+  };
+  const est = pre && pre.estimate_bytes ? (smaller ? pre.estimate_bytes.smaller : pre.estimate_bytes.full) : 0;
+  const mb = est ? `about ${Math.max(1, Math.round(est / 1048576)).toLocaleString()} MB` : '';
+  return (
+    <Modal open title={albumId ? 'Share with a friend house' : 'Send to a friend'} onClose={() => onClose(null)}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {!friends.length && <div className="photos-muted">No friend house can take photos right now.</div>}
+        {friends.length > 0 && (
+          <label>Friend house{' '}
+            <select value={pick} onChange={(e) => setFriendId(e.target.value)} aria-label="friend house">
+              {friends.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select>
+          </label>
+        )}
+        {friend && friend.connect_note && <div className="photos-muted">{friend.connect_note} The photos wait until it can connect.</div>}
+        <label><input type="checkbox" checked={smaller} onChange={(e) => setSmaller(e.target.checked)}/> Make photos smaller (about 2048 px)</label>
+        {pre && <div>{pre.count.toLocaleString()} photos{mb ? `, ${mb}` : ''}.</div>}
+        {pre && <div className="photos-muted">{pre.what_leaves}</div>}
+        {pre && (pre.left_out || []).map((l) => <div key={l} className="photos-muted">{l}</div>)}
+        {pre && pre.children_line && <div className="photos-muted">{pre.children_line}</div>}
+        {pre && <div className="photos-muted">{pre.repass}</div>}
+        {pre && pre.notice && (
+          <label><input type="checkbox" checked={notice} onChange={(e) => setNotice(e.target.checked)}/> {pre.notice}</label>
+        )}
+        {pre && !pre.notice && <div className="photos-muted">{pre.responsible}</div>}
+        {msg && <div role="status" className="photos-muted">{msg}</div>}
+        <div className="photos-org-row">
+          <Button variant="primary" disabled={busy || !pick || !pre || !pre.count || (pre.notice && !notice)} onClick={send}>
+            {albumId ? 'Share' : 'Send'}
+          </Button>
+          <Button onClick={() => onClose(null)}>Cancel</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+};
+
+const FhShareAlbumBar = ({ album, onChanged }) => {
+  const avail = useFhShareAvailable();
+  const [sheet, setSheet] = React.useState(false);
+  const [msg, setMsg] = React.useState('');
+  if (!album) return null;
+  const canShare = !!(avail.data && avail.data.can_share) && !album.follows && (album.can_edit || album.private);
+  const stop = async (f) => {
+    const ok = await askConfirm(`${f.name} keeps the photos that already arrived. Nothing new goes.`, {
+      title: `Stop sharing with ${f.name}?`, confirmLabel: 'Stop sharing' });
+    if (!ok) return;
+    try { await apiDelete(`/api/photos/albums/${album.id}/share/${f.id}`); onChanged(); }
+    catch (e) { setMsg(fhShareErr(e)); }
+  };
+  const unfollow = async () => {
+    const ok = await askConfirm('The album stays here as an ordinary album. Nothing new arrives.', {
+      title: 'Stop following?', confirmLabel: 'Stop following' });
+    if (!ok) return;
+    try { await apiPost(`/api/photos/albums/${album.id}/stop-following`, {}); onChanged(); }
+    catch (e) { setMsg(fhShareErr(e)); }
+  };
+  const shared = album.shared_with_friends || [];
+  return (
+    <>
+      {album.follows && (
+        <div className="photos-org-row">
+          <span className="photos-muted">
+            Follows {album.follows.friend_name}’s album. {album.follows.friend_name} calls it {album.follows.their_title}.
+            Photos come from them.
+          </span>
+          <Button onClick={unfollow}>Stop following</Button>
+        </div>
+      )}
+      {shared.length > 0 && (
+        <div className="photos-org-row">
+          <span className="photos-muted">This album is shared with {shared.map((f) => f.name).join(', ')}. Photos you add go to their house.</span>
+          {canShare && shared.map((f) => <Button key={f.id} onClick={() => stop(f)}>Stop sharing with {f.name}</Button>)}
+        </div>
+      )}
+      {canShare && <div className="photos-org-row"><Button icon="share-2" onClick={() => setSheet(true)}>Share with a friend house</Button></div>}
+      {msg && <div role="status" className="photos-muted">{msg}</div>}
+      {sheet && <FhShareSheet albumId={album.id} onClose={(done) => { setSheet(false); if (done) { setMsg(done); onChanged(); } }}/>}
+    </>
+  );
+};
+
+const FhShareSendButton = ({ ids, onDone }) => {
+  const avail = useFhShareAvailable();
+  const [sheet, setSheet] = React.useState(false);
+  if (!(avail.data && avail.data.can_share) || !ids.length) return null;
+  return (
+    <>
+      <Button icon="send" onClick={() => setSheet(true)}>Send to a friend</Button>
+      {sheet && <FhShareSheet itemIds={ids} onClose={(done) => { setSheet(false); if (done && onDone) onDone(done); }}/>}
+    </>
+  );
+};
+
+const FhShareOwnCopy = ({ id, onDone }) => {
+  const info = useApiObject(`/api/photos/items/${id}/albums`, { quiet: true });
+  const received = info.data && info.data.received;
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState('');
+  if (!received) return null;
+  const go = async () => {
+    setBusy(true);
+    try { await apiPost(`/api/photos/items/${id}/make-own-copy`, {}); setMsg('Your own copy is in your Pictures.'); if (onDone) onDone(); }
+    catch (e) { setMsg(fhShareErr(e)); } finally { setBusy(false); }
+  };
+  return (
+    <div className="photos-org-row">
+      <span className="photos-muted">From {received.friend_name}</span>
+      {received.can_copy && <Button disabled={busy} onClick={go} title={FHSHARE_OWN_COPY}>Make my own copy</Button>}
+      {received.can_copy && <span className="photos-muted">{FHSHARE_OWN_COPY}</span>}
+      {msg && <span role="status" className="photos-muted">{msg}</span>}
+    </div>
+  );
+};
+
+const FhShareCard = ({ s, onChanged }) => {
+  const [name, setName] = React.useState(s.default_album_name || '');
+  const [allow, setAllow] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState('');
+  const act = async (what, body = {}) => {
+    setBusy(true);
+    setMsg('');
+    try { await apiPost(`/api/friend-houses/shares/${s.id}/${what}`, body); onChanged(); }
+    catch (e) { setMsg(fhShareErr(e)); } finally { setBusy(false); }
+  };
+  const live = s.state === 'moving' && s.item_count > 0;
+  return (
+    <div className="fh-share" style={{ padding: '8px 0', borderBottom: '1px solid var(--line, #ddd)' }}>
+      <div><strong>{s.direction === 'out' ? `To ${s.friend_name}` : `From ${s.friend_name}`}</strong>{s.album_name ? ` · ${s.album_name}` : ''}</div>
+      <div>{s.text}</div>
+      {live && <progress max={s.item_count} value={s.items_done} aria-label="photos moved"/>}
+      {s.note && <div className="photos-muted">“{s.note}”</div>}
+      {s.can_answer && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+          {s.album && <label>Album name here <input value={name} maxLength={80} onChange={(e) => setName(e.target.value)}/></label>}
+          {s.needs_sender_ok && s.can_allow_sender && (
+            <label><input type="checkbox" checked={allow} onChange={(e) => setAllow(e.target.checked)}/> {s.sender_question}</label>
+          )}
+          {s.needs_sender_ok && !s.can_allow_sender && <div className="photos-muted">{s.sender_question} An admin answers this the first time.</div>}
+          <div className="photos-org-row">
+            <Button variant="primary" disabled={busy || (s.needs_sender_ok && !allow)}
+                    onClick={() => act('accept', { album_name: s.album ? name : undefined, allow_sender: allow || undefined })}>Accept</Button>
+            <Button disabled={busy} onClick={() => act('decline')}>Decline</Button>
+            <Button disabled={busy} onClick={() => setMsg('It waits here until someone answers.')}>Later</Button>
+          </div>
+        </div>
+      )}
+      <div className="photos-org-row">
+        {s.can_approve && <Button disabled={busy} onClick={() => act('approve')}>The photos are fine to send</Button>}
+        {s.can_cancel && !s.can_answer && <Button disabled={busy} onClick={() => act('cancel')}>Cancel</Button>}
+        {s.album_id && s.direction === 'in' && <a className="home-link" href={`#photos/album/${s.album_id}`}>open the album</a>}
+      </div>
+      {msg && <div role="status" className="photos-muted">{msg}</div>}
+    </div>
+  );
+};
+
+const FhSharesCard = ({ friendId = null }) => {
+  const url = friendId ? `/api/friend-houses/shares?friend_id=${encodeURIComponent(friendId)}` : '/api/friend-houses/shares';
+  const list = useApiObject(url, { quiet: true });
+  const all = (list.data && list.data.shares) || [];
+  const reread = () => { if (list.refresh) list.refresh(); };
+  if (list.error && !list.data) return null;
+  const waiting = all.filter((s) => s.can_answer);
+  const rest = all.filter((s) => !s.can_answer);
+  return (
+    <Card title="Shares" sub="Photos between this house and friend houses, over fast transfer.">
+      <div style={{ padding: '8px 16px' }}>
+        {waiting.length > 0 && <div className="label">waiting for an answer</div>}
+        {waiting.map((s) => <FhShareCard key={s.id} s={s} onChanged={reread}/>)}
+        {rest.length > 0 && <div className="label">in and out</div>}
+        {rest.map((s) => <FhShareCard key={s.id} s={s} onChanged={reread}/>)}
+        {!all.length && <div className="photos-muted">nothing shared yet</div>}
+      </div>
+    </Card>
+  );
+};

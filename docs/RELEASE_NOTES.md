@@ -63,6 +63,17 @@ lands.
   may need to do, and has a Test button. Tor still carries every
   coordination message; bulk data never falls back to Tor. Sending photos
   and files comes later.
+* **Photos with friend houses:** share an album with a friend house and
+  their copy follows yours (one way), or send a few selected photos. Each
+  photo is rebuilt from its pixels with only the date taken: no location,
+  camera details, file names, likes, captions or faces leave the house.
+  The friend accepts on a card in Friend Houses → Shares (an admin allows
+  a new sender the first time); photos arrive over fast transfer, resume
+  where they stopped, respect the daily limits and land in Pictures →
+  From <friend>. Photos from a friend aren't offered for sending on;
+  "Make my own copy" makes one that is yours. Faces in received photos
+  are grouped under "From <friend>" in People, never named automatically.
+  Photos shows a HEIC photo and its JPEG copy as one picture.
 * **Voice and chat:** "remember to …" without a time offers a reminder;
   "let them know …" goes to the person just asked about; "what time is it
   in the kitchen" answers locally; away chat can answer the web-lookup

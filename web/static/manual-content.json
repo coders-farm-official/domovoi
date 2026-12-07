@@ -1596,6 +1596,18 @@
     },
     {
      "type": "p",
+     "text": "**Photos with friend houses** *(once fast transfer is on for a friend)*: on an album you made, press **Share with a friend house**, pick the friend and press **Share**. Their house keeps its own copy of the album, and it follows yours: photos you add later go to them, photos you take out leave their copy (unless someone there liked it or put it in another album). To send a few photos without an album, press **Select** in Photos, pick them and press **Send to a friend**; they land in the friend's \"From <your house>\" album. **Make photos smaller** (about 2048 px) is ticked unless you untick it."
+    },
+    {
+     "type": "p",
+     "text": "Only the pictures and the date each was taken go. Locations, camera details, names, file names, likes, captions and faces stay at home. Photos that came from a friend's house aren't sent on: the sheet says how many were left out. A HEIC photo goes only when the phone also saved its JPEG copy. The first time you share, you tick that you're responsible for what you send. With face recognition on, a photo showing someone marked as a child waits for an adult to check it. Children, shared screens and browsers that aren't someone's can't share."
+    },
+    {
+     "type": "p",
+     "text": "When a friend shares photos with you, a card appears in **Friend Houses → Shares**: **Accept**, **Decline** or **Later**. The first time a person at that house shares, an admin answers \"Allow <person> at <friend> to send photos and files here?\". Accepted photos arrive in **Pictures → From <friend>** and in an album that follows theirs (\"Follows <friend>'s album\"); you can't add or take out photos there, but you can **Stop following**. On a received photo, **Make my own copy** saves a copy in your Pictures that's yours to share. Received photos' faces show in People under **From <friend>**, never named automatically."
+    },
+    {
+     "type": "p",
      "text": "On a room's page, tap **drop in from this phone** to talk to that room.",
      "only": "app"
     },

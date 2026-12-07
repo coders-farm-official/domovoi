@@ -1686,6 +1686,8 @@ const FriendHousesPanel = ({ marks = [] }) => {
                            admin={live}
                            onChanged={() => { shared.refresh(); lists.refresh(); }}/>
       </div>
+      {/* Photos between friend houses (friend_shares.jsx, 1.6.0). */}
+      {typeof FhSharesCard === 'function' && <FhSharesCard/>}
       <FhAdminZone open={zone} onOpen={() => setZoneOpen(true)} onClose={() => setZoneOpen(false)}>
         {typeof FhAppsNoticesCard === 'function' && <FhAppsNoticesCard fire={fire} onChanged={() => { fr.refresh(); }}/>}
         <FhRequestsCard requests={req.data} fire={fire} onChanged={() => { req.refresh(); fr.refresh(); st.refresh(); }}/>
