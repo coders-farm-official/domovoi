@@ -2748,6 +2748,32 @@ sudo -u domovoi git -C /opt/domovoi -c gpg.ssh.allowedSignersFile=/etc/domovoi/a
 (After a pull by hand, run `env_bootstrap --repair` before you restart
 anything yourself; see [Helper-container secrets](#more-linux-notes).)
 
+**Putting the files back after a refusal (1.6.0).** A refused update runs
+nothing from the checkout, but it leaves the checkout where it found it:
+at the commit that was refused, which was never installed. The core runs
+its Python from the checkout, so a restart that doesn't go through the
+update unit (a reboot, systemd starting a core that ended) would run that
+code. So while the update unit's last result is `refused` and the
+checkout's HEAD is not the commit it last applied (`applied_sha` in
+`/var/lib/domovoi-update`), Settings → About & updates says so ("The
+program files on this computer are at a version that wasn't installed
+…") and Settings → System → Health's **last update** row says "not
+applied". An admin can press **Put the files back**; after a confirmation
+the core moves the checkout back to the installed commit with
+`git reset --keep`, as the service user (`POST
+/v1/admin/version/put-back`). Nothing else moves: a refused run changed no
+dependency, database or image, so the checkout is all there is to put
+back. Nothing restarts; when the core was already running the files that
+weren't installed, the card then offers the restart, which is the update
+unit's plain restart (HEAD is the commit it last applied). The put-back is
+refused, changing nothing, while tracked files have local changes (Domovoi
+never throws them away; keep or undo them first), while a restart or
+update is under way, when the files moved since the card read them, and
+when the checkout doesn't hold the installed commit. It never happens by
+itself: Domovoi never moves the code back without your say. The same card
+does it on a Windows or Mac install, whose Linux side is the same
+checkout and update unit.
+
 With signing enforced and the verifier in the unit, that bound holds
 against code running as the service user too, as far as the update goes:
 whatever it does to the working tree, root runs only signed commits. It

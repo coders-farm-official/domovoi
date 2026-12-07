@@ -1656,6 +1656,19 @@ object or a graft. Said plainly:
   last applied may restart as it is. An install that asks for `stable`
   when the repository has no `stable` branch is refused; it never falls
   back to `main`.
+- **A refusal leaves the checkout where it found it** (R7F-UPDATE-1).
+  Root runs nothing of a refused commit, but the core runs its Python
+  from the checkout, so after a `git pull` by hand a restart outside the
+  update unit (a reboot, systemd starting a core that ended) would run
+  code that was never verified as root. From 1.6.0 the Version card says
+  so while the last update was refused and HEAD is not the commit the
+  unit last applied, and offers **Put the files back**: an admin's, at
+  the security tier (Bearer only, 501 before setup), confirmed every
+  time, never automatic. The core does it as the service user
+  (`git reset --keep` to the commit in root's `applied_sha`), and
+  refuses while tracked files have local changes. It is no new power:
+  the service user can already move its own checkout; the offer only
+  makes the safe direction one press for the household.
 - **A hand-made install checks no signature.** `git clone` and then
   `provision.sh` by hand trusts that clone, the same as running any script
   from it. Nothing checks that the commit is a signed release. `install.sh`
@@ -1801,6 +1814,7 @@ admin tier is code execution and configuration, not day-to-day use.
 | **Renaming a person** (who voice identification calls them, and the name "my name is …" finds them by) | Dashboard: `PATCH /api/people/{id}`. A name someone else already has is refused (`409`): one name, one person. | Pre-setup grace. Beside deleting one: it changes who the household's history, memories and favorites answer to. |
 | **Satellite restart, screen and config push** (bounces the Pi's service, drives its panel, rewrites its `config.toml`) | Dashboard: `POST /api/satellites/{room_id}/restart`, `POST /api/satellites/{room_id}/display`, `PATCH /api/satellites/{room_id}/config`. The core routes behind them (`/v1/admin/satellite/restart`, `/display`, `/{room_id}/config`) carry the same tier. | Pre-setup grace. Both hops name the tier, so the refusal lands at the first one rather than after the dashboard has already accepted the call. |
 | **Pulling new code, and clearing a tamper incident** (the pull moves the code on disk that the core runs and serves to satellites, and on an install no one has claimed yet it would move a pinned Windows install to upstream's tip; clearing the last open tamper incident lifts the container guard's freeze) | Core: `POST /v1/admin/version/pull`, `POST /v1/admin/containers/incidents/{id}/clear`. Dashboard: `POST /api/config/version/pull`, `POST /api/containers/incidents/{id}/clear`. | **Fails closed** — 501 until setup (delta review N5, 2026-10-16; both had the pre-setup grace before). Acknowledging a failure and running a check now stay on the admin tier with the grace. |
+| **Putting the program files back after a refused update** (1.6.0, R7F-UPDATE-1: moves the checkout back to the commit the update unit last applied, `git reset --keep` as the service user; offered only while the last update was refused and HEAD is not that commit) | Core: `POST /v1/admin/version/put-back`. Dashboard: `POST /api/config/version/put-back` (About & updates's **Put the files back**). | **Fails closed** — 501 until setup; an admin Bearer only (not the household token, not the cookie alone), and `X-Requested-With` on the dashboard hop like every write. Only on that request, after a confirmation, with both commits the card showed; never automatic. Refused while tracked files have local changes, while a restart or update is under way, or when the files moved since the card read them. Logged as a warning in the core's log (Settings → System → Health's recent problems). |
 | **Library sweeps** (long server-side jobs) | Dashboard: `POST /api/music/library/reindex`, `POST /api/music/library/enrich`, `POST /api/music/library/enrich/repair`. The version *check* beside the code pull is device tier — it fetches and reports, it never moves HEAD — and so is the version *read* (`GET /v1/admin/version`, `GET /api/config/version`), because beside the running commit it carries the update unit's last run, its error text included, and whether this host can restart itself (CORE-21). | Pre-setup grace. |
 | **Song recognition's re-match and undo** (put a file's own names back on tracks song recognition renamed, library-wide, after the owner approved the dry run's list; undo a batch of name changes; 1.5.0) | Core: `POST /v1/admin/library/enrich/rematch`, `POST /v1/admin/library/tag-changes/undo` (security tier); `GET /v1/admin/library/enrich/rematch/status` and `GET /v1/admin/library/tag-changes` (security reads, Bearer only). Dashboard: the same under `/api/music/library/`. The one-time repair (`POST .../enrich/repair` without a body) is retired: `410`. | **Fails closed** — 501 until setup. |
 | **Plugin mutations on the default tier** (every non-GET plugin route its author did not mark `@device_endpoint` or `@open_endpoint`) | Core: `/v1/plugins/<slug>/…`. Dashboard: `/api/plugins/<slug>/…`. For the bundled radio plugin that is the FCC bulk import (`POST /api/plugins/radio/fcc-import` and the core route it forwards to) — a long server-side job, like the library sweeps; its everyday mutations are device tier (above). | Pre-setup grace. |

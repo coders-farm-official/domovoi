@@ -16623,6 +16623,46 @@
         }
       }
     },
+    "/api/config/version/put-back": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Put Back Version",
+        "description": "Settings \u2192 About & updates's \"Put the files back\": after a refused\nupdate left the program files at a commit the update unit never\ninstalled, move them back to the one it last applied. Only on this\nrequest, after the card's confirmation; ``checkout_sha`` and\n``installed_sha`` are the two commits the card showed. Proxy of the\ncore's ``POST /v1/admin/version/put-back`` \u2192 ``{ok, changed, sha,\nversion, message, error, restart_needed}``.",
+        "operationId": "put_back_version_api_config_version_put_back_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionPutBackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/config/version/windows-request": {
       "post": {
         "tags": [
@@ -45453,6 +45493,28 @@
           "channel"
         ],
         "title": "VersionChannelRequest"
+      },
+      "VersionPutBackRequest": {
+        "properties": {
+          "checkout_sha": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 40,
+            "title": "Checkout Sha"
+          },
+          "installed_sha": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 40,
+            "title": "Installed Sha"
+          }
+        },
+        "type": "object",
+        "required": [
+          "checkout_sha",
+          "installed_sha"
+        ],
+        "title": "VersionPutBackRequest"
       },
       "Voice": {
         "properties": {

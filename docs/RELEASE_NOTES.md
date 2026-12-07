@@ -91,6 +91,14 @@ lands.
 
 ### Operator notes
 
+* After a refused update (unsigned commit, wrong origin or branch), when the
+  program files are at a commit the update unit never installed (a `git
+  pull` by hand), Settings → About & updates says so and an admin can
+  **Put the files back** to the installed version (confirmed, never
+  automatic, refused while files have local changes; `POST
+  /api/config/version/put-back`). Health's last update row shows it too.
+  Works the same on Windows and Mac installs. See LINUX_HOST.md, Signed
+  updates.
 * New containers/helpers: the fast-transfer helper (`fh-direct`) needs its
   pinned `node_modules` vendored by the release before it can run.
 * The guest Wi-Fi password is sealed with `~/.domovoi/secret-box.key`; the

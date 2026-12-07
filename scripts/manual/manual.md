@@ -2707,6 +2707,14 @@ A failed update rolls itself back. **updates** chooses the channel:
 **stable** (releases only) or **main** (every change, as it lands).
 After an update, reload any open dashboard once.
 
+**Not applied, and the files weren't installed?** An update can be refused
+(for example, a commit nobody signed). If the program files were changed
+by hand to that version, the card says *The program files on this computer
+are at a version that wasn't installed*. An admin can press **Put the
+files back**: after you confirm, Domovoi moves them back to the installed
+version. It never does this by itself, and it stops if any program file was
+changed by hand.
+
 **On a Windows PC** the card shows two halves: the **Linux side** and the
 **Windows side** (the service, the tray icon). **Update Domovoi** does
 both in one go: it updates and restarts the Linux side, then the Windows
