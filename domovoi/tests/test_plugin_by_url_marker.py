@@ -484,3 +484,117 @@ async def test_the_rule_is_decided_from_the_whole_package(tmp_path: Path) -> Non
     assert webkit.plugin_opts_into_by_url([], pkg) is True
     assert webkit.plugin_by_url_rule("never-loaded") is False
     assert webkit.plugin_by_url_rule(None) is False
+
+
+# ─── through the REAL core loader (Security read 3) ───────────────────────
+#
+# The fixtures above record the rule for the core mount by hand. These load
+# a plugin through PluginLoader.load_plugin, so dropping the loader's own
+# set_plugin_by_url_rule line makes them fail: the core would then serve
+# every plugin on the older rule.
+
+CORE_SOURCE = '''
+from fastapi import APIRouter
+from domovoi.sdk import device_endpoint
+
+router = APIRouter()
+
+
+@router.get("/files")
+@device_endpoint
+async def files():
+    return {"files": []}
+
+
+def register(ctx):
+    ctx.add_router(router)
+'''
+
+# A marker only in the WEB module, which the core never imports: the core
+# must still apply the narrow rule, from the walk of the whole package.
+WEB_WITH_MARKER = '''
+from fastapi import APIRouter
+from domovoi.webkit import device_endpoint
+
+router = APIRouter()
+
+
+@router.get("/stream/{key}")
+@device_endpoint(by_url=True)
+async def stream(key: str):
+    return {}
+
+
+def register_web(ctx):
+    ctx.add_router(router)
+'''
+
+
+def _write_core_loadable(root: Path, web_source: str | None) -> Path:
+    pkg = root / f"domovoi_plugin_{SLUG}"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "core.py").write_text(textwrap.dedent(CORE_SOURCE), encoding="utf-8")
+    if web_source is not None:
+        (pkg / "web.py").write_text(textwrap.dedent(web_source), encoding="utf-8")
+    (root / "domovoi-plugin.toml").write_text(textwrap.dedent(f'''
+        [plugin]
+        slug = "{SLUG}"
+        name = "{SLUG}"
+        version = "1.0.0"
+        publisher = "tests"
+        license = "MIT"
+        description = "generated test plugin"
+        domovoi_api = ">=1.27,<2.0"
+
+        [entry_points]
+        core = "domovoi_plugin_{SLUG}.core"
+    '''), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("web_source, narrow", [(WEB_WITH_MARKER, True), (None, False)],
+                         ids=["marker-in-web-module", "no-marker"])
+async def test_the_core_loader_records_the_rule(
+    web_source, narrow, tmp_path: Path, claimed, monkeypatch
+) -> None:
+    from domovoi import bootstrap
+    from domovoi.plugins_runtime.loader import LOADER
+    from domovoi.plugins_runtime.manifest import parse_manifest
+
+    root = _write_core_loadable(tmp_path, web_source)
+    app = FastAPI()
+    monkeypatch.setattr(LOADER, "_app", app)
+    webkit._BY_URL_RULE.pop(SLUG, None)
+    plugin_http._plugin_enabled.pop(SLUG, None)
+    plugin_http._mounted.pop(SLUG, None)
+    bootstrap.register_nvidia_dlls()
+    manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    try:
+        await LOADER.load_plugin(
+            slug=SLUG, install_dir=root, manifest=manifest,
+            foreign_corpus=[], foreign_web_routes=[], update_registry_status=False,
+        )
+        assert webkit.plugin_by_url_rule(SLUG) is narrow
+        cookie = await _cookie()
+        async with _client(app) as c:
+            assert (await c.get(f"/v1/plugins/{SLUG}/files", headers={HEADER: TOKEN})).status_code == 200
+        async with _client(app, cookie) as c:
+            r = await c.get(f"/v1/plugins/{SLUG}/files")
+            # Narrow: an unmarked core device GET is a household read the
+            # cookie does not open. Older rule: the cookie opens it.
+            assert r.status_code == (401 if narrow else 200), r.text
+    finally:
+        try:
+            await LOADER.unload_plugin(SLUG)
+        except Exception:  # noqa: BLE001 — best effort; the asserts above matter
+            pass
+        LOADER.loaded.pop(SLUG, None)
+        webkit._BY_URL_RULE.pop(SLUG, None)
+        plugin_http._plugin_enabled.pop(SLUG, None)
+        plugin_http._mounted.pop(SLUG, None)
+        sys.modules.pop(f"domovoi_plugin_{SLUG}.core", None)
+        _forget(tmp_path)
+        resolved = str(tmp_path.resolve())
+        if resolved in sys.path:
+            sys.path.remove(resolved)

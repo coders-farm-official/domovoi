@@ -1294,7 +1294,7 @@ from domovoi.sdk import (
 | 1.24 | `FieldSpec(min=, max=)` for `int` and `float` settings, enforced on every save; unset, a `*_port` name is 1-65535 and any other number is never below 0 (§4.13) |
 | 1.25 | `sdk.rooms`: `await rooms()` (every room: `{room_id, name, spoken, online, has_player}`), `await resolve(spoken, here_room_id=None)` (what the words name, by the core's own rules: `{kind, said, rooms}`, `kind` `rooms`/`group`/`here`/`everywhere`/`unknown`/`none`) and `spoken(room_id, name)` ("the living room"). Match rooms with it, never by id alone (§4.13) |
 | 1.26 | A plugin websocket opens with the household token as the `domovoi.device-token-b64.<base64url>` subprotocol, kept out of the URL; the core echoes it on your `accept()` (§4.15) |
-| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()` (containers), `ctx.docker_volume_labels()` (volumes: the house label only, never anything that can change), `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24); `@device_endpoint(by_url=True)` and `DEVICE_ENDPOINT_BY_URL`: mark a device-tier GET a page loads by URL (§4.15) |
+| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()` (containers), `ctx.docker_volume_labels()` (volumes: the house label only, never anything that can change), `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24); `@device_endpoint(by_url=True)` and `DEVICE_ENDPOINT_BY_URL`: mark a device-tier GET a page loads by URL (§4.15; unmarked GETs lose the media cookie in the release after 1.6.0) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -2149,6 +2149,16 @@ its plugins loses nothing. Opt in by marking every GET a page loads by URL,
 and nothing else. A web route that calls one of your own core routes
 forwarding the caller's credential (a stream relay) passes the cookie on:
 mark that core route too, and know that the cookie then opens it.
+
+**Deprecated: the older rule goes in the release after 1.6.0.** The older
+rule, where an unmarked plugin's device-tier GETs also open with the
+dashboard's media cookie, is removed in the release after 1.6.0. From then
+on, only GETs marked `@device_endpoint(by_url=True)` open without the
+`X-Device-Token` header; every other device-tier GET needs the header (or
+an admin Bearer, the dashboard's admin cookie, or `?device_token=`). A
+plugin whose page loads pictures, audio or video streams or downloads BY
+URL (an `<img>`, `<audio>`, `<video>`, `window.open` or a download link)
+must mark those routes now, or they stop loading in the browser then.
 
 **Plugin websocket routes (SDK 1.11): the core process, the device tier
 only.** A live, two-way stream (a game, a remote control) gets a websocket

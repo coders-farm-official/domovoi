@@ -114,6 +114,11 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
   const deviceEndpoints = Array.isArray(p.device_endpoints)
     ? p.device_endpoints.filter((e) => e && typeof e === 'object')
     : [];
+  // A plugin with device-tier GETs and no by-URL marker (SDK 1.27) keeps the
+  // older rule: the dashboard's read-only media cookie, which a browser holds
+  // to show the house's pictures, also opens every such read (R7F-WEB-3).
+  const olderPictureRule = deviceEndpoints.some((e) => String(e.method || '').split(',').includes('GET'))
+    && !deviceEndpoints.some((e) => e.by_url === true);
   // "POST /api/plugins/radio/play  · domovoi_plugin_radio.web.play_station"
   const endpointLine = (e) => (
     `${e.method || '?'} ${(e.process === 'web' ? '/api/plugins/' : '/v1/plugins/') + (p.slug || '<slug>') + (e.path || ' (path not a literal)')}`
@@ -304,6 +309,11 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 600, marginBottom: 4 }}>
                 <Icon name="smartphone" size={13}/> routes any paired household device can call (no admin sign-in)
               </div>
+              {olderPictureRule && (
+                <div style={{ marginBottom: 4 }}>
+                  Uses the older picture-link rule: a browser that can show this house's pictures can also read this plugin's info.
+                </div>
+              )}
               {deviceEndpoints.map((e, i) => (
                 <div key={i} className="mono">
                   {endpointLine(e)}

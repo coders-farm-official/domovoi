@@ -429,7 +429,8 @@ read gate, which the cookie does not open. The install preview lists the
 marked routes ("loaded by URL"), and both processes refuse a plugin whose
 runtime marker is not on that list. A plugin that marks nothing keeps the
 older rule, every device-tier GET on the cookie, so an older plugin build
-keeps working. Image Gen marks its picture file; Sleep marks its two web
+keeps working; the release after 1.6.0 removes that older rule, and from
+then on only marked GETs open with the cookie. Image Gen marks its picture file; Sleep marks its two web
 streams and also its core sounds-files read, because its web relay calls
 that route forwarding the caller's credential, so the cookie opens that
 one JSON read too. Like every cookie, it reaches every port of the host.
