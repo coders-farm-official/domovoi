@@ -4400,7 +4400,14 @@ with no swap, no database and no keys, and only its two staging folders
 (the outbox read-only). Its JavaScript dependencies are pinned in a
 lockfile with integrity hashes, every licence is permissive, and CI fails
 if a package that carries a public directory or a relay ever enters the
-tree. The house never runs npm: the release vendors the modules. The
+tree. The house never runs npm: the release vendors the modules
+(`domovoi-fh-direct-modules.tar`, made by the same script in CI and in the
+release and listed in its SHA256SUMS), and a house uses that file only
+when its SHA-256 is the one its own code pins
+(`domovoi/fh_direct/vendor.json`); until then the page says fast transfer
+isn't available yet. On a Windows house the helper's UDP port gets one
+Hyper-V firewall rule, from any address, only while fast transfer is on
+([WINDOWS_HOST.md](WINDOWS_HOST.md#fast-transfers-firewall-rule)). The
 internet answer "No" stops the helper. A Mac house shows fast transfer as
 not available yet: there the helper would have to run on the Mac itself,
 outside the VM.

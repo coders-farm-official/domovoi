@@ -8,8 +8,9 @@ bytes from the internet, so it runs in a box built for that one job:
 * the image is ``domovoi/Dockerfile.fh-direct``, built by the core from a
   context it makes itself (:func:`context_tar`): the Dockerfile, the
   helper's sources, its lockfile, and ``node_modules.tar``, the helper's
-  dependencies as the release vendored them (CI builds it from the
-  lockfile; the house never runs npm). On the same digest-pinned Debian
+  dependencies as the release vendored them, held to the SHA-256 this
+  checkout pins (:mod:`domovoi.friend_houses.direct_vendor`: downloaded
+  from the release, never ``npm install``). On the same digest-pinned Debian
   base as the Tor and listener images, with Node.js, ``upnpc`` and
   ``natpmpc`` from Debian. The container guard trusts exactly the image
   ID the core built (:func:`domovoi.container_guard.engine.note_direct_image`);
@@ -26,9 +27,11 @@ bytes from the internet, so it runs in a box built for that one job:
   when core goes away, stdin closes, the helper removes its router mapping
   and stops.
 
-No vendored dependencies (a source checkout, a developer's box): the
-helper isn't installed, :func:`installed` says so, and the page says fast
-transfer isn't available rather than offering a control that can't work.
+No pin (``domovoi/fh_direct/vendor.json`` names no tar yet), or a pinned
+tar this house hasn't downloaded: the helper isn't installed,
+:func:`installed` says so, and the page says fast transfer isn't available
+yet rather than offering a control that can't work. Files that aren't the
+pinned ones are refused, and nothing is built.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from domovoi.friend_houses import direct_vendor
 from domovoi.friend_houses.tor_runtime import DockerFailed, RecordUnreadable, _docker, _parse_created
 
 log = logging.getLogger(__name__)
@@ -50,8 +54,9 @@ IMAGE_TAG = "domovoi-fh-direct:latest"
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent  # .../domovoi
 DOCKERFILE = _PACKAGE_ROOT / "Dockerfile.fh-direct"
 HELPER_ROOT = _PACKAGE_ROOT / "fh_direct"
-#: The vendored dependencies (made by CI and the release from the lockfile).
-VENDOR_TAR = HELPER_ROOT / "node_modules.tar"
+#: The vendored dependencies in a checkout (made by CI from the lockfile,
+#: scripts/dev/fh_direct_vendor.sh); a house downloads the release's instead.
+VENDOR_TAR = direct_vendor.IN_TREE
 BUILD_LABEL = "org.domovoi.build-sha256"
 MAX_AGE_DAYS = 30
 BUILD_TIMEOUT_SEC = 900.0
@@ -76,7 +81,12 @@ MEMORY = "256m"
 
 
 class NotInstalled(DockerFailed):
-    """The helper's dependencies aren't on this server (a source checkout)."""
+    """The helper's dependencies aren't on this server: none pinned, or not
+    downloaded yet."""
+
+
+class VendorRefused(DockerFailed):
+    """The helper's dependencies are here but aren't the pinned bytes."""
 
 
 def container() -> str:
@@ -105,14 +115,35 @@ async def _names_ready() -> None:
 
 
 def installed() -> bool:
-    return VENDOR_TAR.is_file() and DOCKERFILE.is_file()
+    """The pinned tar is on this server (hashed when the image is built)."""
+    return DOCKERFILE.is_file() and direct_vendor.present()
+
+
+def obtainable() -> bool:
+    """This version of Domovoi pins a tar, so the house can download it."""
+    return DOCKERFILE.is_file() and direct_vendor.obtainable()
+
+
+def vendor_bytes() -> bytes:
+    """The pinned tar's bytes. :class:`NotInstalled` when there is none,
+    :class:`VendorRefused` when only other bytes are here."""
+    try:
+        return direct_vendor.verified_bytes()
+    except direct_vendor.VendorError as e:
+        raise (NotInstalled if e.missing else VendorRefused)(str(e)) from None
 
 
 def context_tar() -> bytes:
+    """The build context, from the pinned tar (:func:`vendor_bytes`)."""
+    if not DOCKERFILE.is_file():
+        raise NotInstalled(direct_vendor.NOT_YET)
+    return build_context(vendor_bytes())
+
+
+def build_context(vendor: bytes) -> bytes:
     """The build context: the Dockerfile, ``app/<SOURCES>`` and
-    ``node_modules.tar``. Byte-for-byte the same for the same files."""
-    if not installed():
-        raise NotInstalled("the fast-transfer helper isn't installed on this server")
+    ``node_modules.tar`` (``vendor``). Byte-for-byte the same for the same
+    files. CI hands in the tar it just made and held to the pin."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
         def add(name: str, data: bytes) -> None:
@@ -125,7 +156,7 @@ def context_tar() -> bytes:
         add("Dockerfile", DOCKERFILE.read_bytes())
         for rel in SOURCES:
             add(f"app/{rel}", (HELPER_ROOT / rel).read_bytes())
-        add("node_modules.tar", VENDOR_TAR.read_bytes())
+        add("node_modules.tar", vendor)
     return buf.getvalue()
 
 
