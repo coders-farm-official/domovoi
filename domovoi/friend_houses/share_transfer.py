@@ -49,6 +49,8 @@ _OUT: dict[bytes, asyncio.Task] = {}
 #: Receiving, per share id: the index from the helper, the have-list, bytes.
 _IN: dict[str, dict[str, Any]] = {}
 _LANDING: set[asyncio.Task] = set()
+#: Sending, per share id: bytes sent and what today's house limit leaves.
+_SENT: dict[bytes, dict[str, Any]] = {}
 
 
 def _db():
@@ -153,9 +155,15 @@ async def _run_out(sid: bytes, friend_id: str) -> None:
                 raise ds.ShareStopped(why)
             return {"in": 0, "out": int(out.get("bytes") or 0)}
 
+        _SENT[sid] = {"friend_id": friend_id, "bytes": 0,
+                      "room": max(0, (house.limit("house_out_day_gb") or 0) * dr.GB - used["house_out"])}
         got = await ds.run_initiator(f, dw.Purpose.PHOTOS, total, work)
+        paused = bool(_SENT.pop(sid, {}).get("paused"))
         if got.get("ok"):
             async with _db() as s:
+                st = (await s.execute(text("SELECT state FROM friend_shares WHERE id = :i"), {"i": sid})).scalar()
+                if st not in shares.LIVE:
+                    return  # it ended meanwhile (cancelled, expired): nothing comes back to life
                 await s.execute(text(
                     "UPDATE friend_share_items SET state = 'done' WHERE share_id = :i AND state = 'pending'"),
                     {"i": sid})
@@ -165,7 +173,7 @@ async def _run_out(sid: bytes, friend_id: str) -> None:
                 await shares._end(s, sid, "done", reason=None, by=None)
             log.info("Friend Houses: photos sent to %s", f.name)
             return
-        reason = str(got.get("reason") or "no_packets")
+        reason = "daily_limit" if paused else str(got.get("reason") or "no_packets")
         if reason in ("damaged", "too_big", "disk_full", "declined"):
             await shares._set_state(sid, "failed", reason=reason)
         else:
@@ -176,6 +184,7 @@ async def _run_out(sid: bytes, friend_id: str) -> None:
         log.warning("Friend Houses: sending a share failed (%s)", type(e).__name__)
     finally:
         _OUT.pop(sid, None)
+        _SENT.pop(sid, None)
 
 
 # ─── the receiver ─────────────────────────────────────────────────────────
@@ -226,6 +235,8 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
     from domovoi.friend_houses import direct as dr
     from domovoi.friend_houses import direct_service as ds
 
+    from domovoi.friend_houses import photo_decoder
+
     f = live.friend
     waiting = await _in_shares(f.id)
     if not waiting:
@@ -253,7 +264,8 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
     try:
         out = await h.call(
             "receive-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
-            max_item_bytes=(house.limit("file_gb") or 50) * dr.GB,
+            # A photo is at most what the decode-only container takes.
+            max_item_bytes=photo_decoder.MAX_INPUT,
             shares=[{"share": w["id"].hex(), "hashlist": w["hashlist"].hex(), "count": w["count"], "skip": w["skip"],
                      "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
                     for w in waiting])
@@ -293,6 +305,8 @@ def on_helper_event(msg: dict[str, Any]) -> None:
     """The helper's progress for a share being received (never trusted
     beyond its bounds: core re-checks every finished file)."""
     sid = str(msg.get("share") or "")
+    if msg.get("ev") == "share-sent":
+        return _on_sent(msg)
     ctx = _IN.get(sid)
     if ctx is None or ctx.get("stopped"):
         return
@@ -318,7 +332,11 @@ def on_helper_event(msg: dict[str, Any]) -> None:
             bm.extend(b"\x00" * ((chunk >> 3) + 1 - len(bm)))
         bm[chunk >> 3] |= 1 << (chunk & 7)
         ctx["dirty"].add(item)
-        ctx["bytes"] += pp.CHUNK
+        # The chunk's real size: the last one of an item is shorter.
+        size = ctx["index"][item][0] if ctx["index"] else pp.CHUNK * (chunk + 1)
+        real = max(0, min(pp.CHUNK, size - chunk * pp.CHUNK))
+        ctx["bytes"] += real
+        ctx["new_bytes"] = ctx.get("new_bytes", 0) + real
         if ctx["bytes"] > ctx["room"]:
             # Today's limit is used up: pause, continue tomorrow (3.3).
             ctx["paused"] = True
@@ -329,6 +347,23 @@ def on_helper_event(msg: dict[str, Any]) -> None:
             _spawn(_flush_have(bytes.fromhex(sid), ctx))
     elif ev == "share-item" and ctx["index"] is not None:
         _spawn(land(bytes.fromhex(sid), item, ctx))
+
+
+def _on_sent(msg: dict[str, Any]) -> None:
+    """The sender's progress: past today's house limit for sending, the
+    share pauses and continues tomorrow (FRIEND-SHARES 3.3)."""
+    try:
+        sid = bytes.fromhex(str(msg.get("share") or ""))
+    except ValueError:
+        return
+    ctx = _SENT.get(sid)
+    n = msg.get("bytes")
+    if ctx is None or ctx.get("paused") or not isinstance(n, int) or not 0 < n <= 2 * pp.CHUNK:
+        return
+    ctx["bytes"] += n
+    if ctx["bytes"] > ctx["room"]:
+        ctx["paused"] = True
+        _cancel_attempt(ctx["friend_id"])
 
 
 def _spawn(coro: Any) -> None:
@@ -349,6 +384,7 @@ def _stop_damaged(sid: str, ctx: dict[str, Any]) -> None:
 
 async def _flush_have(sid: bytes, ctx: dict[str, Any]) -> None:
     dirty, ctx["dirty"] = ctx["dirty"], set()
+    moved, ctx["new_bytes"] = ctx.get("new_bytes", 0), 0
     if not dirty:
         return
     async with _db() as s:
@@ -360,7 +396,7 @@ async def _flush_have(sid: bytes, ctx: dict[str, Any]) -> None:
         await s.execute(text(
             "UPDATE friend_shares SET bytes_done = least(total_bytes, bytes_done + :n), updated_at = now(), "
             "expires_at = now() + make_interval(days => :d) WHERE id = :i"),
-            {"n": pp.CHUNK * len(dirty), "d": _shares().EXPIRE_DAYS, "i": sid})
+            {"n": moved, "d": _shares().EXPIRE_DAYS, "i": sid})
 
 
 # ─── landing a photo ──────────────────────────────────────────────────────
@@ -376,22 +412,30 @@ def _pictures_root() -> Path | None:
 async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
     """One finished item: checked, decoded in the container, rebuilt from its
     pixels, stored, catalogued, put in its album and marked received."""
+    from domovoi.friend_houses import photo_decoder
+
     shares = _shares()
     part = shares._inbox() / f"{sid.hex()}-{idx}.part"
     try:
         size, digest = ctx["index"][idx]
-        data = part.read_bytes()
-        if len(data) != size or pp.hashlist_digest(data) != digest:
+        # The size first (never read a file bigger than the decoder takes),
+        # then the chunk-hash digest from the path, streaming.
+        if size > photo_decoder.MAX_INPUT or part.stat().st_size != size:
+            raise ValueError("damaged")
+        if await asyncio.to_thread(pp.hashlist_digest, None, part) != digest:
             raise ValueError("damaged")
         async with _db() as s:
             it = (await s.execute(text(
-                "SELECT photo_id, coalesce(extract(epoch FROM taken_at), 0)::bigint, name, state "
-                "FROM friend_share_items WHERE share_id = :i AND idx = :x"), {"i": sid, "x": idx})).first()
-        if it is None or it[3] != "pending":
-            return False
+                "SELECT i.photo_id, coalesce(extract(epoch FROM i.taken_at), 0)::bigint, i.name, i.state, sh.state "
+                "FROM friend_share_items i JOIN friend_shares sh ON sh.id = i.share_id "
+                "WHERE i.share_id = :i AND i.idx = :x"), {"i": sid, "x": idx})).first()
+        if it is None or it[3] != "pending" or it[4] not in shares.LIVE:
+            return False  # already landed, or the share ended (cancelled, expired)
         photo_id, taken = bytes(it[0]), int(it[1] or 0)
-        from domovoi.friend_houses import photo_decoder
-
+        # Only a sane date (not in the future, not before 1900), kept in UTC:
+        # the offset isn't stored, so the rebuilt photo says +00:00.
+        taken = taken if pp.sane_date(taken) else 0
+        data = part.read_bytes()
         w, h, c, px = await photo_decoder.decode(data)
         out, _mime, ext = await asyncio.to_thread(pp.encode_pixels, w, h, c, px, full=not ctx["resize"],
                                                   taken=taken, offset_min=0)
@@ -407,6 +451,23 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
             part.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def reserve_name(folder: Path, taken: int, ext: str) -> Path:
+    """A date-based name in ``folder`` that nothing else holds, claimed by
+    creating it exclusively: two photos taken in the same minute and landing
+    at once get "<date>.jpg" and "<date> (2).jpg", never one over the other."""
+    taken_names = {p.name.lower() for p in folder.iterdir()}
+    for _ in range(10_000):
+        name = pp.date_name(taken, 0, ext, taken_names)
+        dest = folder / name
+        try:
+            fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            continue  # date_name added it to taken_names: the next try counts up
+        os.close(fd)
+        return dest
+    raise OSError("no free name")
 
 
 async def _store(sid: bytes, idx: int, ctx: dict[str, Any], photo_id: bytes, taken: int, data: bytes,
@@ -428,13 +489,11 @@ async def _store(sid: bytes, idx: int, ctx: dict[str, Any], photo_id: bytes, tak
                             {"i": sid, "x": idx})
             return False
     folder.mkdir(parents=True, exist_ok=True)
-    taken_names = {p.name.lower() for p in folder.iterdir()} if folder.exists() else set()
-    name = pp.date_name(taken, 0, ext, taken_names)
-    dest = folder / name
-    tmp = folder / f".{name}.tmp"
+    dest = reserve_name(folder, taken, ext)
+    tmp = folder / f".{dest.name}.tmp"
     tmp.write_bytes(data)
     os.chmod(tmp, 0o644)
-    os.replace(tmp, dest)
+    os.replace(tmp, dest)  # replaces only the empty file reserved for it
     st = dest.stat()
     rel = dest.relative_to(root).as_posix()
     async with _db() as s:

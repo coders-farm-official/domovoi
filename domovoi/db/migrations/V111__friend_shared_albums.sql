@@ -88,5 +88,18 @@ CREATE INDEX IF NOT EXISTS friend_shared_photos_item_idx
 CREATE INDEX IF NOT EXISTS friend_shared_photos_house_idx
     ON friend_shared_photos (house_key, photo_id);
 
+-- friend_shared_album_skips: photos of a shared album that can't go (a
+-- received photo, a HEIC with no JPEG copy, one that doesn't rebuild): the
+-- album's sync passes them over instead of offering them again and again.
+-- A photo taken out of the album leaves this list, so putting it back
+-- tries again.
+CREATE TABLE IF NOT EXISTS friend_shared_album_skips (
+    space_id  BYTEA NOT NULL REFERENCES friend_houses_spaces (id) ON DELETE CASCADE,
+    item_id   BIGINT NOT NULL REFERENCES media_items (id) ON DELETE CASCADE,
+    why       TEXT NOT NULL CHECK (why IN ('received', 'heic', 'refused')),
+    added_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (space_id, item_id)
+);
+
 ALTER TABLE face_groups ADD COLUMN IF NOT EXISTS from_house BYTEA
     CHECK (from_house IS NULL OR octet_length(from_house) = 32);

@@ -210,7 +210,12 @@ class Helper {
   async _send_share (o) {
     const live = this._linked(o)
     const items = o.files.map(f => ({ source: transfer.fileSource(path.join(this.outbox, f.name), f.size) }))
-    const sender = new transfer.ShareSender(live.mux, { send: b => live.stream.write(b) }, o.share, items, { mbit: o.mbit })
+    const sid = o.share.toString('hex')
+    const sender = new transfer.ShareSender(live.mux, { send: b => live.stream.write(b) }, o.share, items, {
+      mbit: o.mbit,
+      // What went out, chunk by chunk: core pauses the share at today's limit.
+      onSent: n => this.write({ ev: 'share-sent', share: sid, bytes: n })
+    })
     live.mux.add(o.share, sender)
     const hashlist = await sender.start()
     const r = await sender.done

@@ -126,12 +126,13 @@ function pacer (mbit, { now = () => Date.now(), sleep = ms => new Promise(resolv
 }
 
 class Sender {
-  constructor (transport, shareId, source, { chunkSize = CHUNK_SIZE, pace = null } = {}) {
+  constructor (transport, shareId, source, { chunkSize = CHUNK_SIZE, pace = null, onSent = null } = {}) {
     this.t = transport
     this.shareId = shareId
     this.source = source
     this.chunkSize = chunkSize
     this.pace = pace
+    this.onSent = onSent
     this.count = chunkCount(source.total, chunkSize)
     this.sent = 0
     this.bytes = 0
@@ -171,6 +172,7 @@ class Sender {
       data.copy(c, 26)
       if (this.pace) await this.pace(c.length)
       this.t.send(c)
+      if (this.onSent) this.onSent(len)
       this.sent++
       this.bytes += c.length
     }
@@ -392,9 +394,9 @@ function fileSource (filePath, size) {
 
 class ShareSender {
   // items: [{ source }], in index order. mbit: the speed cap, or null.
-  constructor (mux, transport, shareId, items, { chunkSize = CHUNK_SIZE, mbit = null } = {}) {
+  constructor (mux, transport, shareId, items, { chunkSize = CHUNK_SIZE, mbit = null, onSent = null } = {}) {
     if (!items.length || items.length > SHARE_ITEMS_MAX) throw new TransferError('damaged', 'items')
-    Object.assign(this, { mux, t: transport, shareId, items, chunkSize, pace: pacer(mbit) })
+    Object.assign(this, { mux, t: transport, shareId, items, chunkSize, pace: pacer(mbit), onSent })
     this.opened = new Map()
     this.bytes = 0
     this.done = new Promise((resolve, reject) => { this._resolve = resolve; this._reject = reject })
@@ -426,7 +428,7 @@ class ShareSender {
     const index = body.readUInt32BE(0)
     if (index >= this.items.length || this.opened.has(index)) throw new TransferError('damaged', 'bad open')
     const sender = new Sender(this.t, itemId(this.shareId, index), this.items[index].source,
-      { chunkSize: this.chunkSize, pace: this.pace })
+      { chunkSize: this.chunkSize, pace: this.pace, onSent: this.onSent })
     this.opened.set(index, sender)
     this.mux.add(sender.shareId, sender)
     sender.done.then(r => { this.bytes += r.bytes }, err => this.fail(err))

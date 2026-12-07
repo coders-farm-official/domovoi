@@ -318,9 +318,7 @@ async def store(s: Any, item_id: int, found: list[Found], *, at_s: float | None 
     # people and never suggested as one of them (guardrails a, c, f).
     from_house = await received_from(s, item_id)
     if from_house is not None:
-        theirs = {int(r[0]) for r in await s.execute(text(
-            "SELECT id FROM face_groups WHERE from_house = :h AND person_id IS NULL"), {"h": from_house})}
-        groups = [g for g in groups if g.id in theirs]
+        groups = await _received_groups(s, from_house)
     ids = []
     for f in found:
         emb = unit(f.embedding)
@@ -337,6 +335,42 @@ async def store(s: Any, item_id: int, found: list[Found], *, at_s: float | None 
             await assign(s, fid, emb, groups=groups)
         ids.append(fid)
     return ids
+
+
+async def _received_groups(s: Any, house: bytes) -> list[Group]:
+    """The unnamed groups of one friend's received faces, loaded directly
+    (:func:`_groups` leaves them out, so this house's faces never join them)."""
+    rows = (await s.execute(text(
+        "SELECT id, person_id, hidden, centroid FROM face_groups WHERE model = :m AND centroid IS NOT NULL "
+        "AND from_house = :h AND person_id IS NULL"), {"m": MODEL, "h": house})).all()
+    out = []
+    for r in rows:
+        c = from_bytes(r[3])
+        if c is not None:
+            out.append(Group(int(r[0]), r[1], bool(r[2]), c))
+    return out
+
+
+async def _face_house(s: Any, face_id: int) -> bytes | None:
+    """The friend house a face's photo was received from, or None."""
+    row = (await s.execute(text(
+        "SELECT fp.house_key FROM media_faces f JOIN friend_shared_photos fp ON fp.item_id = f.item_id "
+        "AND fp.direction = 'in' WHERE f.id = :f LIMIT 1"), {"f": face_id})).first()
+    return bytes(row[0]) if row else None
+
+
+async def _regroup_one(s: Any, face_id: int, emb: np.ndarray, rejected: Iterable[int] = (),
+                       groups: list[Group] | None = None, cache: dict[bytes, list[Group]] | None = None) -> int:
+    """Group one face again after a hand edit: a received photo's face only
+    among that friend's received faces (never suggested as one of this
+    house's people), any other the ordinary way."""
+    house = await _face_house(s, face_id)
+    if house is None:
+        return await assign(s, face_id, emb, rejected, groups=groups)
+    cache = cache if cache is not None else {}
+    if house not in cache:
+        cache[house] = await _received_groups(s, house)
+    return await _assign_received(s, face_id, emb, cache[house], house)
 
 
 async def received_from(s: Any, item_id: int) -> bytes | None:
@@ -748,7 +782,7 @@ async def reject_face(s: Any, fid: int) -> dict[str, Any]:
         "UPDATE media_faces SET group_id = NULL, person_id = NULL, confirmed = false, "
         "rejected_person_ids = :r WHERE id = :f"), {"r": rej, "f": fid})
     await refresh(s, [f["group_id"]])
-    gid = await assign(s, fid, unit(from_bytes(f["embedding"])), rej)
+    gid = await _regroup_one(s, fid, unit(from_bytes(f["embedding"])), rej)
     return {"face_id": fid, "rejected_person_id": pid, "group_id": gid}
 
 
@@ -814,6 +848,16 @@ async def split_faces(s: Any, face_ids: list[int]) -> dict[str, Any]:
     src = await _group(s, int(groups.pop()))
     pid = src["person_id"]
     new = await _new_group(s, mean_unit(unit(from_bytes(r[2])) for r in rows), hidden=bool(src["hidden"]))
+    # Split off a friend's received faces: the new group stays theirs
+    # ("From <friend>"), never one of this house's own.
+    src_house = (await s.execute(text("SELECT from_house FROM face_groups WHERE id = :g"),
+                                 {"g": src["id"]})).scalar()
+    if src_house is None:
+        houses = {await _face_house(s, int(r[0])) for r in rows}
+        src_house = houses.pop() if len(houses) == 1 else None
+    if src_house is not None:
+        await s.execute(text("UPDATE face_groups SET from_house = :h WHERE id = :g"),
+                        {"h": bytes(src_house), "g": new})
     for r in rows:
         rej = sorted(set(r[3] or []) | ({pid} if pid is not None else set()))
         await s.execute(text(
@@ -830,10 +874,11 @@ async def _assign_loose(s: Any, face_ids: list[int]) -> None:
         "SELECT id, embedding, rejected_person_ids FROM media_faces WHERE id = ANY(:ids)"),
         {"ids": face_ids})).all()
     groups = await _groups(s)
+    cache: dict[bytes, list[Group]] = {}
     for fid, emb, rej in rows:
         v = from_bytes(emb)
         if v is not None:
-            await assign(s, int(fid), unit(v), list(rej or []), groups=groups)
+            await _regroup_one(s, int(fid), unit(v), list(rej or []), groups=groups, cache=cache)
 
 
 # ─── forget, and faces off ───────────────────────────────────────────────

@@ -43,6 +43,7 @@ from sqlalchemy import text
 from domovoi.db.session import session_scope
 from domovoi.friend_houses import direct as dr
 from domovoi.friend_houses import direct_service as ds
+from domovoi.friend_houses import direct_wire as dw
 from domovoi.friend_houses import envelope as fe
 from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import photo_decoder
@@ -109,7 +110,8 @@ async def fh(house, tmp_path, monkeypatch):  # noqa: F811
     async with session_scope() as s:
         await s.execute(text(
             "TRUNCATE friend_shares, friend_share_senders, friend_share_rules, friend_share_notice, "
-            "friend_shared_photos, friend_houses_spaces, photo_albums, friend_houses_friends CASCADE"))
+            "friend_shared_photos, friend_houses_spaces, photo_albums, friend_houses_friends, "
+            "friend_houses_direct_usage CASCADE"))
         await s.execute(text("DELETE FROM household_settings WHERE key = 'friend_shares'"))
         await store.set_epoch(s, b"\x01" * 8, "marker")
         await store.insert_friend(
@@ -553,7 +555,7 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     good = hashlib.sha256(sw.index_bytes(entries)).digest()
     sid = secrets.token_bytes(16).hex()
     st._IN[sid] = {"friend_id": "fthem", "hashlist": good, "count": 2, "have": {}, "index": None,
-                   "dirty": set(), "flushed": 1e18, "bytes": 0, "room": 3 * pp.CHUNK}
+                   "dirty": set(), "flushed": 1e18, "bytes": 0, "room": entries[1][0]}
     try:
         st.on_helper_event({"ev": "share-index", "share": sid,
                             "index": [{"size": n, "digest": d.hex()} for n, d in entries]})
@@ -561,6 +563,8 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
         for c in (0, 1, 9):
             st.on_helper_event({"ev": "share-chunk", "share": sid, "item": 1, "chunk": c})
         assert st._IN[sid]["have"][1] == bytearray([0b11, 0b10])
+        # Real bytes: a small photo is one short chunk; chunks past its end are nothing.
+        assert st._IN[sid]["new_bytes"] == st._IN[sid]["bytes"] == entries[1][0]
         assert not st._IN[sid].get("paused")
         st.on_helper_event({"ev": "share-chunk", "share": sid, "item": 0, "chunk": 0})
         assert st._IN[sid]["paused"] and st._IN[sid]["stopped"]     # today's room is used up
@@ -623,3 +627,270 @@ async def test_the_data_cap_line_uses_real_numbers_only(fh, monkeypatch) -> None
     assert card["data_cap_line"] == "This uses about 10% of what's left this month."
     assert shares.cap_line(100, 0) == "This month's data cap is used up already."
     assert shares.cap_line(300, 100) == "This is more than what's left of this month's data cap."
+
+
+# ─── review of 1d1a1e528 ─────────────────────────────────────────────────
+
+
+async def _state_of(sid: bytes):
+    return (await _q("SELECT state, reason FROM friend_shares WHERE id = :i", i=sid))[0]
+
+
+async def test_1_a_photo_bigger_than_the_decoder_takes_is_refused_and_never_read(fh) -> None:
+    big = photo_decoder.MAX_INPUT + 1
+    sid = secrets.token_bytes(16)
+    import hashlib
+
+    entries = [(big, b"\x00" * 32)]
+    offer = sw.Offer(sid, "photos", b"\x07" * 16, "Ana",
+                     (sw.Item("2025-07-04 1000.jpg", "image/jpeg", big, "none", secrets.token_bytes(16)),),
+                     big, hashlib.sha256(sw.index_bytes(entries)).digest())
+    env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key, body=sw.encode_offer(offer),
+                    epoch=b"\x09" * 8, seq=1, sent_at=int(time.time()))
+    assert await _deliver(fh, env)
+    assert await _state_of(sid) == ("declined", "too_big")
+    envs = await shares.queued_envelopes(fh.them.house_key)
+    st_ = sw.parse_state(fe.parse(envs[-1][1], sender=fh.us.house_key, recipient=fh.them.house_key).body)
+    assert st_.state == "declined" and st_.reason == int(dw.Reason.TOO_BIG)
+    # A finished file that isn't the size its index says is refused by its
+    # size alone, before it is read.
+    data = _jpeg()
+    env2, offer2 = _offer_env(fh, [(secrets.token_bytes(16), data)])
+    await _deliver(fh, env2)
+    await shares.accept(fh.admin, offer2.share_id.hex(), allow_sender=True)
+    inbox = fh.tmp / "fh" / "direct" / "in"
+    inbox.mkdir(parents=True, exist_ok=True)
+    (inbox / f"{offer2.share_id.hex()}-0.part").write_bytes(data + b"extra")
+    index = [(len(data), pp.hashlist_digest(data))]
+    read = []
+    real = st.pp.hashlist_digest
+
+    def spy(data=None, path=None):
+        read.append(path)
+        return real(data, path)
+
+    import domovoi.friend_houses.photo_prep as ppmod
+
+    ppmod.hashlist_digest = spy
+    try:
+        assert not await st.land(offer2.share_id, 0, {"index": index,
+                                                      "resize": True, "friend_name": "x",
+                                                      "house_key": fh.them.house_key})
+    finally:
+        ppmod.hashlist_digest = real
+    assert read == []
+
+
+async def test_2_photos_an_album_cant_send_are_not_offered_again_and_again(fh) -> None:
+    lib = fh.lib
+    (lib.root / "trip/IMG_9.HEIC").write_bytes(b"\x00" * 50)            # no JPEG copy
+    (lib.root / "trip/IMG_8.HEIC").write_bytes(b"\x00" * 50)            # with one
+    (lib.root / "trip/IMG_8.jpg").write_bytes(_jpeg(color=(1, 1, 1)))
+    (lib.root / "trip/broken.jpg").write_bytes(b"\xff\xd8 not really")  # won't rebuild
+    await _sync(lib)
+    ids = {r[1]: int(r[0]) for r in await _q("SELECT id, rel_path FROM media_items")}
+    await _mark_received(ids["trip/c.jpg"], fh)
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Mixed", False)
+        await s.execute(text("INSERT INTO photo_album_items (album_id, item_id) SELECT :a, unnest(CAST(:i AS bigint[]))"),
+                        {"a": aid, "i": [ids[k] for k in ("trip/a.jpg", "trip/c.jpg", "trip/IMG_9.HEIC",
+                                                         "trip/IMG_8.HEIC", "trip/broken.jpg")]})
+    await shares.share_album(fh.admin, aid, "fthem")
+    await shares.prepare_pending()
+    before = (await _q("SELECT count(*) FROM friend_shares WHERE direction = 'out'"))[0][0]
+    for _ in range(3):
+        await shared_albums.sync_local()
+        await shares.prepare_pending()
+    assert (await _q("SELECT count(*) FROM friend_shares WHERE direction = 'out'"))[0][0] == before
+    skips = {(r[0], r[1]) for r in await _q("SELECT item_id, why FROM friend_shared_album_skips")}
+    assert (ids["trip/c.jpg"], "received") in skips and (ids["trip/IMG_9.HEIC"], "heic") in skips
+    assert (ids["trip/broken.jpg"], "refused") in skips
+
+
+async def test_3_an_offer_cant_target_this_houses_own_album_or_a_list(fh) -> None:
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [fh.ids["trip/a.jpg"]])
+    ours = bytes.fromhex((await shares.share_album(fh.admin, aid, "fthem"))["space_id"])
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())], space_id=ours)
+    await _deliver(fh, env)
+    assert await _state_of(offer.share_id) == ("declined", "damaged")
+    # Accepting checks again: a space that turned into something else is refused.
+    lst = secrets.token_bytes(16)
+    env2, offer2 = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())], space_id=lst)
+    await _deliver(fh, env2)
+    await _q("INSERT INTO friend_houses_spaces (id, kind, house_key, friend_id, state, origin, title, clock) "
+             "VALUES (:i, 'list', :h, 'fthem', 'active', 'them', 'Groceries', 1)", i=lst, h=fh.them.house_key)
+    with pytest.raises(shares.ShareError) as e:
+        await shares.accept(fh.admin, offer2.share_id.hex(), allow_sender=True)
+    assert e.value.code == 409
+
+
+class _FakeProc:
+    def __init__(self, out: bytes, rc: int = 0) -> None:
+        import asyncio
+
+        self.stdout = asyncio.StreamReader()
+        self.stdout.feed_data(out)
+        self.stdout.feed_eof()
+        self.stdin = SimpleNamespace(write=lambda b: None, close=lambda: None, drain=self._drain)
+        self.returncode = None
+        self._rc = rc
+
+    async def _drain(self):
+        return None
+
+    async def wait(self):
+        self.returncode = self._rc
+        return self._rc
+
+
+async def test_4_the_decoders_answer_is_read_in_bounds() -> None:
+    import struct as _struct
+
+    ok = _struct.pack(">IIB", 2, 1, 3) + b"\x01" * 6
+    assert await photo_decoder.read_answer(_FakeProc(ok), b"x") == (2, 1, 3, b"\x01" * 6)
+    for bad in (_struct.pack(">IIB", 10_000, 5_000, 3),                 # past 40 MP: refused on the header
+                _struct.pack(">IIB", 2, 1, 3) + b"\x01" * 5,            # short
+                ok + b"\x00",                                           # more than it said
+                b"\x00\x00"):                                           # no header
+        with pytest.raises(photo_decoder.PhotoRejected):
+            await photo_decoder.read_answer(_FakeProc(bad), b"x")
+    with pytest.raises(photo_decoder.PhotoRejected):
+        await photo_decoder.read_answer(_FakeProc(ok, rc=2), b"x")     # a failed exit
+
+
+async def test_5_an_ended_share_stays_ended(fh, monkeypatch) -> None:
+    stopped = []
+    monkeypatch.setattr(st, "stop", lambda sid: stopped.append(sid))
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    body = sw.encode_state(sw.State(sid, "cancelled", int(dw.Reason.CANCELLED)))
+    env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key, body=body, epoch=b"\x09" * 8, seq=2,
+                    sent_at=int(time.time()))
+    await _deliver(fh, env)
+    assert stopped == [sid] and (await _state_of(sid))[0] == "cancelled"
+    await shares._set_state(sid, "waiting", reason="no_packets")
+    await shares._set_state(sid, "failed", reason="damaged")
+    assert (await _state_of(sid))[0] == "cancelled"
+    # A photo finishing after the share was cancelled never lands.
+    data = _jpeg()
+    env2, offer2 = _offer_env(fh, [(secrets.token_bytes(16), data)])
+    await _deliver(fh, env2)
+    await shares.accept(fh.admin, offer2.share_id.hex(), allow_sender=True)
+    await shares.cancel(fh.adult, offer2.share_id.hex())
+    await _land(fh, offer2, [data])
+    assert not await _q("SELECT 1 FROM friend_shared_photos WHERE share_id = :i", i=offer2.share_id)
+
+
+async def _faces_on() -> None:
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": True, "faces": True})
+
+
+def _emb(i: int):
+    import numpy as np
+
+    v = np.zeros(128, np.float32)
+    v[i] = 1.0
+    return v
+
+
+async def test_6_and_7_received_faces_group_and_hand_edits_keep_them_theirs(fh) -> None:
+    from domovoi.media_understanding import faces
+    from domovoi.media_understanding.face_engine import Found
+
+    await _faces_on()
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    await _mark_received(a, fh)
+    await _mark_received(b, fh)
+    async with session_scope() as s:
+        fa = (await faces.store(s, a, [Found([0, 0, 1, 1], 0.9, 0.9, _emb(0))]))[0]
+        fb = (await faces.store(s, b, [Found([0, 0, 1, 1], 0.9, 0.9, _emb(0))]))[0]
+        ga, gb = [(await s.execute(text("SELECT group_id FROM media_faces WHERE id = :f"), {"f": x})).scalar()
+                  for x in (fa, fb)]
+        assert ga == gb                                     # 6: the same friend's same face groups
+        # Someone here names it by hand, then says "not this person": it goes
+        # back among the friend's faces, never to this house's people.
+        kid = fh.kid.person_id
+        await faces.name_group(s, ga, kid)
+        await faces.reject_face(s, fa)
+        row = (await s.execute(text(
+            "SELECT f.person_id, g.from_house FROM media_faces f JOIN face_groups g ON g.id = f.group_id "
+            "WHERE f.id = :f"), {"f": fa})).first()
+        assert row[0] is None and bytes(row[1]) == fh.them.house_key
+        # A split keeps the group theirs.
+        out = await faces.split_faces(s, [fb])
+        house = (await s.execute(text("SELECT from_house FROM face_groups WHERE id = :g"),
+                                  {"g": out["group_id"]})).scalar()
+        assert bytes(house) == fh.them.house_key
+
+
+async def test_9_two_photos_of_the_same_minute_never_overwrite_each_other(tmp_path) -> None:
+    folder = tmp_path / "album"
+    folder.mkdir()
+    taken = int(time.time()) - 3600
+    one = st.reserve_name(folder, taken, "jpg")
+    two = st.reserve_name(folder, taken, "jpg")
+    assert one != two and one.exists() and two.exists() and "(2)" in two.name
+
+
+async def test_8_a_photo_left_in_a_from_friend_folder_stays_received(fh) -> None:
+    data = _jpeg()
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), data)])
+    await _deliver(fh, env)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    await _land(fh, offer, [data])
+    rel = (await _q("SELECT rel_path FROM friend_share_items WHERE share_id = :i", i=offer.share_id))[0][0]
+    # A copy made inside that folder (Files): a new row with no mark.
+    copy = fh.lib.root / rel.rsplit("/", 1)[0] / "copy.jpg"
+    copy.write_bytes((fh.lib.root / rel).read_bytes())
+    await _sync(fh.lib)
+    cid = (await _q("SELECT id FROM media_items WHERE rel_path = :r", r=copy.relative_to(fh.lib.root).as_posix()))[0][0]
+    with pytest.raises(shares.ShareError) as e:
+        await shares.send_photos(fh.admin, "fthem", [cid])
+    assert e.value.reason == "received_item"
+
+
+async def test_low_offers_per_hour_type_length_and_a_bare_preview(fh) -> None:
+    from fastapi import HTTPException
+
+    from domovoi.friend_houses import share_routes
+
+    # The type's first part: at most 40, as the database allows.
+    with pytest.raises(sw.BadShare):
+        body = sw.encode_offer(_offer_env(fh, [(secrets.token_bytes(16), _jpeg())])[1])
+        sw.parse_offer(body.replace(b"\x0aimage/jpeg", b"\x2d" + b"a" * 41 + b"/jpe", 1))
+    assert not sw._type_ok("a" * 41 + "/jpeg") and sw._type_ok("a" * 40 + "/" + "b" * 60)
+    # Offers an hour from one friend, refused ones included.
+    monkey = dr.OFFERS_PER_HOUR
+    try:
+        dr.OFFERS_PER_HOUR = 2
+        sids = []
+        for _ in range(3):
+            env, offer = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+            await _deliver(fh, env)
+            sids.append(offer.share_id)
+        assert not await _q("SELECT 1 FROM friend_shares WHERE id = :i", i=sids[2])
+    finally:
+        dr.OFFERS_PER_HOUR = monkey
+
+    class _Req:
+        async def json(self):
+            return {}
+
+    with pytest.raises(HTTPException) as e:
+        await share_routes.photos_preview(_Req())
+    assert e.value.status_code == 400
+
+
+async def test_low_the_house_out_limit_pauses_a_share_mid_way() -> None:
+    sid = secrets.token_bytes(16)
+    st._SENT[sid] = {"friend_id": "nobody", "bytes": 0, "room": 3}
+    try:
+        st.on_helper_event({"ev": "share-sent", "share": sid.hex(), "bytes": 2})
+        assert not st._SENT[sid].get("paused")
+        st.on_helper_event({"ev": "share-sent", "share": sid.hex(), "bytes": 2})
+        assert st._SENT[sid]["paused"]
+    finally:
+        st._SENT.pop(sid, None)

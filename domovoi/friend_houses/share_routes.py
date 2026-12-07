@@ -299,7 +299,9 @@ async def photos_preview(request: Request):
     album = body.get("album_id")
     if album is not None and (not isinstance(album, int) or isinstance(album, bool) or album < 1):
         raise HTTPException(status_code=400, detail="album_id is an album's id.")
-    items = _ids(body["item_ids"]) if album is None else None
+    if album is None and "item_ids" not in body:
+        raise HTTPException(status_code=400, detail="Send album_id or item_ids.")
+    items = _ids(body.get("item_ids")) if album is None else None
     try:
         return await shares.preview(await _actor(request), album_id=album, item_ids=items,
                                     friend_id=_friend(body["friend_id"]) if body.get("friend_id") else None)

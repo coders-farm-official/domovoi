@@ -47,7 +47,7 @@ STATUS_REFRESH_SEC = 3 * 3600
 ATTEMPT_KEEP_DAYS = 90
 INBOX_FRAMES = 16
 #: The helper's events that are not answers to an order (P2 shares).
-SHARE_EVENTS = frozenset({"share-index", "share-chunk", "share-item"})
+SHARE_EVENTS = frozenset({"share-index", "share-chunk", "share-item", "share-sent"})
 
 _STATE: dict[str, Any] = {
     "helper": None,      # HelperProc

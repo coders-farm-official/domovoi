@@ -299,6 +299,13 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
     rows = (await s.execute(text(
         "SELECT m.id, m.rel_path, m.paired_jpeg_id, "
         "  EXISTS (SELECT 1 FROM friend_shared_photos fp WHERE fp.item_id = m.id AND fp.direction = 'in') "
+        # Anything still inside a "From <friend>" folder photos landed in
+        # counts as received too, whatever its row says (a copy or a move
+        # inside it makes a new row; P3 carries the mark across Files).
+        "  OR EXISTS (SELECT 1 FROM friend_share_items fi JOIN friend_shares fs ON fs.id = fi.share_id "
+        "    WHERE fs.direction = 'in' AND fi.library_id = m.library_id AND fi.rel_path IS NOT NULL "
+        "    AND split_part(fi.rel_path, '/', 1) = split_part(m.rel_path, '/', 1) "
+        "    AND position('/' IN m.rel_path) > 0) "
         "FROM media_items m WHERE m.id = ANY(CAST(:ids AS bigint[])) AND m.kind = 'image' "
         "AND m.missing_since IS NULL ORDER BY m.id"), {"ids": item_ids})).all()
     out, received, heic = [], 0, 0
@@ -314,7 +321,7 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
             item_id = int(paired)
             mark = (await s.execute(text(
                 "SELECT 1 FROM friend_shared_photos WHERE item_id = :i AND direction = 'in'"), {"i": item_id})).first()
-            if mark:
+            if mark or await _in_received_folder(s, item_id):
                 received += 1
                 continue
         if int(item_id) not in out:
@@ -325,6 +332,14 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
     if out and (await switches.read(s))["faces"]:
         children = await faces.items_showing_children(s, out)
     return Picked(out, received, heic, children)
+
+
+async def _in_received_folder(s: Any, item_id: int) -> bool:
+    return bool((await s.execute(text(
+        "SELECT 1 FROM media_items m WHERE m.id = :i AND position('/' IN m.rel_path) > 0 AND EXISTS ("
+        "SELECT 1 FROM friend_share_items fi JOIN friend_shares fs ON fs.id = fi.share_id "
+        "WHERE fs.direction = 'in' AND fi.library_id = m.library_id AND fi.rel_path IS NOT NULL "
+        "AND split_part(fi.rel_path, '/', 1) = split_part(m.rel_path, '/', 1))"), {"i": item_id})).first())
 
 
 def left_out_lines(p: Picked) -> list[str]:
@@ -624,9 +639,16 @@ async def _prepare_one(sid: bytes) -> None:
             original = await asyncio.to_thread(pp.file_sha256, path)
             prepared = await asyncio.to_thread(pp.prepare, path, resize=resize)
         except (pp.PhotoRefused, OSError):
+            from domovoi.friend_houses import shared_albums
+
             async with _db() as s:
                 await s.execute(text("UPDATE friend_share_items SET state = 'refused' WHERE share_id = :i AND idx = :x"),
                                 {"i": sid, "x": idx})
+                space = (await s.execute(text("SELECT space_id FROM friend_shares WHERE id = :i"),
+                                         {"i": sid})).scalar()
+                if space is not None and mid is not None:
+                    # Too large, broken, gone: an album's sync doesn't offer it again.
+                    await shared_albums.note_skip(s, bytes(space), int(mid), "refused")
             continue
         staged = f"{sid.hex()}-{int(idx)}.{prepared.ext}"
         (out / staged).write_bytes(prepared.data)
@@ -767,14 +789,47 @@ async def on_event(event: dict[str, Any]) -> bool:
 
 
 async def _on_offer(friend: Any, env: fe.Envelope, o: sw.Offer) -> bool:
+    from domovoi.friend_houses import direct as dr
+    from domovoi.friend_houses import direct_service as ds
+    from domovoi.friend_houses import photo_decoder
+
+    house = await ds.load_settings()
     async with _LOCK, _db() as s:
         seen = (await s.execute(text("SELECT house_key FROM friend_shares WHERE id = :i"), {"i": o.share_id})).first()
         if seen is not None:
             return True  # a repeat (or a replayed id): the first one stands
+        # At most OFFERS_PER_HOUR offers an hour from one friend, refused
+        # ones included (TRANSPORT 3.4): past it, dropped (and acked).
+        recent = (await s.execute(text(
+            "SELECT count(*) FROM friend_shares WHERE house_key = :h AND direction = 'in' "
+            "AND created_at > now() - interval '1 hour'"), {"h": friend.house_key})).scalar_one()
+        if recent >= dr.OFFERS_PER_HOUR:
+            log.info("Friend Houses: %s sent more share offers this hour than allowed; dropped", friend.local_name)
+            return True
         if o.purpose != "photos":
             # Files come with P3: a plain refusal, so the sender's page says why.
-            await _record_refusal(s, friend, o, "version")
+            await _record_refusal(s, friend, o, "version", dw.Reason.VERSION)
             return True
+        # A photo is decoded in a container that takes at most MAX_INPUT
+        # bytes: anything bigger, or past this house's share limits, is
+        # refused before anything is stored or moved.
+        largest = max(it.size for it in o.items)
+        if largest > photo_decoder.MAX_INPUT or dr.share_reason(
+                size=o.total, items=len(o.items), largest=largest, house=house) is not None:
+            await _record_refusal(s, friend, o, "too_big", dw.Reason.TOO_BIG)
+            return True
+        # A space id must be this friend's own shared album (or new): never
+        # a list, an album of this house, or another friend's.
+        if o.space_id != sw.NO_ID:
+            sp_row = (await s.execute(text(
+                "SELECT kind, house_key, origin FROM friend_houses_spaces WHERE id = :i"),
+                {"i": o.space_id})).first()
+            if sp_row is not None and (sp_row[0] != "album" or bytes(sp_row[1]) != friend.house_key
+                                       or sp_row[2] != "them"):
+                log.warning("Friend Houses: %s offered photos for a space that isn't its album; refused",
+                            friend.local_name)
+                await _record_refusal(s, friend, o, "damaged", dw.Reason.DAMAGED)
+                return True
         waiting = (await s.execute(text(
             "SELECT count(*) FROM friend_shares WHERE house_key = :h AND direction = 'in' AND state = 'offered'"),
             {"h": friend.house_key})).scalar_one()
@@ -807,14 +862,14 @@ async def _on_offer(friend: Any, env: fe.Envelope, o: sw.Offer) -> bool:
     return True
 
 
-async def _record_refusal(s: Any, friend: Any, o: sw.Offer, reason: str) -> None:
+async def _record_refusal(s: Any, friend: Any, o: sw.Offer, reason: str, code: dw.Reason) -> None:
     await s.execute(text(
         "INSERT INTO friend_shares (id, direction, purpose, friend_id, house_key, friend_name, sender_handle, "
         "sender_name, state, reason, item_count, total_bytes) VALUES (:i, 'in', :p, :f, :h, :n, :sh, :sn, "
         "'declined', :r, :c, :t)"),
         {"i": o.share_id, "p": o.purpose, "f": friend.id, "h": friend.house_key, "n": friend.local_name[:60],
          "sh": o.handle, "sn": o.person[:60], "r": reason, "c": len(o.items), "t": o.total})
-    await _queue_state(s, o.share_id, friend.house_key, "declined", int(dw.Reason.VERSION))
+    await _queue_state(s, o.share_id, friend.house_key, "declined", int(code))
     _flush_soon(friend.house_key)
 
 
@@ -862,13 +917,16 @@ async def _on_state(friend: Any, st: sw.State) -> bool:
                                          "AND idx = ANY(CAST(:h AS int[]))"), {"i": st.share_id, "h": list(st.have)})
             elif st.state == "declined":
                 await _end(s, st.share_id, "declined", reason="declined", by=friend.local_name)
+                _stop_transfer(st.share_id)
             elif st.state in ("cancelled", "expired", "failed", "done"):
                 await _end(s, st.share_id, st.state, reason=dw.REASON_CODES.get(_reason(st.reason)),
                            by=friend.local_name)
+                _stop_transfer(st.share_id)
         else:
             if st.state in ("cancelled", "expired", "failed"):
                 await _end(s, st.share_id, st.state, reason=dw.REASON_CODES.get(_reason(st.reason)),
                            by=friend.local_name)
+                _stop_transfer(st.share_id)
     kick()
     return True
 
@@ -939,9 +997,13 @@ async def _accept_in(sid: bytes, actor: Actor, *, album_name: str | None, privat
         # Where they land: the followed album, or a new one, or the friend's
         # standing album for one-off photos.
         if space_id is not None:
-            album_id = await shared_albums.accept_space(
-                s, bytes(space_id), friend_id, bytes(house_key), fname, actor,
-                album_name=album_name, private=private)
+            try:
+                album_id = await shared_albums.accept_space(
+                    s, bytes(space_id), friend_id, bytes(house_key), fname, actor,
+                    album_name=album_name, private=private)
+            except ValueError:
+                raise ShareError("That share can't be accepted: it names something that isn't "
+                                 f"{fname}'s album.", 409) from None
         else:
             album_id = await _oneoff_album(s, friend_id, fname)
         await s.execute(text(
@@ -1071,13 +1133,15 @@ async def retry(actor: Actor, share_hex: str) -> dict[str, Any]:
     return {"id": share_hex, "state": row[1]}
 
 
-async def _end(s: Any, sid: bytes, state: str, *, reason: str | None, by: str | None) -> None:
+async def _end(s: Any, sid: bytes, state: str, *, reason: str | None, by: str | None) -> bool:
     cols = {"declined": "declined", "cancelled": "cancelled"}.get(state)
     extra = f", {cols}_by = :by, {cols}_at = now()" if cols else ""
-    await s.execute(text(
+    r = await s.execute(text(
         f"UPDATE friend_shares SET state = :st, reason = :r, finished_at = now(), updated_at = now(){extra} "
-        "WHERE id = :i"), {"st": state, "r": reason, "by": (by or "")[:60], "i": sid})
+        "WHERE id = :i AND state <> ALL(:ended)"),
+        {"st": state, "r": reason, "by": (by or "")[:60], "i": sid, "ended": list(ENDED)})
     await _clean_staging(s, sid)
+    return bool(r.rowcount)
 
 
 async def _clean_staging(s: Any, sid: bytes) -> None:
@@ -1095,14 +1159,15 @@ async def _clean_staging(s: Any, sid: bytes) -> None:
 async def _set_state(sid: bytes, state: str, *, reason: str | None = None) -> None:
     async with _db() as s:
         if state in ENDED:
-            await _end(s, sid, state, reason=reason, by=None)
+            changed = await _end(s, sid, state, reason=reason, by=None)
             row = (await s.execute(text("SELECT house_key FROM friend_shares WHERE id = :i"), {"i": sid})).first()
-            if row is not None and state in ("failed", "expired"):
+            if changed and row is not None and state in ("failed", "expired"):
                 await _queue_state(s, sid, bytes(row[0]), state,
                                    int(dw.reason_from_code(reason or "") or 0) if reason else 0)
         else:
             await s.execute(text("UPDATE friend_shares SET state = :st, reason = :r, updated_at = now() "
-                                 "WHERE id = :i"), {"st": state, "r": reason, "i": sid})
+                                 "WHERE id = :i AND state <> ALL(:ended)"),
+                            {"st": state, "r": reason, "i": sid, "ended": list(ENDED)})
 
 
 async def _cancel_live_for_space(s: Any, space_id: bytes, *, by: str) -> None:

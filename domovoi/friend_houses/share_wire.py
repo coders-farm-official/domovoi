@@ -203,10 +203,17 @@ def encode_offer(o: Offer) -> bytes:
     return bytes(out)
 
 
+#: A type's two parts, as V110's CHECK on friend_share_items.type allows
+#: them: an offer that parses always stores (it is never resent for ever).
+TYPE_MAJOR_MAX = 40
+TYPE_MINOR_MAX = 60
+
+
 def _type_ok(t: str) -> bool:
     major, slash, minor = t.partition("/")
     ok = set("abcdefghijklmnopqrstuvwxyz0123456789.+-")
-    return bool(slash and major and minor and set(major) <= ok and set(minor) <= ok)
+    return bool(slash and 1 <= len(major) <= TYPE_MAJOR_MAX and 1 <= len(minor) <= TYPE_MINOR_MAX
+                and set(major) <= ok and set(minor) <= ok)
 
 
 class _Reader:

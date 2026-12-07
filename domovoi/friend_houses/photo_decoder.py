@@ -239,13 +239,41 @@ async def _run_in(slot: int, image_id: str, data: bytes) -> tuple[int, int, int,
         "docker", *run_args(image_id, name), stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, **kwargs)
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(data), TIME_LIMIT_SEC)
+        return await asyncio.wait_for(read_answer(proc, data), TIME_LIMIT_SEC)
     except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        await _docker("rm", "-f", name, timeout=30.0)
         raise PhotoRejected("damaged: the decoder ran over its time") from None
-    if proc.returncode != 0 or len(out) < _HEAD.size:
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+            await _docker("rm", "-f", name, timeout=30.0)
+
+
+async def read_answer(proc, data: bytes) -> tuple[int, int, int, bytes]:
+    """The container's answer, read in bounds (security F5): the 9-byte
+    header first, refused past :data:`MAX_PIXELS` before anything else is
+    read; then exactly width x height x channels bytes; then the end of the
+    stream and a clean exit. Never more than one photo's pixels in memory."""
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        proc.stdin.write(data)
+        await proc.stdin.drain()
+        proc.stdin.close()
+    except (BrokenPipeError, ConnectionResetError):
+        raise PhotoRejected("damaged") from None
+    try:
+        head = await proc.stdout.readexactly(_HEAD.size)
+    except asyncio.IncompleteReadError:
+        raise PhotoRejected("damaged") from None
+    w, h, c = _HEAD.unpack(head)
+    if c not in (3, 4) or w < 1 or h < 1 or w * h > MAX_PIXELS:
         raise PhotoRejected("damaged")
-    w, h, c = _HEAD.unpack(out[:_HEAD.size])
-    return w, h, c, out[_HEAD.size:]
+    try:
+        px = await proc.stdout.readexactly(w * h * c)
+    except asyncio.IncompleteReadError:
+        raise PhotoRejected("damaged") from None
+    if await proc.stdout.read(1):
+        raise PhotoRejected("damaged")  # more than it said: never trusted
+    if await proc.wait() != 0:
+        raise PhotoRejected("damaged")
+    return w, h, c, px

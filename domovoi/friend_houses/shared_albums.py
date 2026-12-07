@@ -121,6 +121,19 @@ async def note_photo_ids(s: Any, share_id: bytes) -> None:
         await _queue_ops(s, space_id, house, ops)
 
 
+async def note_skip(s: Any, space_id: bytes, item_id: int, why: str) -> None:
+    await s.execute(text(
+        "INSERT INTO friend_shared_album_skips (space_id, item_id, why) SELECT :sp, :i, :w "
+        "WHERE EXISTS (SELECT 1 FROM media_items WHERE id = :i) ON CONFLICT DO NOTHING"),
+        {"sp": space_id, "i": item_id, "w": why})
+
+
+async def _why_skipped(s: Any, item_id: int) -> str:
+    received = (await s.execute(text(
+        "SELECT 1 FROM friend_shared_photos WHERE item_id = :i AND direction = 'in'"), {"i": item_id})).first()
+    return "received" if received else "heic"
+
+
 async def leave(s: Any, space_id: bytes) -> None:
     """Stop sharing, or stop following: a ``leave`` goes to the friend; this
     house's album stays as an ordinary album."""
@@ -162,7 +175,17 @@ async def sync_local() -> int:
                 await s.execute(text("UPDATE friend_houses_spaces SET their_title = :t WHERE id = :i"),
                                 {"t": name[:80], "i": space_id})
                 changed += 1
-            in_album = set(await shares._album_item_ids(s, int(album_id)))
+            raw = set(await shares._album_item_ids(s, int(album_id)))
+            # A HEIC with its JPEG copy goes as the JPEG: compare as the JPEG.
+            swap = {int(r[0]): int(r[1]) for r in await s.execute(text(
+                "SELECT id, paired_jpeg_id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) "
+                "AND paired_jpeg_id IS NOT NULL"), {"ids": sorted(raw)})}
+            in_album = {swap.get(i, i) for i in raw}
+            await s.execute(text(
+                "DELETE FROM friend_shared_album_skips WHERE space_id = :sp "
+                "AND NOT (item_id = ANY(CAST(:ids AS bigint[])))"), {"sp": space_id, "ids": sorted(raw | in_album)})
+            skipped = {int(r[0]) for r in await s.execute(text(
+                "SELECT item_id FROM friend_shared_album_skips WHERE space_id = :sp"), {"sp": space_id})}
             sent = {int(r[0]): (bytes(r[1]), r[2]) for r in await s.execute(text(
                 "SELECT item_id, photo_id, state FROM friend_shared_photos WHERE direction = 'out' "
                 "AND space_id = :sp AND item_id IS NOT NULL"), {"sp": space_id})}
@@ -186,9 +209,13 @@ async def sync_local() -> int:
                     "AND space_id = :sp AND (item_id = ANY(CAST(:ids AS bigint[])) OR item_id IS NULL)"),
                     {"sp": space_id, "ids": [i for i, _ in gone]})
                 changed += 1
-            fresh = sorted(in_album - set(sent) - pending)
+            fresh = sorted(in_album - set(sent) - pending - skipped)
             if fresh:
                 picked = await shares.pick(s, fresh)
+                # What pick leaves out (received, a HEIC with no copy) is
+                # remembered, so it isn't looked at again every pass.
+                for gone_id in sorted(set(fresh) - set(picked.ids)):
+                    await note_skip(s, space_id, gone_id, await _why_skipped(s, gone_id))
                 if picked.ids:
                     first = (await s.execute(text(
                         "SELECT person_id, person_name, resize FROM friend_shares WHERE space_id = :sp AND "
@@ -221,6 +248,11 @@ async def accept_space(s: Any, space_id: bytes, friend_id: str, house_key: bytes
         "WHERE id = :i"), {"i": space_id})).first()
     if row is not None and bytes(row[3]) != house_key:
         raise ValueError("another house's space")
+    if row is not None:
+        kind_origin = (await s.execute(text("SELECT kind, origin FROM friend_houses_spaces WHERE id = :i"),
+                                       {"i": space_id})).first()
+        if kind_origin is None or tuple(kind_origin) != ("album", "them"):
+            raise ValueError("not this friend's shared album")
     if row is not None and row[0] == "active" and row[1] is not None:
         return int(row[1])
     title = (row[2] if row else None) or "their album"

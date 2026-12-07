@@ -191,11 +191,11 @@ function tmpFiles (sizes) {
   })
 }
 
-async function shareOnce (files, { skip = new Set(), haveFor, expected, tamperIndex, mutate } = {}) {
+async function shareOnce (files, { skip = new Set(), haveFor, expected, tamperIndex, mutate, onSent } = {}) {
   const { a, b } = pair()
   const sid = crypto.randomBytes(16)
   const items = files.map(p => ({ source: tr.fileSource(p, fs.statSync(p).size) }))
-  const sender = new tr.ShareSender(a.mux, a.t, sid, items, { chunkSize: SMALL })
+  const sender = new tr.ShareSender(a.mux, a.t, sid, items, { chunkSize: SMALL, onSent })
   // What the offer carries: the index's SHA-256, computed the same way core does.
   const index = Buffer.concat(files.map(p => {
     const e = Buffer.alloc(40)
@@ -272,4 +272,12 @@ test('the speed cap paces a share, and no cap sends at once', async () => {
   const files = tmpFiles([3 * SMALL])
   const { r } = await shareOnce(files)
   assert.equal(r.status, 'fulfilled')
+})
+
+test('the sender reports what it sent, chunk by chunk (the house limit pauses on it)', async () => {
+  const files = tmpFiles([2 * SMALL + 7, 10])
+  const sent = []
+  const { r } = await shareOnce(files, { onSent: n => sent.push(n) })
+  assert.equal(r.status, 'fulfilled')
+  assert.equal(sent.reduce((x, y) => x + y, 0), 2 * SMALL + 7 + 10)
 })
