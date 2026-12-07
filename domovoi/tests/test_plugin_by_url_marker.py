@@ -44,9 +44,8 @@ SLUG = "byurldemo"
 TOKEN = "household-token"
 KEY = b"k" * 43
 
-# The shape the real adopters will take (imagegen's /file/{name}, sleep's
-# /sounds/{key}/stream and /stories/{id}/segments/{n}/stream): one GET a
-# page loads by URL, marked, through the feature-detect a plugin uses to
+# The shape the real adopters will take (a picture or an audio stream an
+# <img>/<audio> loads): one GET a page loads by URL, marked, through the feature-detect a plugin uses to
 # keep loading on an older core; one ordinary device-tier JSON GET.
 PLUGIN_WEB = '''
 from fastapi import APIRouter, Request
