@@ -16,6 +16,7 @@ from sqlalchemy import text
 from domovoi.friend_houses import direct as dr
 from domovoi.friend_houses import direct_runtime as drt
 from domovoi.friend_houses import direct_service as ds
+from domovoi.friend_houses import direct_vendor as dv
 from domovoi.friend_houses import direct_wire as dw
 from domovoi.friend_houses import identity as fid
 from domovoi.friend_houses import store
@@ -173,7 +174,7 @@ async def test_revoking_consent_ends_a_live_attempt(house) -> None:
     assert frame.type is dw.Type.CANCEL
 
 
-async def test_the_page_view(house, monkeypatch) -> None:
+async def test_the_page_view(house, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(drt, "installed", lambda: True)
     await _turn_on()
     v = await ds.view()
@@ -185,8 +186,18 @@ async def test_the_page_view(house, monkeypatch) -> None:
     v = await ds.view()
     assert v["available"] is False and v["unavailable"] == "Fast transfer isn't available on a Mac house yet."
     monkeypatch.setattr(ds, "is_mac", lambda: False)
+    # Not downloaded yet: what the page says hangs on the pin, not on
+    # whatever vendor.json holds today.
     monkeypatch.setattr(drt, "installed", lambda: False)
-    assert (await ds.view())["available"] is False
+    monkeypatch.setattr(dv, "CACHE_DIR", tmp_path / "vendor-cache")
+    monkeypatch.setattr(dv, "pin", lambda: None)
+    v = await ds.view()
+    assert v["available"] is False
+    assert v["unavailable"] == "Fast transfer isn't available yet: this house doesn't have the helper."
+    monkeypatch.setattr(dv, "pin", lambda: dv.Pin("a" * 64, 1000, "b" * 64))
+    monkeypatch.setattr(dv, "_release_tag", lambda: "v1.6.0")   # a release build: turning it on downloads
+    v = await ds.view()
+    assert v["available"] is True and v["unavailable"] is None
 
 
 # ─── the responder ────────────────────────────────────────────────────────

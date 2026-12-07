@@ -115,13 +115,23 @@ async def _names_ready() -> None:
 
 
 def installed() -> bool:
-    """The pinned tar is on this server (hashed when the image is built)."""
+    """A tar of the pinned size is on this server (hashed when the image is
+    built; a file of another size doesn't count)."""
     return DOCKERFILE.is_file() and direct_vendor.present()
 
 
+def why_not_obtainable() -> str | None:
+    """None when the house can download the pinned tar, else the page's
+    sentence (:func:`direct_vendor.why_not_obtainable`)."""
+    if not DOCKERFILE.is_file():
+        return direct_vendor.NOT_YET
+    return direct_vendor.why_not_obtainable()
+
+
 def obtainable() -> bool:
-    """This version of Domovoi pins a tar, so the house can download it."""
-    return DOCKERFILE.is_file() and direct_vendor.obtainable()
+    """This version of Domovoi pins a tar and is a release that has it, so
+    the house can download it."""
+    return why_not_obtainable() is None
 
 
 def vendor_bytes() -> bytes:
