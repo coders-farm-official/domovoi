@@ -110,6 +110,9 @@ from __future__ import annotations
 #         adopted), ctx.docker_labels() (org.domovoi.house), ctx.house_suffix,
 #         ctx.adopt_legacy(bases, ours, group=None) recorded once per group,
 #         ctx.legacy_decision(group), ctx.docker_owned(name, labels).
+#         And @device_endpoint(by_url=True) (R7F-WEB-3): marks a device-tier
+#         GET a dashboard page loads BY URL (<img>, <audio>, download link);
+#         feature-detect with sdk.DEVICE_ENDPOINT_BY_URL.
 API_VERSION = "1.27.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
@@ -162,7 +165,12 @@ from domovoi.sdk.playback import PlaybackAPI  # noqa: E402,F401
 from domovoi.player_relay import RelayUnavailable  # noqa: E402,F401
 from domovoi.sdk.realtime import RealtimeAPI  # noqa: E402,F401
 from domovoi.sdk.sessions import SessionAPI  # noqa: E402,F401
-from domovoi.plugin_http import device_endpoint, open_endpoint  # noqa: E402,F401
+from domovoi.plugin_http import (  # noqa: E402,F401
+    DEVICE_ENDPOINT_BY_URL,
+    device_endpoint,
+    is_loaded_by_url,
+    open_endpoint,
+)
 
 # Imported LAST: plugins_runtime modules read domovoi.sdk.API_VERSION at
 # import time, which is defined above — keep these below it so the
@@ -244,4 +252,6 @@ __all__ = [
     "get_logger",
     "device_endpoint",
     "open_endpoint",
+    "DEVICE_ENDPOINT_BY_URL",
+    "is_loaded_by_url",
 ]

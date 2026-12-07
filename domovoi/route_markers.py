@@ -97,14 +97,31 @@ def _marker_aliases(tree: ast.AST) -> dict[str, str]:
     for _ in range(4):
         changed = False
         for target, value in assigns:
-            name = _name_of(value)
-            tier = MARKERS.get(name or "") or aliases.get(name or "")
+            tier = _bound_tier(value, aliases)
             if tier and aliases.get(target) != tier:
                 aliases[target] = tier
                 changed = True
         if not changed:
             break
     return aliases
+
+
+def _bound_tier(value: ast.expr, aliases: dict[str, str]) -> str | None:
+    """The tier an assignment's value binds, or None:
+    ``device_endpoint`` / ``webkit.device_endpoint`` / an alias;
+    ``device_endpoint(by_url=True)`` (SDK 1.27) as surely as the bare name;
+    and the feature-detect ``device_endpoint(by_url=True) if <flag> else
+    device_endpoint``, when both branches name the SAME tier (branches that
+    disagree bind nothing, so the route stays where the preview can't put
+    it and the load refuses it)."""
+    if isinstance(value, ast.IfExp):
+        body = _bound_tier(value.body, aliases)
+        orelse = _bound_tier(value.orelse, aliases)
+        return body if body is not None and body == orelse else None
+    if isinstance(value, ast.Call):
+        value = value.func
+    name = _name_of(value)
+    return MARKERS.get(name or "") or aliases.get(name or "")
 
 
 def _route_decorator(node: ast.expr) -> tuple[str | None, str | None] | None:

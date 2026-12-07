@@ -1294,7 +1294,7 @@ from domovoi.sdk import (
 | 1.24 | `FieldSpec(min=, max=)` for `int` and `float` settings, enforced on every save; unset, a `*_port` name is 1-65535 and any other number is never below 0 (§4.13) |
 | 1.25 | `sdk.rooms`: `await rooms()` (every room: `{room_id, name, spoken, online, has_player}`), `await resolve(spoken, here_room_id=None)` (what the words name, by the core's own rules: `{kind, said, rooms}`, `kind` `rooms`/`group`/`here`/`everywhere`/`unknown`/`none`) and `spoken(room_id, name)` ("the living room"). Match rooms with it, never by id alone (§4.13) |
 | 1.26 | A plugin websocket opens with the household token as the `domovoi.device-token-b64.<base64url>` subprotocol, kept out of the URL; the core echoes it on your `accept()` (§4.15) |
-| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()` (containers), `ctx.docker_volume_labels()` (volumes: the house label only, never anything that can change), `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24) |
+| 1.27 | Docker names: `ctx.docker_name(base)`, `ctx.docker_labels()` (containers), `ctx.docker_volume_labels()` (volumes: the house label only, never anything that can change), `ctx.house_suffix`, `ctx.adopt_legacy(bases, ours, group=None)`, `ctx.legacy_decision(group)`, `ctx.docker_owned(name, labels)`: two houses on one machine never share a container, volume, compose project or network name, and an existing house keeps its objects as they are (§4.24); `@device_endpoint(by_url=True)` and `DEVICE_ENDPOINT_BY_URL`: mark a device-tier GET a page loads by URL (§4.15) |
 
 Ask for the version whose names you use (`">=1.4"` for 1.4's), or
 feature-test so an older core still loads you: call `ctx.add_container` only
@@ -2101,6 +2101,38 @@ with the router's own decorators or `add_api_route` (nested routers via
 `include_router` are fine): a plain Starlette `router.add_route(...)` or
 `router.mount(...)` is mounted by FastAPI without the gate dependency —
 no tier, and no `404` while disabled — so it fails the load too.
+
+**GETs a page loads by URL (SDK 1.27): `@device_endpoint(by_url=True)`.**
+An `<img>`, `<audio>`, `<video>`, `window.open` or a download link cannot
+send the `X-Device-Token` header. On the dashboard's own server such a
+request carries the dashboard's read-only media cookie instead (since
+R7F-WEB-1 `withDeviceToken` no longer puts the token in a same-origin URL).
+Mark each device-tier GET your page loads that way:
+
+```python
+from domovoi import sdk
+from domovoi.sdk import device_endpoint
+
+# SDK 1.27; an older core's device_endpoint takes no arguments.
+by_url = (device_endpoint(by_url=True)
+          if getattr(sdk, "DEVICE_ENDPOINT_BY_URL", False) else device_endpoint)
+
+@router.get("/file/{name}")
+@by_url
+async def file(name: str): ...
+```
+
+(`domovoi.webkit` exports the same `device_endpoint` and
+`DEVICE_ENDPOINT_BY_URL` for a plugin's `web` module.) Only a GET (or
+HEAD) route may carry it: on any other method, on a websocket route, or
+set by hand without the device marker, the load refuses the plugin. The
+install preview lists a marked route on the device tier like any other,
+including through the feature-detect above. **Today every device-tier GET
+still takes the media cookie**, marked or not, so nothing breaks while
+plugins adopt the marker; a later core puts only the marked ones on the
+cookie and every other device-tier GET on the household read gate (the
+header, the dashboard cookie, `?device_token=`). Mark every GET a page
+loads by URL now, and nothing else.
 
 **Plugin websocket routes (SDK 1.11): the core process, the device tier
 only.** A live, two-way stream (a game, a remote control) gets a websocket

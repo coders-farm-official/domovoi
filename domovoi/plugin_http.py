@@ -77,13 +77,16 @@ from domovoi.db.session import session_scope
 from domovoi.webkit import (  # noqa: F401 — re-exported for plugin authors
     _DEVICE_MARKER,
     _OPEN_MARKER,
+    DEVICE_ENDPOINT_BY_URL,
     WEBSOCKET_UNSUPPORTED,
     EndpointTierConflict,
     admin_required,
+    by_url_conflicts,
     device_endpoint,
     endpoint_tier,
     enforce_route_tier,
     is_device_endpoint,
+    is_loaded_by_url,
     is_open_endpoint,
     open_endpoint,
     refused_websocket_routes,
@@ -488,6 +491,12 @@ def _refuse(slug: str, routers: list[Any]) -> None:
         raise EndpointTierConflict(
             f"plugin {slug!r}: route(s) carry both @open_endpoint and "
             f"@device_endpoint: {'; '.join(conflicts)}"
+        )
+    misplaced = by_url_conflicts(routers)
+    if misplaced:
+        raise EndpointTierConflict(
+            f"plugin {slug!r}: @device_endpoint(by_url=True) on a route that is "
+            f"not a device-tier GET: {'; '.join(misplaced)}"
         )
     sockets = refused_websocket_routes(routers)
     if sockets:

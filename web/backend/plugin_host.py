@@ -581,6 +581,7 @@ class PluginHost:
             assert self.app is not None
             from domovoi.webkit import (
                 WEBSOCKET_UNSUPPORTED,
+                by_url_conflicts,
                 tier_conflicts,
                 ungated_routes,
                 unlisted_tier_routes,
@@ -595,6 +596,14 @@ class PluginHost:
                 raise RuntimeError(
                     "route(s) carry both @open_endpoint and @device_endpoint: "
                     + "; ".join(conflicts)
+                )
+            # SDK 1.27's by-URL marker only means something on a device-tier
+            # GET; anywhere else it is refused like a tier conflict.
+            misplaced = by_url_conflicts(ctx.routers)
+            if misplaced:
+                raise RuntimeError(
+                    "@device_endpoint(by_url=True) on a route that is not a "
+                    "device-tier GET: " + "; ".join(misplaced)
                 )
             # The dashboard process serves no plugin websocket: this gate
             # is HTTP-only (its dependency takes a Request). A plugin page
