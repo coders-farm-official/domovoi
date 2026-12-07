@@ -189,8 +189,11 @@ class Group:
 
 
 async def _groups(s: Any) -> list[Group]:
+    """This house's own groups and the named ones: a group of a friend's
+    received faces is never one a face of this house's photos joins."""
     rows = (await s.execute(text(
-        "SELECT id, person_id, hidden, centroid FROM face_groups WHERE model = :m AND centroid IS NOT NULL"),
+        "SELECT id, person_id, hidden, centroid FROM face_groups WHERE model = :m AND centroid IS NOT NULL "
+        "AND (from_house IS NULL OR person_id IS NOT NULL)"),
         {"m": MODEL})).all()
     out = []
     for r in rows:
@@ -310,6 +313,14 @@ async def store(s: Any, item_id: int, found: list[Found], *, at_s: float | None 
         return []
     deny = await _denylist(s)
     groups = await _groups(s)
+    # A photo received from a friend house (owner question 17): its faces
+    # group only with that friend's received faces, never with this house's
+    # people and never suggested as one of them (guardrails a, c, f).
+    from_house = await received_from(s, item_id)
+    if from_house is not None:
+        theirs = {int(r[0]) for r in await s.execute(text(
+            "SELECT id FROM face_groups WHERE from_house = :h AND person_id IS NULL"), {"h": from_house})}
+        groups = [g for g in groups if g.id in theirs]
     ids = []
     for f in found:
         emb = unit(f.embedding)
@@ -320,9 +331,59 @@ async def store(s: Any, item_id: int, found: list[Found], *, at_s: float | None 
             "VALUES (:i, :t, :t, :b, :q, :e, :m) RETURNING id"),
             {"i": item_id, "t": at_s, "b": [float(x) for x in f.box], "q": float(f.quality),
              "e": to_bytes(emb), "m": MODEL})).scalar())
-        await assign(s, fid, emb, groups=groups)
+        if from_house is not None:
+            await _assign_received(s, fid, emb, groups, from_house)
+        else:
+            await assign(s, fid, emb, groups=groups)
         ids.append(fid)
     return ids
+
+
+async def received_from(s: Any, item_id: int) -> bytes | None:
+    """The friend house a photo was received from (V111), or None for this
+    house's own photos."""
+    row = (await s.execute(text(
+        "SELECT house_key FROM friend_shared_photos WHERE item_id = :i AND direction = 'in' LIMIT 1"),
+        {"i": item_id})).first()
+    return bytes(row[0]) if row else None
+
+
+async def _assign_received(s: Any, face_id: int, emb: np.ndarray, groups: list[Group], house: bytes) -> int:
+    """A received photo's face: into the nearest group of that friend's
+    received faces, or a new one marked with the friend. Never a person."""
+    g = None
+    if groups:
+        sims = np.stack([x.centroid for x in groups]) @ emb
+        i = int(np.argmax(sims))
+        if sims[i] >= GROUP_MATCH:
+            g = groups[i]
+    if g is None:
+        gid = int((await s.execute(text(
+            "INSERT INTO face_groups (person_id, hidden, centroid, model, from_house) "
+            "VALUES (NULL, false, :c, :m, :h) RETURNING id"),
+            {"c": to_bytes(emb), "m": MODEL, "h": house})).scalar())
+        groups.append(Group(gid, None, False, emb))
+    else:
+        gid = g.id
+        n = int((await s.execute(text("SELECT count(*) FROM media_faces WHERE group_id = :g"),
+                                 {"g": gid})).scalar() or 0)
+        g.centroid = unit(g.centroid * max(n, 1) + emb)
+        await s.execute(text("UPDATE face_groups SET centroid = :c, updated_at = now() WHERE id = :g"),
+                        {"c": to_bytes(g.centroid), "g": gid})
+    await s.execute(text(
+        "UPDATE media_faces SET group_id = :g, person_id = NULL, confirmed = false WHERE id = :f"),
+        {"g": gid, "f": face_id})
+    return gid
+
+
+async def forget_received(s: Any, house: bytes) -> int:
+    """A friendship ended (owner question 17, guardrail d): the face data
+    of the photos received from that house goes; the photos stay."""
+    n = int((await s.execute(text(
+        "DELETE FROM media_faces WHERE item_id IN (SELECT item_id FROM friend_shared_photos "
+        "WHERE direction = 'in' AND house_key = :h AND item_id IS NOT NULL)"), {"h": house})).rowcount or 0)
+    await s.execute(text("DELETE FROM face_groups WHERE from_house = :h"), {"h": house})
+    return n
 
 
 # ─── the nightly re-group ────────────────────────────────────────────────
@@ -506,7 +567,8 @@ async def regroup_night(*, max_faces: int = REGROUP_MAX_FACES, pause: Any = _voi
 async def _load_regroup(s: Any, max_faces: int) -> tuple[list[Any], np.ndarray, list[Group]]:
     rows = (await s.execute(text(
         "SELECT id, embedding, group_id, rejected_person_ids FROM media_faces "
-        "WHERE model = :m AND NOT confirmed ORDER BY id DESC LIMIT :n"),
+        "WHERE model = :m AND NOT confirmed AND NOT EXISTS (SELECT 1 FROM friend_shared_photos fp "
+        "WHERE fp.item_id = media_faces.item_id AND fp.direction = 'in') ORDER BY id DESC LIMIT :n"),
         {"m": MODEL, "n": int(max_faces)})).all()
     deny = await _denylist(s)
     named = [g for g in await _groups(s) if g.person_id is not None]
@@ -856,10 +918,18 @@ async def people_with_faces(s: Any) -> list[dict[str, Any]]:
 
 
 async def unnamed_groups(s: Any, *, more: bool = False, hidden: bool = False) -> list[dict[str, Any]]:
+    """Unnamed groups, biggest first. ``from_friend``: the friend house a
+    group of received faces came from (People shows them under a "From
+    <friend>" heading, owner question 17), else None."""
     rows = (await s.execute(text(
-        "SELECT g.id AS group_id, g.hidden, count(f.id) AS faces FROM face_groups g "
+        "SELECT g.id AS group_id, g.hidden, count(f.id) AS faces, "
+        "(SELECT coalesce(fr.local_name, 'a friend house') FROM friend_shared_photos fp "
+        " LEFT JOIN friend_houses_friends fr ON fr.house_key = fp.house_key "
+        " WHERE g.from_house IS NOT NULL AND fp.house_key = g.from_house LIMIT 1) AS from_friend "
+        "FROM face_groups g "
         "JOIN media_faces f ON f.group_id = g.id WHERE g.person_id IS NULL AND g.model = :m AND g.hidden = :h "
-        "GROUP BY g.id, g.hidden HAVING count(f.id) >= :min ORDER BY count(f.id) DESC, g.id"),
+        "GROUP BY g.id, g.hidden HAVING count(f.id) >= :min "
+        "ORDER BY (g.from_house IS NOT NULL), count(f.id) DESC, g.id"),
         {"m": MODEL, "h": hidden, "min": 1 if (more or hidden) else SHOWN_MIN_FACES})).mappings().all()
     return [dict(r) for r in rows]
 

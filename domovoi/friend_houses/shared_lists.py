@@ -272,7 +272,7 @@ async def leave(space_hex: str) -> bool:
         return False
     async with _LOCK, _db() as s:
         space = await _space(s, space_id)
-        if space is None or space["state"] == "left":
+        if space is None or space["state"] == "left" or space["kind"] != "list":
             return False
         if space["state"] == "active" and keys is not None:
             await _queue(s, space, [sp.Op("leave", space["clock"])], keys)
@@ -297,6 +297,11 @@ async def on_envelope(friend: Any, env: fe.Envelope) -> bool:
         return True
     if skipped:
         log.info("Friend Houses: %d malformed shared-list change(s) skipped", skipped)
+    if batch.kind == sp.KIND_ALBUM:
+        # A shared album (1.6.0): its own rules, one way only.
+        from domovoi.friend_houses import shared_albums
+
+        return await shared_albums.on_batch(friend, batch)
     from domovoi.friend_houses import messages
 
     phrases = await messages.wake_phrases()
@@ -310,7 +315,8 @@ async def on_envelope(friend: Any, env: fe.Envelope) -> bool:
                 log.info("Friend Houses: a shared list offered with a runaway clock was dropped")
                 return True
             offers = (await s.execute(text(
-                "SELECT count(*) FROM friend_houses_spaces WHERE house_key = :h AND state = 'invited'"),
+                "SELECT count(*) FROM friend_houses_spaces WHERE house_key = :h AND state = 'invited' "
+                "AND kind = 'list'"),
                 {"h": friend.house_key})).scalar_one()
             if offers >= MAX_OFFERS_PER_FRIEND:
                 # Decline some first: one friend can't fill the page (R6 FH-4).
@@ -325,7 +331,7 @@ async def on_envelope(friend: Any, env: fe.Envelope) -> bool:
             space = await _space(s, batch.space_id)
             assert space is not None
             log.info("Friend Houses: %s shared a list with this house", friend.local_name)
-        if space["house_key"] != friend.house_key:
+        if space["house_key"] != friend.house_key or space["kind"] != "list":
             log.warning("Friend Houses: a friend tried to change a space it isn't part of")
             return True
         if space["state"] == "left":
@@ -458,7 +464,7 @@ async def accept(space_hex: str, *, name: str | None = None) -> dict[str, Any]:
         raise SharedListError("No such shared list.") from exc
     async with _LOCK, _db() as s:
         space = await _space(s, space_id)
-        if space is None or space["state"] != "invited":
+        if space is None or space["state"] != "invited" or space["kind"] != "list":
             raise SharedListError("That shared list isn't waiting any more.")
         from domovoi.friend_houses import blocking, store
 
@@ -495,7 +501,8 @@ async def decline(space_hex: str) -> bool:
         return False
     async with _LOCK, _db() as s:
         res = await s.execute(text(
-            "DELETE FROM friend_houses_spaces WHERE id = :i AND state = 'invited'"), {"i": space_id})
+            "DELETE FROM friend_houses_spaces WHERE id = :i AND state = 'invited' AND kind = 'list'"),
+            {"i": space_id})
     return bool(res.rowcount)
 
 
@@ -511,7 +518,7 @@ async def sync_local() -> int:
     queued, houses = 0, set()
     async with _LOCK, _db() as s:
         spaces = (await s.execute(text(
-            "SELECT id FROM friend_houses_spaces WHERE state = 'active'"))).all()
+            "SELECT id FROM friend_houses_spaces WHERE state = 'active' AND kind = 'list'"))).all()
         for (raw_id,) in spaces:
             # Each list on its own: one that fails (whatever a friend sent)
             # never stops the others from syncing (audit R6 FH-5).
@@ -639,7 +646,7 @@ async def overview() -> list[dict[str, Any]]:
             " AND o.direction = 'out' AND o.state = 'queued') "
             "FROM friend_houses_spaces sp LEFT JOIN lists l ON l.id = sp.local_list_id "
             "LEFT JOIN friend_houses_friends f ON f.id = sp.friend_id "
-            "WHERE sp.state <> 'left' ORDER BY sp.created_at LIMIT 200"))
+            "WHERE sp.state <> 'left' AND sp.kind = 'list' ORDER BY sp.created_at LIMIT 200"))
         return [{"id": bytes(r[0]).hex(), "state": r[1], "origin": r[2], "title": r[3],
                  "list_id": r[4], "list_name": r[5], "friend": r[6], "friend_id": r[7],
                  "created_at": r[8].isoformat(), "waiting_to_send": int(r[9])} for r in rows]
@@ -648,4 +655,4 @@ async def overview() -> list[dict[str, Any]]:
 async def any_active() -> bool:
     async with _db() as s:
         return bool((await s.execute(text(
-            "SELECT 1 FROM friend_houses_spaces WHERE state = 'active' LIMIT 1"))).first())
+            "SELECT 1 FROM friend_houses_spaces WHERE state = 'active' AND kind = 'list' LIMIT 1"))).first())

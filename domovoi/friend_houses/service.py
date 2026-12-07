@@ -1477,11 +1477,22 @@ async def _retry_loop() -> None:
         await _after_reconcile(friending.announce_held)
 
 
+#: Shares are looked at every this many shared-list passes (30 s).
+SHARES_EVERY_PASSES = 6
+
+
 async def _shared_lists_loop() -> None:
     """Shared lists (F4): every few seconds, send what changed in a shared
     list here. A cheap query while nothing is shared."""
     from domovoi.friend_houses import shared_lists
 
+    from domovoi.friend_houses import shares
+
+    passes = 0
+    try:
+        await shares.startup_clean()
+    except Exception:  # noqa: BLE001 — staging is cleaned again as shares end
+        log.exception("Friend Houses: cleaning share staging failed")
     while True:
         await asyncio.sleep(shared_lists.SYNC_EVERY_SEC)
         try:
@@ -1489,6 +1500,14 @@ async def _shared_lists_loop() -> None:
                 await shared_lists.sync_local()
         except Exception:  # noqa: BLE001 — tried again on the next pass
             log.exception("Friend Houses: checking shared lists failed")
+        passes += 1
+        if passes % SHARES_EVERY_PASSES == 0:
+            # Photos between friend houses (1.6.0): expiry, album changes,
+            # preparing and moving.
+            try:
+                await shares.tick()
+            except Exception:  # noqa: BLE001 — tried again on the next pass
+                log.exception("Friend Houses: checking shares failed")
 
 
 def _start_retries() -> None:

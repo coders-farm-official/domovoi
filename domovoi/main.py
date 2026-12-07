@@ -1441,6 +1441,11 @@ from domovoi.friend_houses.direct_routes import router as fh_direct_router  # no
 
 app.include_router(fh_direct_router)
 
+# Photos between friend houses (1.6.0, P2; domovoi/friend_houses/share_routes.py).
+from domovoi.friend_houses.share_routes import router as fh_share_router  # noqa: E402
+
+app.include_router(fh_share_router)
+
 # Recent problems (Settings → System → Health): this process's last
 # warnings and errors, an admin read (domovoi/recent_problems_routes.py).
 from domovoi.recent_problems_routes import router as recent_problems_router  # noqa: E402

@@ -35,6 +35,15 @@
 -- go under a "From <friend>" heading. "Make my own copy" makes a new file
 -- and a new media_items row with no row here.
 --
+-- face_groups.from_house (owner question 17, guardrails a, c, f): the
+-- friend house whose received photos a group of faces comes from; NULL for
+-- this house's own. Faces in received photos are grouped only among
+-- themselves, per friend, never suggested as one of this house's people
+-- (so never linked to a child's rules by accident), and show in People
+-- under a "From <friend>" heading until someone here names or merges them
+-- by hand. Their face data goes with the photos (the media_items cascade)
+-- or the friendship (domovoi/friend_houses/shares.py).
+--
 -- IF NOT EXISTS throughout. No semicolon or double dash inside a
 -- statement: the test kits split this file naively.
 
@@ -78,3 +87,6 @@ CREATE INDEX IF NOT EXISTS friend_shared_photos_item_idx
     ON friend_shared_photos (item_id) WHERE item_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS friend_shared_photos_house_idx
     ON friend_shared_photos (house_key, photo_id);
+
+ALTER TABLE face_groups ADD COLUMN IF NOT EXISTS from_house BYTEA
+    CHECK (from_house IS NULL OR octet_length(from_house) = 32);

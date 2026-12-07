@@ -214,10 +214,20 @@ ADMIN_ROUTES = {
 }
 
 
+SHARES_MODULE = "web.backend.api.friend_shares"
+
+
+def _fh_route(r) -> bool:
+    """A Friend Houses route of this router (the share routes of 1.6.0 are
+    pinned on their own below)."""
+    return getattr(r, "path", "").startswith("/api/friend-houses") and \
+        getattr(getattr(r, "endpoint", None), "__module__", "") != SHARES_MODULE
+
+
 def test_every_route_wears_its_tier() -> None:
     seen, household = 0, set()
     for r in iter_route_contexts(web_app.routes):
-        if not getattr(r, "path", "").startswith("/api/friend-houses"):
+        if not _fh_route(r):
             continue
         seen += 1
         deps = {d.call for d in r.dependant.dependencies}
@@ -232,9 +242,55 @@ def test_every_route_wears_its_tier() -> None:
             assert admin_auth.require_admin_security_read in deps, r.path
     assert seen == len(ROUTES)
     assert household == HOUSEHOLD_ROUTES
-    every = {(next(iter(r.methods)), r.path) for r in iter_route_contexts(web_app.routes)
-             if getattr(r, "path", "").startswith("/api/friend-houses")}
+    every = {(next(iter(r.methods)), r.path) for r in iter_route_contexts(web_app.routes) if _fh_route(r)}
     assert every == HOUSEHOLD_ROUTES | ADMIN_ROUTES
+
+
+#: Photos between friend houses (1.6.0, FRIEND-SHARES 5.2): household read,
+#: device (after setup) for answers and sends, admin for settings.
+SHARE_TIERS = {
+    ("GET", "/api/friend-houses/shares"): "read",
+    ("GET", "/api/friend-houses/shares/available"): "read",
+    ("GET", "/api/friend-houses/shares/{share_id}"): "read",
+    ("POST", "/api/friend-houses/shares/{share_id}/accept"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/decline"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/later"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/cancel"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/retry"): "device",
+    ("POST", "/api/friend-houses/shares/{share_id}/approve"): "admin",
+    ("GET", "/api/friend-houses/shares/settings"): "admin_read",
+    ("PUT", "/api/friend-houses/shares/settings"): "admin",
+    ("GET", "/api/friend-houses/shares/senders"): "admin_read",
+    ("DELETE", "/api/friend-houses/shares/senders/{friend_id}/{handle}"): "admin",
+    ("PUT", "/api/friend-houses/direct/friends/{friend_id}/sharing"): "admin",
+    ("POST", "/api/photos/share-preview"): "device",
+    ("POST", "/api/photos/albums/{album_id}/share"): "device",
+    ("DELETE", "/api/photos/albums/{album_id}/share/{friend_id}"): "device",
+    ("POST", "/api/photos/albums/{album_id}/stop-following"): "device",
+    ("POST", "/api/photos/send-to-friend"): "device",
+    ("POST", "/api/photos/items/{item_id}/make-own-copy"): "device",
+}
+
+
+def test_every_share_route_wears_its_tier() -> None:
+    from web.backend.api.csrf_guard import require_requested_with
+
+    want = {"read": admin_auth.require_device_read, "device": admin_auth.require_device_after_setup,
+            "admin": admin_auth.require_admin_security, "admin_read": admin_auth.require_admin_security_read}
+    seen = {}
+    for r in iter_route_contexts(web_app.routes):
+        if getattr(getattr(r, "endpoint", None), "__module__", "") != SHARES_MODULE:
+            continue
+        key = (next(iter(r.methods)), r.path)
+        deps = {d.call for d in r.dependant.dependencies}
+        tier = SHARE_TIERS[key]
+        assert want[tier] in deps, key
+        others = set(want.values()) - {want[tier]}
+        assert not deps & others, key
+        if tier == "admin":
+            assert require_requested_with in deps, key
+        seen[key] = tier
+    assert seen == SHARE_TIERS
 
 
 @pytest.fixture

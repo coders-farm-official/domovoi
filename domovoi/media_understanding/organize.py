@@ -540,7 +540,8 @@ def _album(r: Any, v: Viewer) -> dict[str, Any]:
            # calls them; only ever shown to people who can see the album).
            "follows": ({"friend_name": a["follows_friend"], "their_title": a["follows_title"]}
                        if a.get("follows_friend") else None),
-           "shared_with": list(a.get("shared_with") or [])}
+           "shared_with": list(a.get("shared_with") or []),
+           "shared_with_friends": list(a.get("shared_with_friends") or [])}
     if a.get("cover_library_id") is not None:
         out["cover"] = {"id": int(a["cover_id"]), "library_id": a["cover_library_id"],
                         "path": a["cover_rel_path"], "kind": a["cover_kind"]}
@@ -560,7 +561,12 @@ SELECT a.id, a.name, a.private_to, a.created_by, a.updated_at,
        (SELECT coalesce(array_agg(f.local_name ORDER BY lower(f.local_name)), '{}')
           FROM friend_houses_spaces sp JOIN friend_houses_friends f ON f.id = sp.friend_id
          WHERE sp.local_album_id = a.id AND sp.kind = 'album' AND sp.origin = 'us'
-           AND sp.state = 'active') AS shared_with
+           AND sp.state = 'active') AS shared_with,
+       (SELECT coalesce(json_agg(json_build_object('id', f.id, 'name', f.local_name) ORDER BY lower(f.local_name)),
+                        '[]'::json)
+          FROM friend_houses_spaces sp JOIN friend_houses_friends f ON f.id = sp.friend_id
+         WHERE sp.local_album_id = a.id AND sp.kind = 'album' AND sp.origin = 'us'
+           AND sp.state = 'active') AS shared_with_friends
   FROM photo_albums a
   LEFT JOIN LATERAL (
        SELECT coalesce(f.local_name, 'A friend house') AS friend_name, coalesce(sp.their_title, sp.title) AS their_title

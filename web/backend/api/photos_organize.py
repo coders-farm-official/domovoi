@@ -240,6 +240,20 @@ def _public(a: dict[str, Any]) -> dict[str, Any]:
     return {k: val for k, val in a.items() if not k.startswith("_")}
 
 
+async def _received(s: Any, v: org.Viewer, item_id: int) -> dict[str, Any] | None:
+    """A photo received from a friend house (1.6.0, FRIEND-SHARES 1.7): who
+    it came from, and whether this phone or browser may "Make my own copy"
+    (a linked person). None for this house's own photos."""
+    from sqlalchemy import text
+
+    row = (await s.execute(text(
+        "SELECT friend_name FROM friend_shared_photos WHERE item_id = :i AND direction = 'in' LIMIT 1"),
+        {"i": item_id})).first()
+    if row is None:
+        return None
+    return {"friend_name": row[0], "can_copy": v.person_id is not None and not v.shared}
+
+
 @router.get("/items/{item_id}/albums", dependencies=READ)
 async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
     async with session_scope() as s:
@@ -252,7 +266,8 @@ async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
         photo = kind == "image"
         out = {"id": item_id, "albums": await org.item_albums(s, v, item_id) if photo else [],
                "favorite": photo and await org.is_favorite(s, v.person_id, item_id),
-               "can_like": photo and v.person_id is not None and not v.shared}
+               "can_like": photo and v.person_id is not None and not v.shared,
+               "received": await _received(s, v, item_id) if photo else None}
         if not v.shared:
             out["liked_by"] = await org.liked_by(s, item_id) if photo else []
         return out

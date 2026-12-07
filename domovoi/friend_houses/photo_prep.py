@@ -268,3 +268,39 @@ def file_sha256(path: Path) -> bytes:
         for block in iter(lambda: f.read(CHUNK), b""):
             h.update(block)
     return h.digest()
+
+
+_DEVICE_NAMES = frozenset({"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)}
+                          | {f"LPT{i}" for i in range(1, 10)})
+_NOT_IN_NAMES = '/<>:"|?*' + chr(92)  # and the backslash
+FOLDER_NAME_MAX_BYTES = 100
+
+
+def clean_folder_name(raw: str, fallback: str) -> str:
+    """A folder name that may come from a friend (their house's name, their
+    album's title), cleaned like a received file's name (FRIEND-SHARES 1.4
+    step 4, security F6): no path separators or characters Windows refuses,
+    no control or format characters (bidi overrides included), no leading
+    dots, no device names, at most 100 bytes. ``fallback`` when nothing is
+    left."""
+    import unicodedata
+
+    out = []
+    for ch in str(raw or ""):
+        if unicodedata.category(ch)[0] == "C" or ch in _NOT_IN_NAMES:
+            out.append(" ")
+        else:
+            out.append(ch)
+    name = " ".join("".join(out).split()).lstrip(". ").rstrip(". ")
+    if name.split(".")[0].strip().upper() in _DEVICE_NAMES:
+        name = f"_{name}"
+    raw_b = name.encode("utf-8")[:FOLDER_NAME_MAX_BYTES]
+    while raw_b:
+        try:
+            name = raw_b.decode("utf-8").rstrip(". ")
+            break
+        except UnicodeDecodeError:
+            raw_b = raw_b[:-1]
+    else:
+        name = ""
+    return name or fallback

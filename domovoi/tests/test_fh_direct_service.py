@@ -202,7 +202,9 @@ def _offer(purpose=dw.Purpose.TEST, aid=b"\x09" * 16) -> dw.Frame:
     ("off", dw.Reason.OFF_HERE),
     ("no_consent", dw.Reason.NO_CONSENT),
     ("friend_off", dw.Reason.OFF_FOR_FRIEND),
-    ("photos", dw.Reason.VERSION),
+    # Photos (P2) are taken only while a share from this friend is
+    # accepted here: with none, the attempt is refused.
+    ("photos", dw.Reason.CANCELLED),
     ("daily", dw.Reason.DAILY_LIMIT),
     ("helper", dw.Reason.HELPER_DOWN),
 ])
