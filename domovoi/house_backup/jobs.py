@@ -21,7 +21,9 @@ leaves the house as it was:
    staging folder, media files straight into this install's media
    folders (only files that aren't there yet; a file there already is
    never overwritten);
-3. restore the dump into a new database;
+3. restore the dump into a new database, and point its stored file paths
+   from the backed-up house's folders at this house's (:mod:`.paths`: a
+   backup restored on a new PC otherwise listed every song twice);
 4. (point of no return) swap it in for the live one (the old one is kept
    as ``<db>_before_restore_<time>``);
 5. put the ``~/.domovoi`` files in place (each replaced file copied to
@@ -54,6 +56,7 @@ from typing import Any, Callable
 
 from . import archive, crypto
 from . import contents as c
+from . import paths as pathsmod
 from . import pg as pgmod
 from .places import Refused, check_folder, free_bytes, label_for, needed_bytes
 
@@ -297,6 +300,9 @@ def _do_backup(job: Job, dest: Path, include_media: bool, password: str | None) 
             "migrations": pg.applied_migrations(), "host_kind": _host_kind(),
             "plugins": _plugins(pg), "include_media": include_media, "encrypted": bool(password),
             "media_bytes": est["media"] if include_media else {}, "database_bytes": dump_size,
+            # The folders the database's stored file paths are under, for a
+            # restore on another PC to point them at its own (paths.py).
+            "roots": pathsmod.house_roots(),
         }
         job.stage = "write"
         writer = archive.Writer(final, password, job.tick)
@@ -487,6 +493,9 @@ class _Restorer:
         self.media_same = 0
         self.media_kept = 0
         self.media_skipped = 0
+        #: {kind or "home": member paths below it, and their folders}:
+        #: how a backup without ``roots`` in its header gets them worked out.
+        self.rels: dict[str, set[str]] = {}
 
     def on_member(self, name: str, size: int, reader: Any):
         if name == c.ENV:
@@ -496,6 +505,8 @@ class _Restorer:
                 doc = None
             env = doc if isinstance(doc, dict) else {}
             return lambda digest: setattr(self, "env", env)
+        if name.startswith(c.HOME):
+            pathsmod.add_rel(self.rels, "home", name[len(c.HOME):])
         if name == c.DB or name.startswith(c.HOME):
             target = self.staging / name
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -511,6 +522,7 @@ class _Restorer:
         if len(parts) < 3 or not c.is_media_kind(parts[1]) or parts[1] not in self.roots:
             self.media_skipped += 1
             return None
+        pathsmod.add_rel(self.rels, parts[1], "/".join(parts[2:]))
         root = self.roots[parts[1]]
         root.mkdir(parents=True, exist_ok=True)
         target = root.joinpath(*parts[2:])
@@ -630,7 +642,39 @@ def run_migrations() -> None:
         raise pgmod.PgError("the database update after the restore failed")
 
 
+#: What a restore says when the backed-up house's folders are unknown.
+PATHS_UNKNOWN = ("Media paths from the old house couldn't be matched to this house's folders (an older backup "
+                 "doesn't record them). The next scan lists the files in this house's folders, so a song can "
+                 "be listed twice; the scan doesn't remove the entries that name the old folders.")
+
+
+def match_paths(pg: pgmod.Pg, db: str, header: dict, rels: dict[str, set[str]]) -> dict[str, Any]:
+    """Point the stored file paths in restored database ``db`` from the
+    backed-up house's folders at this house's, in one transaction, before
+    it is swapped in (so before Domovoi restarts and any scan runs)."""
+    async def go() -> dict[str, Any]:
+        import asyncpg
+
+        conn = await asyncpg.connect(pg.t.dsn(db), timeout=15)
+        try:
+            mine = pathsmod.house_roots()
+            theirs = pathsmod.clean_roots(header.get("roots"))
+            how = "backup" if theirs else "none"
+            if not theirs:
+                theirs = pathsmod.infer_roots(await pathsmod.stored_paths(conn), rels)
+                how = "worked out" if theirs else "none"
+            async with conn.transaction():
+                out = await pathsmod.rewrite(conn, pathsmod.pairs(theirs, mine), mine)
+            out["roots"] = how
+            return out
+        finally:
+            await conn.close()
+
+    return pgmod._run_async(go())
+
+
 #: Injectable for tests.
+MATCH_PATHS: Callable[[pgmod.Pg, str, dict, dict[str, set[str]]], dict[str, Any]] = match_paths
 MIGRATE: Callable[[], None] = run_migrations
 RESTART: Callable[[], bool] | None = None
 
@@ -687,6 +731,21 @@ def _do_restore(job: Job, f: Path, password: str | None, loop) -> None:
         restored_db = pg.restore_into_new(r.staging / c.DB, cancelled=job.cancelled)
         if job.cancel_requested:
             raise archive.Cancelled()
+        job.stage = "paths"
+        matched = MATCH_PATHS(pg, restored_db, header, r.rels)
+        job.result.update(paths_moved=sum(matched["moved"].values()), paths_moved_by=matched["moved"],
+                          paths_outside=matched["outside"], paths_outside_count=matched["outside_count"],
+                          paths_roots=matched["roots"])
+        notes = []
+        if matched["outside_count"] and matched["roots"] == "none":
+            notes.append(PATHS_UNKNOWN)
+        elif matched["outside_count"]:
+            notes.append(f"{matched['outside_count']} stored file "
+                         f"{'path was' if matched['outside_count'] == 1 else 'paths were'} outside this house's "
+                         "folders and stayed as they were; the next scan lists those files if they are here.")
+        job.result["paths_note"] = notes[0] if notes else None
+        if job.cancel_requested:
+            raise archive.Cancelled()
         # Point of no return.
         job.cancellable = False
         job.stage = "switch"
@@ -712,6 +771,8 @@ def _do_restore(job: Job, f: Path, password: str | None, loop) -> None:
                        "of the house you backed up." if job.result["restarting"] else
                        "The house was restored. Restart Domovoi to finish, then sign in with the admin "
                        "password of the house you backed up.")
+        if job.result.get("paths_note"):
+            job.message += " " + job.result["paths_note"]
         _write_last_restore(job)
         log.warning("house restored from a backup (made %s, Domovoi %s)", header.get("made_at"),
                     header.get("domovoi_version"))
