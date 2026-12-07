@@ -12,7 +12,10 @@ import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayTarget
 import com.domovoi.app.player.SessionMedia
 import com.domovoi.app.testing.CastRig
+import com.domovoi.app.testing.awaitUntil
 import com.domovoi.app.testing.libraryQueue
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -126,9 +129,9 @@ class NowPlayingSourceTest {
 
         assertTrue(press(WidgetControl.SkipBack))
         assertTrue(press(WidgetControl.SkipForward))
-        // Back SKIP_BACK_MS (700 -> 685), then forward SKIP_FORWARD_MS from
-        // there (685 -> 715): the session's own skips.
-        assertEquals(listOf("exo.seekTo(685000)", "exo.seekTo(715000)"), exoCalls())
+        // Back 30 s (700 -> 670), then forward 30 s from there (670 -> 700):
+        // the session's own skips for a book, the notification's.
+        assertEquals(listOf("exo.seekTo(670000)", "exo.seekTo(700000)"), exoCalls())
     }
 
     @Test fun aPodcastEpisodeShowsItsShowWithPreviousAndPause() {
@@ -171,6 +174,69 @@ class NowPlayingSourceTest {
         assertTrue(press(WidgetControl.Play, live = false) { resumed++ })
         assertEquals(1, resumed)
         assertEquals(emptyList<String>(), exoCalls())
+    }
+
+    @Test fun withTheServiceGoneTheWidgetsPlayStartsTheServiceBeforePlaying() {
+        // 160-0021 F1 (W7): pause from the widget, leave the app, a minute
+        // later Android stops the media service while the player stays
+        // ready. The widget's play is then the app's resume, which brings
+        // the service (its session, its notification) up before it plays.
+        var running = true
+        rig.player.mediaService = object : com.domovoi.app.player.PlayerController.MediaService {
+            override val running: Boolean get() = running
+            override fun start() { rig.log += "service.start"; running = true }
+            override fun release() {}
+        }
+        play(libraryQueue("Stone Floor", "Old Barrels"))
+        assertTrue(press(WidgetControl.Pause))
+        running = false
+        rig.log.clear()
+
+        assertEquals(listOf(WidgetControl.Play), view(live = false).controls)
+        assertTrue(press(WidgetControl.Play, live = false) { rig.player.resume() })
+        assertEquals(listOf("service.start", "exo.play"), rig.actions().map { it.substringBefore(" [") })
+        assertTrue(rig.exo.playing)
+    }
+
+    @Test fun stopAndCloseWithTheServiceGoneRedrawsAsNothingPlaying() {
+        // 160-0021 F2 (W8): with no session to say so, the widget still hears
+        // the queue cleared, and reads nothing playing.
+        play(libraryQueue("Stone Floor", "Old Barrels"))
+        rig.exo.playWhenReady = false
+        assertEquals("Stone Floor", view(live = false).title)
+        val seen = java.util.concurrent.CopyOnWriteArrayList<Any>()
+        val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        watching.launch { NowPlayingSource.loadedChanges(rig.player).collect { seen += it } }
+        try {
+            awaitUntil(what = "the first reading") { seen.size == 1 }
+            assertTrue(runBlocking { rig.player.stopAndClose() })
+            awaitUntil(what = "a change for the cleared queue") { seen.size == 2 }
+            assertEquals(Notice.NothingPlaying, view(live = false).notice)
+        } finally {
+            watching.cancel()
+        }
+    }
+
+    @Test fun aNewItemOrACastIsAChangeAndAReadingOfTheSameIsNot() {
+        play(libraryQueue("Stone Floor", "Old Barrels"))
+        val seen = java.util.concurrent.CopyOnWriteArrayList<Any>()
+        val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        watching.launch { NowPlayingSource.loadedChanges(rig.player).collect { seen += it } }
+        try {
+            awaitUntil(what = "the first reading") { seen.size == 1 }
+            // A pause is the session's to tell, not this.
+            rig.player.pause()
+            Thread.sleep(50)
+            assertEquals(1, seen.size)
+            // Another song (libraryQueue numbers from 101 each time).
+            play(listOf(PlayItem.fromTrack(301, "Quiet Jars", "Kettle Band", "Cellar", 200.0)))
+            awaitUntil(what = "a change for the new item") { seen.size == 2 }
+            rig.room("office", "play", "Quiet Jars", 0.0)
+            runBlocking { rig.player.castTo("office") }
+            awaitUntil(what = "a change for the cast") { (seen.last() as List<*>).last() == PlayTarget.Room("office") }
+        } finally {
+            watching.cancel()
+        }
     }
 
     @Test fun whileCastingItShowsTheRoomAndItsButtonsGoToTheRoom() {

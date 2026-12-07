@@ -253,4 +253,13 @@ class NowPlayingModelTest {
         val lastChapter = book.copy(positionMs = 2_000_000)
         assertEquals(NowPlayingModel.TICK_MS, NowPlayingModel.nextRefreshMs(lastChapter, view(lastChapter)))
     }
+
+    @Test fun aBooksSkipButtonsSayThirtySecondsEachWay() {
+        // The owner's spec (2026-12-04): back 30, forward 30, as the
+        // notification skips a book (SessionMedia).
+        assertEquals(30, NowPlayingModel.skipSeconds(SkipBack))
+        assertEquals(30, NowPlayingModel.skipSeconds(SkipForward))
+        assertNull(NowPlayingModel.skipSeconds(Play))
+        assertNull(NowPlayingModel.skipSeconds(Next))
+    }
 }

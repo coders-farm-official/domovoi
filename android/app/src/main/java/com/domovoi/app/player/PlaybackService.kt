@@ -131,21 +131,41 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** The seconds the skip back on show goes ([SessionMedia.skipSeconds]):
+     *  a book's 30, an episode's 15. */
+    private var shownBackSec = 0
+
     private fun showButtons() {
         val controller = (application as DomovoiApplication).container.player
-        val want = SessionMedia.buttons(controller.current, casting = controller.target.value is PlayTarget.Room)
-        if (want == shownButtons) return
+        val item = controller.current
+        val want = SessionMedia.buttons(item, casting = controller.target.value is PlayTarget.Room)
+        val backSec = SessionMedia.skipSeconds(SessionMedia.Button.SkipBack, item)
+        if (want == shownButtons && backSec == shownBackSec) return
         shownButtons = want
+        shownBackSec = backSec
         com.domovoi.app.widget.NowPlayingWidgets.buttonsShown(want)
-        session?.setMediaButtonPreferences(want.map(::commandButton))
+        session?.setMediaButtonPreferences(want.map { commandButton(it, item) })
     }
 
-    private fun commandButton(button: SessionMedia.Button): CommandButton {
+    /** A skip button with the seconds it moves for [item], on its icon and in
+     *  its spoken name. */
+    private fun commandButton(button: SessionMedia.Button, item: PlayItem?): CommandButton {
+        val sec = SessionMedia.skipSeconds(button, item)
         val builder = when (button) {
-            SessionMedia.Button.SkipBack ->
-                CommandButton.Builder(CommandButton.ICON_SKIP_BACK_15).setDisplayName("back 15 seconds")
-            SessionMedia.Button.SkipForward ->
-                CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30).setDisplayName("forward 30 seconds")
+            SessionMedia.Button.SkipBack -> CommandButton.Builder(
+                when (sec) {
+                    30 -> CommandButton.ICON_SKIP_BACK_30
+                    15 -> CommandButton.ICON_SKIP_BACK_15
+                    else -> CommandButton.ICON_SKIP_BACK
+                },
+            ).setDisplayName("back $sec seconds")
+            SessionMedia.Button.SkipForward -> CommandButton.Builder(
+                when (sec) {
+                    30 -> CommandButton.ICON_SKIP_FORWARD_30
+                    15 -> CommandButton.ICON_SKIP_FORWARD_15
+                    else -> CommandButton.ICON_SKIP_FORWARD
+                },
+            ).setDisplayName("forward $sec seconds")
         }
         return builder.setSessionCommand(SessionCommand(button.action, Bundle.EMPTY)).build()
     }
