@@ -108,9 +108,20 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "MIGRATE", lambda: None)
     monkeypatch.setattr(jobs, "RESTART", lambda: False)
     monkeypatch.setattr(jobs, "_job", None)
+    # The stored-path rewrite needs a real database (test_house_backup_paths.py):
+    # here it records what it was asked and answers as set in "matched".
+    matched: dict = {"moved": {}, "outside": [], "outside_count": 0, "roots": "backup"}
+    match_calls: list = []
+
+    def fake_match(pg, db, header, rels):
+        match_calls.append({"db": db, "header": header, "rels": {k: set(v) for k, v in rels.items()},
+                            "swapped": pg.swapped})
+        return dict(matched)
+
+    monkeypatch.setattr(jobs, "MATCH_PATHS", fake_match)
     secret_box.seal("guest password", "guest_wifi.password")  # makes secret-box.key
     return {"home": home, "music": music, "podcasts": podcasts, "dest": dest, "pg": fake,
-            "rows": rows, "applied": applied, "tmp": tmp_path}
+            "rows": rows, "applied": applied, "tmp": tmp_path, "matched": matched, "match_calls": match_calls}
 
 
 def _wait(job: jobs.Job, timeout: float = 60.0) -> jobs.Job:
@@ -460,6 +471,57 @@ def test_restore_never_overwrites_a_media_file(house):
     assert job.state == "done"
     assert (house["music"] / "Artist" / "song.flac").read_bytes() == b"mine"
     assert job.result["media_kept"] == 1 and job.result["media_same"] == 1  # the podcast was there
+
+
+def test_a_backup_records_the_house_folders_and_a_restore_hands_them_on(house):
+    path = _backup(house)
+    header, _ = archive.read_archive(path, None)
+    roots = header["roots"]
+    assert roots["music"][0] == str(house["music"]) and roots["podcasts"][0] == str(house["podcasts"])
+    assert roots["home"][0] == str(house["home"]) and "videos" not in roots  # not set here
+    job = _wait(jobs.start_restore(str(path), None))
+    assert job.state == "done", job.message
+    call = house["match_calls"][0]
+    # Before the swap, on the restored database, with the backup's own header.
+    assert call["db"] == "fakedb_restore_1" and call["swapped"] is None
+    assert call["header"]["roots"] == roots
+    # What the backup carries, for a header without roots to be worked out from.
+    assert {"Artist", "Artist/song.flac"} <= call["rels"]["music"] and "ep1.mp3" in call["rels"]["podcasts"]
+    assert "server-identity.json" in call["rels"]["home"]
+    assert job.result["paths_moved"] == 0 and job.result["paths_note"] is None
+    assert "Media paths" not in job.message
+
+
+def test_the_restore_result_says_what_moved_and_what_stayed(house):
+    house["matched"].update(moved={"library_tracks.file_path": 12, "audiobooks.file_path": 1},
+                            outside=["/mnt/old/x.mp3"], outside_count=1)
+    job = _wait(jobs.start_restore(str(_backup(house)), None))
+    r = job.result
+    assert r["paths_moved"] == 13 and r["paths_moved_by"]["library_tracks.file_path"] == 12
+    assert r["paths_outside"] == ["/mnt/old/x.mp3"] and r["paths_outside_count"] == 1
+    assert "1 stored file path was outside this house's folders" in job.message
+    assert jobs.last_restore()["result"]["paths_moved"] == 13
+
+
+def test_an_old_backup_whose_folders_are_unknown_says_so(house):
+    house["matched"].update(outside=["/home/old/Music/a.mp3"], outside_count=3, roots="none")
+    job = _wait(jobs.start_restore(str(_backup(house)), None))
+    assert job.state == "done"
+    assert job.result["paths_note"] == jobs.PATHS_UNKNOWN
+    assert "couldn't be matched to this house's folders" in job.message
+    assert "sign in with the admin password" in job.message
+
+
+def test_a_failing_path_rewrite_changes_nothing(house, monkeypatch):
+    path = _backup(house)
+
+    def boom(pg, db, header, rels):
+        raise pgmod.PgError("the stored paths couldn't be changed")
+
+    monkeypatch.setattr(jobs, "MATCH_PATHS", boom)
+    job = _wait(jobs.start_restore(str(path), None))
+    assert job.state == "failed" and house["pg"].swapped is None
+    assert house["pg"].dropped == ["fakedb_restore_1"]
 
 
 def test_a_failing_database_restore_changes_nothing(house, monkeypatch):

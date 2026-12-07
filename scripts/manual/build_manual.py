@@ -109,6 +109,8 @@ ROUTES: dict[str, dict] = {
     # Chat from away (1.5.0): a dashboard section for admins.
     "settings/away-chat": {"dashboard": "#settings/away-chat", "app": {"dashboard": True}},
     "settings/advanced": {"dashboard": "#settings/advanced", "app": {"screen": "Settings", "tab": "advanced"}},
+    # Whole-house backup and move (1.6.0): admin, on the dashboard only.
+    "settings/backup": {"dashboard": "#settings/backup", "app": {"dashboard": True}},
     # the app's own: plain text on the dashboard
     "app/connection": {"dashboard": None, "app": {"screen": "Settings", "tab": "phones-and-browsers"}},
     "app/voice": {"dashboard": None, "app": {"screen": "Settings", "tab": "voices"}},

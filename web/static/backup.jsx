@@ -9,8 +9,10 @@
  * password sign-in in the last few minutes (the server says so).
  *
  * The job runs on the server: a reload finds it still running. A restore
- * replaces the house's database, which ends this sign-in; the page then
- * says what happened and to sign in with the backed-up house's password.
+ * replaces the house's database, which ends this sign-in: the poll's 401
+ * from then on is expected, so the page says what happened and opens the
+ * sign-in for the backed-up house's password, instead of an error (and
+ * keeps saying it when the sign-in drop turns the page into "Admins only").
  */
 
 const BK_GB = (n) => {
@@ -23,8 +25,24 @@ const BK_STAGES = {
   starting: 'Starting', estimate: 'Measuring what goes in', database: 'Copying the database',
   write: 'Copying settings and data', settings: 'Copying settings and data', media: 'Copying the media',
   finish: 'Finishing', check: 'Checking the backup', read: 'Reading the backup',
+  paths: 'Pointing file paths at this house’s folders',
   switch: 'Switching to the restored house', migrate: 'Updating the database', restart: 'Restarting Domovoi',
 };
+
+// A restore this tab started or watched: its sign-in ends with the old
+// database, and the panel outlives the card that saw it start.
+let bkRestoreSeen = false;
+
+const bkSignIn = () => { try { Auth.requestLogin(); } catch { /* no auth module */ } };
+
+const BackupSignedOut = () => (
+  <div role="status" style={{ fontSize: 13 }}>
+    The house is being restored from the backup, and this sign-in ended with the old database.
+    Domovoi restarts by itself when it can; if it doesn’t, restart it. Then{' '}
+    <button type="button" className="home-link" onClick={bkSignIn}>sign in</button>{' '}
+    with the admin password of the house you backed up.
+  </div>
+);
 
 const bkWhen = (iso) => {
   try { return new Date(iso).toLocaleString(); } catch { return iso || ''; }
@@ -202,7 +220,7 @@ const BackupMake = ({ st, reload, onStale }) => {
   );
 };
 
-const BackupRestore = ({ st, reload, onStale }) => {
+const BackupRestore = ({ st, reload, onStale, onRestoreStarted }) => {
   const places = (st && st.places) || [];
   const [folder, setFolder] = React.useState('');
   const [list, setList] = React.useState(null);
@@ -223,11 +241,13 @@ const BackupRestore = ({ st, reload, onStale }) => {
     if (!pick) return;
     if (what === 'restore' && !await askConfirm(
       'Restore this backup? It replaces everything in this house: people, rooms, settings, chats and plugins. '
-      + 'Media files already here stay as they are. Afterwards, sign in with the admin password of the house '
+      + 'Media files that are on this house but not in the backup are kept; restore never deletes files. '
+      + 'The admin sign-in ends during the restore; sign in again with the admin password of the house '
       + 'you backed up.')) return;
     setBusy(true); setError(null);
     try {
       await apiPost(`/api/backup/${what}`, { path: pick.path, password: pick.encrypted ? pw : '' });
+      if (what === 'restore') onRestoreStarted();
       reload();
     } catch (e) {
       const text = bkErr(e);
@@ -243,6 +263,11 @@ const BackupRestore = ({ st, reload, onStale }) => {
       <div style={{ fontSize: 12, color: 'var(--fg-muted)', lineHeight: 1.5 }}>
         To move to a new PC: install Domovoi there, set up its admin, plug in the drive with the backup,
         and restore it here. A backup from a newer Domovoi can’t be restored: update this one first.
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--fg-muted)', lineHeight: 1.5 }}>
+        Media files that are on this house but not in the backup are kept; restore never deletes files.
+        The admin sign-in ends during the restore; sign in again with the admin password of the house
+        you backed up.
       </div>
       <div className="label">where the backup is</div>
       <BackupPlaces places={places} folder={folder} setFolder={setFolder} idPrefix="bk-restore"/>
@@ -307,21 +332,32 @@ const BackupCard = () => {
   const [st, setSt] = React.useState(null);
   const [error, setError] = React.useState(null);
   const [stale, setStale] = React.useState(false);
-  const [restoring, setRestoring] = React.useState(false);
+  const [restoring, setRestoring] = React.useState(bkRestoreSeen);
   const [signedOut, setSignedOut] = React.useState(false);
+  // Read inside load: the 401 can answer the very first poll after the
+  // restore started, before a render has passed the new state on.
+  const restoringRef = React.useRef(bkRestoreSeen);
+  const prompted = React.useRef(false);
+  const markRestoring = React.useCallback((on) => {
+    restoringRef.current = on; bkRestoreSeen = on; setRestoring(on);
+  }, []);
 
   const load = React.useCallback(async () => {
     try {
       const doc = await apiGet('/api/backup', { quiet: true });
       setSt(doc); setError(null); setSignedOut(false);
       const j = doc.job;
-      setRestoring(!!(j && j.kind === 'restore' && j.state === 'running'));
+      markRestoring(!!(j && j.kind === 'restore' && j.state === 'running'));
+      prompted.current = false;
     } catch (e) {
-      // A restore swaps the database: this sign-in is gone with it.
-      if (e && (e.status === 401 || e.status === 502) && restoring) setSignedOut(true);
-      else setError(bkErr(e));
+      // A restore swaps the database: this sign-in is gone with it. That
+      // is the expected end, not an error: say so and offer the sign-in.
+      if (e && (e.status === 401 || e.status === 403 || e.status === 502) && restoringRef.current) {
+        setSignedOut(true); setError(null);
+        if (e.status !== 502 && !prompted.current) { prompted.current = true; bkSignIn(); }
+      } else setError(bkErr(e));
     }
-  }, [restoring]);
+  }, [markRestoring]);
   React.useEffect(() => { load(); }, [load]);
   const running = !!(st && st.job && st.job.state === 'running');
   React.useEffect(() => {
@@ -342,15 +378,7 @@ const BackupCard = () => {
     <Card title="Backup & move"
           sub="Save the whole house to one file on a drive you choose, or restore one on a new PC.">
       <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {signedOut && (
-          <div role="status" style={{ fontSize: 13 }}>
-            The house is being restored from the backup, and this sign-in ended with the old database.
-            Domovoi restarts by itself when it can; if it doesn’t, restart it. Then{' '}
-            <button type="button" className="home-link"
-                    onClick={() => { try { Auth.requestLogin(); } catch { /* no auth module */ } }}>sign in</button>{' '}
-            with the admin password of the house you backed up.
-          </div>
-        )}
+        {signedOut && <BackupSignedOut/>}
         {!st && !error && !signedOut && <div style={note}>asking the server…</div>}
         {error && <div role="alert" style={{ fontSize: 12, color: 'var(--err-ink)' }}>{error}</div>}
         {stale && (
@@ -375,7 +403,17 @@ const BackupCard = () => {
           </div>
         )}
         {lr && (
-          <div style={note}>Restored from a backup on {bkWhen(lr.at)}. {lr.message}</div>
+          <div style={note}>
+            Restored from a backup on {bkWhen(lr.at)}. {lr.message}
+            {lr.result && (lr.result.paths_outside || []).length > 0 && (
+              <div>
+                Left as they were:{' '}
+                {lr.result.paths_outside.map((p) => <span key={p} className="mono" style={{ display: 'block' }}>{p}</span>)}
+                {lr.result.paths_outside_count > lr.result.paths_outside.length
+                  ? `and ${lr.result.paths_outside_count - lr.result.paths_outside.length} more` : ''}
+              </div>
+            )}
+          </div>
         )}
         {st && st.job && st.job.state === 'running' && <BackupProgress job={st.job} onStop={stop}/>}
         {st && st.job && <BackupJobResult job={st.job}/>}
@@ -384,7 +422,8 @@ const BackupCard = () => {
             <div className="label" style={{ marginTop: 4 }}>back up</div>
             <BackupMake st={st} reload={load} onStale={() => setStale(true)}/>
             <div className="label" style={{ marginTop: 8 }}>restore or move from a backup</div>
-            <BackupRestore st={st} reload={load} onStale={() => setStale(true)}/>
+            <BackupRestore st={st} reload={load} onStale={() => setStale(true)}
+                           onRestoreStarted={() => markRestoring(true)}/>
           </>
         )}
       </div>
@@ -394,6 +433,14 @@ const BackupCard = () => {
 
 const BackupPanel = () => {
   const admin = useAdminSignedIn();
+  if (!admin && bkRestoreSeen) {
+    // The restore's database swap ended this tab's sign-in.
+    return (
+      <Card title="Backup & move" sub="Save the whole house to one file, or restore one on a new PC.">
+        <div style={{ padding: '12px 16px' }}><BackupSignedOut/></div>
+      </Card>
+    );
+  }
   if (!admin) {
     return (
       <Card title="Backup & move" sub="Save the whole house to one file, or restore one on a new PC.">

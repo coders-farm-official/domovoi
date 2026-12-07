@@ -2844,18 +2844,25 @@ memory and disk)
 
 ### Backups and moving
 
-There's no backup button yet. What to keep safe:
+**Back up the whole house** *(admin)*: [Settings → System → Backup &
+move](#settings/backup). One file holds people and their voices, rooms,
+chats, settings, plugins and, unless you untick it, your music, videos,
+pictures, documents, audiobooks and podcasts. Plug in a drive or choose a
+folder, optionally lock it with a password, and press **Back up now**.
+Domovoi doesn't make backups by itself.
 
-- the database;
-- the server's Domovoi folder: its identity, voices and trained wake
-  words;
-- your media folders.
+**Move to a new PC:** install Domovoi there, set up its admin, then in
+Backup & move press **Find backups**, choose the backup and press
+**Restore**. The new PC's media folders can be somewhere else: each song
+is still listed once.
 
-Keep the identity and the satellites won't need setting up again. A server set
-up by the installers also saves the database before every update.
+- Media files that are on this house but not in the backup are kept;
+  restore never deletes files.
+- The admin sign-in ends during the restore; sign in again with the admin
+  password of the house you backed up.
 
-The Windows installer can't keep your data through an uninstall yet.
-Ask whoever set up Domovoi. [More detail](docs/FAQ.md#how-do-i-back-up-and-restore)
+A server set up by the installers also saves the database before every
+update. [More detail](docs/FAQ.md#how-do-i-back-up-the-house-or-move-it-to-a-new-pc)
 
 ### Plugins
 

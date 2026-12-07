@@ -49,6 +49,12 @@ lands.
 * **Whole-house backup and move** (Settings → System → Backup & move): one
   archive with the database, settings, voices, plugins and, by default,
   media; optional password; checked before any restore. No schedule.
+  Restored on a new PC whose media folders are elsewhere, the library's
+  stored file paths are pointed at the new folders, so the first scan
+  lists every song once (it used to list each twice). Media files on the
+  house but not in the backup are kept; restore never deletes files. The
+  admin sign-in ends during a restore: sign in again with the backed-up
+  house's admin password.
 * **Phone backup (server side):** a paired phone at home copies chosen
   folders to the house (photos to Pictures › Phone backups, videos to
   Videos › Phone backups), visible to the household, never
@@ -103,6 +109,15 @@ lands.
   pinned `node_modules` vendored by the release before it can run.
 * The guest Wi-Fi password is sealed with `~/.domovoi/secret-box.key`; the
   whole-house backup includes it.
+* A whole-house backup records the house's media folders and `~/.domovoi`
+  (header `roots`). A restore rewrites the stored full paths under them
+  (songs, the music trash, cover-art copies, audiobooks, podcast episodes,
+  plugin folders) to this house's folders before the database is swapped
+  in. A backup from an earlier 1.6.0 build has no `roots`: they are worked
+  out from the media it carries, and without media the restore says the
+  paths couldn't be matched (the next scan can then list a song twice).
+  The restore result gains `paths_moved`, `paths_moved_by`,
+  `paths_outside`, `paths_outside_count`, `paths_roots` and `paths_note`.
 * Satellites need "Upgrade satellite" for the kids' room light.
 * Memory use: a new root path unit, `domovoi-cache-trim-now.path`, and the
   service user's `/var/lib/domovoi-cache-trim/request/` folder (installed by

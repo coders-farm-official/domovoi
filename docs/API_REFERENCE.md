@@ -817,8 +817,28 @@ never logged, stored or echoed. See
 | `GET /v1/admin/backup/archives` | **Security read** | `?folder=` | `{archives: [{path, name, size, encrypted, modified}]}`: the backups in that folder, newest first. |
 | `POST /v1/admin/backup` | **Security** + a password sign-in within 5 minutes | `{folder, include_media, password?}` | **Back up now**. `{job}`; `403` sign in again; `409` with one sentence (no such folder, a system folder, inside `~/.domovoi`, can't write, another job running, Domovoi restarting). Not enough free space fails the job before anything is written. |
 | `POST /v1/admin/backup/verify` | **Security** | `{path, password?}` | Read the whole backup back and check every SHA-256: `{job}`; the result says when it was made, by which version, what it holds. |
-| `POST /v1/admin/backup/restore` | **Security** + a password sign-in within 5 minutes | `{path, password?}` | **Restore** (move to a new PC). Checks the whole file first; refuses a backup from a newer Domovoi; then replaces the database (the old one kept as `<db>_before_restore_<time>`), puts `~/.domovoi` files back (replaced ones copied to `~/.domovoi-before-restore-<time>/`), copies in media files that aren't there (never overwrites), runs the migrations for an older backup and restarts Domovoi when it can. The admin's session ends with the old database. |
+| `POST /v1/admin/backup/restore` | **Security** + a password sign-in within 5 minutes | `{path, password?}` | **Restore** (move to a new PC). Checks the whole file first; refuses a backup from a newer Domovoi; then replaces the database (the old one kept as `<db>_before_restore_<time>`), puts `~/.domovoi` files back (replaced ones copied to `~/.domovoi-before-restore-<time>/`), copies in media files that aren't there (never overwrites, never deletes), points the restored database's stored full file paths from the backed-up house's folders at this house's (before the swap; see below), runs the migrations for an older backup and restarts Domovoi when it can. The admin's session ends with the old database: polls answer `401` until the next sign-in. |
 | `POST /v1/admin/backup/cancel` | **Security** | — | `{stopping, job}`. A backup or check stops and leaves nothing; a restore can be stopped until it starts replacing the database. |
+
+**Stored paths on restore** (`domovoi/house_backup/paths.py`). A backup's
+header carries `roots`: `{music|videos|pictures|documents|audiobooks|podcasts|home:
+[folder as set, real folder when a link makes it differ]}` (`home` is
+`~/.domovoi`). A restore rewrites every value under one of those folders,
+longest first, to the same place below this house's folder of the same
+kind, in `library_tracks.file_path`, `library_trash.original_path` /
+`trash_path`, `library_cover_art.snapshot_path` / `cache_path`,
+`audiobooks.file_path`, `podcast_episodes.file_path`,
+`podcast_subscriptions.artwork`, `plugins.install_dir` and
+`satellite_media_jobs.artifact_path`, in one transaction on the restored
+database before it is swapped in. A value already under this house's
+folders, or one whose new path another row holds, stays. A header without
+`roots` (an earlier 1.6.0 build) has them worked out from the media
+members it carries. The restore job's `result` (and `last_restore.result`)
+adds `paths_moved` (count), `paths_moved_by` (`{"table.column": n}`),
+`paths_outside` (up to 20 full paths left under none of this house's
+folders), `paths_outside_count`, `paths_roots` (`backup`, `worked out` or
+`none`) and `paths_note` (a sentence, also appended to the job's
+`message`, or `null`). Stage `paths` is reported while it runs.
 
 `domovoi.house_backup.last_backup()` → `{at, ok, size, location_label}` or
 `None` is the "last backup" line of "Is my house OK?" (`house_check`,
