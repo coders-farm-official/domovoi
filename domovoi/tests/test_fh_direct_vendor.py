@@ -434,7 +434,9 @@ def test_ci_and_the_release_both_make_the_tar_with_the_shared_script() -> None:
         for inline in ("npm ci", "npm install", "tar --sort", "fh_direct_lockcheck.py", "hyperdht"):
             assert inline not in runs, inline
         (node,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/setup-node@")]
-        assert node["with"]["node-version"] == "20"
+        # An exact Node (and so npm): the tar's bytes are npm's output, and
+        # the pin came from this version. A floating "20" could move them.
+        assert node["with"]["node-version"] == "20.20.2"
     assert rel["permissions"] == {"contents": "read"} and "environment" not in rel
     assert "secrets." not in yaml.safe_dump(rel, width=10**9)
     script = (REPO / SCRIPT).read_text(encoding="utf-8")

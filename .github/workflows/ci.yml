@@ -558,7 +558,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "20" # the Node.js Debian trixie ships in the image
+          # Exact, not "20": npm (bundled with Node) writes the tar's files, and the
+          # pin in domovoi/fh_direct/vendor.json came from this one (CI run 47926975290).
+          # The image runs Debian trixie's Node 20.
+          node-version: "20.20.2"
       # TRANSPORT.md 1.2 and 11: only the connection and encryption layer
       # ships; the packages carrying a public DHT, its bootstrap nodes or a
       # relay never do, and every licence in the tree is permissive. The
