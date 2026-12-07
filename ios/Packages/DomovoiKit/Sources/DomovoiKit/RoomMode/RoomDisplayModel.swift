@@ -99,11 +99,15 @@ public enum RoomDisplayModel {
 
     /// The results card (the dashboard kiosk's DpMedia at phone size): the
     /// spoken answer, up to six tiles, and "and more" when there are more.
+    /// A tile is the picture and its date only (owner, 2026-12-06): no AI
+    /// caption here, as on the web's Photos grid. (Chat's video cards keep
+    /// theirs: there it answers what was asked.)
     public struct Media: Equatable, Sendable {
         public var id: Int64
         public var said: String
         public var tiles: [MediaTile]
-        /// "and more on the Photos page"; nil when all are shown.
+        /// "and more on the Photos page" (or the Videos page, or both,
+        /// by what was found); nil when all are shown.
         public var more: String?
     }
 
@@ -112,18 +116,28 @@ public enum RoomDisplayModel {
         public var video: Bool
         /// "0:42": a video's best moment, on its tile; nil: none.
         public var at: String?
-        /// "Might show: …", plain text; nil: no caption.
-        public var caption: String?
         /// "Jul 14, 2025", the phone's own way; nil: unknown.
         public var date: String?
+        /// The accessible label: "photo" or "video at 0:42", and the date.
+        /// Never the caption.
         public var description: String
     }
 
-    /// "and more on the Photos page" (the results not sent are there).
-    public static let mediaMore = "and more on the Photos page"
-
-    /// A caption as every screen draws it: a guess, plain text.
-    public static func mightShow(_ caption: String) -> String { "Might show: \(caption)" }
+    /// "and more on …": the page the rest are on, in the server's words
+    /// (`media_understanding/ask.py` `_where`: the Photos page lists photos
+    /// only, the Videos page the videos, owner 2026-12-06). Read from the
+    /// kinds sent, as the server reads the kinds it found.
+    public static func mediaMore(_ kinds: Set<RoomMediaKind>) -> String {
+        let page: String
+        if kinds == [.video] {
+            page = "the Videos page"
+        } else if kinds.contains(.video) {
+            page = "the Photos and Videos pages"
+        } else {
+            page = "the Photos page"
+        }
+        return "and more on \(page)"
+    }
 
     /// `2025-07-14` → "Jul 14, 2025" (the phone's medium date); nil for
     /// anything that is not a date.
@@ -153,14 +167,15 @@ public enum RoomDisplayModel {
                 // Whole seconds, as the kiosk's time badge rounds them.
                 let at = item.atS.map { countdown(Int64(max(0, $0).rounded()) * 1000) }
                 let video = item.kind == .video
-                let caption = item.caption.map(mightShow)
                 let first = video ? "video" + (at.map { " at \($0)" } ?? "") : "photo"
+                // No caption, on the tile or in its label: the picture and
+                // its date (core-0221).
                 return MediaTile(
-                    thumb: item.thumb, video: video, at: at, caption: caption, date: date,
-                    description: ([first] + [caption, date].compactMap { $0 }).joined(separator: ", ")
+                    thumb: item.thumb, video: video, at: at, date: date,
+                    description: ([first] + [date].compactMap { $0 }).joined(separator: ", ")
                 )
             },
-            more: m.more || m.count > m.items.count ? mediaMore : nil
+            more: m.more || m.count > m.items.count ? mediaMore(Set(m.items.map(\.kind))) : nil
         )
     }
 

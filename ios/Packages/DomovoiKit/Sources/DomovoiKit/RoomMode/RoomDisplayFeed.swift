@@ -121,8 +121,9 @@ public struct RoomFeedMediaItem: Equatable, Sendable {
     /// 10 minutes, no credential: ``RoomDisplayFeed/isMediaThumbPath(_:)``);
     /// nil: none, a blank tile.
     public var thumb: String?
-    /// What it MIGHT show (a picture model's guess, untrusted): drawn as plain
-    /// text, "Might show: …"; nil: none.
+    /// What it MIGHT show (a picture model's guess, untrusted); nil: none.
+    /// Read, and not drawn: a room's screen shows the picture and its date
+    /// only (core-0221).
     public var caption: String?
     /// When it was taken, `YYYY-MM-DD`; nil: unknown.
     public var date: String?
@@ -250,7 +251,7 @@ public protocol RoomDisplaySource: AnyObject, Sendable {
 /// `media` (``RoomFeedMedia``): the results of "show me photos of the beach"
 /// said here, at most six, for `expires_in_ms`; null otherwise, and gone with
 /// the next frame sent for any other reason. A caption is a picture model's
-/// guess: plain text, "Might show: …". `thumb` is fetched from the room's own
+/// guess, read but not drawn (core-0221). `thumb` is fetched from the room's own
 /// server with no credential (``isMediaThumbPath(_:)``). Read leniently: a
 /// `media` this app cannot use is none, and the rest of the frame applies.
 ///

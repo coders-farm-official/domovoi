@@ -142,30 +142,46 @@ final class RoomDisplayMediaTests: XCTestCase {
     func testEachTileSaysWhatTheKioskSays() throws {
         let m = try XCTUnwrap(state(try fixtureFeed("with_media"), elapsed: 0).media)
         let photo = m.tiles[0], video = m.tiles[1]
-        XCTAssertEqual("Might show: A beach with a red umbrella.", photo.caption)
+        // The picture and its date only: the fixture's photo has a caption,
+        // and neither the tile nor its label says it (core-0221).
         XCTAssertEqual("Jul 14, 2025", photo.date)
         XCTAssertFalse(photo.video)
         XCTAssertNil(photo.at)
-        XCTAssertEqual("photo, Might show: A beach with a red umbrella., Jul 14, 2025", photo.description)
+        XCTAssertEqual("photo, Jul 14, 2025", photo.description)
+        XCTAssertFalse(photo.description.contains("Might show"))
+        XCTAssertFalse(photo.description.contains("umbrella"))
         XCTAssertTrue(video.video)
         XCTAssertEqual("0:42", video.at)
-        XCTAssertNil(video.caption)
         XCTAssertEqual("video at 0:42, Aug 2, 2025", video.description)
-        // 12 found, 2 sent: the rest are on the Photos page.
-        XCTAssertEqual(RoomDisplayModel.mediaMore, m.more)
-        XCTAssertEqual("Might show: a dog", RoomDisplayModel.mightShow("a dog"))
+        // 12 found, 2 sent, a photo and a video: the rest are on both pages.
+        XCTAssertEqual("and more on the Photos and Videos pages", m.more)
         XCTAssertNil(RoomDisplayModel.mediaDate("2025-13-40", locale: Locale(identifier: "en_US")))
         // All sent and no more: no line.
         let all = feed(#"{"type":"room_display","media":{"id":9,"said":"s","count":1,"more":false,"expires_in_ms":90000,"items":[{"kind":"image","thumb":null}]}}"#)
         XCTAssertNil(state(all, elapsed: 0).media?.more)
-        // A caption is drawn as it is: a link or markup is just words.
+        // A caption, hostile or not, is not on the room's screen at all.
         let hostile = feed(#"{"type":"room_display","media":{"id":10,"said":"s","count":1,"more":false,"expires_in_ms":90000,"items":[{"kind":"image","caption":"**z** [x](http://y)"}]}}"#)
-        XCTAssertEqual("Might show: **z** [x](http://y)", state(hostile, elapsed: 0).media?.tiles.first?.caption)
+        XCTAssertEqual("photo", state(hostile, elapsed: 0).media?.tiles.first?.description)
     }
 
-    /// The card draws the answer and every caption as plain text, never
-    /// Markdown or a link.
-    func testTheViewsDrawTheCaptionAsPlainText() throws {
+    /// "and more on …" names the page the rest are on, in the server's
+    /// words (`media_understanding/ask.py` WHERE_PAGE, WHERE_VIDEOS,
+    /// WHERE_BOTH).
+    func testAndMoreNamesThePageTheRestAreOn() {
+        func more(_ kinds: [String]) -> String? {
+            let items = kinds.map { #"{"kind":"\#($0)","thumb":null}"# }.joined(separator: ",")
+            let f = feed(#"{"type":"room_display","media":{"id":11,"said":"s","count":9,"more":true,"expires_in_ms":90000,"items":[\#(items)]}}"#)
+            return state(f, elapsed: 0).media?.more
+        }
+        XCTAssertEqual("and more on the Photos page", more(["image", "image"]))
+        XCTAssertEqual("and more on the Videos page", more(["video", "video"]))
+        XCTAssertEqual("and more on the Photos and Videos pages", more(["video", "image"]))
+        XCTAssertEqual("and more on the Videos page", RoomDisplayModel.mediaMore([.video]))
+    }
+
+    /// The card draws the answer as plain text, never Markdown or a link,
+    /// and draws no caption at all (core-0221).
+    func testTheViewsDrawTheAnswerAsPlainTextAndNoCaption() throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<6 { root = root.deletingLastPathComponent() }
         let views = try String(
@@ -173,7 +189,7 @@ final class RoomDisplayMediaTests: XCTestCase {
         )
         let card = try XCTUnwrap(views.components(separatedBy: "struct RoomMediaCard").dropFirst().first?
             .components(separatedBy: "struct RoomTimersCard").first)
-        XCTAssertTrue(card.contains("Text(verbatim: caption)"))
+        XCTAssertFalse(card.contains("tile.caption") || card.contains("Might show"), "no caption on a room's screen")
         XCTAssertTrue(card.contains("Text(verbatim: media.said)"))
         XCTAssertFalse(card.contains("AttributedString") || card.contains("markdown") || card.contains("Link("))
     }
