@@ -2153,9 +2153,10 @@ mark that core route too, and know that the cookie then opens it.
 **Deprecated: the older rule goes in the release after 1.6.0.** The older
 rule, where an unmarked plugin's device-tier GETs also open with the
 dashboard's media cookie, is removed in the release after 1.6.0. From then
-on, only GETs marked `@device_endpoint(by_url=True)` open without the
-`X-Device-Token` header; every other device-tier GET needs the header (or
-an admin Bearer, the dashboard's admin cookie, or `?device_token=`). A
+on, only GETs marked `@device_endpoint(by_url=True)` also open with the
+dashboard's read-only media cookie; every other device-tier GET needs the
+`X-Device-Token` header (or an admin Bearer, the dashboard's admin cookie,
+or `?device_token=`). A
 plugin whose page loads pictures, audio or video streams or downloads BY
 URL (an `<img>`, `<audio>`, `<video>`, `window.open` or a download link)
 must mark those routes now, or they stop loading in the browser then.
