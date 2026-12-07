@@ -522,10 +522,11 @@ async def test_web_clear_needs_an_admin_bearer_and_log_needs_an_adult(db_session
         r = await c.get("/api/kids-rooms/log", headers={**household, KEY_HEADER: "key-kit-phone"})
         assert r.status_code == 403 and r.json()["code"] == "not_a_household_adult"
         # The household token's answers set the read-only media cookie
-        # (#131, R7F-WEB-1): it reads like the household token, so with it
-        # alone the log is still for an adult's phone only...
+        # (#131, R7F-WEB-1). With it alone the log is never read: 403 (not
+        # an adult's phone) while the cookie reads like the household
+        # token, 401 once it opens only the media routes (R7F-WEB-2)...
         r = await c.get("/api/kids-rooms/log")
-        assert r.status_code == 403 and r.json()["code"] == "not_a_household_adult"
+        assert r.status_code in (401, 403), (r.status_code, r.text)
         # ...and with neither the token nor the cookie it is nothing at all.
         c.cookies.clear()
         assert (await c.get("/api/kids-rooms/log")).status_code == 401
