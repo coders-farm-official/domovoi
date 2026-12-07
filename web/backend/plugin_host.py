@@ -497,6 +497,23 @@ class PluginHost:
             return None
         return Path(r["install_dir"]) / "web" / "static"
 
+    def effective_status(self, slug: str) -> str | None:
+        """The plugin's status as the household should read it: the
+        registry's (the core writes it; ``load_error`` when the CORE
+        refused the load), except that a plugin THIS process refused to
+        mount (its web module failed to import, or a load check refused
+        its routes: ``load_errors``) reads ``load_error`` too, even while
+        the core loaded its half fine. Its web routes all 404 then, so
+        "ok" would be wrong; the reason is ``web_load_error``. Other
+        statuses (``uninstalled``, an existing ``load_error``) stand."""
+        r = self.rows.get(slug)
+        if r is None:
+            return None
+        status = r["status"]
+        if status in ("ok", "degraded") and self.load_errors.get(slug):
+            return "load_error"
+        return status
+
     def page_route_errors(self, slug: str) -> list[str]:
         """One message per declared page whose route the shell owns
         (F-026). Such pages are left out of the frontend manifest and the

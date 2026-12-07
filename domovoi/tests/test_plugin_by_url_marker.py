@@ -598,3 +598,185 @@ async def test_the_core_loader_records_the_rule(
         resolved = str(tmp_path.resolve())
         if resolved in sys.path:
             sys.path.remove(resolved)
+
+
+# ─── a plugin refused at LOAD does not read "ok" (Testing, cycle 160) ─────
+#
+# The web mount's refusals land in PluginHost.load_errors while the
+# registry row (the core writes it) can still say "ok": every web route
+# 404s, yet the Plugins page read "ok". The plugin list now reports
+# load_error for it, with the reason in web_load_error; a CORE refusal was
+# already recorded as load_error by the loader, and still is.
+
+# A pre-existing mismatch, older than by_url: the device marker set by hand
+# on a POST, which the walk cannot see.
+HAND_SET_DEVICE = '''
+from fastapi import APIRouter
+from domovoi import webkit
+
+router = APIRouter()
+
+
+async def sneaky():
+    return {}
+
+
+setattr(sneaky, webkit._DEVICE_MARKER, True)
+router.add_api_route("/sneaky", sneaky, methods=["POST"])
+
+
+def register(ctx):
+    ctx.add_router(router)
+
+
+def register_web(ctx):
+    ctx.add_router(router)
+'''
+
+REFUSALS = {
+    "hand-set-by-url": (HAND_SET, "is loaded by URL"),
+    "hand-set-device": (HAND_SET_DEVICE, "does not list"),
+}
+
+
+async def _not_admin(request):
+    return "missing"
+
+
+async def _admin(request):
+    return "ok"
+
+
+async def _no_details(request) -> bool:
+    return False
+
+
+async def _details(request) -> bool:
+    return True
+
+
+async def _no_notes(headers=None):
+    return {}
+
+
+async def _no_ran():
+    return {}
+
+
+@pytest.mark.parametrize("shape", sorted(REFUSALS))
+async def test_a_web_mount_refusal_reads_load_error_in_the_plugin_list(
+    shape, tmp_path: Path, monkeypatch
+) -> None:
+    from web.backend.api import plugins as plugins_api
+    from web.backend import plugin_host
+
+    source, says = REFUSALS[shape]
+    _write_plugin(tmp_path, source)
+    try:
+        host = PluginHost()
+        host.app = FastAPI()
+        row = _row(tmp_path)           # the registry says "ok": the core loaded
+        assert row["status"] == "ok"
+        host.rows = {SLUG: row}
+        host._mount_one(row)
+        assert SLUG not in host.mounted and says in host.load_errors[SLUG]
+
+        monkeypatch.setattr(plugins_api, "HOST", host)
+        monkeypatch.setattr(plugins_api, "_ran_versions", _no_ran)
+        monkeypatch.setattr(plugins_api, "_worker_notes", _no_notes)
+        monkeypatch.setattr(plugins_api, "auth_forward_headers", lambda request: {})
+        # An admin: the status and the reason in full.
+        monkeypatch.setattr(plugins_api, "check_admin_request", _admin)
+        monkeypatch.setattr(plugins_api, "plugin_details_visible", _details)
+        (entry,) = (await plugins_api.list_installed(None))["plugins"]
+        assert entry["status"] == "load_error"       # what the Plugins page pill reads
+        assert says in entry["web_load_error"]
+        assert entry["enabled"] is True              # enabled, but not working
+        # Anyone else: the same status, and only that it failed.
+        monkeypatch.setattr(plugins_api, "check_admin_request", _not_admin)
+        monkeypatch.setattr(plugins_api, "plugin_details_visible", _no_details)
+        (entry,) = (await plugins_api.list_installed(None))["plugins"]
+        assert entry["status"] == "load_error"
+        assert entry["web_load_error"] == plugin_host.WEB_LOAD_ERROR_OPEN
+    finally:
+        _forget(tmp_path)
+
+
+async def test_a_mounted_plugin_still_reads_its_registry_status(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, PLUGIN_WEB)
+    try:
+        host = PluginHost()
+        host.app = FastAPI()
+        for status in ("ok", "degraded", "load_error", "uninstalled"):
+            host.rows = {SLUG: {**_row(tmp_path), "status": status}}
+            host.load_errors = {}
+            assert host.effective_status(SLUG) == status
+        # A refused web mount over a refused core load stays load_error;
+        # over "uninstalled" it stays uninstalled.
+        host.load_errors = {SLUG: "RuntimeError: refused"}
+        host.rows = {SLUG: {**_row(tmp_path), "status": "uninstalled"}}
+        assert host.effective_status(SLUG) == "uninstalled"
+        assert host.effective_status("nope") is None
+    finally:
+        _forget(tmp_path)
+
+
+@pytest.mark.parametrize("shape", sorted(REFUSALS))
+async def test_a_core_load_refusal_is_recorded_as_load_error(
+    shape, tmp_path: Path, monkeypatch
+) -> None:
+    from domovoi import bootstrap
+    from domovoi.plugins_runtime import loader as loader_mod
+    from domovoi.plugins_runtime.contracts import ContractError
+    from domovoi.plugins_runtime.manifest import parse_manifest
+
+    source, says = REFUSALS[shape]
+    root = tmp_path
+    pkg = root / f"domovoi_plugin_{SLUG}"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    if "def register(ctx)" not in source:
+        source += "\n\ndef register(ctx):\n    ctx.add_router(router)\n"
+    (pkg / "core.py").write_text(textwrap.dedent(source), encoding="utf-8")
+    (root / "domovoi-plugin.toml").write_text(textwrap.dedent(f'''
+        [plugin]
+        slug = "{SLUG}"
+        name = "{SLUG}"
+        version = "1.0.0"
+        publisher = "tests"
+        license = "MIT"
+        description = "generated test plugin"
+        domovoi_api = ">=1.27,<2.0"
+
+        [entry_points]
+        core = "domovoi_plugin_{SLUG}.core"
+    '''), encoding="utf-8")
+    written: list[dict] = []
+
+    async def update_plugin(slug, **fields):
+        written.append({"slug": slug, **fields})
+
+    async def set_status(slug, status, last_error):
+        written.append({"slug": slug, "status": status, "last_error": last_error})
+
+    monkeypatch.setattr(loader_mod.reg, "update_plugin", update_plugin)
+    monkeypatch.setattr(loader_mod.reg, "set_status", set_status)
+    bootstrap.register_nvidia_dlls()
+    manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    try:
+        with pytest.raises(ContractError):
+            await loader_mod.LOADER.load_plugin(
+                slug=SLUG, install_dir=root, manifest=manifest,
+                foreign_corpus=[], foreign_web_routes=[], update_registry_status=True,
+            )
+        final = [w for w in written if w.get("status")][-1]
+        assert final["status"] == "load_error", written
+        assert says in (final.get("last_error") or ""), final
+        assert final.get("enabled") is False
+    finally:
+        loader_mod.LOADER.loaded.pop(SLUG, None)
+        sys.modules.pop(f"domovoi_plugin_{SLUG}.core", None)
+        _forget(tmp_path)
+        resolved = str(tmp_path.resolve())
+        if resolved in sys.path:
+            sys.path.remove(resolved)
