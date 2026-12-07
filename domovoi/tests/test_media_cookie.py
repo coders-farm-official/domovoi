@@ -707,3 +707,66 @@ def test_use_media_thumb_retries_once_after_a_renewal() -> None:
 def test_the_dashboard_source_says_so() -> None:
     src = (Path(STATIC) / "data.js").read_text(encoding="utf-8")
     assert "if (!_isCrossOriginUrl(url)) return url;" in src
+
+
+# ─── The renewal clock never spins under a fake or immediate setTimeout ───
+#
+# CI 2026-12-07: test_web_paged_lists' SETUP makes setTimeout run its
+# callback on the next microtask; the first renewal clock re-armed itself
+# from inside its own callback, so data.js span forever and every
+# jsx_interact_harness.js page test timed out. The clock now starts only
+# on a real page with a token, and a timer that fires early is not re-armed.
+
+_SANDBOX = "  const sandbox = { window, console, fetch, localStorage: storage, WebSocket, setTimeout, clearTimeout,\n"
+assert _SANDBOX in HARNESS_JS, "the shared harness's sandbox line changed shape"
+FAKE_TIMER_HARNESS = MEDIA_HARNESS.replace(
+    _SANDBOX,
+    "  let __timers = 0;\n"
+    "  const __st = (fn) => { __timers += 1; Promise.resolve().then(() => { try { fn(); } catch (_) {} }); return 0; };\n"
+    "  globalThis.__timerCount = () => __timers;\n"
+    "  const document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };\n"
+    + _SANDBOX.replace("setTimeout, clearTimeout,", "setTimeout: __st, clearTimeout, document,"),
+)
+
+TIMER_SCENARIOS = {
+    "real_page_with_token": {
+        "storage": {"domovoi-device-token": "alex-household-token"},
+        "responses": [{"status": 204, "body": ""}],
+        "script": r"""
+          await h.settle(); await h.settle();
+          const atLoad = globalThis.__timerCount();
+          await h.w.MediaCookie.recover();
+          await h.settle(); await h.settle();
+          return { atLoad, after: globalThis.__timerCount(), calls: h.calls.length };
+        """,
+    },
+    "real_page_without_token": {
+        "storage": {},
+        "responses": [OK],
+        "script": r"""
+          await h.settle(); await h.settle();
+          return { timers: globalThis.__timerCount(), calls: h.calls.length };
+        """,
+    },
+}
+
+
+def test_the_renewal_clock_cannot_spin_under_an_immediate_set_timeout(tmp_path) -> None:
+    node = shutil.which("node")
+    assert node
+    harness = tmp_path / "harness.js"
+    harness.write_text(FAKE_TIMER_HARNESS, encoding="utf-8")
+    proc = subprocess.run(
+        [node, str(harness), str(STATIC), json.dumps(TIMER_SCENARIOS)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    for name, o in out.items():
+        assert "__harness_error" not in o, f"{name}: {o.get('__harness_error')}"
+    with_token = out["real_page_with_token"]
+    # Armed once at load (a token, a real page); fired early, not re-armed.
+    assert with_token["atLoad"] <= 2, with_token
+    assert with_token["after"] - with_token["atLoad"] <= 2, with_token
+    assert with_token["calls"] == 1
+    assert out["real_page_without_token"] == {"timers": 0, "calls": 0}

@@ -439,16 +439,38 @@ const MediaCookie = (() => {
   let lastRecover = 0;   // the last one a failed picture asked for
   let lastOk = false;    // ...and whether it went through
   let pending = null;
-  // A timer that never holds a process open (Node's test harnesses run
-  // this file); a browser's timer id has no unref.
-  const later = (fn, ms) => {
-    try { const t = setTimeout(fn, ms); if (t && t.unref) t.unref(); } catch { /* no timers */ }
+  // The renewal clock. It runs only on a real browser page (a document
+  // with a visibilityState) and only while this browser holds a token:
+  // armed at load when it already does, and by any renewal that goes out.
+  // One timer at a time; a timer that fires before its time (a test
+  // harness's immediate or fake setTimeout) is NOT re-armed, so it can
+  // never spin; and it never holds a Node process open (unref).
+  let armed = false;
+  const realPage = () => {
+    try {
+      return typeof document !== 'undefined' && typeof document.visibilityState === 'string'
+        && typeof document.addEventListener === 'function';
+    } catch { return false; }
+  };
+  const arm = () => {
+    if (armed || !realPage()) return;
+    armed = true;
+    const due = Date.now() + MEDIA_COOKIE_RENEW_MS;
+    try {
+      const t = setTimeout(() => {
+        armed = false;
+        if (Date.now() < due - 1000) return;            // fired early: not a real clock
+        if (Date.now() - last >= MEDIA_COOKIE_RENEW_MS) touch(); else arm();
+      }, MEDIA_COOKIE_RENEW_MS);
+      if (t && t.unref) t.unref();
+    } catch { armed = false; }
   };
   const touch = () => {
     if (API_BASE && _isCrossOriginUrl(API_BASE)) return Promise.resolve(false);
     if (!deviceToken()) return Promise.resolve(false);
     if (pending) return pending;
     last = Date.now();
+    arm();
     pending = fetch(`${API_BASE}/api/auth/media-cookie`, {
       credentials: 'include', cache: 'no-store', headers: apiHeaders(),
     }).then((r) => r.ok, () => false).then((ok) => { pending = null; return ok; });
@@ -461,18 +483,18 @@ const MediaCookie = (() => {
     lastRecover = Date.now();
     return touch().then((ok) => { lastOk = ok; return ok; });
   };
-  const tick = () => {
-    if (Date.now() - last >= MEDIA_COOKIE_RENEW_MS) touch();
-    later(tick, MEDIA_COOKIE_RENEW_MS);
-  };
   // Not at once: the page's own first API calls set the cookie on load.
   last = Date.now();
-  later(tick, MEDIA_COOKIE_RENEW_MS);
-  try {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && Date.now() - last >= MEDIA_COOKIE_RENEW_MS) touch();
-    });
-  } catch { /* no document (test harness) */ }
+  if (realPage()) {
+    let hasToken = false;
+    try { hasToken = !!deviceToken(); } catch { /* storage refused */ }
+    if (hasToken && !(API_BASE && _isCrossOriginUrl(API_BASE))) arm();
+    try {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - last >= MEDIA_COOKIE_RENEW_MS) touch();
+      });
+    } catch { /* no listener */ }
+  }
   return { touch, recover };
 })();
 
