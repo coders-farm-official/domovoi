@@ -1,0 +1,12 @@
+-- V108 — drop "Whatcha need?" and "Hiya!" from every house's wake
+-- greetings (1.6.0), the same way V095 dropped "Mm-hmm?".
+--
+-- The owner's decision (2026-12-07): remove both from EVERY house, existing
+-- ones included, silently, even where someone kept them or switched them
+-- back on. V001 seeded both as default greetings. A new migration rather
+-- than an edit to V095: Flyway checks the checksum of every migration a
+-- house has already applied, and test houses on the 1.6.0 branch have V095.
+--
+-- A greeting row has no references (the satellites read the enabled list
+-- each time), so a plain delete is safe.
+DELETE FROM client_greetings WHERE text IN ('Whatcha need?', 'Hiya!');
