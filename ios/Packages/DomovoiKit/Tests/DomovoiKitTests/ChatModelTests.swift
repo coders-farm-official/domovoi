@@ -521,10 +521,19 @@ final class ChatModelTests: XCTestCase {
         model.start()
         await settleUntil({ !model.rows.isEmpty })
         guard let row = model.rows.first else { return XCTFail("no rows") }
-        let before = house.seen.current.count
         model.rename(row, to: "   ")
         await nothingHappens()
-        XCTAssertEqual(before, house.seen.current.count)
+        // No PATCH, rather than no request at all: `start()`'s own reads can
+        // still be landing after the rows arrive, so a count taken then can
+        // grow without any rename being sent (seen on CI, 160-0018).
+        XCTAssertFalse(
+            house.seen.current.contains("PATCH /api/chat/threads/\(row.id)"),
+            "\(house.seen.current)"
+        )
+        XCTAssertFalse(
+            house.seen.current.contains { $0.hasPrefix("PATCH ") },
+            "no write at all: \(house.seen.current)"
+        )
         XCTAssertNil(model.renaming, "and the dialog still closed")
     }
 
