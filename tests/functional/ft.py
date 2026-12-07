@@ -71,7 +71,10 @@ Isolation model (nothing here touches a real install):
     pinned in the environment (the dashboard refuses to change a pinned
     answer), so `ft.py internet on|off` and the dashboard can toggle it. An
     INTERNET_ACCESS inherited from the shell is dropped; `--env
-    INTERNET_ACCESS=...` pins it on purpose. Without a core the web's
+    INTERNET_ACCESS=...` pins it on purpose. When the run creates the
+    checkout's settings file, the answer is also written there before the
+    core boots (not a pin), so a fresh core never fetches anything in the
+    minute before the admin claim. Without a core the web's
     environment carries it, fixed for the run.
   * Settings file: the core's Settings env_file is fixed to
     <checkout>/domovoi/.env and every dashboard or admin save writes there
@@ -1129,6 +1132,10 @@ def cmd_up(args) -> None:
         say(f"sound clips: {seeded} seeded from {_sounds_cache.cache_dir(sounds_key)}" if seeded
             else f"sound clips: no cache yet ({_sounds_cache.cache_dir(sounds_key)}); the first boot "
                  "renders them (several minutes)")
+        if _internet.seed_env_file(Path(repo_env["path"]), internet, internet_pin,
+                                   bool(repo_env["existed_at_up"])):
+            say(f"internet answer {internet} written to {repo_env['path']} before boot "
+                "(set again and read back through the admin API after the claim)")
         core_pid = start_detached([sys.executable, "-c", core_boot(bind)], cwd=REPO,
                                   env=cenv, log_path=logs / "core.out.log")
         # The secret goes to the relay through its environment only; it is
