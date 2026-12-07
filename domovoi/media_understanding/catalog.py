@@ -506,6 +506,7 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
     from domovoi.media_understanding import organize
 
     await organize.relink_parked(s, lib, new, complete=w.complete, bucket=bucket)
+    await pair_heic(s, lib.id)
 
     # Files the runner found missing (a drive away) and that are back.
     await s.execute(text(
@@ -517,6 +518,39 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
         "ON CONFLICT (library_id) DO UPDATE SET walked_at = now(), present = true, files = :f, updated_at = now()"),
         {"l": lib.id, "f": len(found)})
     return stats
+
+
+#: A HEIC photo and its JPEG copy: the same name in the same folder
+#: (owner question 18, V111). Case doesn't matter: IMG_1.HEIC, img_1.jpg.
+HEIC_RE = r"\.(heic|heif)$"
+JPEG_RE = r"\.(jpg|jpeg)$"
+_STEM = "lower(regexp_replace({c}, '\\.[^./]+$', ''))"
+
+
+async def pair_heic(s: Any, library_id: str) -> int:
+    """Pair each HEIC photo of a library with the JPEG copy beside it (the
+    phones upload both), and unpair one whose JPEG was renamed away. Photos
+    then shows one picture, the JPEG, and uses it for thumbnails,
+    understanding and friend shares; a HEIC with no pair stays as it was.
+    A JPEG that goes missing unpairs (the HEIC shows again until it is
+    back); one deleted for good unpairs by its foreign key. Returns how many
+    rows changed."""
+    stem_h, stem_j = _STEM.format(c="h.rel_path"), _STEM.format(c="j.rel_path")
+    r1 = await s.execute(text(
+        "UPDATE media_items h SET paired_jpeg_id = NULL FROM media_items j "
+        "WHERE h.library_id = :l AND h.paired_jpeg_id = j.id "
+        f"AND (j.library_id <> h.library_id OR {stem_h} <> {stem_j} OR lower(j.rel_path) !~ :jpg "
+        "OR j.missing_since IS NOT NULL)"),
+        {"l": library_id, "jpg": JPEG_RE})
+    r2 = await s.execute(text(
+        "UPDATE media_items h SET paired_jpeg_id = p.jid FROM ("
+        f"  SELECT DISTINCT ON (h.id) h.id AS hid, j.id AS jid FROM media_items h JOIN media_items j "
+        f"    ON j.library_id = h.library_id AND {stem_j} = {stem_h} AND j.id <> h.id "
+        "   WHERE h.library_id = :l AND lower(h.rel_path) ~ :heic AND lower(j.rel_path) ~ :jpg "
+        "     AND j.kind = 'image' AND j.missing_since IS NULL ORDER BY h.id, j.id) p "
+        "WHERE h.id = p.hid AND h.paired_jpeg_id IS DISTINCT FROM p.jid"),
+        {"l": library_id, "heic": HEIC_RE, "jpg": JPEG_RE})
+    return int(r1.rowcount or 0) + int(r2.rowcount or 0)
 
 
 async def forget_paths(s: Any, library_id: str, rel_paths: Iterable[str]) -> int:

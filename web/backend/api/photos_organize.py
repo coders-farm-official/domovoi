@@ -111,9 +111,15 @@ async def viewer(request: Request, s: Any) -> org.Viewer:
     who = device_person(device, request) if device is not None else None
     person = who.person_id if who is not None and who.state == "linked" else None
     sw = await switches.read(s)
+    child = False
+    if person is not None:
+        from sqlalchemy import text
+
+        child = bool((await s.execute(text("SELECT is_child FROM people WHERE id = :p"),
+                                      {"p": person})).scalar())
     return org.Viewer(person_id=person, shared=shared, admin=await devices_api.caller_is_admin(request),
                       faces_on=bool(sw["faces"]), places_on=bool(sw["places"]),
-                      understanding=bool(sw["enabled"]))
+                      understanding=bool(sw["enabled"]), child=child)
 
 
 def _bad_cursor(e: org.BadCursor) -> HTTPException:
@@ -279,6 +285,13 @@ async def create_album(request: Request, body: dict[str, Any] = Body(...)) -> di
         return _public(await org.album(s, v, album_id) or {})
 
 
+def _not_following(a: dict[str, Any]) -> None:
+    """An album that follows a friend's: its photos come from them (409)."""
+    if a.get("follows"):
+        raise HTTPException(status_code=409, detail=(
+            f"This album follows {a['follows']['friend_name']}'s album. Photos come from them."))
+
+
 async def _visible(s: Any, v: org.Viewer, album_id: int) -> dict[str, Any]:
     a = await org.album(s, v, album_id)
     if a is None:
@@ -376,6 +389,7 @@ async def add_to_album(album_id: int, request: Request, body: dict[str, Any] = B
     async with session_scope() as s:
         v = await viewer(request, s)
         a = await _visible(s, v, album_id)
+        _not_following(a)
         if not a["can_change_items"]:
             raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
         if await org.video_ids(s, ids):
@@ -394,6 +408,7 @@ async def remove_from_album(album_id: int, request: Request, body: dict[str, Any
     async with session_scope() as s:
         v = await viewer(request, s)
         a = await _visible(s, v, album_id)
+        _not_following(a)
         if not a["can_change_items"]:
             raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
         try:

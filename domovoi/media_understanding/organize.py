@@ -84,6 +84,9 @@ class Viewer:
     #: "Understand photos and videos": off, no caption, tag or text is
     #: shown, even one worked out before (owner, 2026-12-03: hidden).
     understanding: bool = True
+    #: The person is marked as a child (V102): never shares, sends or
+    #: accepts with friend houses, and never adds to a shared album.
+    child: bool = False
 
     @property
     def places(self) -> bool:
@@ -241,7 +244,8 @@ async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None =
     month jump's list), so "showing 69 of 1,204" is true on every page."""
     limit = max(1, min(int(limit), PAGE_MAX))
     p: dict[str, Any] = dict(params or {})
-    w = ["m.missing_since IS NULL", "m.kind = 'image'", *(where or [])]
+    # A HEIC with its JPEG copy shows once: as the JPEG (V111).
+    w = ["m.missing_since IS NULL", "m.kind = 'image'", "m.paired_jpeg_id IS NULL", *(where or [])]
     tw = list(w)
     tp = dict(p)
     edge = total_before if total_before is not None else before
@@ -281,7 +285,7 @@ async def months(s: Any) -> list[dict[str, int]]:
     bucketed in SQL."""
     from domovoi import household_time
 
-    kw = "AND kind = 'image' "
+    kw = "AND kind = 'image' AND paired_jpeg_id IS NULL "
     p: dict[str, Any] = {}
     lo, hi = (await s.execute(text(
         f"SELECT min(coalesce(taken_at, to_timestamp(mtime))), max(coalesce(taken_at, to_timestamp(mtime))) "
@@ -500,7 +504,13 @@ def clean_name(raw: Any) -> str:
 
 def can_change_items(v: Viewer, album: dict[str, Any]) -> bool:
     """Add or take out photos: a private album's owner; a household album:
-    :attr:`Viewer.can_change`."""
+    :attr:`Viewer.can_change`. Never an album that follows a friend's
+    (its photos come from them), and an album shared with a friend house
+    only by someone allowed to share (owner question 1: not a child)."""
+    if album.get("follows_friend"):
+        return False
+    if album.get("shared_with") and v.child and not v.admin:
+        return False
     if album["private_to"] is not None:
         return not v.shared and v.person_id is not None and album["private_to"] == v.person_id
     return v.can_change
@@ -524,7 +534,13 @@ def _album(r: Any, v: Viewer) -> dict[str, Any]:
            "count": int(a.get("n") or 0), "can_edit": can_edit(v, a),
            "can_change_items": can_change_items(v, a),
            "mine": v.person_id is not None and a["created_by"] == v.person_id,
-           "cover": None}
+           "cover": None,
+           # Friend houses (1.6.0, FRIEND-SHARES 1.1): the friend this album
+           # follows, and the friends it is shared with (names as this house
+           # calls them; only ever shown to people who can see the album).
+           "follows": ({"friend_name": a["follows_friend"], "their_title": a["follows_title"]}
+                       if a.get("follows_friend") else None),
+           "shared_with": list(a.get("shared_with") or [])}
     if a.get("cover_library_id") is not None:
         out["cover"] = {"id": int(a["cover_id"]), "library_id": a["cover_library_id"],
                         "path": a["cover_rel_path"], "kind": a["cover_kind"]}
@@ -537,12 +553,24 @@ def _album(r: Any, v: Viewer) -> dict[str, Any]:
 _ALBUM_SQL = """
 SELECT a.id, a.name, a.private_to, a.created_by, a.updated_at,
        (SELECT count(*) FROM photo_album_items ai JOIN media_items mi ON mi.id = ai.item_id
-         WHERE ai.album_id = a.id AND mi.missing_since IS NULL AND mi.kind = 'image') AS n,
-       c.id AS cover_id, c.library_id AS cover_library_id, c.rel_path AS cover_rel_path, c.kind AS cover_kind
+         WHERE ai.album_id = a.id AND mi.missing_since IS NULL AND mi.kind = 'image'
+           AND mi.paired_jpeg_id IS NULL) AS n,
+       c.id AS cover_id, c.library_id AS cover_library_id, c.rel_path AS cover_rel_path, c.kind AS cover_kind,
+       fol.friend_name AS follows_friend, fol.their_title AS follows_title,
+       (SELECT coalesce(array_agg(f.local_name ORDER BY lower(f.local_name)), '{}')
+          FROM friend_houses_spaces sp JOIN friend_houses_friends f ON f.id = sp.friend_id
+         WHERE sp.local_album_id = a.id AND sp.kind = 'album' AND sp.origin = 'us'
+           AND sp.state = 'active') AS shared_with
   FROM photo_albums a
   LEFT JOIN LATERAL (
+       SELECT coalesce(f.local_name, 'A friend house') AS friend_name, coalesce(sp.their_title, sp.title) AS their_title
+         FROM friend_houses_spaces sp LEFT JOIN friend_houses_friends f ON f.id = sp.friend_id
+        WHERE sp.local_album_id = a.id AND sp.kind = 'album' AND sp.origin = 'them' AND sp.state = 'active'
+        LIMIT 1) fol ON true
+  LEFT JOIN LATERAL (
        SELECT mi.id, mi.library_id, mi.rel_path, mi.kind FROM media_items mi
-        WHERE mi.missing_since IS NULL AND mi.kind = 'image' AND (mi.id = a.cover_item_id OR mi.id IN
+        WHERE mi.missing_since IS NULL AND mi.kind = 'image' AND mi.paired_jpeg_id IS NULL
+          AND (mi.id = a.cover_item_id OR mi.id IN
               (SELECT item_id FROM photo_album_items WHERE album_id = a.id))
         ORDER BY (mi.id = a.cover_item_id) DESC, coalesce(mi.taken_at, to_timestamp(mi.mtime)) DESC, mi.id DESC
         LIMIT 1) c ON true
@@ -598,7 +626,7 @@ async def add_items(s: Any, album_id: int, ids: list[int]) -> int:
     r = await s.execute(text(
         "INSERT INTO photo_album_items (album_id, item_id) "
         "SELECT :a, id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) AND missing_since IS NULL "
-        "AND kind = 'image' ON CONFLICT DO NOTHING"), {"a": album_id, "ids": ids})
+        "AND kind = 'image' AND paired_jpeg_id IS NULL ON CONFLICT DO NOTHING"), {"a": album_id, "ids": ids})
     await s.execute(text("UPDATE photo_albums SET updated_at = now() WHERE id = :a"), {"a": album_id})
     return int(r.rowcount or 0)
 
