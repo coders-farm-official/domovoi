@@ -121,6 +121,43 @@ domovoi plugin pack <path>               # validate + build the installable zip
 python -m web.scripts.dump_openapi       # regenerate web/openapi.json after endpoint changes
 ```
 
+### A second core on the same machine
+
+A dev or test core can run beside an installed house on one Docker (the
+Windows installer's distro next to your checkout, say). Each house has its
+own Docker identity (`domovoi/docker_names.py`): the containers, volumes,
+compose projects and networks it makes carry its own suffix and the label
+`org.domovoi.house=<suffix>` (and a home stamp, `org.domovoi.home`, naming its
+data folder), and its container guard, plugin uninstalls and purges never
+touch the other house's. Give the second core its own database (the identity
+lives there) and its own `~/.domovoi` (a copy of the identity lives there
+too).
+
+One network is the exception, deliberately: Friend Houses' `domovoi-fh`
+(subnet `172.31.254.0/24`, bridge `domovoi-fh0`) is ONE network every house
+on the Docker shares, unlabelled, because the installers' firewall is keyed
+to that subnet and bridge. Each house's Tor joins it in a container of its
+own (its own suffix, its own keys), so the houses stay isolated from each
+other; a house uses the network as it finds it, and no house ever removes
+it (an empty one costs nothing, and another house's Tor may be on it).
+
+The compose stack (the database, the search helper) is the installed
+house's and stays under its bare names. Start the second core with
+`DOMOVOI_MANAGE_SEARXNG=0` so it never starts or stops the house's search
+helper (SearXNG) through compose, and point it at a database other than the
+compose one on 6432, so its container guard doesn't claim the house's
+compose containers either. Ports are not shared out: give the second core
+its own (`DOMOVOI_*_PORT`, the music players' port bases) where the house's
+are taken. Two houses from before 1.6.0 on one Docker carry no labels: the
+Linux `uninstall.sh` can't tell them apart and removes both houses'
+unlabelled `domovoi-*` objects, as it always did (upgrade both first;
+docs/LINUX_HOST.md). And a copy of a house restored next to it (its backup)
+is found by its containers' home stamps, so it takes an identity of its
+own; a copy made before the original ever made a stamped container can't
+be told apart that way, and a copy upgraded to 1.6.0 before its original
+may make the ORIGINAL take the new identity (both end up distinct; the
+original's music players are made anew).
+
 ---
 
 ## Running the tests

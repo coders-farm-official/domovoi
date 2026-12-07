@@ -610,7 +610,7 @@ check_venv() {
 
 check_docker() {
   local out
-  if ! out=$(as_user docker compose -f "$REPO/domovoi/docker-compose.yml" ps --quiet 2>&1 >/dev/null); then
+  if ! out=$(as_user docker compose -f "$REPO/domovoi/docker-compose.yml" ps --quiet 2>&1 >/dev/null </dev/null); then
     stop "docker compose doesn't work for $SVC_USER: $(tail_of "$out" 1)" \
       "domovoi-db runs it as $SVC_USER, and so does every update. The usual fix is" \
       "  sudo usermod -aG docker $SVC_USER" \

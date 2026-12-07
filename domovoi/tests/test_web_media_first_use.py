@@ -232,21 +232,26 @@ def test_settings_says_where_it_looks_and_links_to_media_folders(driven) -> None
 
 def test_the_photos_page_lists_items_not_looked_at_yet(driven) -> None:
     o = driven["photos_first_use"]
-    assert "/api/media/search?q=" in o["hooks"]
-    for name in ("cat.jpg", "dog.jpg", "party.mp4", "broken.jpg"):
-        assert name in o["blob"], name
-    assert o["blob"].count("not looked at yet") == 2
-    assert "being looked at now" in o["blob"] and "couldn’t be read" in o["blob"]
-    assert "None of 15 looked at so far." in o["blob"]
+    assert "/api/media/search?q=&kind=image" in o["hooks"]
+    for name in ("cat.jpg", "dog.jpg", "broken.jpg"):
+        assert f"open {name}" in o["labels"], name
+    # photos only (owner, 2026-12-06): the clip is on the Videos page
+    assert "party.mp4" not in o["blob"] and not [x for x in o["labels"] if "party.mp4" in x]
+    # A tile is the picture and its date only (owner, 2026-12-06): no
+    # per-tile state; the line above the grid says how many are done.
+    assert "not looked at yet" not in o["blob"]
+    assert "being looked at now" not in o["blob"] and "couldn’t be read" not in o["blob"]
+    # the photos' count, not the photos' and the videos'
+    assert "None of 8 looked at so far." in o["blob"]
     assert "nothing looked at yet" not in o["blob"]
-    assert o["imgs"] >= 4
-    assert "Search photos and videos" in o["inputs"]
+    assert o["imgs"] >= 3
+    assert "Search photos" in o["inputs"]
     assert "#settings/photos-and-videos" in o["hrefs"]
 
 
 def test_understanding_off_still_lists_what_is_catalogued(driven) -> None:
     o = driven["photos_off_catalogued"]
-    assert "cat.jpg" in o["blob"] and "Understanding is off" in o["blob"]
+    assert "open cat.jpg" in o["labels"] and "Understanding is off" in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"] and "An admin turns it on" not in o["blob"]
     # PHO-03: not the admin wording for the household.
     h = driven["photos_off_catalogued_household"]
@@ -254,18 +259,19 @@ def test_understanding_off_still_lists_what_is_catalogued(driven) -> None:
     assert "Chat & AI" not in h["blob"] and "#settings/photos-and-videos" not in h["hrefs"]
     e = driven["photos_off_empty"]
     # 1.6.0: the catalogue walks with understanding off too.
-    assert "no photos or videos found yet" in e["blob"] and "Understanding photos and videos is off" in e["blob"]
+    assert "no photos found yet" in e["blob"] and "Understanding photos and videos is off" in e["blob"]
     assert "#files" in e["hrefs"]
     assert not [h for h in e["hooks"] if h.startswith("/api/media/search")]
     n = driven["photos_on_empty"]
-    assert "no photos or videos found yet" in n["blob"] and "#files" in n["hrefs"]
+    assert "no photos found yet" in n["blob"] and "#files" in n["hrefs"]
+    assert "Videos are on the Videos page" in n["blob"]
     assert "every hour (Rescan in Settings looks now)" in n["blob"]
 
 
 def test_no_progress_line_once_everything_is_looked_at(driven) -> None:
     o = driven["photos_all_done"]
     assert "looked at so far" not in o["blob"] and "not looked at yet" not in o["blob"]
-    assert "cat.jpg" in o["blob"]
+    assert "open cat.jpg" in o["labels"]
 
 
 # ─── Media ▸ Videos: Info on the tiles and in the player ─────────────────

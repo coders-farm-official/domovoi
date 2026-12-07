@@ -49,8 +49,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import ai_features, egress, net_safety, whisper_cache
-from domovoi.admin_auth import require_admin_mutation, require_admin_read
+from domovoi import admin_auth, ai_features, egress, net_safety, whisper_cache
+from domovoi.admin_auth import require_admin_mutation, require_admin_read, require_admin_security
 from domovoi.clients import ollama as ollama_client
 from domovoi.config import settings as core_settings
 from domovoi.config_schema import EDITABLE_FIELDS
@@ -292,7 +292,11 @@ class SetActiveBody(BaseModel):
     compute_type: str | None = Field(default=None, min_length=1, max_length=40)
 
 
-@router.post("/active")
+# The security tier at this hop too (F-045): the core's config write is
+# that tier, but an anonymous caller here was answered 409 ("not
+# installed") or 401 depending on the model it named, before the core was
+# ever asked.
+@router.post("/active", dependencies=[Depends(require_admin_security)])
 async def set_active(body: SetActiveBody, request: Request):
     """Switch the model in a role slot. Writes the mapped config field through
     the Domovoi server (validate → persist → live-apply where the tier allows).
@@ -397,6 +401,33 @@ async def get_memory(request: Request):
     an admin read at both hops."""
     return bridge_response(
         *await get_admin("/v1/admin/memory", headers=auth_forward_headers(request), timeout=20.0)
+    )
+
+
+@router.get("/memory-use", dependencies=[Depends(require_admin_read)])
+async def get_memory_use(request: Request):
+    """Settings -> System -> Health -> Memory use (domovoi/smart_memory.py):
+    the choice, the household's learned talking hours, what each voice
+    model is kept loaded for now, the smaller tool model, and "using X GB
+    now, up to Y GB". Admins only at both hops: the talking hours say when
+    people are home. Proxied from the core's ``/v1/admin/memory-use``."""
+    return bridge_response(
+        *await get_admin("/v1/admin/memory-use", headers=auth_forward_headers(request), timeout=20.0)
+    )
+
+
+class MemoryUseBody(BaseModel):
+    mode: Literal["smart", "always_ready", "lowest"]
+
+
+@router.post("/memory-use", dependencies=[Depends(require_admin_security)])
+async def set_memory_use(body: MemoryUseBody, request: Request):
+    """Save Memory use (``memory_use``: smart, always_ready or lowest)
+    through the core's config path, a security-tier admin write like every
+    settings save. The loaded models take the new choice at once."""
+    return bridge_response(
+        *await post_admin("/v1/admin/config", {"changes": {"memory_use": body.mode}},
+                          headers=auth_forward_headers(request))
     )
 
 
@@ -555,7 +586,17 @@ async def start_pull(body: PullBody) -> dict[str, Any]:
 async def cancel_pull(job_id: int) -> dict[str, Any]:
     """Request cancellation of an in-flight pull. Cooperative: the streaming
     task checks the cancel flag between progress lines, aborts the transfer,
-    and marks the job ``cancelled``. Admin tier, like the pull it stops."""
+    and marks the job ``cancelled``. Admin tier, like the pull it stops.
+    ``404`` for a job id there is no pull for (F-045: it answered 200
+    ``{cancelled: N}`` for any number); a pull that already ended answers
+    ``{cancelled: null, status}``: nothing was stopped."""
+    async with session_scope() as s:
+        row = (await s.execute(text("SELECT status FROM model_jobs WHERE id = :id"),
+                               {"id": job_id})).first()
+    if row is None and job_id not in _pull_tasks:
+        raise HTTPException(status_code=404, detail=f"no pull {job_id}")
+    if row is not None and row[0] not in ("pending", "running") and job_id not in _pull_tasks:
+        return {"cancelled": None, "status": row[0]}
     _cancelled.add(job_id)
     task = _pull_tasks.get(job_id)
     if task is not None:
@@ -591,14 +632,44 @@ async def cancel_pull(job_id: int) -> dict[str, Any]:
 _AI_ROLES = ("qa", "tool", "vision")
 
 
+async def _ai_reader_is_admin(request: Request | None) -> bool:
+    """Whether this caller may read the AI card's detail: the admin read
+    tier (a live Bearer, the dashboard cookie that renders admin state, or
+    a box nobody has claimed yet), like ``require_admin_read``. A check
+    that can't run is not an admin."""
+    if request is None:
+        return False
+    try:
+        result = await admin_auth.check_admin_request(request)
+    except Exception:  # noqa: BLE001 — can't tell: the open answer only
+        return False
+    return result in ("ok", "pre-setup", "cookie-only")
+
+
 @router.get("/ai")
 async def get_ai_features(request: Request) -> dict[str, Any]:
-    """The AI switch for the Models page and the shell. Open (the answer is
-    in ``/api/capabilities`` too). ``models``: the qa / tool / vision role
-    models with ``installed`` (None when Ollama or the config couldn't be
-    asked) and ``download_gb`` (None for a model whose size the repo
-    doesn't record); ``missing_gb``: what turning AI on would download,
-    None when part of it is unknown."""
+    """The AI switch, tiered by who asks (security review R7: the open
+    answer named the house's models and its internet answer).
+
+    * Anyone (signed out, the household device token, a member's phone):
+      ``{"enabled": bool}`` only, what the dashboard needs before sign-in.
+      The shell's Chat link reads ``features.ai`` in ``/api/capabilities``;
+      the phone apps don't call this route.
+    * An admin (the admin read tier): the Models card's whole state,
+      :func:`_ai_state`. The page reads it again on sign-in."""
+    if not await _ai_reader_is_admin(request):
+        return {"enabled": ai_features.enabled()}
+    return await _ai_state(request)
+
+
+async def _ai_state(request: Request | None) -> dict[str, Any]:
+    """The Models card's AI state, for an admin. ``models``: the qa / tool
+    / vision role models with ``installed`` (None when Ollama or the
+    config couldn't be asked) and ``download_gb`` (None for a model whose
+    size the repo doesn't record); ``missing_gb``: what turning AI on
+    would download, None when part of it is unknown; ``locked``: the
+    server's environment sets it; ``internet_off``: the box stays off the
+    internet."""
     status, payload = await get_admin("/v1/admin/config", headers=auth_forward_headers(request))
     by_name = (
         {f["name"]: f for f in payload.get("fields", [])}
@@ -671,7 +742,7 @@ async def set_ai_features(body: AiFeaturesBody, request: Request):
     if "ai_features" in (payload.get("rejected") or {}):
         return out
     if body.enabled and body.install:
-        state = await get_ai_features(request)
+        state = await _ai_state(request)
         for model in state["missing"]:
             try:
                 res = await start_pull(PullBody(model=model))

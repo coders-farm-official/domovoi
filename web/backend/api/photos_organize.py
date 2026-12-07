@@ -35,16 +35,21 @@ owner spec 2026-12-03). The queries are in
 * **More like this** answers 409 unless "Understand photos and videos" and
   the house's AI features are both on (the button is hidden then).
 
+* **Photos only** (owner, 2026-12-06): no view lists a video, phone
+  camera clips included (they live on the Videos page). Hearting a video
+  or adding one to an album answers 422. A heart or album row left on a
+  video from before is simply not shown.
+
 Routes (reads household, writes household unless said):
 
-* ``GET  /api/photos/timeline?kind=&month=YYYY-MM&cursor=&limit=``
-* ``GET  /api/photos/months?kind=``: ``{"months": [{"year", "month", "count"}]}``
-* ``GET  /api/photos/favorites?person_id=&cursor=&kind=&limit=`` (one person's hearts; the caller's when left out)
+* ``GET  /api/photos/timeline?month=YYYY-MM&cursor=&limit=``
+* ``GET  /api/photos/months``: ``{"months": [{"year", "month", "count"}]}``
+* ``GET  /api/photos/favorites?person_id=&cursor=&limit=`` (one person's hearts; the caller's when left out)
 * ``GET  /api/photos/favorites/people``: who has liked something, with counts
 * ``PUT|DELETE /api/photos/items/{id}/favorite`` (a linked phone or browser)
 * ``GET  /api/photos/items/{id}/albums``
 * ``GET  /api/photos/albums`` · ``POST /api/photos/albums {name, private}``
-* ``GET  /api/photos/albums/{id}?cursor=&kind=&limit=``
+* ``GET  /api/photos/albums/{id}?cursor=&limit=``
 * ``PATCH /api/photos/albums/{id} {name?, private?, cover_item_id?}`` · ``DELETE /api/photos/albums/{id}``
 * ``POST|DELETE /api/photos/albums/{id}/items {item_ids: [≤500]}``
 * ``GET  /api/photos/places`` · ``GET /api/photos/places/items?name=|at_home=true|no_town=true&cursor=``
@@ -91,7 +96,8 @@ CHANGE_NEEDS_PERSON = ("albums are changed from people's own phones and browsers
 SHARED_EDIT = "albums can't be renamed, changed or deleted on a shared screen"
 
 MONTH = re.compile(r"(\d{4})-(\d{2})")
-KIND = "^(image|video)$"
+ONLY_PHOTOS_HEART = "Only photos can be hearted"
+ONLY_PHOTOS_ALBUM = "Only photos go in albums"
 
 
 async def viewer(request: Request, s: Any) -> org.Viewer:
@@ -138,22 +144,22 @@ def _ids(raw: Any) -> list[int]:
 
 
 @router.get("/timeline", dependencies=READ)
-async def timeline(request: Request, kind: str | None = Query(None, pattern=KIND),
+async def timeline(request: Request,
                    month: str | None = Query(None, max_length=7), cursor: str | None = Query(None, max_length=48),
                    limit: int = Query(org.PAGE_DEFAULT, ge=1, le=org.PAGE_MAX)) -> dict[str, Any]:
     mo = _month(month)
     async with session_scope() as s:
         v = await viewer(request, s)
         try:
-            return await org.timeline(s, v, kind=kind, cursor=cursor, month=mo, limit=limit)
+            return await org.timeline(s, v, cursor=cursor, month=mo, limit=limit)
         except org.BadCursor as e:
             raise _bad_cursor(e) from None
 
 
 @router.get("/months", dependencies=READ)
-async def months(kind: str | None = Query(None, pattern=KIND)) -> dict[str, Any]:
+async def months() -> dict[str, Any]:
     async with session_scope() as s:
-        return {"months": await org.months(s, kind)}
+        return {"months": await org.months(s)}
 
 
 # ─── Favorites ───────────────────────────────────────────────────────────
@@ -166,7 +172,6 @@ def _no_shared(v: org.Viewer) -> None:
 
 @router.get("/favorites", dependencies=READ)
 async def favorites(request: Request, person_id: int | None = Query(None, ge=1),
-                    kind: str | None = Query(None, pattern=KIND),
                     cursor: str | None = Query(None, max_length=48),
                     limit: int = Query(org.PAGE_DEFAULT, ge=1, le=org.PAGE_MAX)) -> dict[str, Any]:
     """One person's hearts ("Liked by <person>"): ``person_id``, or the
@@ -181,7 +186,7 @@ async def favorites(request: Request, person_id: int | None = Query(None, ge=1),
         if name is None:
             raise HTTPException(status_code=404, detail="no such person")
         try:
-            page = await org.favorites(s, v, who, cursor=cursor, kind=kind, limit=limit)
+            page = await org.favorites(s, v, who, cursor=cursor, limit=limit)
         except org.BadCursor as e:
             raise _bad_cursor(e) from None
     return {"person": {"id": who, "name": name, "me": who == v.person_id}, **page}
@@ -202,8 +207,12 @@ async def _favorite(request: Request, item_id: int, on: bool) -> dict[str, Any]:
         _no_shared(v)
         if v.person_id is None:
             raise HTTPException(status_code=403, detail=HEART_NEEDS_PERSON)
-        if not await org.item_exists(s, item_id):
+        kind = await org.item_kind(s, item_id)
+        if kind is None:
             raise HTTPException(status_code=404, detail="no such photo or video")
+        if on and kind != "image":
+            # Taking an old heart off a video still works: it tidies up.
+            raise HTTPException(status_code=422, detail=ONLY_PHOTOS_HEART)
         await org.set_favorite(s, v.person_id, item_id, on)
         return {"id": item_id, "favorite": on, "liked_by": await org.liked_by(s, item_id)}
 
@@ -229,13 +238,17 @@ def _public(a: dict[str, Any]) -> dict[str, Any]:
 async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
     async with session_scope() as s:
         v = await viewer(request, s)
-        if not await org.item_exists(s, item_id):
+        kind = await org.item_kind(s, item_id)
+        if kind is None:
             raise HTTPException(status_code=404, detail="no such photo or video")
-        out = {"id": item_id, "albums": await org.item_albums(s, v, item_id),
-               "favorite": await org.is_favorite(s, v.person_id, item_id),
-               "can_like": v.person_id is not None and not v.shared}
+        # Photos only (owner, 2026-12-06): a video shows no hearts or albums,
+        # even rows left on it from before (PHO-21).
+        photo = kind == "image"
+        out = {"id": item_id, "albums": await org.item_albums(s, v, item_id) if photo else [],
+               "favorite": photo and await org.is_favorite(s, v.person_id, item_id),
+               "can_like": photo and v.person_id is not None and not v.shared}
         if not v.shared:
-            out["liked_by"] = await org.liked_by(s, item_id)
+            out["liked_by"] = await org.liked_by(s, item_id) if photo else []
         return out
 
 
@@ -274,14 +287,14 @@ async def _visible(s: Any, v: org.Viewer, album_id: int) -> dict[str, Any]:
 
 
 @router.get("/albums/{album_id}", dependencies=READ)
-async def album(album_id: int, request: Request, kind: str | None = Query(None, pattern=KIND),
+async def album(album_id: int, request: Request,
                 cursor: str | None = Query(None, max_length=48),
                 limit: int = Query(org.PAGE_DEFAULT, ge=1, le=org.PAGE_MAX)) -> dict[str, Any]:
     async with session_scope() as s:
         v = await viewer(request, s)
         a = await _visible(s, v, album_id)
         try:
-            page = await org.album_items(s, v, album_id, cursor=cursor, kind=kind, limit=limit)
+            page = await org.album_items(s, v, album_id, cursor=cursor, limit=limit)
         except org.BadCursor as e:
             raise _bad_cursor(e) from None
     return {"album": _public(a), **page}
@@ -330,7 +343,8 @@ async def change_album(album_id: int, request: Request, body: dict[str, Any] = B
                 if not isinstance(cover, int) or isinstance(cover, bool) or cover < 1:
                     raise HTTPException(status_code=422, detail="cover_item_id is a photo's id or null")
                 inside = (await s.execute(text(
-                    "SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i"),
+                    "SELECT 1 FROM photo_album_items ai JOIN media_items m ON m.id = ai.item_id "
+                    "WHERE ai.album_id = :a AND ai.item_id = :i AND m.kind = 'image'"),
                     {"a": album_id, "i": cover})).first()
                 if inside is None:
                     raise HTTPException(status_code=422, detail="the cover must be a photo in the album")
@@ -364,6 +378,8 @@ async def add_to_album(album_id: int, request: Request, body: dict[str, Any] = B
         a = await _visible(s, v, album_id)
         if not a["can_change_items"]:
             raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
+        if await org.video_ids(s, ids):
+            raise HTTPException(status_code=422, detail=ONLY_PHOTOS_ALBUM)
         try:
             added = await org.add_items(s, album_id, ids)
         except org.AlbumGone:

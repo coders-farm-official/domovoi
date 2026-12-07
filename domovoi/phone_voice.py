@@ -1081,6 +1081,11 @@ async def run_phone_turn(
         raise PhoneTurnRefused(
             409, "this phone's last turn is still being answered", "busy",
         )
+    # An allowed caller's clip: the models start loading now, if they
+    # aren't, beside speech recognition (Memory use, domovoi/smart_memory.py).
+    from domovoi import smart_memory
+
+    smart_memory.preload("phone mic")
     _BUSY.add(room)
     try:
         # A voice turn in progress (voice_activity.py): a home-server

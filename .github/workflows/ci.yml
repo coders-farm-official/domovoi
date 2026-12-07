@@ -792,7 +792,9 @@ jobs:
         env:
           LEG: ${{ matrix.leg }}
         run: |
-          docker build -q -t domovoi-android-build-env "src-$LEG/android/build-env" >/dev/null
+          # The whole build log, so a failed step shows its own errors
+          # (a quiet build only said "failed to solve" for the apt step).
+          docker build --progress=plain -t domovoi-android-build-env "src-$LEG/android/build-env"
           docker run --rm domovoi-android-build-env cat /etc/domovoi-build-env.txt >"$RUNNER_TEMP/env.txt"
           if ! grep -v '^#' "src-$LEG/android/build-env/BUILD-ENV.txt" | diff -u - "$RUNNER_TEMP/env.txt"; then
             echo "::error file=android/build-env/BUILD-ENV.txt::the image installs something else than BUILD-ENV.txt says: move the pin in both"

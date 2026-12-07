@@ -202,6 +202,34 @@ def test_a_room_being_started_is_held() -> None:
     assert exp[0].pin == "tag"  # no recorded image: the tag is compared
 
 
+def test_a_music_player_is_named_by_its_rooms_display_name() -> None:
+    """The banner read "The music player for ft-kitchen is not running"
+    (the satellite board, 2026-12-04): the room's name, its id only when
+    it has none."""
+    rows = [("ft-kitchen", "domovoi-mpd-ft-kitchen"), ("den", "domovoi-mpd-den")]
+    exp = mpd_expectations(rows, tag_ref="t", image_id=None, warm_done=True,
+                           names={"ft-kitchen": "Kitchen", "den": "  "})
+    assert [e.label for e in exp] == ["the music player for Kitchen", "the music player for den"]
+    assert [e.room_id for e in exp] == ["ft-kitchen", "den"]          # still keyed by id
+
+
+def test_the_engine_reads_the_rooms_names_for_the_labels() -> None:
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "container_guard" / "engine.py").read_text(encoding="utf-8")
+    assert "LEFT JOIN rooms r ON r.room_id = m.room_id" in src and "names=room_names" in src
+
+
+def test_satellite_toasts_name_the_room_not_its_id() -> None:
+    from pathlib import Path
+
+    sats = (Path(__file__).resolve().parents[2] / "web" / "static" / "satellites.jsx").read_text(encoding="utf-8")
+    assert "const satSaid = (s) =>" in sats
+    # The room-label toast is the one place the id is said on purpose.
+    raw = [ln for ln in sats.splitlines() if "${s.room_id}" in ln]
+    assert len(raw) == 1 and "labeled ${s.room_id} as" in raw[0], raw
+
+
 def test_rooms_wait_until_the_boot_warm_is_done() -> None:
     exp = mpd_expectations([("kitchen", "domovoi-mpd-kitchen")], tag_ref="t", image_id=None,
                            warm_done=False)

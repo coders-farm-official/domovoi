@@ -455,6 +455,11 @@ async def _reconcile() -> None:
                       detail="Friend Houses runs on the server's Linux side" if enabled else None)
         _away_down()
         return
+    from domovoi import docker_names
+
+    if docker_names.unresolved():
+        await _stop_for_copy_question(enabled)
+        return
     policy = egress.policy()
     peers: list[_Peer] = []
     invites: dict[str, float] = {}
@@ -637,6 +642,43 @@ async def move_to_new_address() -> bool:
     _STATE["new_address"] = True
     await reconcile()
     return _STATE.get("onion") not in (None, old)
+
+
+#: Friend Houses' status line while a copy question is open.
+COPY_QUESTION_STOPPED = (
+    "Stopped: Domovoi can't tell yet whether this house is a copy of another Domovoi on this "
+    "machine (Settings, System, Health says what to do), so Friend Houses and its Tor container "
+    "stay stopped. If the other copy uses that same container, its Friend Houses is stopped "
+    "too. It starts again by itself once this is settled.")
+
+
+async def _stop_for_copy_question(enabled: bool) -> None:
+    """The owner's answer (2026-12-06), privacy first: while Domovoi can't
+    tell whether this house is a copy of another (docker_names.unresolved),
+    Friend Houses goes dark and its Tor container is stopped, even though
+    that container may be the other copy's. Looked at again on the retry:
+    once the question is settled the next reconcile starts it as usual."""
+    from domovoi.container_guard import holds
+    from domovoi.friend_houses import tor_runtime as rt
+
+    _stop_retries()
+    _stop_away_watch()
+    try:
+        await _stop_listener()
+    except Exception:
+        log.exception("Friend Houses: stopping the listener failed; stopping Tor anyway")
+    # As at boot: a house that never set Friend Houses up never asks Docker.
+    if _folder().root.exists():
+        with holds.holding(GUARD_HOLD, "Friend Houses is stopping", settle_sec=60):
+            await rt.stop()
+        _folder().set_applied(None)
+    _STATE["applied_digest"] = None
+    _STATE.update(applied=None, onion=None, pairing=None, was_on=False,
+                  status="stopped" if enabled else "off",
+                  detail=COPY_QUESTION_STOPPED if enabled else None)
+    _away_down()
+    _AWAY["phones"] = ()
+    _retry_reconcile_later()
 
 
 def _why_stopped(policy: str, friends: int) -> str:

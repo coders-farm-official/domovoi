@@ -62,11 +62,17 @@ from domovoi import asking
 from domovoi import lists as L
 from domovoi.confirmations import request_confirmation
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
-from domovoi.handlers.shared import dictation
+from domovoi.handlers.shared import ask_detail, dictation
 from domovoi.house_facts import GENERIC_OBJECT
 from domovoi.models import Context, Intent, Response
 
 CREATE_KIND = "core.lists_create"
+#: "What should I call the list?": "make a list" with no name (INT-48),
+#: parked so the next turn is the name (ask_detail).
+NAME_WHAT_KIND = "core.lists_name_what"
+NAME_WHAT_TEXT = "What should I call the list?"
+#: A "name" that is only an article or "new" ("make a list" read "a"): none.
+_NO_NAME_RE = re.compile(r"^(?:(?:a|an|the|new|my|our)\s*)+\Z")
 # "Which one should I add X to?": the reply names a list (free text).
 ADD_WHICH_KIND = "core.lists_add_which"
 CLEAR_KIND = "core.lists_clear"
@@ -224,7 +230,9 @@ _DELETE_LIST_RE = re.compile(
 _CREATE_RES = tuple(re.compile(p) for p in (
     rf"^(?:make|create|start|add|set up)(?: me| us)? (?:a |an )?(?:new )?list (?:called|named) (?P<list>.+?){_END}",
     rf"^(?:make|create|start|set up)(?: me| us)? (?:a |an )?(?:new )?{_NAME} list{_END}",
-    rf"^(?:make|create|start|set up)(?: me| us)? (?:a |an )?(?:new )?list{_END}",
+    # The bare command, "called" with nothing after it included (INT-48:
+    # "make a list called" fell through to the model): asks the name.
+    rf"^(?:make|create|start|add|set up)(?: me| us)? (?:a |an )?(?:new )?list(?: (?:called|named))?{_END}",
 ))
 
 # A playlist mis-heard as two words, or another of the music handlers'
@@ -300,8 +308,8 @@ class ListsHandler(Handler):
         "cross milk off the shopping list",
     )
     requires_network = "no"
-    confirmation_kinds = (CREATE_KIND, CLEAR_KIND, DELETE_KIND, ADD_WHICH_KIND)
-    choice_kinds = (ADD_WHICH_KIND,)
+    confirmation_kinds = (CREATE_KIND, CLEAR_KIND, DELETE_KIND, ADD_WHICH_KIND, NAME_WHAT_KIND)
+    choice_kinds = (ADD_WHICH_KIND, NAME_WHAT_KIND)
     # Spellings of cross_off the tool model uses (router.tool_action_offered).
     tool_action_aliases = ("check_off", "done")
 
@@ -500,9 +508,24 @@ class ListsHandler(Handler):
 
     async def _create_from_match(self, m, ctx, session) -> Response | None:
         name = (m.groupdict().get("list") or "").strip()
+        if _NO_NAME_RE.match(name.lower()):
+            # "make a list": the name pattern took the article "a" (INT-48:
+            # "Made your a list."). No name: ask for one.
+            name = ""
         if name and self._declined_name(m):
             return None
+        if not name:
+            return await self._ask_for_name(ctx, session)
         return await self._create(name, ctx, session)
+
+    async def _ask_for_name(self, ctx: Context, session: AsyncSession) -> Response:
+        """"What should I call the list?", parked (ask_detail): the next
+        turn is the name ("make a list called " + it), "never mind" drops
+        it, a bare yes asks again."""
+        return await ask_detail.ask(
+            self, ctx, session, kind=NAME_WHAT_KIND, question=NAME_WHAT_TEXT,
+            prefixes=("make a list called ",),
+        )
 
     async def _delete_list_from_match(self, m, ctx, session) -> Response | None:
         if self._declined_name(m):
@@ -555,6 +578,8 @@ class ListsHandler(Handler):
         return self._reply(ctx, asking.ask(ctx, prompt, "Say the list's name."), ask=True)
 
     async def handle_choice_reply(self, kind, data, transcript, ctx, session) -> Response | None:
+        if kind == NAME_WHAT_KIND:
+            return await ask_detail.answer(self, kind, data, transcript, ctx, session)
         if kind != ADD_WHICH_KIND:
             return None
         items = [str(i) for i in (data.get("items") or []) if str(i).strip()]
@@ -797,6 +822,12 @@ class ListsHandler(Handler):
     async def handle_confirmation(
         self, kind: str, data: dict, affirmative: bool, ctx: Context, session: AsyncSession
     ) -> Response:
+        if kind == NAME_WHAT_KIND:
+            # A bare yes/no to "What should I call the list?" (a choice the
+            # router didn't know was parked, after a restart).
+            return await ask_detail.answer(
+                self, kind, data, "yes" if affirmative else "no", ctx, session,
+            ) or self._reply(ctx, "Okay.")
         if not affirmative:
             return self._reply(ctx, "OK, I'll leave it.")
         expires = data.get("expires_at")

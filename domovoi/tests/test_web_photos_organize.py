@@ -53,6 +53,10 @@ globalThis.DeviceIdentity = {{ id: () => 'dev-1', name: () => 'harness',
 globalThis.Auth = {{ status: {{ authenticated: false }}, subscribe: () => () => {{}},
   isLoggedIn: () => false, headers: () => ({{}}), modalOpen: false }};
 window.location.hash = {json.dumps(hash_)};
+window.__hl = [];
+window.addEventListener = (t, f) => {{ if (t === 'hashchange') window.__hl.push(f); }};
+window.removeEventListener = (t, f) => {{ const i = window.__hl.indexOf(f); if (i >= 0) window.__hl.splice(i, 1); }};
+window.history = {{ replaceState: (a, b, u) => {{ window.location.hash = String(u); }} }};
 """
 
 
@@ -101,6 +105,7 @@ HIT = {"id": 1, "library_id": "core:pictures", "path": "2024/a.jpg", "name": "a.
        "analysed": True, "state": "done", "taken_at": "2024-07-01T10:00:00+00:00", "date_from": "photo",
        "might_show": None, "tags": [], "has_text": False, "text": None, "place": None}
 PAGE = {"items": [HIT], "has_more": False, "next_cursor": None}
+MEMORY_HIT = {**HIT, "id": 2, "path": "2023/b.jpg", "name": "b.jpg"}
 DETAILS = {"id": 1, "kind": "image", "name": "a.jpg", "folder": "2024", "library_id": "core:pictures",
            "library": "Pictures", "path": "2024/a.jpg", "size_bytes": 10, "taken_at": "2024-07-01T10:00:00+00:00",
            "date_from": "photo", "missing": False,
@@ -131,6 +136,13 @@ BASE = {
     "GET /api/photos/items/1/similar": {"id": 1, "items": [HIT], "has_more": True, "next_cursor": "AQ", "capped": False},
     "GET /api/photos/favorites/people": {"people": [{"id": 4, "name": "Sam", "count": 1}], "me": None},
 }
+# A working address bar for the route tabs: hash change events and
+# history.replaceState, which the harness window doesn't have.
+HASH_GO = (
+    "const w = h.global('window');"
+    " const go = async (to) => { w.location.hash = to; w.__hl.slice().forEach((f) => f());"
+    " await h.settle(); h.rerender(); await h.settle(); h.rerender(); await h.settle(); };"
+)
 OPEN = "await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '') === 'open a.jpg'); await h.settle(); h.rerender();"
 
 
@@ -147,6 +159,24 @@ def driven(tmp_path_factory) -> dict:
                                                         "can_edit": False, "can_change_items": False}}}
     return _run({
         "timeline": _sc("PhotosOrgPage", BASE, _snap()),
+        # Testing, 017b12a16: in select mode an "On this day" tile opened the
+        # details under the select bar instead of being selected.
+        "memory_select": _sc("PhotosOrgPage", {**BASE, "GET /api/photos/memories": {
+            "date": "2026-12-03", "groups": [{"year": 2023, "years_ago": 3, "count": 1,
+                                              "title": "3 years ago", "items": [MEMORY_HIT]}]}},
+            _snap("await h.click({ type: 'button', text: 'Select' });"
+                  " await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '') === 'select b.jpg');"
+                  " h.rerender(); await h.settle();")),
+        # PHO-22: the first click on Favorites/Albums/Places after a fresh
+        # load used to be rewritten back to #photos by the Timeline's route tab.
+        "first_tab_click": _sc("PhotosOrgPage", BASE, _snap(HASH_GO + " await go('photos/albums');",
+                                                             "{ hash: h.global('window').location.hash }"),
+                               hash_="photos"),
+        # The Timeline's own route tab, still mounted when the address turns
+        # to an organizing view, must not rewrite it back to #photos.
+        "route_tab_keeps_albums": _sc("PhotosPage", BASE,
+                                      _snap("", "{ hash: h.global('window').location.hash }"),
+                                      hash_="photos/albums"),
         "timeline_places": _sc("PhotosOrgPage", {**BASE, "GET /api/media-understanding": _mu(places=True)}, _snap()),
         "timeline_shared": _sc("PhotosOrgPage", {**BASE, "GET /api/media-understanding": _mu(places=True)}, _snap(),
                                shared=True),
@@ -173,6 +203,11 @@ def driven(tmp_path_factory) -> dict:
         "look_only_albums": _sc("PhotosOrgPage", look_only, _snap(), hash_="photos/albums"),
         "look_only_album": _sc("PhotosOrgPage", look_only, _snap(), hash_="photos/album/3"),
         "look_only_timeline": _sc("PhotosOrgPage", look_only, _snap()),
+        "places": _sc("PhotosOrgPage", {**BASE, "GET /api/media-understanding": _mu(places=True),
+                                        "GET /api/photos/places": {"places": [{"name": "Portland", "count": 1, "cover": None},
+                                                                              {"name": "Paris", "count": 3, "cover": None}],
+                                                                   "at_home": {"count": 1}, "no_town": 1}},
+                      _snap(), hash_="photos/places"),
         "places_shared": _sc("PhotosOrgPage", BASE, _snap(), shared=True, hash_="photos/places"),
     }, tmp_path_factory.mktemp("photos_org"))
 
@@ -184,6 +219,20 @@ def test_the_timeline_reads_the_timeline_with_memories_and_the_month_jump(driven
     assert "On this day" in o["blob"] and "3 years ago · Snow day" in o["blob"]
     assert o["selects"] == 1 and "December 2023 (4)" in o["blob"]
     assert {"#photos", "#photos/favorites", "#photos/albums"} <= set(o["hrefs"])
+
+
+def test_photos_only_no_kind_filter_no_video_cover(driven) -> None:
+    """Owner, 2026-12-06: Photos shows photos only (videos live on the
+    Videos page), so the Timeline and month jump never ask for a kind, an
+    album cover is never a video poster, and the page says photos."""
+    o = driven["timeline"]
+    for h in o["hooks"]:
+        if h.startswith(("/api/photos/timeline", "/api/photos/months")):
+            assert "kind" not in h, h
+    src = (STATIC / "photos_organize.jsx").read_text(encoding="utf-8")
+    assert "kind=" not in src and "photosPosterUrl" not in src and "'video'" not in src
+    a = driven["look_only_albums"]["blob"]
+    assert "your photos, by what is in them and when" in a and "photos and videos, by" not in a
 
 
 def test_places_tab_only_with_locations_on_and_never_on_a_shared_screen(driven) -> None:
@@ -272,3 +321,34 @@ def test_look_only_devices_get_no_album_controls(driven) -> None:
     assert "Snow day" in driven["look_only_album"]["blob"]
     assert not [x for x in driven["details_unlinked"]["buttons"] if "Add to album" in x]
     assert [x for x in driven["details"]["buttons"] if "Add to album" in x]
+
+
+def test_counts_say_photo_or_photos(driven) -> None:
+    """The "No town found" tile read "1 photos"."""
+    b = driven["places"]["blob"]
+    assert "1 photos" not in b and b.count("1 photo") >= 3 and "3 photos" in b
+
+
+def test_more_like_this_footer_says_the_300_closest_not_a_total(driven) -> None:
+    b = driven["similar"]["blob"]
+    assert "showing 2 photos · More like this shows at most the 300 closest" in b
+    assert "showing 2 of" not in b
+
+
+def test_the_first_tab_click_after_a_fresh_load_sticks(driven) -> None:
+    """PHO-22: #photos -> Albums stays on Albums (no rewrite back to #photos)."""
+    o = driven["first_tab_click"]
+    assert o["hash"].lstrip("#") == "photos/albums"
+    assert "Snow day" in o["blob"]
+
+
+def test_the_timelines_route_tab_never_rewrites_an_organizing_address(driven) -> None:
+    """PHO-22's cause: useRouteTab('photos', ...) didn't know favorites,
+    albums or places, and rewrote #photos/albums to #photos."""
+    assert driven["route_tab_keeps_albums"]["hash"].lstrip("#") == "photos/albums"
+
+
+def test_an_on_this_day_tile_is_selected_in_select_mode(driven) -> None:
+    o = driven["memory_select"]
+    assert "1 selected" in o["blob"]
+    assert not any("/api/media/items/2/details" in c["path"] for c in o["calls"])

@@ -439,7 +439,7 @@ class MemoryHandler(Handler):
 
     async def execute_from_tool(
         self, args: dict, ctx: Context, session: AsyncSession
-    ) -> Response:
+    ) -> Response | None:
         """LLM tool-call dispatch — bridges qwen's tool-routing path
         into the same handlers the regex fast-paths use."""
         action = (args.get("action") or "").strip()
@@ -457,11 +457,10 @@ class MemoryHandler(Handler):
             return await self._forget_favorite(args.get("kind") or "", ctx, session)
         if action == "list_favorites":
             return await self._list_favorites(args.get("kind"), ctx, session)
-        return Response(
-            text=f"I don't know how to {action} a memory.",
-            session_id=ctx.session_id,
-            matched_handler=self.name,
-        )
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Guard ────────────────────────────────────────────────────────
 

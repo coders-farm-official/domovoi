@@ -220,8 +220,11 @@
 # enable --now of the timer. So an install made before the trim existed gets
 # it with its next core update; provision.sh installs the same files. The
 # trim itself decides whether it trims (inside WSL only, unless
-# /etc/domovoi/cache-trim.conf says otherwise). DOMOVOI_MANAGE_CACHE_TRIM=0
-# leaves all of it alone. Never fatal.
+# /etc/domovoi/cache-trim.conf says otherwise). Memory use (1.6.0): also
+# units/domovoi-cache-trim-now.path, enabled, and the doorbell's folder
+# /var/lib/domovoi-cache-trim/request (the service user's; its parent
+# root's), so the core can ask for the trim after a big job.
+# DOMOVOI_MANAGE_CACHE_TRIM=0 leaves all of it alone. Never fatal.
 #
 # Then Ollama's answers-at-once helper (reconcile_ollama_parallel;
 # docs/LINUX_HOST.md, "How many answers at once"), only on a box whose
@@ -433,8 +436,10 @@ DOCKER_MEDIA_DROPIN=$DOCKER_DROPIN_DIR/50-domovoi-media.conf
 CACHE_TRIM_LIB_DIR=$TEST_ROOT/usr/local/lib/domovoi-cache-trim
 CACHE_TRIM_LIB=$CACHE_TRIM_LIB_DIR/cache-trim.py
 CACHE_TRIM_UNIT_DIR=$TEST_ROOT/etc/systemd/system
-CACHE_TRIM_UNITS=(domovoi-cache-trim.service domovoi-cache-trim.timer)
+CACHE_TRIM_UNITS=(domovoi-cache-trim.service domovoi-cache-trim.timer domovoi-cache-trim-now.path)
 CACHE_TRIM_TIMER=domovoi-cache-trim.timer
+CACHE_TRIM_PATH_UNIT=domovoi-cache-trim-now.path
+CACHE_TRIM_STATE_DIR=$TEST_ROOT/var/lib/domovoi-cache-trim
 # Ollama's answers-at-once helper (reconcile_ollama_parallel): the
 # root-owned copy of the script, its two units and its state folder, under
 # the harness's root in the tests.
@@ -2601,10 +2606,12 @@ searxng_start() {
     fi
     return 1
   fi
+  # stdin from /dev/null: compose never waits on a question (a detached
+  # start, through systemd-run, has none either).
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$SEARXNG_TIMEOUT" ${as[@]+"${as[@]}"} "${cmd[@]}" || rc=$?
+    timeout "$SEARXNG_TIMEOUT" ${as[@]+"${as[@]}"} "${cmd[@]}" </dev/null || rc=$?
   else
-    ${as[@]+"${as[@]}"} "${cmd[@]}" || rc=$?
+    ${as[@]+"${as[@]}"} "${cmd[@]}" </dev/null || rc=$?
   fi
   if [ "$rc" -eq 124 ]; then
     echo "the search helper did not start within ${SEARXNG_TIMEOUT}s (DOMOVOI_UPDATE_SEARXNG_TIMEOUT); start it again from Settings > Privacy > Internet"
@@ -3324,7 +3331,7 @@ reconcile_fh_firewall() {
 }
 
 reconcile_cache_trim() {
-  local t0 u rc changed=() why=""
+  local t0 u rc changed=() why="" owner
   case "$(printf '%s' "$MANAGE_CACHE_TRIM" | tr '[:upper:]' '[:lower:]')" in
     0|false|no|off) log "the file-cache trim left alone (DOMOVOI_MANAGE_CACHE_TRIM=$MANAGE_CACHE_TRIM)"; return 0 ;;
   esac
@@ -3354,17 +3361,44 @@ reconcile_cache_trim() {
       esac
     done
   fi
-  # The timer enabled whenever it isn't (a box where it was never enabled,
-  # or a disable that wasn't the opt-out), not only when a file changed.
+  # The state folder root's (0755); the doorbell's request/ folder in it
+  # the service user's, never a link (Memory use, 1.6.0).
+  if [ -z "$why" ] && [ -n "$SERVICE_USER" ]; then
+    if [ ! -d "$CACHE_TRIM_STATE_DIR" ]; then mkdir -p "$CACHE_TRIM_STATE_DIR" && chmod 0755 "$CACHE_TRIM_STATE_DIR" || true; fi
+    if ! root_dir "$CACHE_TRIM_STATE_DIR"; then
+      why="$CACHE_TRIM_STATE_DIR is not a folder only root can write"
+    else
+      if [ -L "$CACHE_TRIM_STATE_DIR/request" ]; then rm -f "$CACHE_TRIM_STATE_DIR/request"; fi
+      owner=$(stat -c %U "$CACHE_TRIM_STATE_DIR/request" 2>/dev/null || true)
+      # (The harness can't chown: there the folder being there is enough.)
+      if [ -n "$TEST_ROOT" ] && [ -d "$CACHE_TRIM_STATE_DIR/request" ]; then owner=$SERVICE_USER; fi
+      if [ "$owner" != "$SERVICE_USER" ]; then
+        if mkdir -p "$CACHE_TRIM_STATE_DIR/request" && chmod 0755 "$CACHE_TRIM_STATE_DIR/request" \
+          && { [ -n "$TEST_ROOT" ] || chown "$SERVICE_USER:" "$CACHE_TRIM_STATE_DIR/request"; }; then
+          changed+=("$CACHE_TRIM_STATE_DIR/request")
+        else
+          why="$CACHE_TRIM_STATE_DIR/request could not be given to $SERVICE_USER"
+        fi
+      fi
+    fi
+  fi
+  # The timer and the path unit enabled whenever they aren't (a box where
+  # they were never enabled, or a disable that wasn't the opt-out), not
+  # only when a file changed.
   local enabled=1
-  if command -v systemctl >/dev/null 2>&1 && ! systemctl is-enabled --quiet "$CACHE_TRIM_TIMER" 2>/dev/null; then
+  if command -v systemctl >/dev/null 2>&1 \
+    && { ! systemctl is-enabled --quiet "$CACHE_TRIM_TIMER" 2>/dev/null \
+         || ! systemctl is-enabled --quiet "$CACHE_TRIM_PATH_UNIT" 2>/dev/null; }; then
     enabled=0
   fi
   if [ -z "$why" ] && [ "${#changed[@]}" -eq 0 ] && [ "$enabled" = 1 ]; then return 0; fi
   if [ -z "$why" ] && [ "$enabled" = 0 ] && [ "${#changed[@]}" -eq 0 ]; then changed+=("$CACHE_TRIM_TIMER enabled"); fi
   if [ -z "$why" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl reset-failed "$CACHE_TRIM_PATH_UNIT" >/dev/null 2>&1 || true
     if ! { systemctl daemon-reload && systemctl enable --now "$CACHE_TRIM_TIMER"; }; then
       why="the files are in place but $CACHE_TRIM_TIMER could not be enabled"
+    elif ! systemctl enable --now "$CACHE_TRIM_PATH_UNIT"; then
+      why="the timer runs but $CACHE_TRIM_PATH_UNIT could not be enabled (no trim right after a big job)"
     fi
   fi
   if [ -n "$why" ]; then

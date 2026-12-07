@@ -160,7 +160,7 @@ namespace Domovoi.Windows
             return "Domovoi may use up to " + Inv.S(capGb) + " GB of your " + Inv.S(ramGb) + " GB of memory.";
         }
 
-        public const string WhatItIs = "Domovoi's Linux system runs in a virtual machine on this PC. This is the most memory that machine may take. It often takes less, and Domovoi hands back file cache it doesn't need.";
+        public const string WhatItIs = "Domovoi's Linux system runs in a virtual machine on this PC. This is the most memory that machine may take. The limit isn't taken up front: Domovoi grows toward it only while it needs to, and gives memory back. At rest it usually uses much less: the AI models (about 6 to 9 GB) are loaded only while your household talks to it.";
 
         public const string Cost = "A lower limit leaves more memory for the rest of this PC. What it costs: Domovoi may answer more slowly, it answers fewer requests at once, and larger AI models may not fit.";
 

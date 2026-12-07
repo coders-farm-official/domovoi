@@ -232,6 +232,6 @@ async def test_execute_from_tool_time() -> None:
 @pytest.mark.asyncio
 async def test_execute_from_tool_unknown_kind() -> None:
     ctx = Context(session_id=None, room_id="kitchen", online=True)
-    response = await ClockHandler().execute_from_tool({"kind": "decade"}, ctx, None)
-    assert "decade" in response.text
-    assert response.matched_handler == "clock"
+    # Declined (None): the Q&A model answers, never "I don't know how to
+    # report 'decade'" (LLM-01).
+    assert await ClockHandler().execute_from_tool({"kind": "decade"}, ctx, None) is None

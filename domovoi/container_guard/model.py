@@ -108,7 +108,10 @@ RESERVED_CONTAINER_NAMES = frozenset({
 # container under the prefix is tampering.
 DECODER_CONTAINER_PREFIX = "domovoi-plugin-dec-"
 DECODER_SLOTS = 4
-RESERVED_CONTAINER_PREFIXES = ("domovoi-mpd-", DECODER_CONTAINER_PREFIX)
+# The Friend Houses containers carry the house's suffix since 1.6.0
+# (domovoi/docker_names.py): every <name>-<suffix> is reserved too.
+RESERVED_CONTAINER_PREFIXES = ("domovoi-mpd-", DECODER_CONTAINER_PREFIX,
+                               "domovoi-tor-", "domovoi-fh-listener-", "domovoi-fh-direct-")
 # A Docker container name.
 CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\Z")
 
@@ -372,6 +375,9 @@ class Listed:
     compose_project: str = ""
     compose_service: str = ""
     state: str = ""
+    # org.domovoi.house: the house that made it ("": unlabelled, an older
+    # core's or not Domovoi's at all).
+    house: str = ""
 
 
 @dataclass

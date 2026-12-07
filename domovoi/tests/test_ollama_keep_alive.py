@@ -24,6 +24,17 @@ from domovoi.clients.ollama import RealOllamaClient, _normalize_keep_alive
 from domovoi.config import Settings
 from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
 
+
+@pytest.fixture(autouse=True)
+def _memory_use_always_ready(monkeypatch):
+    """These tests pin the Always ready keep-alive (the settings' own
+    values, as before 1.6.0). Smart's per-call values are
+    test_smart_memory.py's."""
+    from domovoi.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "memory_use", "always_ready")
+
+
 TOOLS = [{"name": "music", "description": "play music", "parameters": {}}]
 
 # One reply shape that satisfies every path: `route` reads tool_calls, `qa`
@@ -245,7 +256,9 @@ def test_real_init_binds_from_settings(monkeypatch):
     monkeypatch.setattr(ollama_mod.settings, "ollama_keep_alive", "")
     c = RealOllamaClient(url="http://localhost:11434", qa_model="a", tool_model="b")
     assert c._keep_alive is None
-    assert c._send_keep_alive is False                      # blank → never sent
+    # Blank: Always ready sends none (the Ollama server's own setting
+    # governs); Smart and Lowest memory still send theirs (1.6.0).
+    assert c._keep_alive_for("a") is None
 
 
 def test_capability_probe_is_defensive():
@@ -264,7 +277,8 @@ def test_setting_exists_with_a_generous_default():
 def test_setting_is_editable_from_the_models_page():
     spec = FIELD_BY_NAME["ollama_keep_alive"]
     assert spec.group == "Models"
-    assert spec.section == "common"
+    # The Always ready value since 1.6.0 (Memory use), under Advanced.
+    assert spec.section == "advanced"
     assert spec.tier == "reapply"       # bound at client construction, like think
     assert spec.type == "str"
 

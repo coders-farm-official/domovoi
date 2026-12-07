@@ -180,7 +180,9 @@ On a Windows PC:
   at once, and larger AI models may not fit. Task Manager shows it as
   **VmmemWSL**. Change it later with the tray icon's **Memory** item, or
   in [Settings → System → Health](#settings/health) → **This PC**. A new
-  size applies when Domovoi restarts.
+  size applies when Domovoi restarts. The limit isn't taken up front: at
+  rest Domovoi usually uses much less, because the AI models are loaded
+  only while your household talks to it (see **Memory use** below).
 
 A graphics card is optional everywhere. [More detail](docs/WINDOWS_HOST.md#which-pcs)
 
@@ -305,6 +307,7 @@ it.
 - "what's playing in the office"
 - "play some music everywhere" · "play this in the office too" (the rooms
   play the same music together)
+- "play this in the garage" (what's playing here plays there as well)
 - "play jazz upstairs" (a group of rooms you named in Settings →
   Household → Rooms)
 - "join the kitchen" · "leave the group" · "which rooms are playing this"
@@ -1407,15 +1410,18 @@ Podcasts, Audiobooks, and plugged-in drives.
   from Chat.
 - **App:** **Chat documents** holds drafts saved in a phone chat. Files
   shows it once it holds one.
-- **Dashboard:** [Photos](#photos) shows every photo and video, newest
-  first, and finds them by what is in them and when: "dog at the beach",
-  "christmas 2023", "snow last winter". A video found by a moment opens
-  there. A description reads "Might show: …": it's a computer's guess,
-  sometimes wrong. Domovoi looks at your photos on this server, at night,
+- **Dashboard:** [Photos](#photos) shows every photo, newest first, and
+  finds them by what is in them and when: "dog at the beach",
+  "christmas 2023", "snow last winter". Videos, the clips a phone saves
+  in Pictures too, are on [Videos](#videos), not Photos. A tile shows
+  the picture and its date; tap it for what Domovoi worked out about it.
+  A description there reads "Might show: …": it's a computer's guess,
+  sometimes wrong.
+  Domovoi looks at your photos and videos on this server, at night,
   once **Understand photos and videos** is on in
   [Settings → Chat & AI → Photos and videos](#settings/photos-and-videos).
-  Photos lists them all straight away; a tile it hasn't looked at yet
-  says so, and descriptions, places and people fill in as it goes.
+  Photos lists them all straight away, a line on top says how many it
+  has looked at, and descriptions, places and people fill in as it goes.
 - **Dashboard:** Photos has tabs: **Timeline** (by the date taken, with
   **Jump to** a month and **On this day** above it), **Favorites** (tap
   the heart; each person has their own, and **Liked by …** shows
@@ -1425,9 +1431,10 @@ Podcasts, Audiobooks, and plugged-in drives.
   and **Places** (with **Use photo locations** on). A photo's **More
   like this** shows up to 30 like it, with **Load more**, while
   **Understand photos and videos** and AI are on. With it off, the
-  Timeline, albums, favorites, places and On this day still work.
+  Timeline, albums, favorites, places and On this day still work. These
+  tabs hold photos only; videos, phone clips included, are on Videos.
 - **Dashboard:** Tap a photo, or a video's **Info** button (on its tile
-  in Photos or Videos, or in the player), for everything Domovoi knows about it: the file's
+  in Videos, or in the player), for everything Domovoi knows about it: the file's
   name, folder and size, when it was taken, the place (with **Use photo
   locations** on), the people in it (with **Recognize faces** on, not on
   a shared screen), whether it has been looked at yet and with which
@@ -1435,8 +1442,9 @@ Podcasts, Audiobooks, and plugged-in drives.
   and a summary. Tap a time to play the video from there.
 - With **Understand photos and videos** on
   ([Settings → Chat & AI → Photos and videos](#settings/photos-and-videos)), ask for them by voice or in a chat. The answer says
-  how many it found and that they're on the Photos page; a chat also
-  shows them. By voice, when it knows your voice and a phone is marked as
+  how many it found and that they're on the Photos page (videos: the
+  Videos page); a chat also shows them, and a video plays from the
+  moment that matched. By voice, when it knows your voice and a phone is marked as
   yours, it asks "Should I send them to your phone?" and a yes sends them there as
   a chat. With **Recognize faces** on, a name finds that person's
   photos, for a voice Domovoi recognizes, never a guest's.
@@ -2491,8 +2499,9 @@ turning it off deletes every face.
 
 **How to**
 
-- **Dashboard:** open [Faces](#faces). It's only there while faces are
-  on, and never for a guest or on a shared screen.
+- **Dashboard:** open [Photos → People](#photos/people). The **People**
+  tab is only there while faces are on, and never for a guest or on a
+  shared screen.
 - Name a group: open it, type a name (someone from People, or a new name)
   and press **add name**.
 - Check a person's faces: on their page, **yes, Sarah** or **not this
@@ -2771,6 +2780,27 @@ details. Who sees the problems follows the same setting as Home's rows.
   by **Problems on Home** in [Settings → System →
   Advanced](#settings/advanced), under **show the settings**), may see
   only how many things need attention.
+- *(admin)* **Memory use** says "using X GB now, up to Y GB" (the AI
+  models loaded now, the file cache and the rest) and how long the AI
+  models stay loaded:
+  - **Smart (recommended)**: ready during the hours your household usually
+    talks to Domovoi, freed at other times. The first answer after a quiet
+    spell can take a few seconds longer. Domovoi learns the hours from
+    voice history (an hour counts when people talked in it in 2 of the
+    last 4 weeks; 7 to 22 until it has two weeks of it). Only admins see
+    them, and deleting voice history forgets them. On a server without a
+    graphics card, the model that chooses what to do stays loaded.
+  - **Always ready**: the models stay loaded all the time. Fastest
+    answers; uses the most memory.
+  - **Lowest memory**: the models are freed a couple of minutes after
+    each answer. It offers a smaller model for choosing what to do (it
+    asks first and says the download size) and, on a Windows PC, a 10 GB
+    limit from Domovoi's next start (wake-word training and bigger models
+    need more).
+  Domovoi also starts loading the models the moment a room hears its wake
+  word, and hands file cache back right after a scan, a backup or an
+  import. Training a wake word borrows memory while it runs and gives it
+  back when it's done.
 
 **Try saying**
 

@@ -405,9 +405,53 @@ async def _prune_ops(s, space_id: bytes) -> None:
         "ORDER BY lamport DESC, id DESC LIMIT :k)"), {"s": space_id, "k": OPS_KEPT})
 
 
+_FROM_FRIEND_MIN = 12   # of the friend's name kept when "(from ...)" must be trimmed
+_SAME_NAME_TRIES = 50   # " 2" .. " 50": a house keeps at most 50 lists anyway
+
+
+def accepted_name(title: str, friend: str, n: int = 1) -> str:
+    """``"<title> (from <friend>)"``, then ``" 2"``, ``" 3"``... for the
+    ``n``-th try, within the list-name limit: the friend's part is trimmed
+    first, the title only when the friend's name alone can't make room."""
+    title, friend = " ".join(title.split()), " ".join(str(friend or "").split()) or "a friend"
+    num = f" {n}" if n > 1 else ""
+    room = core_lists.NAME_MAX - len(" (from )") - len(num)
+    keep = max(room - len(title), min(len(friend), _FROM_FRIEND_MIN))
+    friend = friend[:keep].rstrip()
+    title = title[:room - len(friend)].rstrip()
+    return f"{title} (from {friend}){num}"
+
+
+async def _create_accepted(s, name: str | None, title: str, friend: str) -> core_lists.ListRow:
+    """The new list for an accepted share. A name the admin chose is used
+    as is (a clash is theirs to see). The friend's own name for it, when
+    this house already has a list by that name or key ("groceries" is the
+    Shopping list's key, "To-do" the To-do list's), goes in as "<name>
+    (from <friend>)", then with " 2", " 3"...: never merged into the list
+    that is there. The share keeps the friend's title, and is matched by
+    its id and ``local_list_id``, never by name."""
+    if name:
+        return await core_lists.create_list(s, name)
+    try:
+        return await core_lists.create_list(s, title)
+    except core_lists.ListError as e:
+        if e.code != "name_taken":
+            raise
+        first = e
+    for n in range(1, _SAME_NAME_TRIES + 1):
+        try:
+            return await core_lists.create_list(s, accepted_name(title, friend, n))
+        except core_lists.ListError as e:
+            if e.code != "name_taken":
+                raise
+    raise first
+
+
 async def accept(space_hex: str, *, name: str | None = None) -> dict[str, Any]:
-    """Accept a list a friend shared: it becomes a new list here (named as
-    the friend named it unless the admin chooses another name)."""
+    """Accept a list a friend shared: it becomes a new list here, named as
+    the friend named it unless the admin chooses another name; if that
+    name is taken here, as "<name> (from <friend>)" (see
+    :func:`_create_accepted`)."""
     try:
         space_id = bytes.fromhex(space_hex)
     except ValueError as exc:
@@ -423,7 +467,7 @@ async def accept(space_hex: str, *, name: str | None = None) -> dict[str, Any]:
                 or await blocking.is_blocked(space["house_key"])):
             raise SharedListError("The house that shared it isn't a friend any more.")
         try:
-            created = await core_lists.create_list(s, name or space["title"])
+            created = await _create_accepted(s, name, space["title"], friend.local_name)
         except core_lists.ListError as e:
             raise SharedListError(
                 f"{e.message[:1].upper()}{e.message[1:]}. Choose another name for it.") from e

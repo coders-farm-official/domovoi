@@ -34,7 +34,7 @@
  * Core-bundle globals used (loaded before any plugin script): React,
  * Card, Button, IconButton, Icon, Pill, StatusDot, Empty, PageHeader,
  * SleepingDomovoi, useToast, relTime, apiGet/apiPost/apiPatch/apiDelete,
- * mutationErrorText, useApiList, useApiObject, usePlayback.
+ * mutationErrorText, useApiList, useApiObject, usePlayback, askConfirm.
  */
 
 const RADIO_API = '/api/plugins/radio';
@@ -1246,6 +1246,11 @@ const StationsPage = () => {
   };
 
   const onDelete = async (s) => {
+    // RAD-W06: "forget" deleted at once. It takes the station's song
+    // detections with it, so it asks first.
+    if (!await askConfirm(
+      `Forget ${s.name}? It comes off your stations, along with the songs heard on it.`,
+      { title: 'Forget this station?', confirmLabel: 'Forget' })) return;
     try {
       await apiDelete(`${RADIO_API}/stations/${s.id}`);
       fire(`forgot ${s.name}`);

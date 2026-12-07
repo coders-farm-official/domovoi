@@ -125,3 +125,88 @@ async def test_a_real_transcript_still_reaches_the_router(monkeypatch) -> None:
     await sess._process_utterance(b"\x00" * 3_200, trigger="wake_word")
     assert seen == ["what time is it"]
     assert any(f.get("type") == "transcript" and f["text"] == "what time is it" for f in ws.sent_text)
+
+
+def _wav(seconds: float = 0.1, rate: int = 22_050) -> bytes:
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(seconds * rate))
+    return buf.getvalue()
+
+
+class _TTS:
+    def __init__(self) -> None:
+        self.said: list[str] = []
+
+    async def synthesize(self, text: str, **kw) -> bytes:
+        self.said.append(text)
+        return _wav()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["wake_word", "followup", "push_to_talk"])
+async def test_a_blank_transcript_of_speech_says_it_did_not_catch_it(
+    monkeypatch, routed, trigger
+) -> None:
+    """A live house, 2026-12-04: the satellite heard speech (the capture
+    ended on the pause after it) and the turn came back blank. That is a
+    person the room couldn't make out, not an empty room: the turn says so
+    instead of ending in silence. Still no routing, no follow-up mic."""
+    from domovoi import asking
+
+    tts = _TTS()
+    monkeypatch.setattr(streaming, "get_whisper_client", lambda: _SilentWhisper(""))
+    monkeypatch.setattr(streaming, "get_tts_client", lambda: tts)
+
+    async def _voice(_v):
+        return None, None
+
+    monkeypatch.setattr(streaming, "resolve_voice", _voice)
+    ws = _FakeWS()
+    sess = StreamSession(ws, "office")  # type: ignore[arg-type]
+    await sess._process_utterance(
+        b"\x00" * 32_000, trigger=trigger,
+        capture_meta={"end_reason": "vad_silence_after_speech", "capture": {"voiced_frames": 40}},
+    )
+    assert routed == []
+    assert tts.said == [asking.DIDNT_CATCH]
+    starts = [f for f in ws.sent_text if f.get("type") == "response_start"]
+    assert [(f["text"], f["matched_handler"]) for f in starts] == [(asking.DIDNT_CATCH, "didnt_catch")]
+    ends = [f for f in ws.sent_text if f.get("type") == "response_end"]
+    assert len(ends) == 1 and ends[0]["expect_followup"] is False
+    assert ws.sent_bytes  # the line was played
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meta", [None, {"end_reason": "max_record_seconds"}])
+async def test_a_blank_capture_with_no_speech_end_stays_quiet(monkeypatch, routed, meta) -> None:
+    tts = _TTS()
+    monkeypatch.setattr(streaming, "get_whisper_client", lambda: _SilentWhisper(""))
+    monkeypatch.setattr(streaming, "get_tts_client", lambda: tts)
+    ws = _FakeWS()
+    sess = StreamSession(ws, "office")  # type: ignore[arg-type]
+    await sess._process_utterance(b"\x00" * 32_000, trigger="wake_word", capture_meta=meta)
+    assert tts.said == []
+    assert not any(f.get("type") == "response_start" for f in ws.sent_text)
+
+
+@pytest.mark.asyncio
+async def test_a_blank_barge_in_stays_quiet_even_after_speech(monkeypatch, routed) -> None:
+    # A barge-in's blank is the room's own reply coming back: no apology.
+    tts = _TTS()
+    monkeypatch.setattr(streaming, "get_whisper_client", lambda: _SilentWhisper(""))
+    monkeypatch.setattr(streaming, "get_tts_client", lambda: tts)
+    ws = _FakeWS()
+    sess = StreamSession(ws, "office")  # type: ignore[arg-type]
+    await sess._process_utterance(
+        b"\x00" * 32_000, trigger="barge_in",
+        capture_meta={"end_reason": "vad_silence_after_speech"},
+    )
+    assert tts.said == []
+    assert not any(f.get("type") == "response_start" for f in ws.sent_text)

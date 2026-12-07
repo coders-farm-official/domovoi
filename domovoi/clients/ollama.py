@@ -9,9 +9,11 @@ Three entry points:
   - stream_qa(...)                    → async generator yielding token chunks
                                          (for sentence-level TTS streaming)
 
-Every real chat call carries ``keep_alive`` (``settings.ollama_keep_alive``)
-so Ollama doesn't unload the models between sporadic turns — see
-``RealOllamaClient._chat`` for why that matters on a CPU host. Two more
+Every real chat call carries ``keep_alive``, set per call by "Memory use"
+(domovoi/smart_memory.py: the household's talking hours in Smart,
+``settings.ollama_keep_alive`` in Always ready) so Ollama keeps the models
+loaded between the household's questions and frees them at other times —
+see ``RealOllamaClient._chat`` for why that matters on a CPU host. Two more
 knobs ride along only when set, per role: ``think`` (``ollama_tool_think``
 for routing, ``ollama_qa_think`` for the QA-model calls) and
 ``options.num_ctx`` (``ollama_tool_num_ctx`` / ``ollama_num_ctx``).
@@ -29,7 +31,7 @@ from typing import Any, AsyncIterator, Protocol
 # Module level, not lazy: the web process (which streams the typed chat
 # through chat_stream) refuses a NEW domovoi.* import after boot
 # (web/backend/plugin_host.py), and this module is preloaded there.
-from domovoi import llm_activity, model_slots
+from domovoi import llm_activity, model_slots, smart_memory
 from domovoi.config import normalize_think_setting, settings
 from domovoi.log_privacy import said
 
@@ -57,6 +59,135 @@ log = logging.getLogger(__name__)
 
 def _ollama_base(base_url: str | None) -> str:
     return (base_url or settings.ollama_url).rstrip("/")
+
+
+# ── A dead Ollama fails fast (TURN-25) ──────────────────────────────────
+# With the model server down, a voice turn used to take ~6 s to reach the
+# outage line, past interim.INTERIM_AFTER_SEC — so the room said "One
+# moment." first. Not one long timeout but several connection attempts in
+# a row (the /api/ps warmth check for the tool model, the routing call,
+# the check for the Q&A model, the answer and its retry), each costing
+# what a refused connect costs on the host: nothing on Linux, ~2 s on
+# Windows, where a refused SYN is retried before it is given up on.
+#
+# So: every Ollama request's CONNECT is bounded by its own short limit,
+# separate from the read limit (a local or LAN server accepts in
+# milliseconds; a long generation is the read side's business), and a
+# connect that was refused is remembered for UNREACHABLE_HOLD_SEC — every
+# request in that window fails at once with the same httpx.ConnectError,
+# so one turn pays for one failed connect, not five.
+
+#: Connect limit for every request to Ollama. Past the ~2 s Windows takes
+#: to give up on a refused connect, so a refusal there surfaces as one
+#: (httpx.ConnectError, which opens the fail-fast window below) rather
+#: than as a timeout; on Linux a refusal is immediate. Short beside the
+#: read limit: a reachable server accepts in milliseconds.
+OLLAMA_CONNECT_TIMEOUT_SEC = 2.5
+#: How long a refused connect stands for the next requests to the same
+#: server. Short: one turn's calls, not the next turn's.
+UNREACHABLE_HOLD_SEC = 3.0
+
+_unreachable_until: dict[str, float] = {}
+
+
+def _origin(url: Any) -> str:
+    """``host:port`` of a URL (an httpx.URL or a string)."""
+    import httpx
+
+    u = url if isinstance(url, httpx.URL) else httpx.URL(str(url))
+    port = u.port or (443 if u.scheme == "https" else 80)
+    return f"{u.host}:{port}"
+
+
+def note_unreachable(url: Any) -> None:
+    import time
+
+    _unreachable_until[_origin(url)] = time.monotonic() + UNREACHABLE_HOLD_SEC
+
+
+def note_reachable(url: Any) -> None:
+    _unreachable_until.pop(_origin(url), None)
+
+
+def known_unreachable(url: Any = None) -> bool:
+    """Whether a connect to this Ollama (default: the configured one)
+    failed in the last UNREACHABLE_HOLD_SEC."""
+    import time
+
+    try:
+        until = _unreachable_until.get(_origin(_ollama_base(url) if url is None else url))
+    except Exception:  # noqa: BLE001 — a malformed URL is not an outage
+        return False
+    return until is not None and time.monotonic() < until
+
+
+def _is_connect_failure(exc: BaseException) -> bool:
+    """A REFUSED connection (nothing listening): the only failure that
+    opens the fail-fast window. A connect that timed out may be a slow
+    accept on a loaded box, so it fails its own request and no other."""
+    import httpx
+
+    return isinstance(exc, httpx.ConnectError)
+
+
+def _short_check_failed(url: Any, exc: BaseException, *, refusals: bool = True) -> None:
+    """A short (2 s) check of Ollama (the /api/ps warmth check, the
+    /api/version check) failed. A refusal opens the fail-fast window, and
+    so does a CONNECT that timed out: a refused connect takes ~2 s to come
+    back on Windows, so inside the check's own 2 s limit it reads as a
+    timeout (TURN-25 cycle 2: the window stayed shut, the room said "One
+    moment." and the turn took ~6 s). A read that timed out had a
+    connection, and opens nothing. The window runs out after
+    UNREACHABLE_HOLD_SEC (3 s); while it is open nothing tries the server.
+
+    ``refusals=False`` for a check through the gated client (_reach_gate):
+    the gate records a real refusal itself, and its own "refused moments
+    ago" error must not hold the window open again."""
+    import httpx
+
+    if isinstance(exc, httpx.ConnectTimeout) or (refusals and _is_connect_failure(exc)):
+        note_unreachable(url)
+
+
+def _timeout(read: float | None, *, write: float = 10.0, pool: float = 5.0) -> Any:
+    """httpx limits for an Ollama request: the short connect limit, then
+    ``read`` between bytes."""
+    import httpx
+
+    return httpx.Timeout(connect=OLLAMA_CONNECT_TIMEOUT_SEC, read=read, write=write, pool=pool)
+
+
+def _reach_gate(inner: Any) -> Any:
+    """``inner`` (an httpx async transport; None: httpx's own) behind the
+    fail-fast gate. Innermost, under the model slot and the counter."""
+    import httpx
+
+    if inner is None:
+        inner = httpx.AsyncHTTPTransport()
+
+    class _ReachGate(httpx.AsyncBaseTransport):
+        def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+            self._inner = inner
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if known_unreachable(request.url):
+                raise httpx.ConnectError(
+                    "ollama refused a connection moments ago; not retrying yet",
+                    request=request,
+                )
+            try:
+                response = await self._inner.handle_async_request(request)
+            except BaseException as e:
+                if _is_connect_failure(e):
+                    note_unreachable(request.url)
+                raise
+            note_reachable(request.url)
+            return response
+
+        async def aclose(self) -> None:
+            await self._inner.aclose()
+
+    return _ReachGate(inner)
 
 
 def _positive_int(value: Any) -> int | None:
@@ -129,12 +260,24 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
     import httpx
 
     url = f"{_ollama_base(base_url)}/api/ps"
+    if known_unreachable(url):
+        # A connect failed moments ago (TURN-25): don't pay for another.
+        log.debug("ollama /api/ps skipped: the server refused a connection moments ago")
+        return None
     try:
-        async with httpx.AsyncClient(timeout=timeout) as c:
+        # The whole check stays inside its own `timeout` (the warmth check
+        # must not hold up a turn for longer than it says). Where a refused
+        # connect takes longer than that to come back (Windows, ~2 s), it
+        # reads as a connect timeout here, which opens the fail-fast window
+        # just as the refusal would (_short_check_failed).
+        limits = httpx.Timeout(timeout, connect=min(timeout, OLLAMA_CONNECT_TIMEOUT_SEC))
+        async with httpx.AsyncClient(timeout=limits) as c:
             resp = await c.get(url)
             resp.raise_for_status()
             payload = resp.json()
+        note_reachable(url)
     except Exception as e:
+        _short_check_failed(url, e)
         log.warning("ollama /api/ps failed: %s", e)
         return None
     models = payload.get("models") if isinstance(payload, dict) else None
@@ -198,22 +341,16 @@ def _model_key(name: str | None) -> str:
     return n if ":" in n or not n else n + ":latest"
 
 
-def _keep_alive_for_model(model: str) -> str | int | float | None:
+def _keep_alive_for_model(model: str, priority: str | None = None) -> str | int | float | None:
     """The ``keep_alive`` the voice pipeline sends for ``model``, for a
     caller outside the voice client — the dashboard's text chat — so a chat
-    turn on the Q&A model doesn't hand it back to Ollama's 5-minute
-    default (Ollama keeps a model for whatever its latest request asked).
-    None for any other model, a vision model included: that one unloads on
-    the Ollama server's own schedule instead of crowding the voice models
-    out of memory."""
-    key = _model_key(model)
-    general = _normalize_keep_alive(settings.ollama_keep_alive)
-    if key == _model_key(settings.ollama_model):
-        return general
-    if key == _model_key(settings.ollama_tool_model):
-        tool = _normalize_keep_alive(settings.ollama_tool_keep_alive)
-        return general if tool is None else tool
-    return None
+    turn on the Q&A model follows "Memory use" (domovoi/smart_memory.py)
+    rather than Ollama's 5-minute default (Ollama keeps a model for
+    whatever its latest request asked). ``priority`` is the call's
+    (a typed turn or background work). None for any other model, a vision
+    model included: that one unloads on the Ollama server's own schedule
+    instead of crowding the voice models out of memory."""
+    return smart_memory.keep_alive_for_model(model, priority=priority)
 
 
 async def delete_model(name: str, base_url: str | None = None, timeout: float = 30.0) -> None:
@@ -335,7 +472,7 @@ async def chat_stream(
     if format is not None:
         body["format"] = format
     # And the same keep_alive when this is one of the voice models.
-    keep_alive = _keep_alive_for_model(model)
+    keep_alive = _keep_alive_for_model(model, priority)
     if keep_alive is not None:
         body["keep_alive"] = keep_alive
     timeout = httpx.Timeout(connect=connect_timeout, read=None, write=30.0, pool=connect_timeout)
@@ -1230,7 +1367,6 @@ class RealOllamaClient:
         qa_model: str,
         tool_model: str,
     ) -> None:
-        import httpx
         from ollama import AsyncClient
 
         # Bound every request so a stalled Ollama (model loading, GPU hang)
@@ -1239,18 +1375,18 @@ class RealOllamaClient:
         # fine; a truly hung server raises and the turn degrades gracefully.
         self._client = AsyncClient(
             host=url,
-            timeout=httpx.Timeout(
-                connect=5.0,
-                read=settings.ollama_timeout_sec,
-                write=10.0,
-                pool=5.0,
-            ),
+            # The connect has its own short limit, and a failed one fails
+            # the next requests at once for a moment (`_reach_gate`,
+            # TURN-25): a dead Ollama reaches the outage line fast.
+            timeout=_timeout(settings.ollama_timeout_sec),
             # Counts each generation in flight (domovoi/llm_activity.py):
             # on a Mac the speech service hears a turn on the processor
             # instead while the shared graphics chip is busy here.
             # ...and each one first takes a slot in the core's queue, where
             # a voice turn goes first (domovoi/model_slots.py).
-            transport=model_slots.SlotTransport(llm_activity.TrackingTransport()),
+            transport=model_slots.SlotTransport(
+                llm_activity.TrackingTransport(_reach_gate(None))
+            ),
         )
         self._url = url
         # See `cold_models`; shared with the cold-start twin (a shallow copy).
@@ -1263,14 +1399,12 @@ class RealOllamaClient:
         # rejects it for this model — see `route`.
         self._tool_think = settings.ollama_tool_think
         self._send_think = _client_accepts_think()
-        # keep_alive is bound and degrades the same way — see `_chat`. A blank
-        # setting means never send it (the Ollama server's default governs).
-        # The tool model can have its own (`_keep_alive_for`).
+        # keep_alive degrades the same way — see `_chat`. Its value is set
+        # per call by "Memory use" (`_keep_alive_for`); these two are the
+        # Always ready values (a blank one sends none in Always ready).
         self._keep_alive = _normalize_keep_alive(settings.ollama_keep_alive)
         self._tool_keep_alive = _normalize_keep_alive(settings.ollama_tool_keep_alive)
-        self._send_keep_alive = (
-            self._keep_alive is not None or self._tool_keep_alive is not None
-        ) and _client_accepts_keep_alive()
+        self._send_keep_alive = _client_accepts_keep_alive()
         # The QA-model calls' `think`. None (the default) leaves the field
         # out, as every QA call always has. Otherwise it's sent and degrades
         # exactly like the router's, on a latch of its own: the QA model
@@ -1413,6 +1547,9 @@ class RealOllamaClient:
             resp.raise_for_status()
             version = resp.json().get("version")
         except Exception as e:  # noqa: BLE001 — unknown version, not a failure
+            # Through the gate when the client has one (its refusals are
+            # recorded there); a short-lived client's refusal counts here.
+            _short_check_failed(self._url, e, refusals=not (inner is not None and hasattr(inner, "get")))
             log.debug("ollama /api/version failed: %s", e)
             return None
         return _parse_ollama_version(version)
@@ -1532,17 +1669,17 @@ class RealOllamaClient:
         self._send_keep_alive = False
 
     def _keep_alive_for(self, model: Any) -> str | int | float | None:
-        """``ollama_tool_keep_alive`` for the tool model when it has one and
-        the tool model is not also the QA model (Ollama keeps a model for
-        whatever its latest request asked, so one model can't have two);
-        ``ollama_keep_alive`` otherwise."""
-        if (
-            self._tool_keep_alive is not None
-            and model == self._tool_model
-            and model != self._qa_model
-        ):
-            return self._tool_keep_alive
-        return self._keep_alive
+        """This call's keep_alive from "Memory use" (domovoi/smart_memory.py):
+        the tool model's role when ``model`` is the tool model and not also
+        the QA model (Ollama keeps a model for whatever its latest request
+        asked, so one model can't have two), the QA role otherwise. In
+        Always ready that is ``ollama_tool_keep_alive`` for the tool model
+        when it has one, ``ollama_keep_alive`` otherwise; that value also
+        caps Smart and Lowest memory."""
+        if model == self._tool_model and model != self._qa_model:
+            always = self._tool_keep_alive if self._tool_keep_alive is not None else self._keep_alive
+            return smart_memory.keep_alive("tool", always=always)
+        return smart_memory.keep_alive("qa", always=self._keep_alive)
 
     async def _chat(self, **kwargs: Any) -> Any:
         """Every Ollama chat call funnels through here so ``keep_alive`` rides
@@ -1870,19 +2007,17 @@ class RealOllamaClient:
         if self._cold_twin is None:
             import copy
 
-            import httpx
             from ollama import AsyncClient
 
             twin = copy.copy(self)
             twin._client = AsyncClient(
                 host=self._url,
-                timeout=httpx.Timeout(
-                    connect=5.0,
-                    read=max(settings.ollama_timeout_sec, settings.ollama_load_timeout_sec),
-                    write=10.0,
-                    pool=5.0,
+                timeout=_timeout(
+                    max(settings.ollama_timeout_sec, settings.ollama_load_timeout_sec),
                 ),
-                transport=model_slots.SlotTransport(llm_activity.TrackingTransport()),
+                transport=model_slots.SlotTransport(
+                    llm_activity.TrackingTransport(_reach_gate(None))
+                ),
             )
             twin._cold_twin = twin
             self._cold_twin = twin
@@ -1915,6 +2050,31 @@ class RealOllamaClient:
             await self._check_router_context(reply)
             if self._tool_model in cold:
                 loaded.append(self._tool_model)
+        if self._qa_model in cold and self._qa_model not in loaded:
+            await twin._warm_qa_model()
+            loaded.append(self._qa_model)
+        return loaded
+
+    async def preload(self, tool_schemas: list[dict[str, Any]]) -> list[str] | None:
+        """The wake-word preload (domovoi/smart_memory.py): load whichever
+        voice model isn't loaded, the router first (it is always a turn's
+        first model call), then the Q&A model — each exactly as
+        :meth:`warm_up` loads it, the router's prompt and tools included, so
+        Ollama never loads one twice and reading the prompt starts during
+        the wake window too. Unlike :meth:`warm_up`, a model already
+        loaded is left alone. Returns the models loaded; None when Ollama
+        couldn't be asked."""
+        cold = await self.cold_models("tool", "qa")
+        if cold is None:
+            return None
+        if not cold:
+            return []
+        await self._route_streams()
+        twin = self.for_cold_start()
+        loaded: list[str] = []
+        if self._tool_model in cold and tool_schemas:
+            await twin._warm_tool_model(tool_schemas)
+            loaded.append(self._tool_model)
         if self._qa_model in cold and self._qa_model not in loaded:
             await twin._warm_qa_model()
             loaded.append(self._qa_model)

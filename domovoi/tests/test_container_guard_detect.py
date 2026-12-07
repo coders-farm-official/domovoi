@@ -397,9 +397,11 @@ def test_ps_format_writes_every_field_as_json() -> None:
     from domovoi.container_guard.docker_cli import _PS_FORMAT
 
     assert "\t" not in _PS_FORMAT
-    assert _PS_FORMAT.count("{{json ") == 5
+    assert _PS_FORMAT.count("{{json ") == 6
     assert '{{json (.Label "com.docker.compose.project")}}' in _PS_FORMAT
     assert '{{json (.Label "com.docker.compose.service")}}' in _PS_FORMAT
+    # The house label (domovoi/docker_names.py) is written the same way.
+    assert '{{json (.Label "org.domovoi.house")}}' in _PS_FORMAT
 
 
 @pytest.mark.parametrize("sep", ["\n", "\r", "\x0c", "\x0b", "\x1c", "\x85", " ", " ", "\t"])

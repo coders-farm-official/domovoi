@@ -107,6 +107,11 @@ const satRoomBatteryWords = (b) => {
   const pct = b.percent == null ? '—' : `${Math.round(b.percent)}%`;
   return b.charging ? `${pct} · charging` : b.on_power ? `${pct} · on the charger` : pct;
 };
+/* How a toast or a question names a satellite's room: the room's own
+ * name, else the device's name, else its id (HOME-01's rule; the
+ * satellite board read "ft-kitchen is offline", 2026-12-04). */
+const satSaid = (s) => (s && ((s.room_label || '').trim() || (s.name || '').trim())) || (s ? String(s.room_id) : '');
+
 const SatRoomBattery = ({ s, online }) => {
   const b = s && s.battery;
   if (!b) return null;
@@ -215,8 +220,8 @@ const RoomWakeWords = ({ s, fire, refresh }) => {
     try {
       await apiPut('/api/wake-words/room', { room_id: s.room_id, slugs: words });
       fire(words.length === 1
-        ? `${s.room_id} now wakes on “${nameOf(words[0])}”: it restarts to load it`
-        : `${s.room_id} now wakes on ${words.map(x => `“${nameOf(x)}”`).join(', ')}: it restarts to load them`);
+        ? `${satSaid(s)} now wakes on “${nameOf(words[0])}”: it restarts to load it`
+        : `${satSaid(s)} now wakes on ${words.map(x => `“${nameOf(x)}”`).join(', ')}: it restarts to load them`);
       setDraft(null);
       if (refresh) refresh();
     } catch (e) {
@@ -981,7 +986,7 @@ const VolumeControl = ({ s, fire }) => {
   const commit = async (level) => {
     try {
       await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/volume`, { level });
-      fire(`${s.room_id} volume set to ${level}%`);
+      fire(`${satSaid(s)} volume set to ${level}%`);
     } catch (e) {
       reportMutationFailure(fire, 'volume', e);
     } finally {
@@ -1041,15 +1046,15 @@ const VideoControls = ({ s, fire }) => {
     try {
       await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/display`, { action });
       fire(action === 'restart_kiosk'
-        ? `restarting kiosk on ${s.room_id}…`
-        : `screen ${action} sent to ${s.room_id}`);
+        ? `restarting kiosk on ${satSaid(s)}…`
+        : `screen ${action} sent to ${satSaid(s)}`);
     } catch (e) {
       reportMutationFailure(fire, 'display action', e);
     }
   };
   const restartKiosk = async () => {
     if (!await askConfirm(
-      `Restart the kiosk browser on ${s.room_id}?\n\n` +
+      `Restart the kiosk browser on ${satSaid(s)}?\n\n` +
       `The screen goes blank for a few seconds while it relaunches.`
     )) return;
     sendDisplay('restart_kiosk');
@@ -1111,7 +1116,7 @@ const SatCaptureControl = ({ s, fire, refresh }) => {
 
   const turnOn = async () => {
     if (!await askConfirm(
-      `Record commands in ${s.room_id}?\n\n` +
+      `Record commands in ${satSaid(s)}?\n\n` +
       `Each command said in this room (after the wake word, or answering a ` +
       `follow-up question) is kept on the Domovoi server for ${days} days, the audio ` +
       `and what it heard, so admins can tune when Domovoi stops listening. ` +
@@ -1122,7 +1127,7 @@ const SatCaptureControl = ({ s, fire, refresh }) => {
     try {
       await apiFetch(`/api/captures/rooms/${encodeURIComponent(s.room_id)}`, { method: 'PUT' });
       setJustSet(true);
-      fire(`recording commands in ${s.room_id}`);
+      fire(`recording commands in ${satSaid(s)}`);
       refresh && refresh();
       refreshKept();
     } catch (e) {
@@ -1132,7 +1137,7 @@ const SatCaptureControl = ({ s, fire, refresh }) => {
 
   const turnOff = async () => {
     if (!await askConfirm(
-      `Stop recording in ${s.room_id}?\n\n` +
+      `Stop recording in ${satSaid(s)}?\n\n` +
       (kept ? `The ${plural(kept)} kept so far will be deleted now. This can't be undone.`
             : 'Nothing kept here yet, so nothing to delete.')
     )) return;
@@ -1141,7 +1146,7 @@ const SatCaptureControl = ({ s, fire, refresh }) => {
       const r = await apiDelete(`/api/captures/rooms/${encodeURIComponent(s.room_id)}`);
       const gone = (r && r.deleted) || 0;
       setJustSet(false);
-      fire(`stopped recording in ${s.room_id}${gone ? ` · ${plural(gone)} deleted` : ''}`);
+      fire(`stopped recording in ${satSaid(s)}${gone ? ` · ${plural(gone)} deleted` : ''}`);
       refresh && refresh();
       refreshKept();
     } catch (e) {
@@ -1205,8 +1210,8 @@ const SatTimerScopeControl = ({ s, fire, refresh }) => {
       });
       setJustSet(next);
       fire(next
-        ? `${s.room_id} now announces only its own timers and reminders`
-        : `${s.room_id} now announces timers and reminders from every room`);
+        ? `${satSaid(s)} now announces only its own timers and reminders`
+        : `${satSaid(s)} now announces timers and reminders from every room`);
       refresh && refresh();
     } catch (err) {
       reportMutationFailure(fire, 'change timer announcements', err);
@@ -1352,8 +1357,8 @@ const RoomVoicePicker = ({ s, fire, refresh }) => {
       const res = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/voice`, { voice: value || null });
       const spoken = res?.voice || serverLabel;
       fire(res?.kept_on === 'device'
-        ? `${s.room_id} switches to ${spoken}: it says so in the new voice`
-        : `${s.room_id} now speaks as ${spoken}${online ? '' : ' (from its next connection)'}`);
+        ? `${satSaid(s)} switches to ${spoken}: it says so in the new voice`
+        : `${satSaid(s)} now speaks as ${spoken}${online ? '' : ' (from its next connection)'}`);
       if (refresh) refresh();
     } catch (e) {
       reportMutationFailure(fire, 'change the voice', e);
@@ -1362,7 +1367,7 @@ const RoomVoicePicker = ({ s, fire, refresh }) => {
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-      <select aria-label={`${s.room_id}’s voice`} value={current} disabled={busy}
+      <select aria-label={`${satSaid(s)}’s voice`} value={current} disabled={busy}
               onChange={e => pick(e.target.value)}
               title={onServer ? 'kept on the server for this room: it applies offline too'
                               : 'the room keeps it: it says the change in the new voice'}
@@ -1403,7 +1408,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       return;
     }
     if (s.status !== 'online') {
-      fire(`${s.room_id} is offline`);
+      fire(`${satSaid(s)} is offline`);
       return;
     }
     try {
@@ -1413,9 +1418,9 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       const result = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/announce`, { message: msg });
       const delivered = Array.isArray(result?.announced_to) ? result.announced_to : [];
       if (delivered.includes(s.room_id)) {
-        fire(`announced to ${s.room_id}`);
+        fire(`announced to ${satSaid(s)}`);
       } else {
-        fire(`${s.room_id} accepted the request but didn't play — connection may be dead`);
+        fire(`${satSaid(s)} accepted the request but didn't play — connection may be dead`);
       }
       setMsg('');
     } catch (e) {
@@ -1432,10 +1437,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   );
   const startDropIn = async () => {
     if (!peer) { fire('pick a room to drop in on'); return; }
-    if (s.status !== 'online') { fire(`${s.room_id} is offline`); return; }
+    if (s.status !== 'online') { fire(`${satSaid(s)} is offline`); return; }
     try {
       await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/dropin/start`, { target_room: peer });
-      fire(`dropping in: ${s.room_id} → ${peer}`);
+      fire(`dropping in: ${satSaid(s)} → ${peer}`);
       setPeer('');
     } catch (e) {
       reportMutationFailure(fire, 'drop-in', e);
@@ -1444,7 +1449,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   const hangUp = async () => {
     try {
       await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/dropin/end`, {});
-      fire(`hung up ${s.room_id}`);
+      fire(`hung up ${satSaid(s)}`);
     } catch (e) {
       reportMutationFailure(fire, 'hang up', e);
     }
@@ -1525,7 +1530,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         <div style={{ display: 'flex', gap: 8 }}>
           <input value={msg} onChange={e => setMsg(e.target.value)}
                  onKeyDown={e => { if (e.key === 'Enter') sendAnnounce(); }}
-                 placeholder={`speak in the ${s.room_id} room…`}
+                 placeholder={`speak in the ${satSaid(s)} room…`}
                  disabled={s.status !== 'online' || !canAnnounce}
                  style={{ flex: 1, font: 'inherit', fontSize: 13, height: 32, padding: '0 10px',
                           borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
@@ -1733,7 +1738,7 @@ const SatMaintenance = ({ s, fire, onClose, refresh }) => {
   // whether or not the room is online — the pairing lives in the DB.
   const resetPairing = async () => {
     if (!await askConfirm(
-      `Reset pairing for ${s.room_id}?\n\n` +
+      `Reset pairing for ${satSaid(s)}?\n\n` +
       `The next device that connects as this room will re-pair and take it ` +
       `over. Do this after re-flashing the Pi or moving the room to a new ` +
       `device — otherwise leave it alone, since it lets a new device claim ` +
@@ -1741,7 +1746,7 @@ const SatMaintenance = ({ s, fire, onClose, refresh }) => {
     )) return;
     try {
       const r = await apiPost(`/api/satellites/${encodeURIComponent(s.room_id)}/pairing/reset`, {});
-      fire(r && r.reset ? `pairing reset for ${s.room_id}` : `${s.room_id} had no pairing to reset`);
+      fire(r && r.reset ? `pairing reset for ${satSaid(s)}` : `${satSaid(s)} had no pairing to reset`);
     } catch (e) {
       reportMutationFailure(fire, 'reset pairing', e);
     }
@@ -1773,12 +1778,12 @@ const SatMaintenance = ({ s, fire, onClose, refresh }) => {
           {waiting && (
             <Button icon="trash-2" onClick={async () => {
               if (!await askConfirm(
-                `Remove ${s.room_id}?\n\nThis deletes the adopted-but-never-connected room and its ` +
+                `Remove ${satSaid(s)}?\n\nThis deletes the adopted-but-never-connected room and its ` +
                 `preseeded pairing. Do this if the device was unplugged mid-setup or adopted by mistake.`
               )) return;
               try {
                 await apiDelete(`/api/satellites/${encodeURIComponent(s.room_id)}`);
-                fire(`removed ${s.room_id}`);
+                fire(`removed ${satSaid(s)}`);
                 onClose && onClose();
                 refresh && refresh();
               } catch (e) {
@@ -1796,14 +1801,14 @@ const SatMaintenance = ({ s, fire, onClose, refresh }) => {
           {!waiting && s.status !== 'online' && (
             <Button icon="trash-2" onClick={async () => {
               if (!await askConfirm(
-                `Retire ${s.room_id}?\n\n` +
+                `Retire ${satSaid(s)}?\n\n` +
                 `Frees the name so a new room device can use it. Removes this room's ` +
                 `pairing, any pending approval, and its music instance.\n\n` +
                 `Saved playlists for the room and conversation history are kept.`
               )) return;
               try {
                 await apiDelete(`/api/satellites/${encodeURIComponent(s.room_id)}?purge=true`);
-                fire(`retired ${s.room_id} - the name is free again`);
+                fire(`retired ${satSaid(s)} - the name is free again`);
                 onClose && onClose();
                 refresh && refresh();
               } catch (e) {
@@ -3071,8 +3076,13 @@ const announceReadBack = (words) => {
  * Escape (anywhere in it) cancels. */
 const AnnounceConfirm = ({ words, onSend, onCancel, busy }) => {
   const sendRef = React.useRef(null);
+  // Focus moves to Send once the key event that opened this is over, never
+  // inside it (the browser's Enter activation would press the button).
   React.useEffect(() => {
-    try { if (sendRef.current && sendRef.current.focus) sendRef.current.focus(); } catch { /* no focus here */ }
+    const t = setTimeout(() => {
+      try { if (sendRef.current && sendRef.current.focus) sendRef.current.focus(); } catch { /* no focus here */ }
+    }, 0);
+    return () => clearTimeout(t);
   }, [words]);
   const rb = announceReadBack(words);
   return (
@@ -3116,6 +3126,17 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
     return true;
   };
   const ask = () => { if (ready()) setHeld(msg.trim()); };
+  // Enter opens the read-back and nothing else: its default action is
+  // stopped here. React renders the confirm and moves focus to its Send
+  // within this same key event, and the browser's own Enter activation then
+  // landed on that focused button and sent at once (HOME-01, Testing's web
+  // board, 2026-12-04: "supper in five" + Enter spoke in every room).
+  const askOnEnter = (e) => {
+    if (e.key !== 'Enter') return;
+    if (e.preventDefault) e.preventDefault();
+    if (e.stopPropagation) e.stopPropagation();
+    ask();
+  };
   const cancel = () => setHeld(null);
   const send = async () => {
     const words = held;
@@ -3125,6 +3146,14 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
       setHeld(null);
       return;
     }
+    // The read-back closes and the box clears the moment Send is pressed.
+    // The core answers only once every room has been sent the speech (its
+    // text-to-speech first), a few seconds in which the read-back used to
+    // sit on screen with Send busy (HOME-01, Testing's web board
+    // 2026-12-05). The outcome still arrives as a toast below, and a
+    // failure puts the words back in an empty box to try again.
+    setHeld(null);
+    setMsg((m) => (m.trim() === words ? '' : m));
     setBusy(true);
     try {
       // Inspect the server's reported `announced_to` rather than
@@ -3140,10 +3169,9 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
       } else {
         fire(`broadcasted to ${delivered.length} room${delivered.length === 1 ? '' : 's'}`);
       }
-      setMsg('');
-      setHeld(null);
     } catch (e) {
       reportMutationFailure(fire, 'broadcast', e);
+      setMsg((m) => (m.trim() ? m : words));
     } finally { setBusy(false); }
   };
   const confirm = held ? <AnnounceConfirm words={held} onSend={send} onCancel={cancel} busy={busy}/> : null;
@@ -3157,7 +3185,7 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
             phone the label hides and the megaphone button is the send. */}
         <div className="broadcast-compact" style={{ display: 'flex', gap: 8, padding: '6px 16px 10px' }}>
           <input value={msg} onChange={e => { setMsg(e.target.value); setHeld(null); }}
-                 onKeyDown={e => { if (e.key === 'Enter') ask(); }}
+                 onKeyDown={askOnEnter}
                  aria-label="announcement"
                  placeholder="say something in every room" disabled={none}
                  style={{ flex: 1, minWidth: 0, font: 'inherit', fontSize: 13, padding: '0 12px',
@@ -3189,7 +3217,7 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <input value={msg} onChange={e => { setMsg(e.target.value); setHeld(null); }}
-                 onKeyDown={e => { if (e.key === 'Enter') ask(); }}
+                 onKeyDown={askOnEnter}
                  placeholder="dinner's ready" disabled={onlineCount === 0}
                  style={{ flex: 1, minWidth: 0, font: 'inherit', fontSize: 14, height: 38, padding: '0 12px',
                           borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',

@@ -102,6 +102,10 @@ AUTO_START_NOTES = 20
 # A container started this many times in this window is reported instead
 # of started again: it keeps stopping.
 AUTO_START_CAP = 3
+# What a stopped room player that isn't provably this house's own says
+# (DKR-4): fixed words, since every Health reader and the voice get it.
+NOT_OURS_NOTE = ("Not started: it isn't provably this house's own player (an admin can see why "
+                 "in Health).")
 AUTO_START_WINDOW_SEC = 30 * 60.0
 # Resolved incidents past the retention are pruned about once a day.
 PRUNE_EVERY_SEC = 24 * 3600.0
@@ -425,10 +429,17 @@ class ContainerGuard:
                 expected.claimed_names(),
                 compose_project=expected.compose_project,
                 prefixes=expected.prefixes(),
+                house=expected.house,
             ),
             image_refs=expected.image_refs(),
         )
         self._last_listed = set(view.listed) if view.ok else self._last_listed
+        if view.ok:
+            # Docker answers: the house's names may be settled now rather
+            # than at the next retry (domovoi/docker_names.py).
+            from domovoi import docker_names
+
+            docker_names.docker_answered()
         if view.ok and not self._docker_was_ok:
             holds.hold("docker", cfg.docker_recover_sec, "Docker just came back")
         self._docker_was_ok = view.ok or view.cli_missing
@@ -611,6 +622,20 @@ class ContainerGuard:
             shape = room_player_shape(obs)
             if shape:
                 notes[i] = f"Not started: {shape}."
+                continue
+            # Only this house's own player (DKR-4: a restored copy of the
+            # house shares its names until it takes an identity of its own).
+            from domovoi import docker_names
+
+            # Fixed words: the summary reaches every Health reader and the
+            # voice, so no folder or suffix; an admin sees the reason in
+            # Health's Docker names line.
+            whose = docker_names.player_refusal(obs.labels)
+            if whose is not None:
+                from domovoi import mpd_provisioner
+
+                mpd_provisioner.note_left_alone(obs.name.lstrip("/"), "starting it", whose)
+                notes[i] = NOT_OURS_NOTE
                 continue
             starts = self._auto_starts.get(obs.id, [])
             if len(starts) >= AUTO_START_CAP:
@@ -863,7 +888,9 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     from domovoi import egress, searxng_service
     from domovoi.config import settings
 
-    exp = ExpectedSet()
+    from domovoi import docker_names
+
+    exp = ExpectedSet(house=docker_names.suffix())
     if compose_is_ours(cfg.compose, settings.database_url):
         boot, now = await asyncio.to_thread(guard.compose_services)
         project = project_name(guard.compose_file())
@@ -899,12 +926,13 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     from domovoi.plugins_runtime.loader import LOADER
 
     async with guard.session_factory() as s:
-        rooms = [
-            (str(r[0]), str(r[1]))
-            for r in await s.execute(
-                text("SELECT room_id, container_name FROM mpd_rooms ORDER BY room_id")
-            )
-        ]
+        rows = (await s.execute(
+            text("SELECT m.room_id, m.container_name, NULLIF(btrim(r.name), m.room_id) "
+                 "FROM mpd_rooms m LEFT JOIN rooms r ON r.room_id = m.room_id "
+                 "ORDER BY m.room_id")
+        )).all()
+        rooms = [(str(r[0]), str(r[1])) for r in rows]
+        room_names = {str(r[0]): str(r[2]) for r in rows if r[2]}
         baseline = await store.get_baseline(s, MPD_BASELINE_KEY)
         previous = await store.get_baseline(s, MPD_PREVIOUS_KEY)
     exp.mpd_image_id = (baseline or {}).get("value") or None
@@ -913,13 +941,21 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
     exp.add(
         mpd_expectations(
             rooms, tag_ref=settings.mpd_image_tag, image_id=exp.mpd_image_id, warm_done=True,
-            image_id_previous=exp.mpd_image_previous,
+            image_id_previous=exp.mpd_image_previous, names=room_names,
         )
     )
     # Friend Houses' Tor daemon: always expected, running or stopped, so a
     # container under its name is never "unknown" and never runs another
     # image (domovoi/friend_houses/service.py decides which).
     from domovoi.friend_houses import service as fh_service
+
+    if docker_names.loaded() and docker_names.decision(docker_names.CORE, docker_names.FH_GROUP) is None:
+        # Docker wasn't answering at boot: decide now, so the guard expects
+        # the names Friend Houses will use (an older core's adopted, bare).
+        try:
+            await docker_names.adopt_core_legacy()
+        except Exception as e:  # noqa: BLE001 — tried again next check
+            log.warning("container guard: Friend Houses' names not decided yet: %s", e)
 
     async with guard.session_factory() as s:
         tor_baseline = await store.get_baseline(s, TOR_BASELINE_KEY)

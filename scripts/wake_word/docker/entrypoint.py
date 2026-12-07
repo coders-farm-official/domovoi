@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -683,13 +684,51 @@ def reset_for_real_clips(model_dir: Path, wavs: list[Path]) -> bool:
     return dropped
 
 
-def scrub_real_copies(runs: Path) -> int:
+IN_USE = ".in-use"
+
+
+def live_runs() -> list[str]:
+    """The training containers running when this one started (any house's
+    on this Docker: the cache volume is shared), from the wrapper."""
+    return [i for i in os.environ.get("WAKE_LIVE_RUNS", "").split(",") if re.fullmatch(r"[0-9a-f]{12,64}", i)]
+
+
+def in_use(folder: Path, live: list[str]) -> bool:
+    """``folder``'s mark names a container in ``live``."""
+    try:
+        mark = (folder / IN_USE).read_text(encoding="utf-8")[:64]
+    except OSError:
+        return False
+    mark = re.sub(r"[^0-9a-f]", "", mark)
+    return bool(mark) and any(i.startswith(mark) for i in live)
+
+
+def mark_in_use(folder: Path) -> None:
+    """This run uses ``folder`` (its container's id: the hostname)."""
+    import socket
+
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / IN_USE).write_text(socket.gethostname()[:64], encoding="utf-8")
+
+
+def unmark_in_use(folder: Path) -> None:
+    try:
+        (folder / IN_USE).unlink()
+    except OSError:
+        pass
+
+
+def scrub_real_copies(runs: Path, live: list[str] | None = None) -> int:
     """Remove every run's copies of recorded clips (``real_*.wav``) under
     ``runs``: what a stopped or killed run left. The next run of a word
-    copies its originals again."""
+    copies its originals again. A folder another run (any house's) is using
+    is left alone."""
     n = 0
+    live = live_runs() if live is None else live
     if runs.is_dir():
         for f in runs.glob("*/*/positive_train/real_*.wav"):
+            if in_use(f.parents[2], live):
+                continue
             try:
                 f.unlink()
                 n += 1
@@ -1090,6 +1129,7 @@ def main() -> int:
     scrub_real_copies(CACHE / "runs")
     work = CACHE / "runs" / slug
     work.mkdir(parents=True, exist_ok=True)
+    mark_in_use(work)
     if reset_for_spoken_phrase(work / slug, spoken_fingerprint(
             phrase, os.environ.get("WAKE_SYNTH_IPA", ""),
             os.environ.get("WAKE_PRONUNCIATIONS", ""))):
@@ -1116,6 +1156,7 @@ def main() -> int:
     finally:
         drop_real_copies(work / slug)
         drop_extra_copies(work / slug)
+        unmark_in_use(work)
 
     log(f"DONE: /data/models/{slug}.onnx ready.")
     return 0

@@ -53,8 +53,12 @@ CARD_TEXT_MAX = 300
 OFF_TEXT = "Photo understanding is off; an admin can turn it on in Settings."
 PEOPLE_REFUSED_TEXT = "I can only look for photos of a person for someone I recognize."
 SHARED_SCREEN_TEXT = "Photos of people aren't shown on a shared screen."
-#: Where the results are (the dashboard's and the apps' Photos page).
+#: Where the results are: the Photos page lists photos only, the Videos
+#: page the videos (owner, 2026-12-06), so the answer names the page that
+#: has what was found (:func:`_where`).
 WHERE_PAGE = "the Photos page"
+WHERE_VIDEOS = "the Videos page"
+WHERE_BOTH = "the Photos and Videos pages"
 
 # ─── the words that ask ──────────────────────────────────────────────────
 
@@ -177,12 +181,19 @@ class Answer:
     cards: list[dict[str, Any]] = field(default_factory=list)
     count: int = 0
     more: bool = False
+    #: The kinds ("image", "video") among EVERY item found, not only the
+    #: cards shown: 12 photo cards and a 13th result that is a video are
+    #: "photos and videos" on both pages (Testing, 2026-12-06). With
+    #: ``more`` there are items past the search's limit whose kinds aren't
+    #: known: both kinds then, unless one was asked for (:func:`_kinds`).
+    kinds: tuple[str, ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         """The chat row's ``media`` (and a voice turn's ``data``)."""
         return {"state": self.state, "query": {"words": self.query.words, "kind": self.query.kind,
                                                "when": self.query.when},
-                "person": self.person, "count": self.count, "more": self.more, "items": self.cards}
+                "person": self.person, "count": self.count, "more": self.more,
+                "kinds": list(_kinds(self)), "items": self.cards}
 
 
 async def _analysed(s: Any, kind: str | None) -> bool:
@@ -292,10 +303,24 @@ async def _find(s: Any, q: str, *, people: bool, cards_max: int, places: bool = 
     items = page["items"]
     return Answer("found" if items else "none", parsed, person=person,
                   cards=[card(h, moments.get(h["id"])) for h in items[:cards_max]],
-                  count=len(items), more=bool(page["more"]))
+                  count=len(items), more=bool(page["more"]),
+                  kinds=tuple(sorted({h["kind"] for h in items} & {"image", "video"})))
 
 
 # ─── the words of the answer ─────────────────────────────────────────────
+
+
+def _kinds(ans: Answer) -> tuple[str, ...]:
+    """The kinds an answer's whole result holds: the one asked for; else
+    those of every item found (both when there are more past the limit);
+    else, for an answer built without them, those of its cards."""
+    if ans.query.kind in ("image", "video"):
+        return (ans.query.kind,)
+    if ans.more:
+        return ("image", "video")
+    if ans.kinds:
+        return tuple(ans.kinds)
+    return tuple(sorted({c.get("kind") for c in ans.cards} & {"image", "video"}))
 
 
 def _noun(kind: str | None, n: int, cards: list[dict[str, Any]]) -> str:
@@ -306,6 +331,15 @@ def _noun(kind: str | None, n: int, cards: list[dict[str, Any]]) -> str:
     if k == "video":
         return "video" if n == 1 else "videos"
     return "photo or video" if n == 1 else "photos and videos"
+
+
+def _where(kind: str | None, cards: list[dict[str, Any]]) -> str:
+    """The page the results are on: Photos for photos, Videos for
+    videos, both when the search found both kinds."""
+    kinds = {kind} if kind in ("image", "video") else {c.get("kind") for c in cards}
+    if kinds == {"video"}:
+        return WHERE_VIDEOS
+    return WHERE_BOTH if "video" in kinds else WHERE_PAGE
 
 
 def _kind_words(kind: str | None) -> str:
@@ -359,13 +393,14 @@ def answer_text(ans: Answer, req: Request | None = None) -> str:
         return f"I couldn't find any {_kind_words(q.kind)}{about}{when}."
     n = ans.count
     count = f"more than {n}" if ans.more else str(n)
-    noun = _noun(q.kind, 2 if ans.more else n, ans.cards)
+    kinds = [{"kind": k} for k in _kinds(ans)]
+    noun = _noun(q.kind, 2 if ans.more else n, kinds)
     out = f"I found {count} {noun}{about}{when}."
     best = ans.cards[0] if ans.cards else None
     if best is not None and best["kind"] == "video" and best.get("at_s") is not None and best["at_s"] >= 1:
         out += f" The best match is about {_clock(best['at_s'])} in."
     pronoun = "It's" if n == 1 and not ans.more else "They're"
-    return f"{out} {pronoun} on {WHERE_PAGE}."
+    return f"{out} {pronoun} on {_where(q.kind, kinds)}."
 
 
 # ─── the chat model's view of results (untrusted, fenced) ────────────────

@@ -3552,9 +3552,11 @@ Albums, Places, "On this day" and "More like this" to Media → Photos.
   included again, wherever in the library it now is: a different file saved
   under the old name joins no album and nobody's favorites. A file deleted
   through Files while its folder was excluded drops them for good.
-* **With "Understand photos and videos" off**, captions, tags and text
-  worked out earlier are not shown (Photos and its search answer without
-  them).
+* **With "Understand photos and videos" off**, nothing worked out earlier
+  is shown or searched: Photos, a photo's or video's details (captions,
+  tags, text, frames, transcript, summary, faces) and search, which then
+  matches file and folder names, plus the town (EXIF GPS and the offline
+  town list, no AI) while locations are on. Voice and chat say it is off.
 * **Photos search** (`/api/media/search`, the phones' Timeline and search)
   no longer lists a file that vanished but is still in its grace period.
 
@@ -4465,6 +4467,48 @@ there would need a root-side record and a root-side freeze check before
 root acts (as the music player image's root-owned record is), which
 Domovoi doesn't have for the freeze.
 
+## Memory use: the household's talking hours
+
+Memory use "Smart" (1.6.0, `domovoi/smart_memory.py`) keeps the AI models
+loaded during the hours the household usually talks to Domovoi. Those hours
+are **derived personal data**: they say when people are home.
+
+- **What it is**: an hour of the week counts when there were voice turns in
+  it (`conversation_log` rows with a wake word or push-to-talk trigger) in
+  at least 2 of the last 4 weeks. House-wide counts only: no person, no
+  room, no words are read. Typed chat isn't counted.
+- **Where it lives**: in the core's memory only, counted again about once an
+  hour. Nothing new is stored; there is no table or file of them.
+- **Who sees it**: an admin only (`GET /v1/admin/memory-use`, admin read at
+  both hops). Not household members, guests or shared screens, not the
+  snapshot every paired device reads (it carries the choice alone), not
+  the phone apps, Friend Houses or the away bridge. Not plugins either:
+  `core_config.ollama_keep_alive` is the Always ready value (or Lowest
+  memory's fixed 2 minutes), which doesn't depend on the hours, and the
+  SDK's HTTP layer sets each call's real keep-alive in its transport, as the
+  bytes go out (`/api/chat`, `/api/generate`, `/v1/chat/completions`; after a
+  `/v1/completions` answer, a native `/api/generate` touch with no prompt), so a plugin can't read it back from its request hooks or
+  `response.request`. Only the core counts the hours; the web process uses
+  the default ones.
+- **What still shows it**: the keep-alive values go to Ollama, and Ollama's
+  own `GET /api/ps` reports when each loaded model expires (`expires_at`),
+  which follows the talking hours. Anything that can reach this server's
+  Ollama (port 11434, on 127.0.0.1 by default: the core, the web process,
+  and a plugin that asks it directly) can read that. Whether a model is
+  loaded at all is visible the same way.
+- **How it is forgotten**: it follows voice history. "Keep voice history"
+  (30 days at least) bounds what it is counted from; "Delete all voice
+  history", "forget me" and People → delete person drop the learned hours at
+  once (`core.voice_history_deleted`) and they are counted again from what
+  is left. Under 14 days of history the default hours (outside the quiet
+  hours) are used, which say nothing about the household.
+
+Memory use's offers in Lowest memory change nothing on their own: the smaller
+tool model is downloaded only after an admin says yes to a question that
+names its size (the Models page's own download, `POST /api/models/pull`),
+and the 10 GB Windows ceiling only after an admin says yes (the This PC
+card's own request, applied when Domovoi's Linux system next starts).
+
 ## The file-cache trim and the Windows ceiling
 
 Two features added on 2026-11-10, and Ollama's answers at once (1.5.0),
@@ -4498,6 +4542,16 @@ its timer.
   change it**: there is no dashboard setting and no file the service user
   can write that the trim reads (owner decision 2026-11-10: the defaults are
   meant to need none). Nothing it reads reaches a shell.
+- **When the core may start it** (1.6.0, Memory use): after a big job (a
+  library scan, photo and video understanding, a backup or restore, an
+  import, wake-word training) the core touches
+  `/var/lib/domovoi-cache-trim/request/now`, in the one folder there the
+  service user may write, and `domovoi-cache-trim-now.path` starts the same
+  trim. The file is a doorbell: its content is never read. The core can make
+  the trim run sooner, nothing more: the same limit, the same skips (an
+  update running, a trim under 100 s ago), and at most 4 rings a minute
+  (`TriggerLimitBurst`; past it the path unit stops and the 2-minute timer
+  carries on).
 - **What it tells the core** is `/var/lib/domovoi-cache-trim/status.json`
   (root's, 0644): the cache size, the limit and the last trim. Numbers only;
   the core checks each field before Health shows it.

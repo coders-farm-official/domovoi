@@ -135,6 +135,45 @@ def test_list_walks_the_core_videos_library(tmp_path, monkeypatch):
     assert vids[0]["library_label"] == "Videos"
 
 
+@requires_db
+def test_list_has_the_phone_clips_in_the_pictures_library(tmp_path, monkeypatch):
+    """Photos lists photos only (owner, 2026-12-06), so a phone's clip
+    saved in Pictures must be on the Videos page, or it is nowhere. The
+    REAL core-library builder: Pictures is walked for videos like any
+    library, and its photos are left out."""
+    from web.backend.api import files_security as fs
+
+    pictures = tmp_path / "Pictures"
+    videos = tmp_path / "Videos"
+    pictures.mkdir()
+    videos.mkdir()
+    for attr in ("music_dir", "audiobooks_dir", "podcasts_dir", "documents_dir"):
+        monkeypatch.setattr(fs.core_settings, attr, str(tmp_path / "elsewhere" / attr))
+    monkeypatch.setattr(fs.core_settings, "pictures_dir", str(pictures))
+    monkeypatch.setattr(fs.core_settings, "videos_dir", str(videos))
+
+    async def _core_libraries():
+        return fs.build_core_libraries(fs._allowed_under_config())
+
+    monkeypatch.setattr(videos_api, "build_libraries", _core_libraries)
+    _mkvideo(pictures, "Camera/clip.mp4")
+    _mkvideo(pictures, "Camera/IMG_0001.jpg")   # a photo: Photos, not Videos
+    _mkvideo(videos, "film.mkv")
+
+    with _client() as c:
+        r = c.get("/api/videos/list", params={"limit": 50})
+    assert r.status_code == 200
+    body = r.json()
+    assert {(v["library_id"], v["rel"]) for v in body["videos"]} == {
+        ("core:pictures", "Camera/clip.mp4"),
+        ("core:videos", "film.mkv"),
+    }
+    clip = next(v for v in body["videos"] if v["rel"] == "Camera/clip.mp4")
+    assert clip["library_label"] == "Pictures"
+    totals = {lib["library_id"]: lib["total"] for lib in body["libraries"]}
+    assert totals["core:pictures"] == 1 and totals["core:videos"] == 1
+
+
 # ─── GET /stream ────────────────────────────────────────────────────────────
 @requires_db
 def test_stream_full_and_range_and_mime(registry, roots):

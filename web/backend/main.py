@@ -344,6 +344,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     if not settings.use_stubs:
         model_slot_client.install()
+    # Memory use (domovoi/smart_memory.py): this process's model calls (the
+    # text chat, a plugin's) read the live choice from the core's snapshot;
+    # its own settings copy goes stale when Settings saves it.
+    from domovoi import smart_memory
+    from web.backend.domovoi_client import get_cached_snapshot
+
+    smart_memory.set_mode_reader(lambda: (get_cached_snapshot() or {}).get("memory_use"))
+    # ... and never counts the talking hours itself: it doesn't hear voice
+    # history being deleted, so it uses the default hours (the core counts).
+    smart_memory.set_counts_hours(False)
 
     # The short address (web/backend/short_address.py): port 80 hands a
     # browser over to this port, when port 80 is free and the admin's
@@ -363,6 +373,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         model_slot_client.uninstall()
+        smart_memory.set_mode_reader(None)
         await short_address.SERVICE.stop()
         await chat_doc_jobs.shutdown()
         await chat_api.stop_unsent_sweeper()

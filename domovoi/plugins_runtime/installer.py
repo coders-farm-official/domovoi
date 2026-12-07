@@ -1112,6 +1112,10 @@ def _collect_marked_endpoints(
     try:
         marked = collect_marked_endpoints(stage_dir / manifest.package_name)
     except OpenEndpointScanError as e:
+        if getattr(e, "timed_out", False):
+            # The house was busy, not the plugin wrong: say so, and that
+            # trying again shortly is the fix.
+            raise InstallError("open_endpoint_scan_busy", str(e))
         raise InstallError("open_endpoint_scan_failed", str(e))
     if marked["conflicts"]:
         where = "; ".join(
@@ -1306,6 +1310,7 @@ async def confirm_install(
                 slug,
                 from_version=LOADER.imported_versions.get(slug) or result["version"],
                 to_version=result["version"],
+                reason="reinstall",
             )
         if result.get("installed") and staged is not None and _fh_permission(staged.manifest):
             # Apps with friends (§6.11): a new plugin with the permission
@@ -1628,6 +1633,7 @@ async def _revive_bundled(row: Any) -> Any:
             slug,
             from_version=LOADER.imported_versions.get(slug) or row.version,
             to_version=manifest.version,
+            reason="reinstall",
         )
     if _fh_permission(manifest):
         # Like a fresh install: no friend is allowed until an admin says so.
@@ -1703,6 +1709,15 @@ def _reprime_router() -> None:
 
 # ─── uninstall keep / purge (§3.5) ──────────────────────────────────────────
 
+async def _forget_docker_decisions(slug: str) -> None:
+    from domovoi import docker_names
+
+    try:
+        await docker_names.forget_owner(docker_names.plugin_owner(slug))
+    except Exception as e:  # noqa: BLE001 — never blocks the uninstall
+        log.warning("uninstall %s: its Docker name decisions weren't cleared: %s", slug, e)
+
+
 async def uninstall_plugin(
     slug: str, *, data: str = "keep", cleanup: str = "run",
 ) -> dict[str, Any]:
@@ -1735,8 +1750,10 @@ async def _uninstall_plugin_locked(
     #    without the hook skips this entirely.
     #    Not for a tombstone (status uninstalled: its cleanup ran at its
     #    uninstall, and its code is not live), and refused while an upgrade
-    #    waits for a restart: the cached code is the old version, which may
-    #    not have the hook the new manifest promises.
+    #    or a reinstall waits for a restart: the cached code is what this
+    #    process imported before, which may not have the hook the new
+    #    manifest promises, and the copy now on disk has never run (its
+    #    ran_version is cleared), so its cleanup would only be skipped.
     declared = row.status != "uninstalled" and _declares_uninstall_hook(row.manifest)
     lp = LOADER.loaded.get(slug)
     has_hook = declared or bool(lp and lp.context.uninstall_callbacks)
@@ -1750,10 +1767,14 @@ async def _uninstall_plugin_locked(
             log.warning("uninstall %s: cleanup skipped at the admin's choice", slug)
         return await _uninstall_after_cleanup(slug, row, data, result)
     if declared and slug in LOADER.pending_restart:
+        step = (
+            "it was installed again and that copy loads at the restart"
+            if LOADER.pending_restart[slug].get("reason") == "reinstall"
+            else "it was upgraded and its new code loads at the restart"
+        )
         raise InstallError(
             "restart_required",
-            f"Restart Domovoi first to run {_plugin_display_name(row)}'s cleanup: "
-            f"it was upgraded and its new code loads at the restart",
+            f"Restart Domovoi first to run {_plugin_display_name(row)}'s cleanup: {step}",
             status=409,
         )
     try:
@@ -1794,6 +1815,10 @@ async def _uninstall_after_cleanup(
     if data == "purge":
         await runner.drop_schema()
         shutil.rmtree(data_root() / slug, ignore_errors=True)
+        # What it adopted (SDK 1.27, ctx.adopt_legacy) went with its data:
+        # a reinstall decides afresh. Kept data keeps the decisions, so a
+        # reinstall finds its volumes under the same names.
+        await _forget_docker_decisions(slug)
 
     # 3. pip refcount: uninstall this plugin's pinned dists only when no
     #    other non-uninstalled plugin declares the same distribution and the

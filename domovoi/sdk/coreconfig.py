@@ -52,6 +52,8 @@ CORE_CONFIG_WHITELIST: tuple[str, ...] = (
     # graphics card) and change how long it stays, so the next voice turn
     # waited for it to load. A num_ctx of 0, or a blank keep-alive, means
     # send nothing (the server's default), as the core does.
+    # Since 1.6.0 Memory use (domovoi/smart_memory.py) decides each call's
+    # keep-alive as sdk.http sends it; this value is only a fallback.
     "ollama_keep_alive",
     "ollama_num_ctx",
 )
@@ -81,6 +83,15 @@ class CoreConfigView:
             from domovoi.config import normalize_voice_history_keep
 
             return normalize_voice_history_keep(settings.voice_history_keep)
+        if name == "ollama_keep_alive":
+            # Memory use (1.6.0): a value that says nothing about the
+            # household's talking hours (they say when people are home):
+            # the Always ready value, or Lowest memory's. sdk.http sets each
+            # call's real keep-alive as it is sent, out of the plugin's
+            # sight (domovoi/smart_memory.py). "" sends none.
+            from domovoi import smart_memory
+
+            return smart_memory.plugin_keep_alive()
         return getattr(settings, name)
 
     def __setattr__(self, name: str, value: Any) -> None:

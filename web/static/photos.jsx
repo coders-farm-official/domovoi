@@ -1,35 +1,41 @@
-/* Photos and Faces (1.5.0, media understanding slice 5; design
- * MEDIA-UNDERSTANDING §6, §8, §9 and the owner answers of 2026-11-22).
+/* Photos and the People in them (1.5.0, media understanding slice 5;
+ * design MEDIA-UNDERSTANDING §6, §8, §9 and the owner answers of
+ * 2026-11-22; photos only, People inside Photos: owner, 2026-12-06).
  *
- * #photos (Media ▸ Photos): every photo and video Domovoi has catalogued,
- * newest first, listed at once whether or not it has been looked at yet
- * (a tile not looked at says so, and a line on top says how far it got:
+ * #photos (Media ▸ Photos): every photo Domovoi has catalogued, newest
+ * first, listed at once whether or not it has been looked at yet (a tile
+ * not looked at says so, and a line on top says how far it got:
  * understanding only adds captions, places, people and search by what is
- * in them as it finishes), and a search box for words and times ("dog at the beach",
- * "christmas 2023", "snow last winter"). The grid loads as it scrolls
- * (data.js usePagedList over the search's next_cursor). A photo opens its
- * details; a video opens the player at the moment the search matched
- * (`at_s`), or at the start, and its "Info" button (on the tile and in
- * the player) opens its details. The details show everything the house
+ * in them as it finishes), and a search box for words and times ("dog at
+ * the beach", "christmas 2023", "snow last winter"). Photos only: videos,
+ * a phone's clips in Pictures among them, are on the Videos page (the
+ * search asks for `kind=image`, and a video the server sends anyway is
+ * left off). The grid loads as it scrolls (data.js usePagedList over the
+ * search's next_cursor). A photo opens its details: everything the house
  * worked out about the file: name, folder, size, date, place (locations
  * on), people (faces on, not on a shared screen), the state and its error
- * code, when and with which vision model, and for a video its frames,
- * transcript and summary, each moment a button that plays from there.
+ * code, when and with which vision model. The same sheet is a video's Info
+ * on the Videos page and on a person's page (frames, transcript and
+ * summary, each moment a button that plays from there).
  *
- * #faces (Media ▸ Faces): the people in the photos, on a launcher only
- * while "Recognize faces" is on, and never for a guest or on a shared
- * screen (components.jsx FacesPageStore and navItemsFor). The page itself
- * says the same thing when opened by its address, and asks for nothing.
- *   #faces                — named people, unnamed groups (the small ones,
- *                           mostly strangers, behind "show more"), and for
- *                           an admin the hidden groups;
- *   #faces/person/<id>    — a person's photos and videos, the faces to
- *                           check (confirm, not this person), and Forget
- *                           my face (an admin, or the person's own claimed
- *                           phone or browser);
- *   #faces/group/<id>     — an unnamed group: add a name, hide it, take a
- *                           face out;
- *   #faces/hidden         — an admin's list of hidden groups.
+ * #photos/people (Photos ▸ People, the tab beside Photos): the people in
+ * the photos and videos. The tab is there only while "Recognize faces" is
+ * on, never for a guest or on a shared screen, and not when the server
+ * refuses (components.jsx FacesPageStore); without it the page is the
+ * photos, and nothing about faces is asked for. The old #faces addresses
+ * land here (components.jsx PAGE_ROUTE_MOVES: #faces/person/7 is
+ * #photos/people/person/7).
+ *   #photos/people              — named people, unnamed groups (the small
+ *                                 ones, mostly strangers, behind "show
+ *                                 more"), and for an admin the hidden groups;
+ *   #photos/people/person/<id>  — a person's photos and videos (a video
+ *                                 plays), the faces to check (confirm, not
+ *                                 this person), and Forget my face (an
+ *                                 admin, or the person's own claimed phone
+ *                                 or browser);
+ *   #photos/people/group/<id>   — an unnamed group: add a name, hide it,
+ *                                 take a face out;
+ *   #photos/people/hidden       — an admin's list of hidden groups.
  * Tiers (owner, Q8): the household views, names, confirms, says "not this
  * person" and hides; an admin also merges, splits, moves a named person's
  * faces and shows a hidden group again. The server decides every one
@@ -43,7 +49,7 @@
  *
  * Data:
  *   GET  /api/media-understanding             · switches and progress (household)
- *   GET  /api/media/search?q=&kind=&cursor=   · the grid and the search (household)
+ *   GET  /api/media/search?q=&kind=image&cursor= · the grid and the search (household)
  *   GET  /api/media/items/{id}/details        · one file's details (household)
  *   GET  /api/faces/status|people|hidden      · (household; hidden: admin)
  *   GET  /api/faces/groups/{id}               · a group's faces
@@ -55,7 +61,26 @@
 
 const PHOTOS_SETTINGS_HREF = '#settings/photos-and-videos';
 const PHOTOS_PAGE_SIZE = 40;
-const PHOTOS_KINDS = [{ id: '', label: 'all' }, { id: 'image', label: 'photos' }, { id: 'video', label: 'videos' }];
+// The page's two tabs (#photos/all, #photos/people); People only while
+// faces are shown here (PhotosPage).
+const PHOTOS_TABS = [{ id: 'all', label: 'Photos' }, { id: 'people', label: 'People' }];
+// The organizing views' addresses (1.6.0, photos_organize.jsx), known to the
+// route tab so a click on Favorites, Albums or Places isn't rewritten back to
+// #photos before that page takes over (PHO-22). Never drawn as tabs here.
+const PHOTOS_ORG_ROUTES = ['favorites', 'albums', 'album', 'places', 'place', 'similar'].map((id) => ({ id, label: id }));
+const PHOTOS_ROUTE_TABS = PHOTOS_TABS.concat(PHOTOS_ORG_ROUTES);
+
+// The People view an address names, from what follows #photos/people:
+// [] | ['person', id] | ['group', id] | ['hidden'].
+const peopleViewOf = (rest) => {
+  const parts = Array.isArray(rest) ? rest : [];
+  const id = Number(parts[1]);
+  if ((parts[0] === 'person' || parts[0] === 'group') && Number.isInteger(id) && id > 0) return { at: parts[0], id };
+  if (parts[0] === 'hidden') return { at: 'hidden' };
+  return { at: 'home' };
+};
+const peopleHref = (v) => (v.at === 'home' ? '#photos/people'
+  : v.at === 'hidden' ? '#photos/people/hidden' : `#photos/people/${v.at}/${v.id}`);
 
 const photosThumbUrl = (libraryId, path, size = 'm') => withDeviceToken(
   `${API_BASE}/api/images/thumb?library_id=${encodeURIComponent(libraryId)}`
@@ -84,15 +109,6 @@ const photosFromHit = (h) => ({
   at_s: typeof h.at_s === 'number' ? h.at_s : null,
 });
 
-// The small line on a tile Domovoi hasn't looked at (yet): the picture
-// and its date are there at once; what it shows fills in later.
-const photosTileState = (item) => {
-  if (item.analysed) return null;
-  if (item.state === 'failed') return 'couldn’t be read';
-  if (item.state === 'skipped') return 'skipped';
-  if (item.state === 'running') return 'being looked at now';
-  return 'not looked at yet';
-};
 const photosFromPersonItem = (it) => ({
   key: `i${it.item_id}`, id: it.item_id, library_id: it.library_id, path: it.rel_path,
   name: String(it.rel_path || '').split('/').pop(), kind: it.kind, taken_at: it.taken_at, date_from: null,
@@ -101,12 +117,13 @@ const photosFromPersonItem = (it) => ({
   confirmed: it.confirmed,
 });
 
-/* One tile of the grid. Every string from the server is a text child. A
- * video also gets an "Info" button over its corner (its details); a photo
- * opens its details by a tap on the tile itself. */
+/* One tile of the grid: the picture and its date, nothing more (owner,
+ * 2026-12-06: no "Might show" guess under the tiles; it is in the
+ * details). Its label is the file's name, never a caption. A video also
+ * gets an "Info" button over its corner (its details); a photo opens its
+ * details by a tap on the tile itself. */
 const PhotosTile = ({ item, onOpen, onInfo, selecting = false, selected = false }) => {
   const video = item.kind === 'video';
-  const state = photosTileState(item);
   // A picture not made yet (204) loads when the worker says it is saved.
   const thumb = useMediaThumb(video ? photosPosterUrl(item.library_id, item.path)
                                     : photosThumbUrl(item.library_id, item.path));
@@ -132,11 +149,7 @@ const PhotosTile = ({ item, onOpen, onInfo, selecting = false, selected = false 
           )}
         </span>
         <span className="photos-tile-text">
-          {item.might_show
-            ? <span className="photos-tile-cap">Might show: {item.might_show}</span>
-            : <span className="photos-tile-cap photos-muted">{item.name}</span>}
           <span className="photos-muted">{photosDay(item.taken_at)}</span>
-          {state && <span className="photos-muted photos-tile-state">{state}</span>}
         </span>
       </button>
       {video && onInfo && item.id != null && !selecting && (
@@ -191,8 +204,8 @@ const PhotosDetailsPeople = ({ faces, video, onPlayAt }) => {
         const label = f.name
           ? `${f.name}${f.confirmed ? '' : ' (suggested)'}`
           : (f.hidden ? 'a hidden group' : 'someone not named yet');
-        const href = f.person_id != null && f.name ? `#faces/person/${f.person_id}`
-          : (f.group_id != null ? `#faces/group/${f.group_id}` : null);
+        const href = f.person_id != null && f.name ? peopleHref({ at: 'person', id: f.person_id })
+          : (f.group_id != null ? peopleHref({ at: 'group', id: f.group_id }) : null);
         return (
           <li key={i} className="photos-line">
             {video && f.at_s != null && <PhotosMoment at={f.at_s} onPlayAt={onPlayAt}/>}
@@ -424,7 +437,7 @@ const PhotosDetails = ({ item, onClose, onPlayAt }) => {
  * opens. `list` is a usePagedList whose items are already in the tile
  * shape. A video's tile plays it; its Info button (on the tile and in the
  * player) opens its details, whose moments play it from there. */
-const PhotosGrid = ({ list, noun = 'photos and videos', sel = null }) => {
+const PhotosGrid = ({ list, noun = 'photos and videos', sel = null, footer = undefined }) => {
   const [open, setOpen] = React.useState(null);
   const [playing, setPlaying] = React.useState(null);
   const asVideo = (item) => ({ library_id: item.library_id, rel: item.path, name: item.name });
@@ -448,7 +461,7 @@ const PhotosGrid = ({ list, noun = 'photos and videos', sel = null }) => {
                       selecting={!!(sel && sel.selecting)} selected={!!(sel && sel.selected.has(it.id))}/>
         ))}
       </div>
-      <PagedListFooter list={list} noun={noun}/>
+      {footer !== undefined ? footer : <PagedListFooter list={list} noun={noun}/>}
       {open && <PhotosDetails item={open} onClose={() => setOpen(null)}
                               onPlayAt={open.kind === 'video' && canPlay ? playAt(open) : null}/>}
       {playing && canPlay && (
@@ -464,45 +477,48 @@ const PhotosSettingsLink = () => (
   <a className="home-link" href={PHOTOS_SETTINGS_HREF}>Settings → Chat &amp; AI → Photos and videos</a>
 );
 
-// Totals across photos and videos from GET /api/media-understanding.
+// The photos' totals from GET /api/media-understanding (photos only: the
+// videos are on the Videos page, and this page counts what it lists).
 const photosTotals = (mu) => {
   const p = (mu && mu.progress) || {};
-  const sum = (k) => ((p.photos && p.photos[k]) || 0) + ((p.videos && p.videos[k]) || 0);
-  return { done: sum('done'), left: sum('left'), total: sum('total'), failed: sum('failed') };
+  const get = (k) => (p.photos && p.photos[k]) || 0;
+  return { done: get('done'), left: get('left'), total: get('total'), failed: get('failed') };
 };
 
-/* Why the grid is empty, said plainly, when the catalogue has nothing to
- * list: understanding is off (the catalogue only walks the folders while
- * it is on), or on and the first look at the folders hasn't finished.
+/* Why the grid is empty, said plainly, when the catalogue has no photo to
+ * list: the first look at the folders hasn't found one yet (1.6.0: the
+ * catalogue walks the folders with understanding off too, and says so).
  * Either way, Files has the pictures meanwhile. */
 const PhotosNotReady = ({ mu, admin }) => {
   const s = (mu && mu.settings) || {};
   const files = <a className="home-link" href="#files">Files</a>;
   if (!s.enabled) {
     return (
-      <Empty title="no photos or videos found yet"
-             sub={`Domovoi looks through Pictures, Videos and the other media folders every hour and lists them here by date. Understanding photos and videos is off, so it doesn’t search by what is in them; ${admin ? 'turn it on' : 'an admin turns it on'} in Settings. Files shows the folders as they are.`}
+      <Empty title="no photos found yet"
+             sub={`Domovoi looks through Pictures and the other media folders every hour and lists your photos here by date. Videos are on the Videos page. Understanding photos and videos is off, so it doesn’t search by what is in them; ${admin ? 'turn it on' : 'an admin turns it on'} in Settings. Files shows the folders as they are.`}
              action={<><PhotosSettingsLink/> · {files}</>}/>
     );
   }
   return (
-    <Empty title="no photos or videos found yet"
-           sub="Domovoi looks through Pictures, Videos and the other media folders every hour (Rescan in Settings looks now), and lists them here as it finds them. Files shows the folders as they are."
+    <Empty title="no photos found yet"
+           sub="Domovoi looks through Pictures and the other media folders every hour (Rescan in Settings looks now), and lists them here as it finds them. Videos are on the Videos page; Files shows the folders as they are."
            action={<><PhotosSettingsLink/> · {files}</>}/>
   );
 };
 
 /* The line above the grid while some aren't looked at yet: the photos
- * and videos are all listed; understanding only adds to them. Off, it
+ * are all listed; understanding only adds to them. Off, it
  * says who can turn it on: the admin gets the Settings link, everyone
  * else "An admin turns it on", as the empty page does (PHO-03). */
 const PhotosProgressLine = ({ mu, admin }) => {
   const s = (mu && mu.settings) || {};
   const t = photosTotals(mu);
+  // A shared screen never matches towns (search drops place words there).
+  const shared = useSharedScreen();
   if (!s.enabled) {
     return (
       <div className="photos-progress" role="status">
-        <span>Understanding is off: these are listed by date, and found by their file names.</span>
+        <span>Understanding is off: these are listed by date, and found by their file names{s.places && !shared ? ' and towns' : ''}.</span>
         {admin ? <>{' '}<PhotosSettingsLink/></> : <span> An admin turns it on in Settings.</span>}
       </div>
     );
@@ -520,107 +536,100 @@ const PhotosProgressLine = ({ mu, admin }) => {
   );
 };
 
-/* The people row above the grid while faces are on: each named person,
- * a link to their page. */
-const PhotosPeopleRow = () => {
-  const { data } = useApiObject('/api/faces/people', { quiet: true });
-  const people = (data && data.people) || [];
-  if (!people.length) return null;
-  return (
-    <div className="photos-people-row" aria-label="people">
-      {people.map((p) => (
-        <a key={p.id} className="photos-person-chip" href={`#faces/person/${p.id}`}>
-          <FacesPersonThumb groupId={p.group_id} size={28}/>
-          <span className="photos-wrap">{p.name}</span>
-        </a>
-      ))}
-      <a className="photos-person-chip" href="#faces">all faces</a>
-    </div>
-  );
-};
-
-const PhotosPage = () => {
-  const guest = useGuestViewer();
-  const shared = useSharedScreen();
-  const facesOn = useFacesPage();
+/* The Photos tab: every catalogued photo, its search and the progress
+ * line. Mounted only while it shows, so the People tab asks for none of it. */
+const PhotosLibrary = ({ guest }) => {
   const admin = useAdminSignedIn();
   const { data: mu, error: muErr } = useApiObject(guest ? null : '/api/media-understanding',
     { quiet: true, eventTypes: ['media_understanding.changed'] });
   const [q, setQ] = React.useState('');
   const [asked, setAsked] = React.useState('');
-  const [kind, setKind] = React.useState('');
+  // Photos only (owner, 2026-12-06): videos live on the Videos page.
+  const kind = 'image';
   // Photos organizing (1.6.0, photos_organize.jsx): the Timeline (date
-  // taken, newest first, with a month jump), "On this day", the tabs and
-  // select mode. Without that file the page is the search grid it was.
+  // taken, newest first, with a month jump), "On this day" and select
+  // mode. Without that file the page is the search grid it was.
   const org = typeof PHOTOS_ORG_TIMELINE === 'object' ? PHOTOS_ORG_TIMELINE : null;
   const [month, setMonth] = React.useState('');
   const sel = typeof usePhotosOrgSelect === 'function' ? usePhotosOrgSelect() : null;
 
-  // Every catalogued photo and video is listed at once, looked at or not
-  // (the Timeline, or the search with no words: the catalogue, newest
-  // first); what understanding works out only adds to the tiles as it lands.
+  // Every catalogued photo is listed at once, looked at or not (the
+  // Timeline, or the search with no words: the catalogue, newest first);
+  // what understanding works out only adds to the tiles as it lands.
+  // Photos only: a video the server sends anyway is left off (it is on the
+  // Videos page).
   const totals = photosTotals(mu);
   const ready = !!(mu && totals.total > 0);
   let path = null;
   if (ready && org && !asked) path = org.path(kind, month);
-  else if (ready) path = `/api/media/search?q=${encodeURIComponent(asked)}${kind ? `&kind=${kind}` : ''}`;
+  else if (ready) path = `/api/media/search?q=${encodeURIComponent(asked)}&kind=${kind}`;
   const raw = usePagedList(path, { pageSize: PHOTOS_PAGE_SIZE, key: (h) => h.id, quiet: true });
-  const list = { ...raw, items: raw.items.map(photosFromHit) };
+  const list = { ...raw, items: raw.items.map(photosFromHit).filter((it) => it.kind !== 'video') };
 
   const submit = (e) => { if (e && e.preventDefault) e.preventDefault(); setAsked(q.trim()); };
   const clear = () => { setQ(''); setAsked(''); };
 
-  let body;
-  if (guest) body = <PairedOnlyEmpty what="the household’s photos and videos"/>;
-  else if (muErr && !mu) body = <PairedOnlyEmpty what="the household’s photos and videos"/>;
-  else if (!mu) body = <div className="photos-muted">loading…</div>;
-  else if (!ready) body = <PhotosNotReady mu={mu} admin={admin}/>;
-  else {
-    body = (
-      <>
-        <PhotosProgressLine mu={mu} admin={admin}/>
-        <form className="photos-search" role="search" onSubmit={submit}>
-          <input type="search" className="cal-inp" aria-label="Search photos and videos" maxLength={300}
-                 placeholder="dog at the beach, christmas 2023, snow last winter" value={q}
-                 onChange={(e) => setQ(e.target.value)}/>
-          <Button type="submit" variant="primary" icon="search">Search</Button>
-          {asked && <Button type="button" icon="x" onClick={clear}>clear</Button>}
-        </form>
-        <div className="photos-kinds" role="group" aria-label="show">
-          {PHOTOS_KINDS.map((k) => (
-            <button key={k.id || 'all'} type="button" aria-pressed={kind === k.id}
-                    className={`btn btn-${kind === k.id ? 'primary' : 'secondary'}`}
-                    onClick={() => setKind(k.id)}>{k.label}</button>
-          ))}
-        </div>
-        {facesOn && !shared && !org && <PhotosPeopleRow/>}
-        {org && !asked && <PhotosOrgMemoriesStrip/>}
-        {org && !asked && <PhotosOrgMonthJump kind={kind} month={month} onMonth={setMonth}/>}
-        {sel && <PhotosOrgSelectBar sel={sel} items={list.items}/>}
-        {!list.loading && !list.error && list.items.length === 0 && (
-          asked
-            ? <Empty title="nothing found" sub="Try other words, or a time like “last summer” or “2023”."/>
-            : <Empty title={kind === 'video' ? 'no videos yet' : (kind === 'image' ? 'no photos yet' : 'no photos or videos yet')}
-                     sub="Put them in the Pictures or Videos library." />
-        )}
-        <PhotosGrid list={list} sel={sel}/>
-        {list.items.some((it) => it.might_show) && (
-          <div className="photos-muted">Descriptions are a computer’s guess at what a picture shows, and are sometimes wrong.</div>
-        )}
-      </>
-    );
-  }
+  if (guest) return <PairedOnlyEmpty what="the household’s photos"/>;
+  if (muErr && !mu) return <PairedOnlyEmpty what="the household’s photos"/>;
+  if (!mu) return <div className="photos-muted">loading…</div>;
+  if (!ready) return <PhotosNotReady mu={mu} admin={admin}/>;
+  const videos = <a className="home-link" href="#videos">Videos</a>;
+  return (
+    <>
+      <PhotosProgressLine mu={mu} admin={admin}/>
+      <form className="photos-search" role="search" onSubmit={submit}>
+        <input type="search" className="cal-inp" aria-label="Search photos" maxLength={300}
+               placeholder="dog at the beach, christmas 2023, snow last winter" value={q}
+               onChange={(e) => setQ(e.target.value)}/>
+        <Button type="submit" variant="primary" icon="search">Search</Button>
+        {asked && <Button type="button" icon="x" onClick={clear}>clear</Button>}
+      </form>
+      {org && !asked && <PhotosOrgMemoriesStrip sel={sel}/>}
+      {org && !asked && <PhotosOrgMonthJump kind={kind} month={month} onMonth={setMonth}/>}
+      {sel && <PhotosOrgSelectBar sel={sel} items={list.items}/>}
+      {!list.loading && !list.error && list.items.length === 0 && (
+        asked
+          ? <Empty title="nothing found" sub="Try other words, or a time like “last summer” or “2023”."/>
+          : <Empty title="no photos yet" sub="Put them in the Pictures library. Videos are on the Videos page." action={videos}/>
+      )}
+      <PhotosGrid list={list} sel={sel} noun="photos"/>
+    </>
+  );
+};
 
+/* Media ▸ Photos: the photos, and beside them the People tab while faces
+ * are shown here: "Recognize faces" on (FacesPageStore: the server's
+ * answer; a refusal or no answer yet is "no"), not a guest, not a shared
+ * screen. Without it there is no tab, and an old People address
+ * (#faces, #photos/people/…) shows the photos. */
+const PhotosPage = () => {
+  const guest = useGuestViewer();
+  const shared = useSharedScreen();
+  const facesOn = useFacesPage();
+  const [tab, setTab, rest] = useRouteTab('photos', typeof PhotosOrgTabs === 'function' ? PHOTOS_ROUTE_TABS : PHOTOS_TABS, 'all');
+  const peopleShown = !!facesOn && !guest && !shared;
+  const onPeople = peopleShown && tab === 'people';
   return (
     <div className="page photos-page">
-      <PageHeader title="Photos" sub="your photos and videos, by what is in them and when"/>
-      {typeof PhotosOrgTabs === 'function' && !guest && <PhotosOrgTabs at="timeline"/>}
-      {body}
+      <PageHeader title="Photos"
+                  sub={onPeople ? 'the people in your photos and videos; only this household sees them'
+                                : 'your photos, by what is in them and when'}/>
+      {/* One tab strip. With photos organizing (1.6.0, photos_organize.jsx)
+          it is Timeline · Favorites · Albums · People · Places, People under
+          the same rule as here; without it, Photos · People. */}
+      {typeof PhotosOrgTabs === 'function' && !guest
+        ? <PhotosOrgTabs at={onPeople ? 'people' : 'timeline'}/>
+        : peopleShown && (
+          <div className="photos-tabs">
+            <Tabs tabs={PHOTOS_TABS} value={onPeople ? 'people' : 'all'} onChange={setTab}/>
+          </div>
+        )}
+      {onPeople ? <PhotosPeople rest={rest}/> : <PhotosLibrary guest={guest}/>}
     </div>
   );
 };
 
-/* ── Faces ───────────────────────────────────────────────────────────── */
+/* ── People (the faces) ──────────────────────────────────────────────── */
 
 /* One face, cropped from its photo's thumbnail by its box (fractions of
  * the picture: x, y, w, h), with a margin around it. A face in a video
@@ -657,17 +666,6 @@ const FacesPersonThumb = ({ groupId, size = 72 }) => {
   const face = data && Array.isArray(data.faces) ? data.faces[0] : null;
   return <FacesCrop face={face} size={size}/>;
 };
-
-// The view the address names: #faces[/person/<id> | /group/<id> | /hidden].
-const facesViewOf = (route) => {
-  const parts = routeParts(route);
-  if (parts[0] !== 'faces') return { at: 'home' };
-  const id = Number(parts[2]);
-  if ((parts[1] === 'person' || parts[1] === 'group') && Number.isInteger(id) && id > 0) return { at: parts[1], id };
-  if (parts[1] === 'hidden') return { at: 'hidden' };
-  return { at: 'home' };
-};
-const facesHref = (v) => (v.at === 'home' ? '#faces' : v.at === 'hidden' ? '#faces/hidden' : `#faces/${v.at}/${v.id}`);
 
 const facesErr = (e) => {
   const d = e && e.detail && e.detail.detail;
@@ -774,7 +772,7 @@ const FacesOverview = ({ admin, go }) => {
           : (
             <div className="faces-cards">
               {people.map((p) => (
-                <a key={p.id} className="faces-card" href={`#faces/person/${p.id}`}
+                <a key={p.id} className="faces-card" href={peopleHref({ at: 'person', id: p.id })}
                    onClick={(e) => { e.preventDefault(); go({ at: 'person', id: p.id }); }}>
                   <FacesPersonThumb groupId={p.group_id}/>
                   <strong className="photos-wrap">{p.name}</strong>
@@ -792,7 +790,7 @@ const FacesOverview = ({ admin, go }) => {
           : (
             <div className="faces-cards">
               {groups.map((g) => (
-                <a key={g.group_id} className="faces-card" href={`#faces/group/${g.group_id}`}
+                <a key={g.group_id} className="faces-card" href={peopleHref({ at: 'group', id: g.group_id })}
                    onClick={(e) => { e.preventDefault(); go({ at: 'group', id: g.group_id }); }}>
                   <FacesPersonThumb groupId={g.group_id}/>
                   <span className="photos-muted">{photosCount(g.faces)} faces</span>
@@ -811,7 +809,7 @@ const FacesOverview = ({ admin, go }) => {
       </Card>
       {admin && (
         <div className="faces-row">
-          <a className="home-link" href="#faces/hidden"
+          <a className="home-link" href="#photos/people/hidden"
              onClick={(e) => { e.preventDefault(); go({ at: 'hidden' }); }}>hidden groups</a>
         </div>
       )}
@@ -840,7 +838,7 @@ const FacesHidden = ({ go, fire }) => {
               <FacesPersonThumb groupId={g.group_id}/>
               <span className="photos-muted">{photosCount(g.faces)} faces</span>
               <Button icon="eye" disabled={busy} onClick={() => unhide(g.group_id)}>show again</Button>
-              <a className="home-link" href={`#faces/group/${g.group_id}`}
+              <a className="home-link" href={peopleHref({ at: 'group', id: g.group_id })}
                  onClick={(e) => { e.preventDefault(); go({ at: 'group', id: g.group_id }); }}>open</a>
             </div>
           ))}
@@ -869,7 +867,7 @@ const FacesGroup = ({ id, admin, go, fire }) => {
   if (!data) return <div className="photos-muted">loading…</div>;
   if (data.person_id != null) {
     // A named person's group lives on their page.
-    return <a className="home-link" href={`#faces/person/${data.person_id}`}
+    return <a className="home-link" href={peopleHref({ at: 'person', id: data.person_id })}
               onClick={(e) => { e.preventDefault(); go({ at: 'person', id: data.person_id }); }}>open this person</a>;
   }
   const faces = data.faces || [];
@@ -949,7 +947,7 @@ const FacesPerson = ({ id, admin, go, fire }) => {
   if (!overview) return <div className="photos-muted">loading…</div>;
   if (!person) {
     return <Empty title="no faces for this person" sub="Their face may have been forgotten, or never named."
-                  action={<a className="home-link" href="#faces" onClick={(e) => { e.preventDefault(); go({ at: 'home' }); }}>all faces</a>}/>;
+                  action={<a className="home-link" href="#photos/people" onClick={(e) => { e.preventDefault(); go({ at: 'home' }); }}>all people</a>}/>;
   }
   const faces = (group && group.faces) || [];
   const toCheck = faces.filter((f) => f.suggested);
@@ -1043,33 +1041,32 @@ const FacesPerson = ({ id, admin, go, fire }) => {
   );
 };
 
-const FacesPage = () => {
+/* Photos ▸ People: the faces' overview, a person, a group, the hidden
+ * groups, by what follows #photos/people (`rest`, PhotosPage's
+ * useRouteTab). PhotosPage mounts it only while faces are shown here; a
+ * guest or a shared screen still gets nothing and asks for nothing, should
+ * it ever be mounted for one. */
+const PhotosPeople = ({ rest }) => {
   const guest = useGuestViewer();
   const shared = useSharedScreen();
   const admin = useAdminSignedIn();
   const [fire, toastNode] = useToast();
-  const [view, setView] = React.useState(() => facesViewOf(currentRoute()));
-  React.useEffect(() => {
-    const follow = () => {
-      const r = currentRoute();
-      if (routePage(r) === 'faces') setView(facesViewOf(r));
-    };
-    window.addEventListener('hashchange', follow);
-    return () => window.removeEventListener('hashchange', follow);
-  }, []);
+  const [view, setView] = React.useState(() => peopleViewOf(rest));
+  // Back, Forward, a link to a person: the address moves the view.
+  const restKey = (Array.isArray(rest) ? rest : []).join('/');
+  React.useEffect(() => { setView(peopleViewOf(rest)); }, [restKey]);
   const go = (v) => {
     if (!v || (v.at !== 'home' && v.at !== 'hidden' && !v.id)) v = { at: 'home' };
     setView(v);
-    try { if (currentRoute() !== facesHref(v).slice(1)) window.location.hash = facesHref(v).slice(1); } catch { /* no location */ }
+    const to = peopleHref(v).slice(1);
+    try { if (currentRoute() !== to) window.location.hash = to; } catch { /* no location */ }
   };
-  // Guests and shared screens: nothing is asked for, nothing is shown.
   const blocked = guest || shared;
   const { data: st, error } = useApiObject(blocked ? null : '/api/faces/status', { quiet: true });
 
   let body;
-  if (guest) body = <PairedOnlyEmpty what="the faces in the household’s photos"/>;
-  else if (shared) body = <Empty title="not on a shared screen" sub="Faces and the people in your photos aren’t shown on a shared screen."/>;
-  else if (error && !st) body = <PairedOnlyEmpty what="the faces in the household’s photos"/>;
+  if (blocked) body = null;
+  else if (error && !st) body = <PairedOnlyEmpty what="the people in the household’s photos"/>;
   else if (!st) body = <div className="photos-muted">loading…</div>;
   else if (!st.enabled) {
     body = (
@@ -1079,7 +1076,7 @@ const FacesPage = () => {
     );
   } else {
     const back = view.at !== 'home'
-      ? <Button icon="arrow-left" onClick={() => go({ at: 'home' })}>all faces</Button> : null;
+      ? <Button icon="arrow-left" onClick={() => go({ at: 'home' })}>all people</Button> : null;
     body = (
       <>
         {!st.models_ready && (
@@ -1095,14 +1092,7 @@ const FacesPage = () => {
       </>
     );
   }
-  return (
-    <div className="page photos-page">
-      {toastNode}
-      <PageHeader title="Faces" sub="the people in your photos and videos; only this household sees them"/>
-      {body}
-    </div>
-  );
+  return <>{toastNode}{body}</>;
 };
 
 window.PhotosPage = PhotosPage;
-window.FacesPage = FacesPage;

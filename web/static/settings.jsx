@@ -2601,8 +2601,19 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
     // group here says what it is and links there, no second control.
     const keepVoice = list.find((f) => f.name === 'voice_history_keep');
     // "Updates" is the About & updates card's own checkbox.
+    // "Memory use" is Health's own card (1.6.0): a pointer here, no second control.
+    const memoryUse = list.find((f) => f.name === 'memory_use');
     const grouped = _groupBy(list.filter((f) => f.group !== 'Internet' && f.group !== 'Paths' && f.group !== 'Updates'
-                                               && f.name !== 'voice_history_keep'));
+                                               && f.name !== 'voice_history_keep' && f.name !== 'memory_use'));
+    if (memoryUse && !grouped[memoryUse.group || 'Models']) grouped[memoryUse.group || 'Models'] = [];
+    const memoryUseLine = memoryUse && (
+      <div key="memory-use-pointer" className="config-memory-use-pointer" style={{ fontSize: 13, padding: '6px 0 8px' }}>
+        <span style={{ fontWeight: 500 }}>{memoryUse.label}: </span>
+        <span>{(memoryUse.choice_labels || {})[memoryUse.value] || memoryUse.value}</span>
+        <span style={{ color: 'var(--fg-muted)' }}> · change it in </span>
+        <a href="#settings/health/memory-use" className="home-link">Settings → System → Health → Memory use</a>
+      </div>
+    );
     if (keepVoice && !grouped[keepVoice.group || 'Privacy']) grouped[keepVoice.group || 'Privacy'] = [];
     const keepVoiceLine = keepVoice && (
       <div key="keep-voice-history-pointer" className="config-keep-voice-pointer" style={{ fontSize: 13, padding: '6px 0 8px' }}>
@@ -2624,6 +2635,7 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
         <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em',
                       color: 'var(--fg-muted)', fontWeight: 600, marginBottom: 2 }}>{group}</div>
         {keepVoice && group === (keepVoice.group || 'Privacy') && keepVoiceLine}
+        {memoryUse && group === (memoryUse.group || 'Models') && memoryUseLine}
         {grouped[group].map(f => (f.name === 'acoustid_api_key'
           ? <AcoustidKeyField key={f.name} f={f} value={valueOf(f)} internetOff={internetOff}
                               marked={marked === f.name} onChange={v => setEdit(f.name, v)}/>
@@ -4373,6 +4385,11 @@ const TuneDomovoiCard = ({ items, rooms, minClips, onRecordStart, onRecordStop, 
   );
 };
 
+/* The heads-up before a wake word trains (Memory use, 1.6.0:
+ * domovoi/smart_memory.py borrows the memory while it runs). */
+const WAKE_TRAIN_MEMORY_NOTE = 'Training needs about 24 GB of memory while it runs. Domovoi gives it back '
+  + 'when it’s done. Answers may be slower until then.';
+
 const WakeWordsPanel = () => {
   // Live clip-count/status updates ride the net-new `wake_words.changed`
   // channel (the streaming clip-write, the trainer, and these CRUD routes all
@@ -4441,12 +4458,10 @@ const WakeWordsPanel = () => {
   };
   const startTraining = (w) =>
     guard(() => apiPost(`/api/wake-words/${w.id}/train`, {}), `training “${w.name}”…`);
-  // A CPU training takes over an hour and slows voice: ask first.
+  // Training borrows memory while it runs (1.6.0, Memory use), and on a
+  // CPU it takes long and slows voice: a heads-up first, every time.
   const [cpuAskFor, setCpuAskFor] = React.useState(null);
-  const train = (w) => {
-    if (cpuTrainer) { setCpuAskFor(w); return undefined; }
-    return startTraining(w);
-  };
+  const train = (w) => { setCpuAskFor(w); return undefined; };
   const trainStop = (w) =>
     guard(() => apiPost(`/api/wake-words/${w.id}/train/stop`, {}), `stopping “${w.name}”…`);
   const rename = (w, name) =>
@@ -4552,16 +4567,18 @@ const WakeWordsPanel = () => {
             on the trainer’s synthetic voices alone: none of your recordings go into it.</div>
           <div>“{copyAskFor.name}” and its model stay as they are, so you can push either one to a
             room and compare.</div>
+          <div data-train-memory-note="">{WAKE_TRAIN_MEMORY_NOTE}</div>
           {cpuTrainer && <div>This server trains on the CPU: about {trainerEst.minutes_per_word} minutes,
             and voice answers more slowly until it finishes.</div>}
         </TrainerConfirmDialog>
       )}
       {cpuAskFor && (
-        <TrainerConfirmDialog title={`Train “${cpuAskFor.name}” on the CPU?`} busy={false}
-                              confirmLabel="Train" onCancel={() => setCpuAskFor(null)}
+        <TrainerConfirmDialog title={cpuTrainer ? `Train “${cpuAskFor.name}” on the CPU?` : `Train “${cpuAskFor.name}”?`}
+                              busy={false} confirmLabel="Train" onCancel={() => setCpuAskFor(null)}
                               onConfirm={() => { const w = cpuAskFor; setCpuAskFor(null); startTraining(w); }}>
-          <div>This server trains on the CPU: about {trainerEst.minutes_per_word} minutes,
-            and voice answers more slowly until it finishes.</div>
+          <div data-train-memory-note="">{WAKE_TRAIN_MEMORY_NOTE}</div>
+          {cpuTrainer && <div>This server trains on the CPU: about {trainerEst.minutes_per_word} minutes,
+            and voice answers more slowly until it finishes.</div>}
         </TrainerConfirmDialog>
       )}
       {node}
@@ -5966,7 +5983,6 @@ const PhoneBarCard = ({ fire }) => {
   const shared = useSharedScreen();
   const manifest = window.DomovoiPluginManifest || { plugins: [] };
   const ai = useAiFeatures();
-  useFacesPage();   // Faces comes and goes with the switch (navItemsFor reads it)
   const items = navItemsFor(manifest, { shared, ai });
   const saved = usePhoneBar();
   const bar = phoneBarRoutes(items, saved);
@@ -6106,7 +6122,6 @@ const NavLayoutCard = ({ fire }) => {
   const saved = useNavLayout();
   const shared = useSharedScreen();
   const ai = useAiFeatures();
-  useFacesPage();   // Faces comes and goes with the switch (navItemsFor reads it)
   const manifest = window.DomovoiPluginManifest || { plugins: [] };
   // Every page this server has (nothing hidden: the layout is the house's),
   // and the ones this screen shows (the preview, as this browser draws it).
@@ -6839,6 +6854,7 @@ const SETTINGS_SEARCH_ITEMS = [
   { label: 'Update from an offline kit', section: 'about', mark: 'offline-update', words: 'offline kit usb stick update no internet newer kit' },
   { label: 'Admin account', section: 'advanced', mark: 'admin', words: 'admin password sign in sign out claim setup' },
   { label: 'Containers', section: 'health', mark: 'containers', words: 'container containers guard incident tamper music player image rebuild' },
+  { label: 'Memory use', section: 'health', mark: 'memory-use', words: 'memory ram vmmem smart always ready lowest keep loaded unload talking hours' },
 ];
 
 // A bare #settings: the phone's list of groups; a desktop shows About.
@@ -6932,6 +6948,8 @@ const settingsSearchIndex = (groups, fields) => {
       }
       // "Keep voice history" is its own section in Privacy (1.5.0).
       if (f.name === 'voice_history_keep' && shown.has('keep-voice-history')) return;
+      // "Memory use" is Health's card (1.6.0): the search item above finds it.
+      if (f.name === 'memory_use' && shown.has('health')) return;
       // The media paths are edited in Household → Media folders.
       if (f.group === 'Paths' && shown.has('media-folders')) {
         out.push({ key: `media-folders/${f.name}`, label: f.label, where: shown.get('media-folders'),

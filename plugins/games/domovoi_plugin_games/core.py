@@ -2,14 +2,17 @@
 
 * ``GET  /v1/plugins/games/catalog`` — installed game types (device tier).
 * ``WS   /v1/plugins/games/live``    — the live connection (device tier:
-  the household token as ``?token=`` from a browser, or ``X-Device-Token``;
-  never the pre-setup LAN grace, R7-PLG-1).
+  the household token as the ``domovoi.device-token-b64.`` subprotocol
+  from a browser, or ``X-Device-Token``; never the pre-setup LAN grace,
+  R7-PLG-1).
 * a ``games_clock`` long-run worker ticks timed games and sweeps idle rooms.
 
 Game types come from every enabled plugin that registers the
 ``household-games`` capability: an object with ``game_types()`` returning
 :class:`~domovoi_plugin_games.hub.GameType` objects. The hub asks again on
-every lookup, so a game plugin enabled later appears without a restart.
+every lookup, so a game plugin enabled later appears without a restart;
+the clock worker pushes the new list to open pages when it changes
+(CRD-W02: a page showed "no games installed" until it was reloaded).
 """
 
 from __future__ import annotations
@@ -43,6 +46,8 @@ MAX_MESSAGE_BYTES = MESSAGE_MAX
 # replaced by an error (R7-FHMAIL-1).
 MAX_OUT_BYTES = MAX_FILLED_BYTES + 2 * 1024 * 1024
 TICK_SEC = 0.5
+# How often open pages are told about a game plugin switched on or off.
+GAMES_EVERY_SEC = 2.0
 FRIENDS_EVERY_SEC = 300.0     # re-read friends (and say hello) this often
 
 
@@ -65,12 +70,19 @@ class GamesClock(LongRunWorker):
 
     async def run(self, shutdown: asyncio.Event) -> None:
         last_friends = -FRIENDS_EVERY_SEC
+        last_games = -GAMES_EVERY_SEC
         loop = asyncio.get_running_loop()
         while not shutdown.is_set():
             try:
                 self.hub.tick()
             except Exception:  # noqa: BLE001
                 log.exception("games tick failed")
+            if loop.time() - last_games >= GAMES_EVERY_SEC:
+                last_games = loop.time()
+                try:
+                    self.hub.push_games_if_changed()
+                except Exception:  # noqa: BLE001
+                    log.exception("games: reading the installed games failed")
             if self.hub.link is not None and loop.time() - last_friends >= FRIENDS_EVERY_SEC:
                 last_friends = loop.time()
                 try:

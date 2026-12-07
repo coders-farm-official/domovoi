@@ -284,7 +284,7 @@ class ClockHandler(Handler):
 
     async def execute_from_tool(
         self, args: dict, ctx: Context, session: AsyncSession
-    ) -> Response:
+    ) -> Response | None:
         kind = args.get("kind")
         if kind == "time":
             return self._time_response(ctx)
@@ -300,11 +300,10 @@ class ClockHandler(Handler):
             return self._tomorrow_response(ctx)
         if kind == "yesterday":
             return self._yesterday_response(ctx)
-        return Response(
-            text=f"I don't know how to report {kind!r}.",
-            session_id=ctx.session_id,
-            matched_handler=self.name,
-        )
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     # ─── Fast-path adapters ───────────────────────────────────────────
     async def _time_from_match(

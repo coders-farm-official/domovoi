@@ -91,6 +91,31 @@ FILES_MOUNT = "/var/lib/fh-listener"
 SOCKETS_MOUNT = "/run/fh-listen"
 
 
+def container() -> str:
+    """This house's name for the container (domovoi/docker_names.py): the
+    bare ``domovoi-fh-listener`` when the house adopted it from an older core, else
+    ``domovoi-fh-listener-<suffix>``."""
+    from domovoi import docker_names
+
+    return docker_names.docker_name(CONTAINER)
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
+
+
+async def _names_ready() -> None:
+    """The house knows these containers' names (adopted or suffixed)."""
+    from domovoi import docker_names
+
+    try:
+        await docker_names.fh_ready()
+    except (docker_names.DockerUnavailable, docker_names.IdentityUnknown) as e:
+        raise DockerFailed(str(e)) from None
+
+
 def context_tar() -> bytes:
     """The build context: the Dockerfile and ``app/domovoi/<SOURCES>``.
     Byte-for-byte the same for the same files (fixed times, owners and
@@ -247,7 +272,7 @@ def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, ui
         mounts += ["-v", f"{away_key}:{AWAY_KEY_MOUNT}:ro"]
         listener += ["--away-socket", f"{SOCKETS_MOUNT}/away.sock", "--away-key", AWAY_KEY_MOUNT]
     return [
-        "run", "-i", "--rm", "--name", CONTAINER,
+        "run", "-i", "--rm", "--name", container(),
         "--network", "none",
         "--user", f"{uid}:{gid}",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -255,6 +280,7 @@ def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, ui
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=1m",
         "--log-driver", "none",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-listener",
+        *_house_labels(),
         *mounts,
         "-v", f"{files}:{FILES_MOUNT}:ro",
         "-v", f"{sockets}:{SOCKETS_MOUNT}",
@@ -266,7 +292,7 @@ def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, ui
 async def remove() -> None:
     """Remove the container, if one was left behind (the core killed
     hard, say): there is only ever one listener."""
-    rc, _, err = await _docker("rm", "-f", CONTAINER, timeout=40.0)
+    rc, _, err = await _docker("rm", "-f", container(), timeout=40.0)
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("removing the old Friend Houses listener failed: " + err.strip()[:200])
 
@@ -274,6 +300,7 @@ async def remove() -> None:
 async def prepare() -> str:
     """Before each start: the current image (built if needed), and no
     container left over. Returns the image ID to run."""
+    await _names_ready()
     image_id = await ensure_image()
     await remove()
     return image_id

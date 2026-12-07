@@ -207,10 +207,13 @@ def turn_started(app: Any, room_id: str) -> bool:
     pl = playout(app)
     if pl is None or not pl.playing_music(room_id):
         return False
-    ducked = _ducked(app)
-    if room_id in ducked:
-        return False
-    ducked.add(room_id)
+    # Every wake sends the duck, even when the room is already marked
+    # ducked: the mark is this server's belief, and a speaker's gain goes
+    # back to full on a new timeline (a room-audio reconnect). Trusting
+    # the mark left the music at full volume under every later capture,
+    # which came back blank and ended in silence while the music played
+    # (two rooms of a live house, 2026-12-04). A second gain 0 is harmless.
+    _ducked(app).add(room_id)
     pl.duck(room_id, LISTEN_GAIN, ramp_ms=DUCK_RAMP_MS)
     return True
 

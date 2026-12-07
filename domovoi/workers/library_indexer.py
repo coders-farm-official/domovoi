@@ -792,4 +792,10 @@ async def index_music_dir() -> dict[str, int]:
         await sync_file_playlists()
     except Exception as e:  # noqa: BLE001 — the playlists wait for the next walk
         log.warning("library indexer: couldn't sync playlists from files: %s", e)
+    if scanned:
+        # A big read just filled the file cache: hand it back now rather
+        # than within two minutes (Memory use, domovoi/smart_memory.py).
+        from domovoi import smart_memory
+
+        smart_memory.ring_cache_trim("library scan")
     return {"scanned": scanned, "inserted": inserted, "skipped": skipped, "errors": errors}

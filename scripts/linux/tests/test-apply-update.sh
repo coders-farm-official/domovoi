@@ -1843,6 +1843,10 @@ case_cache_trim_installed_once() {
   check "the unit runs the root-owned copy" grep -qx 'ExecStart=/usr/bin/python3 -I -S /usr/local/lib/domovoi-cache-trim/cache-trim.py' "$units/domovoi-cache-trim.service"
   check "daemon-reload" called "systemctl daemon-reload"
   check "the timer enabled and started" called "systemctl enable --now domovoi-cache-trim.timer"
+  # Memory use (1.6.0): the trim right after a big job.
+  check "the path unit" cmp -s "$units/domovoi-cache-trim-now.path" "$HERE/../units/domovoi-cache-trim-now.path"
+  check "the path unit enabled" called "systemctl enable --now domovoi-cache-trim-now.path"
+  check "the doorbell folder" test -d "$OSROOT/var/lib/domovoi-cache-trim/request"
   check "an ok step" step_is cache-trim ok
   check "where it sits" eq "$(step_names)" "signature cache-trim stop-services start-services health searxng"
   : >"$STATE/calls.log"

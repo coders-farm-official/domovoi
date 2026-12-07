@@ -137,6 +137,13 @@ def _proxy_source(schema: dict[str, Any], callback_url: str) -> str:
         doc_args.append(f"        {p}: {pdesc}")
         body_lines.append(f"    if {p} is not None and {p} != '':\n        _a[{p!r}] = {p}")
 
+    if not {"room", "room_id"} & set(props):
+        # Every chat tool can name the room (RAD-12): without one, a tool
+        # that plays something only had the single chat-mode room to go on.
+        sig_parts.append("room_id: str = None")
+        doc_args.append(f"        room_id: {_ROOM_ARG_DOC}")
+        body_lines.append("    if room_id is not None and room_id != '':\n        _a['room_id'] = room_id")
+
     sig = ", ".join(sig_parts)
     docstring = (desc + "\n\n    Args:\n" + "\n".join(doc_args) + "\n    ") if doc_args else desc
     body = "\n".join(body_lines) if body_lines else "    pass"
@@ -161,6 +168,27 @@ def _proxy_source(schema: dict[str, Any], callback_url: str) -> str:
         f"    except Exception:\n"
         f"        return 'Sorry, I could not do that right now.'\n"
     )
+
+
+_ROOM_ARG_DOC = (
+    "The room to do it in, when the person named one (its name). "
+    "Leave it empty for the room they are talking in."
+)
+
+#: What a tool does, in words, for the lines said when it can't
+#: ("I ran into a problem trying to play that station", never "trying to
+#: radio that", RAD-12). A tool not listed is "do that".
+_TOOL_PHRASES = {
+    "radio": "play that station",
+    "music": "play that",
+    "playlist": "do that with the playlist",
+    "library": "look that up",
+    "spoken_audio": "play that",
+}
+
+
+def _tool_phrase(name: str) -> str:
+    return _TOOL_PHRASES.get(name, "do that")
 
 
 def build_chat_tool_sources() -> list[str]:
@@ -286,26 +314,30 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
         log.warning("chat-mode tool call for non-chat-exposed handler %r", name)
         return f"I can't do {name} from a conversation."
 
-    # Mirror main._admin_route_intent's Context build. room_id comes from
-    # the live session map when available so room-scoped handlers (music,
-    # radio) act on the right satellite; falls back to None otherwise.
+    # Mirror main._admin_route_intent's Context build. The room (RAD-12):
+    # the one the tool call names, else the single chat-mode room, else the
+    # house's only room with a player; with none of those it is asked for.
     online = True
-    room_id: str | None = None
     if app is not None:
         probe = getattr(app.state, "probe", None)
         if probe is not None:
             online = bool(getattr(probe, "online", True))
-        room_id = _current_chat_room(app)
-
-    ctx = Context(
-        room_id=room_id,
-        online=online,
-        bot_name=settings.bot_name,
-        app=app,
-    )
+    args = dict(args or {})
+    named = args.pop("room_id", None) if "room_id" not in _schema_props(handler) else None
+    phrase = _tool_phrase(name)
+    room_id: str | None = None
 
     try:
         async with session_scope() as s:
+            room_id, unknown = await _chat_tool_room(named, s, app)
+            if unknown is not None:
+                return f"I don't know a room called {unknown}. Which room should I use?"
+            ctx = Context(
+                room_id=room_id,
+                online=online,
+                bot_name=settings.bot_name,
+                app=app,
+            )
             # Honor the requires_network contract the router enforces: a
             # network-dependent handler called while offline runs its
             # offline fallback instead of execute_from_tool.
@@ -315,13 +347,16 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
                 intent = Intent(transcript="", room_id=room_id)
                 response = await handler.fallback_offline(intent, ctx, s)
             else:
-                response = await handler.execute_from_tool(args or {}, ctx, s)
+                response = await handler.execute_from_tool(args, ctx, s)
     except Exception as e:  # noqa: BLE001 — degrade, don't crash the stream
         log.warning("chat-mode handler dispatch failed (%s): %s", name, e)
-        return f"I ran into a problem trying to {name} that."
+        if room_id is None:
+            # Most likely it needed a room and had none: ask, in words.
+            return f"Which room should I {phrase} in?"
+        return f"I ran into a problem trying to {phrase}."
 
     if response is None:  # the tool declined the call
-        return f"I can't {name} that."
+        return f"I can't {phrase} from here."
     from domovoi.sdk.friend_houses import guard_response, holds_permission
 
     if holds_permission(getattr(handler, "plugin_slug", None)):
@@ -330,6 +365,38 @@ async def _dispatch_handler(name: str, args: dict[str, Any], *, app: Any) -> str
         await guard_response(response)
         return (response.history_text or "").strip() or "Done."
     return (response.text or "").strip() or "Done."
+
+
+def _schema_props(handler: Any) -> dict[str, Any]:
+    schema = getattr(handler, "tool_schema", None) or {}
+    return (schema.get("parameters") or {}).get("properties") or {}
+
+
+async def _chat_tool_room(named: Any, session: Any, app: Any) -> tuple[str | None, str | None]:
+    """``(room_id, unknown)`` for a chat tool call. ``named`` is the room
+    the call names (an id or what a person calls it), checked against the
+    house's rooms: a room the house doesn't have comes back as ``unknown``
+    (said back, never acted on). Without one: the single chat-mode room,
+    else the house's only room with a music player, else None."""
+    from domovoi.handlers.shared import rooms as rooms_mod
+
+    rooms = await rooms_mod.household_rooms(session, app)
+    said = str(named).strip() if isinstance(named, str) else ""
+    if said:
+        for room in rooms:
+            if room.room_id == said:
+                return room.room_id, None
+        place = rooms_mod.read_place(said, rooms)
+        if place is not None and place.kind == "rooms" and len(place.rooms) == 1:
+            return place.rooms[0].room_id, None
+        return None, said
+    current = _current_chat_room(app) if app is not None else None
+    if current:
+        return current, None
+    players = [r.room_id for r in rooms if r.has_player]
+    if len(players) == 1:
+        return players[0], None
+    return None, None
 
 
 def _current_chat_room(app: Any) -> str | None:

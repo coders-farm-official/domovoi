@@ -2,8 +2,9 @@
 
 ## What the Cards plugin does
 
-Cards adds three card games to the **Play** page (the Games plugin):
-Countdown, Go Fish and Spades. It comes with Domovoi and is on by
+Cards adds card games to the **Play** page (the Games plugin):
+Countdown, Go Fish, Spades and Euchre, plus two kinds of solitaire for
+one player, Klondike and FreeCell. It comes with Domovoi and is on by
 default. It has no page of its own; start a game from Play. Each game
 opens with a short "how to play" guide. Tick the box to stop it opening
 every time; the **how to play** button brings it back.
@@ -41,6 +42,47 @@ Empty seats are filled by computer players, or, with **ghost hands**,
 four hands are dealt face down: each player picks one and the rest sit
 out. With two players you then play the two leftover hands, and whoever
 lost picks first.
+
+## How do I play Euchre?
+
+Euchre is for four: two teams, partners sitting across. Only the 9s up
+to Aces are used, five cards each, and every hand is five books. Fewer
+than four people? Computer players fill the empty seats.
+
+One card is turned up. Starting left of the dealer, each player can tell
+the dealer to pick it up, making its suit trump, or pass. If everyone
+passes, the card is turned down and each player may name any other suit,
+or pass. If it comes back to the dealer, the dealer is stuck and must
+name a suit, or can ask to throw the hand in: if any one of the other
+three agrees, the cards are thrown in and the deal moves on. Whoever
+picks trump can go alone; their partner sits that hand out.
+
+The Jack of trump is the best card, and the other Jack of the same
+colour is next (it counts as trump). Follow the suit led if you can. The
+team that picked trump scores 1 point for 3 or 4 books and 2 for all
+five (4 if alone). If they take fewer than 3 they're euchred, and the
+other team scores 2. The first team to 10 wins.
+
+## How do I play solitaire?
+
+Start **Klondike Solitaire** or **FreeCell** from Play; both are for one
+player. Win by moving every card up to the four piles at the top, one per
+suit, from Ace to King. In the columns, put a card on one that is one
+higher and the other colour (a red 6 on a black 7). Tap a card to pick it
+up, along with any cards on top of it, then tap where it goes. Tap it
+again and it goes to its best spot by itself. **Undo** takes moves back,
+and **finish** plays the last cards up once nothing is in the way.
+
+In Klondike, seven columns are dealt with only their top cards face up,
+and the rest of the deck is the stock: tap it to turn up one card, or
+three (you choose when you start). Only a King can start an empty column.
+In FreeCell every card is face up, and four free cells each hold one card
+while you dig. Any card can start an empty column, and a run moves
+together when there are enough free cells and empty columns to move it a
+card at a time.
+
+Solitaire tables are this house's only: they can't be played with a
+friend's house.
 
 ## Can I play cards with a friend's house?
 
