@@ -1119,6 +1119,46 @@ static partial class Tests
             r[0].Name = "Evil";
             Throws<ArgumentException>(delegate { Firewall.AddScript(r); }, "unexpected rule name");
         });
+        Run("firewall: fast transfer's rule, one UDP port from anywhere (TRANSPORT.md 1.3)", delegate
+        {
+            string add = Firewall.FastTransferAddScript(6372);
+            Eq(1, add.Split('\n').Count(l => l.StartsWith("New-NetFirewallHyperVRule ")), "one New- line");
+            True(add.Contains("-Name 'Domovoi-FastTransfer-6372'") && add.Contains("-DisplayName 'Domovoi: fast transfer (UDP 6372)'"), "named plainly");
+            True(add.Contains("-Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'"), "inbound, WSL's VM creator");
+            True(add.Contains("-Protocol UDP -LocalPorts '6372'") && !add.Contains("TCP"), "UDP, that port only");
+            True(!add.Contains("-RemoteAddresses"), "from any address: a friend house is on the internet");
+            True(add.Contains("-Profiles Private,Domain"), "Private and Domain networks, as the mDNS rule");
+            True(add.Contains("Where-Object { $_.Name -like 'Domovoi-FastTransfer-*' }") && add.Contains("Remove-NetFirewallHyperVRule -Name $r.Name"), "an old port's rule goes first");
+            True(!add.Contains("DefaultInboundAction"), "never touches the default action");
+            Eq(0, PsErrors(add).Length, "parses: " + string.Join("; ", PsErrors(add).Select(e => e.Message).ToArray()));
+            True(Firewall.FastTransferAddScript(40000).Contains("-LocalPorts '40000'"), "the admin's port");
+            Throws<ArgumentException>(delegate { Firewall.FastTransferAddScript(80); }, "below 1024");
+            Throws<ArgumentException>(delegate { Firewall.FastTransferAddScript(65536); }, "above 65535");
+            Throws<ArgumentException>(delegate { Firewall.FastTransferAddScript(0); }, "off is no rule");
+            True(Firewall.RemoveScript().Contains("-like 'Domovoi-*'"), "the uninstaller's removal covers it");
+            True(!Firewall.Plan("192.168.1.0/24").Any(x => x.Name.StartsWith(Firewall.FastTransferRulePrefix)), "never part of the LAN plan");
+            True(Firewall.AddScript(Firewall.Plan("192.168.1.0/24")).Contains("-like 'Domovoi-*'"), "each Setup or update run takes it away first");
+        });
+        Run("fast transfer: the switch as DomovoiHost reads it", delegate
+        {
+            Eq(6372, FastTransferSwitch.Parse(0, "{\"enabled\": true, \"port\": 6372}"), "on");
+            Eq(40000, FastTransferSwitch.Parse(0, "{\"enabled\": true, \"port\": 40000}"), "the admin's port");
+            Eq(0, FastTransferSwitch.Parse(0, "{\"enabled\": false, \"port\": null}"), "off");
+            Eq(0, FastTransferSwitch.Parse(1, ""), "no file: off (no rule)");
+            Eq(0, FastTransferSwitch.Parse(0, "not json"), "unreadable: off");
+            Eq(0, FastTransferSwitch.Parse(0, "{\"enabled\": \"yes\", \"port\": 6372}"), "not a boolean: off");
+            Eq(0, FastTransferSwitch.Parse(0, "{\"enabled\": true, \"port\": 80}"), "a port below 1024: off");
+            Eq(0, FastTransferSwitch.Parse(0, "{\"enabled\": true, \"port\": \"6372\"}"), "a port that isn't a number: off");
+            Eq(0, FastTransferSwitch.Parse(0, "{\"enabled\": true, \"port\": 6372}" + new string(' ', FastTransferSwitch.MaxBytes)), "over the cap: off");
+            True(FastTransferSwitch.Parse(124, "") == null, "the read failed: keep what was known");
+            Eq(0, FastTransferSwitch.RulePort(null), "a first install: no rule");
+            Eq(0, FastTransferSwitch.RulePort(0), "off: no rule");
+            Eq(0, FastTransferSwitch.RulePort(70000), "not a port: no rule");
+            Eq(6372, FastTransferSwitch.RulePort(6372), "on");
+            var args = FastTransferSwitch.ReadArgs("domovoi");
+            True(args.Contains("-u") && args.Contains("domovoi") && args.Contains("/usr/bin/head") && args.Contains("/usr/bin/timeout"), "as the service user, bounded");
+            Eq("/home/domovoi/.domovoi/fast_transfer.json", args[args.Length - 1], "the core's own file");
+        });
     }
 
     [DllImport("shell32.dll", SetLastError = true)]

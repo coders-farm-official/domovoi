@@ -470,7 +470,9 @@ const FhDirectCard = ({ fire }) => {
               <div className="chat-note warn" role="note">
                 {data.helper.problem === 'port_busy'
                   ? `UDP port ${s.port} is in use by another program. Pick another port in the connection settings.`
-                  : 'The fast-transfer part of Domovoi isn’t running. Domovoi keeps trying.'}
+                  : data.helper.problem === 'not_installed'
+                    ? 'Fast transfer isn’t available yet: this house doesn’t have the helper. Domovoi downloads it from its release, and tries again later if that fails.'
+                    : 'The fast-transfer part of Domovoi isn’t running. Domovoi keeps trying.'}
               </div>
             )}
             <FhDirectHouse data={data} fire={fire}/>

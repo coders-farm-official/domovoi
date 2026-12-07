@@ -53,7 +53,12 @@ _STATE: dict[str, Any] = {
     "problem": None,     # a plain sentence while the helper can't run
     "last_probe": None,  # the last NAT report, WITHOUT addresses (for STATUS and the page)
     "map_users": 0,
+    "vendor_next": 0.0,  # monotonic time before which no new download of the helper's files starts
+    "vendor_note": None,  # why the last download failed (logs only)
 }
+#: After a failed download of the helper's files, the next try waits this long.
+VENDOR_RETRY_SEC = 15 * 60
+_VENDOR_LOCK: asyncio.Lock | None = None
 RATES = dr.Rates()
 _LIVE: dict[bytes, "_Live"] = {}
 _STATUS_SENT: dict[str, tuple[bytes, float]] = {}
@@ -427,17 +432,87 @@ async def _reconcile_loop() -> None:
             return
 
 
+# ─── the Windows side's firewall rule ─────────────────────────────────────
+#
+# On a Windows house the core runs in a WSL distro in mirrored networking,
+# behind the Hyper-V firewall, which blocks inbound UDP unless a rule allows
+# it (TRANSPORT.md 1.3). DomovoiHost.exe reads this file as the service
+# user, as it reads the short address's switch, and Setup and every update
+# add the rule "Domovoi: fast transfer (UDP <port>)" only while it says
+# enabled (windows/common/Firewall.cs, FastTransferSwitch). Written on every
+# reconcile, only when its content changes.
+
+FIREWALL_STATE_NAME = "fast_transfer.json"
+
+
+def _firewall_state_path():
+    from domovoi.admin_auth import CONFIG_DIR
+
+    return CONFIG_DIR / FIREWALL_STATE_NAME
+
+
+def firewall_state(enabled: bool, port: int) -> dict[str, Any]:
+    """What DomovoiHost reads: the port only while the helper should run."""
+    return {"enabled": bool(enabled), "port": int(port) if enabled else None}
+
+
+def _note_firewall(enabled: bool, port: int) -> None:
+    path = _firewall_state_path()
+    text = json.dumps(firewall_state(enabled, port)) + "\n"
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == text:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        log.warning("fast transfer: the firewall note for the Windows side wasn't written (%s)", type(e).__name__)
+
+
+async def _ensure_vendor() -> bool:
+    """The helper's pinned files are here, downloading them from the
+    release when they aren't (at most once per VENDOR_RETRY_SEC after a
+    failure). False when they can't be had now."""
+    global _VENDOR_LOCK
+    from domovoi.friend_houses import direct_runtime as drt
+    from domovoi.friend_houses import direct_vendor
+
+    if drt.installed():
+        return True
+    if not drt.obtainable():
+        return False
+    if _VENDOR_LOCK is None:
+        _VENDOR_LOCK = asyncio.Lock()
+    async with _VENDOR_LOCK:
+        if drt.installed():
+            return True
+        if time.monotonic() < _STATE["vendor_next"]:
+            return False
+        ok, message = await asyncio.to_thread(direct_vendor.fetch)
+        if ok:
+            log.info("fast transfer: %s", message)
+            _STATE["vendor_note"] = None
+            return drt.installed()
+        _STATE["vendor_next"] = time.monotonic() + VENDOR_RETRY_SEC
+        _STATE["vendor_note"] = message
+        log.warning("fast transfer: %s", message)
+        return False
+
+
 async def reconcile() -> None:
     """Start or stop the helper to match the settings and the gates."""
-    from domovoi.friend_houses import direct_runtime as drt
     from domovoi.friend_houses.tor_runtime import DockerFailed
 
     h = _STATE["helper"]
     if h is None and (not _fh_enabled() or _policy() == "never" or is_mac() or _native_windows()):
+        if not _native_windows():
+            _note_firewall(False, dr.DEFAULT_PORT)
         return  # nothing runs and nothing should: no database read needed
     house = await load_settings()
     want = wanted(house)
-    if want and not drt.installed():
+    _note_firewall(want, house.port)
+    if want and not await _ensure_vendor():
         _STATE["problem"] = "not_installed"
         want = False
     if h is not None and (not want or not h.running or h.port != house.port):
@@ -1280,15 +1355,18 @@ def _step_failed(step: str, why: dw.Reason, friend_name: str) -> str:
 
 
 def availability(house: dr.Settings) -> tuple[bool, str | None]:
-    """(whether the controls are shown, the sentence when they aren't)."""
+    """(whether the controls are shown, the sentence when they aren't).
+    A house whose Domovoi pins the helper's files shows them before it has
+    downloaded them: turning fast transfer on downloads them."""
     from domovoi.friend_houses import direct_runtime as drt
+    from domovoi.friend_houses import direct_vendor
 
     if is_mac():
         return False, dw.sentence(dw.Reason.NOT_AVAILABLE)
     if _native_windows():
         return False, "Fast transfer runs on the server's Linux side."
-    if not drt.installed():
-        return False, "Fast transfer isn't installed on this server. It comes with a Domovoi release."
+    if not drt.installed() and not drt.obtainable():
+        return False, direct_vendor.NOT_YET
     if not _fh_enabled():
         return False, "Turn on Friend Houses first."
     return True, None

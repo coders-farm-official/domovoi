@@ -318,6 +318,7 @@ from the internet, if the house allows it, or from a newer kit.
 | WSL distro **`domovoi`** of `domovoi-svc` (Ubuntu 26.04.1 plus everything `provision.sh` installs), disk in `C:\ProgramData\Domovoi\distro`. Once imported, the service never deletes or re-imports over that disk, even if WSL stops listing it. Your own distros and `.wslconfig` are not touched. | **Keep my data** (the default): stopped by the service, not unregistered, and its disk moved to an administrators-only `C:\ProgramData\Domovoi-kept-<time>` for the next Setup ([Uninstalling](#uninstalling)). **Remove everything**: unregistered by the service, as its owner, first. Either way, until that has worked (or the disk is gone), nothing else that could strand it is touched: not the service, the account, its profile or rights, nor ProgramData. If it fails, the uninstaller stops, says why, and stays installed for another try. A disk WSL no longer lists is deleted or kept aside, see [Uninstalling](#uninstalling). |
 | Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467`. They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so). |
 | Windows Defender Firewall rule **`Domovoi-mDNS-5353`**: inbound UDP 5353 for `C:\Program Files\Domovoi\DomovoiHost.exe` only, from the local subnet, on **Private and Domain** networks (not Public), so other devices on your home network find this PC as `domovoi.local` ([The network name](#the-network-name)). Not added when the PC has no private address. | Removed with the Hyper-V rules (`Remove-NetFirewallRule -Name 'Domovoi-mDNS-5353'`); DomovoiHost's goodbye went out when the service stopped. |
+| Only while an admin has fast transfer on (faster direct connections between friend houses, 1.6.0): one more Hyper-V firewall rule for WSL's VM creator, **`Domovoi-FastTransfer-<port>`** ("Domovoi: fast transfer (UDP 6372)" with the default port): inbound **UDP**, that one port only, from **any address** (a friend house is on the internet, not your home network), on **Private and Domain** networks. It applies to every WSL VM on the PC, like the rules above. See [Fast transfer's firewall rule](#fast-transfers-firewall-rule). | Removed with the other `Domovoi-` rules; also removed at the next update or Setup run after fast transfer is turned off. |
 | `C:\ProgramData\Domovoi` (`distro`, `wsl`, `backups`, `logs`, `state`, `host`): SYSTEM and Administrators only, with `domovoi-svc` allowed where it needs it. Household accounts can't open it. Setup only uses this folder if it made it. | Made administrators-only again, then deleted, only if Setup made it (files still in use are deleted at the next restart). |
 | The media folder and its `Music`, `Pictures`, `Videos`, `Documents`, `Audiobooks`, `Podcasts`: made if missing; `domovoi-svc` may read and write them (an inherited rule); a root folder Setup makes also lets every user of the PC (Users) read and write everything in it, and has its own rules (nothing inherited from `C:\Users\Public`): only SYSTEM and Administrators may rename or delete the root folder itself. On the root, `domovoi-svc` may add to it but not rename or delete it. An existing folder keeps all its own other rules. | Setup's rule for `domovoi-svc` comes off. A folder Setup made is removed **only if it is empty**. No file in a media folder is ever deleted. |
 | `C:\Program Files\Domovoi` (`DomovoiHost.exe`, `DomovoiSetupHelper.exe`, `DomovoiTray.exe`, `DomovoiSatelliteSetup.exe`, `domovoi.ico`, the uninstaller) and its Apps entry. | Deleted, after everything above is gone. |
@@ -652,6 +653,29 @@ marked Public in Windows`; the address still works).
   server it is. Rooms resolve the name and still check the server's key.
 - A DomovoiHost from before this feature announces nothing; Settings says
   `not announced` until Setup repairs it.
+
+## Fast transfer's firewall rule
+
+Fast transfer (Friend Houses, "Faster direct connections between friend
+houses") sends photos and files straight to a friend house over UDP. Its
+helper runs inside Domovoi's Linux system, so a friend's packets have to
+get through the Hyper-V firewall in front of it. Setup and each update add
+one rule for that, `Domovoi-FastTransfer-<port>`: inbound UDP on fast
+transfer's port (6372 unless an admin picked another), from any address,
+on Private and Domain networks. Nothing else is opened, and nothing at all
+while fast transfer is off.
+
+The rule follows the switch the same way the short address's does: the
+core notes whether fast transfer is on, and its port, in
+`~/.domovoi/fast_transfer.json`; DomovoiHost reads that as the service
+account and keeps it; Setup and every update add or leave out the rule
+from what DomovoiHost last read. DomovoiHost isn't an administrator, so it
+can't change the firewall itself: turning fast transfer on, off, or to
+another port moves the rule at the **next update or Setup run** (to take
+it away now, as an administrator:
+`Remove-NetFirewallHyperVRule -Name Domovoi-FastTransfer-6372`). Until the
+rule is there, a friend house can't reach this one directly. Uninstalling
+removes it with every other `Domovoi-` rule.
 
 ## Give the PC a fixed address (DHCP reservation)
 

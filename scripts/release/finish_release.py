@@ -116,10 +116,17 @@ every check has passed):
    versionName android/release.json names; the iPhone's: the tag's
    ``ios/project.yml`` MARKETING_VERSION, its own version). Without ``--sbom-dir`` (a
    local run) the release has none.
+   Then, with ``--fh-direct-tar FILE`` (the release workflow's ``fh-direct``
+   job makes it with scripts/dev/fh_direct_vendor.sh, as CI does), the
+   fast-transfer helper's JavaScript modules, ``domovoi-fh-direct-modules.tar``.
+   When the tag's ``domovoi/fh_direct/vendor.json`` pins a SHA-256 (the one
+   every house of that version trusts), the file must be exactly it, or the
+   run stops; a tag that pins none yet gets it attached with a warning
+   (no house of that version uses it). Without the option the release has none.
 3. One ``SHA256SUMS`` (LF line endings) for every asset: the APKs (from
    the manifest; path a only), the Setup and its signatures and manifest, the tray,
-   the satellite Setup, the Mac package and its signatures when given, and
-   the SBOMs.
+   the satellite Setup, the Mac package and its signatures when given, the
+   SBOMs, and the fast-transfer helper's modules when given.
 4. The release notes, in the house order (docs/CONTRIBUTING.md,
    "Releasing"): first a Download section, each file a direct link on
    the release with what it is for (the Linux one-liner copied from the
@@ -277,6 +284,11 @@ WEB_SBOM_ASSET = "domovoi-web.cdx.json"
 ANDROID_SBOM_ASSET = "domovoi-android.cdx.json"
 IOS_SBOM_ASSET = "domovoi-ios.cdx.json"
 SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, ANDROID_SBOM_ASSET, IOS_SBOM_ASSET)
+#: The fast-transfer helper's vendored JavaScript modules (1.6.0,
+#: domovoi/friend_houses/direct_vendor.py ASSET), attached by --fh-direct-tar
+#: and held to the tag's pin, FH_DIRECT_PIN.
+FH_DIRECT_ASSET = "domovoi-fh-direct-modules.tar"
+FH_DIRECT_PIN = "domovoi/fh_direct/vendor.json"
 #: The SBOMs every release carries (the app's joins them with the APKs).
 ALWAYS_SBOM_ASSETS = (SERVER_SBOM_ASSET, WEB_SBOM_ASSET, IOS_SBOM_ASSET)
 #: The build provenance's Sigstore bundle (in-toto statement, JSON Lines),
@@ -492,6 +504,7 @@ class Release:
     notes_anchor: str | None = None   # this release's section of RELEASE_NOTES.md (:func:`notes_anchor`)
     mac_setup_sha256: str | None = None       # DomovoiSetup-mac.pkg, when --mac-pkg gave one
     mac_signatures: dict[str, str] | None = None  # its signature files -> their SHA-256
+    fh_direct_sha256: str | None = None  # domovoi-fh-direct-modules.tar, when --fh-direct-tar gave one
     #: The release's three Highlights (docs/release/<tag>.md), from 1.5.0 on:
     #: right after Download on the page. None or [] = no section.
     highlights: list[str] | None = None
@@ -777,6 +790,10 @@ def body(rel: Release) -> str:
                                         "(SBOM, CycloneDX)")):
         if rel.sboms and name in rel.sboms:
             files.append(f"| {name} | {what} | `{rel.sboms[name]}` |")
+    if rel.fh_direct_sha256:
+        files.append(f"| {FH_DIRECT_ASSET} | the fast-transfer helper's JavaScript modules, made from its lockfile; "
+                     "a server downloads it and checks it against the SHA-256 its own code pins | "
+                     f"`{rel.fh_direct_sha256}` |")
     if rel.setup_built:
         how = (f"It was built from the tag's own files by `windows/build.ps1 -Pin {rel.tag}`, which sets its pins "
                "(`windows/installer/pins.iss`) to that commit; nothing else differs from the tag.")
@@ -856,7 +873,31 @@ def sums_text(rel: Release) -> str:
     for name in SBOM_ASSETS:
         if rel.sboms and name in rel.sboms:
             lines.append(f"{rel.sboms[name]}  {name}")
+    if rel.fh_direct_sha256:
+        lines.append(f"{rel.fh_direct_sha256}  {FH_DIRECT_ASSET}")
     return "\n".join(lines) + "\n"
+
+
+def check_fh_direct_pin(pin_text: bytes | None, sha256: str, size: int) -> str | None:
+    """--fh-direct-tar against the tag's vendor.json. None when the file
+    is the pinned one or the tag has no vendor.json; a warning when the
+    tag pins none yet; raises ValueError when the tag pins other bytes or
+    the pin can't be read."""
+    if pin_text is None:
+        return None
+    try:
+        pin = json.loads(pin_text.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise ValueError(f"the tag's {FH_DIRECT_PIN} can't be read: {e}") from None
+    if not isinstance(pin, dict) or pin.get("asset") != FH_DIRECT_ASSET:
+        raise ValueError(f"the tag's {FH_DIRECT_PIN} names no {FH_DIRECT_ASSET}")
+    if pin.get("sha256") is None:
+        return (f"the tag's {FH_DIRECT_PIN} pins no {FH_DIRECT_ASSET} yet, so no server of this version uses the "
+                f"one attached (SHA-256 {sha256}, {size} bytes)")
+    if pin.get("sha256") != sha256 or pin.get("size") != size:
+        raise ValueError(f"{FH_DIRECT_ASSET} is SHA-256 {sha256}, {size} bytes; the tag's {FH_DIRECT_PIN} pins "
+                         f"{pin.get('sha256')}, {pin.get('size')} bytes, which every server of this version trusts")
+    return None
 
 
 # ─── versions and pins ───────────────────────────────────────────────────
@@ -1699,6 +1740,9 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
     ap.add_argument("--sbom-dir", metavar="DIR",
                     help="attach the SBOMs in DIR (scripts/release/sbom.py): the server's, the web's and the "
                     "iPhone's, and the app's exactly when this release carries the APKs")
+    ap.add_argument("--fh-direct-tar", metavar="FILE",
+                    help=f"attach the fast-transfer helper's modules ({FH_DIRECT_ASSET}, made by "
+                    "scripts/dev/fh_direct_vendor.sh), held to the tag's domovoi/fh_direct/vendor.json")
     ap.add_argument("--provenance", action="store_true",
                     help="the release workflow attests every file after this run: say how to check it in the notes")
     ap.add_argument("--plan", metavar="FILE",
@@ -2021,6 +2065,20 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
     if sboms:
         say(f"the SBOMs: {', '.join(sboms)}")
 
+    # The fast-transfer helper's modules (--fh-direct-tar), held to the tag's pin.
+    staged_fh = stage / FH_DIRECT_ASSET
+    if args.fh_direct_tar:
+        fh_src = Path(args.fh_direct_tar).resolve()
+        if not fh_src.is_file():
+            die(f"no fast-transfer helper modules at {args.fh_direct_tar}")
+        shutil.copyfile(fh_src, staged_fh)
+        try:
+            warning = check_fh_direct_pin(t.git_bytes("show", f"{tag_commit}:{FH_DIRECT_PIN}"),
+                                          sha256_file(staged_fh), staged_fh.stat().st_size)
+        except ValueError as e:
+            die(str(e))
+        say(f"warning: {warning}" if warning else f"{FH_DIRECT_ASSET}: the one the tag pins")
+
     # 3 and 4. SHA256SUMS and the notes. --------------------------------------
     if args.since and not t.git_ok("rev-parse", "--verify", "--quiet", f"refs/tags/{args.since}"):
         die(f"no tag {args.since} (--since)")
@@ -2035,7 +2093,8 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
                    linux_install=linux_install_line((t.git_bytes("show", f"{tag_commit}:docs/LINUX_HOST.md")
                                                      or b"").decode("utf-8", "replace")),
                    mac_setup_sha256=sha256_file(staged_mac) if staged_mac.is_file() else None,
-                   mac_signatures=mac_signatures)
+                   mac_signatures=mac_signatures,
+                   fh_direct_sha256=sha256_file(staged_fh) if staged_fh.is_file() else None)
     current = (t.git_bytes("show", f"{tag_commit}:docs/RELEASE_NOTES.md") or b"").decode("utf-8")
     info.notes_anchor = notes_anchor(current, version)
     if hand is None and highlights_required(version):
@@ -2082,7 +2141,8 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
                *([staged_sat] if info.satellite_setup_sha256 else []),
                *([staged_mac] if info.mac_setup_sha256 else []),
                *([stage / n for n in MAC_SIGNATURE_ASSETS] if mac_signatures else []),
-               *(stage / n for n in SBOM_ASSETS if sboms and n in sboms), stage / SUMS_ASSET]
+               *(stage / n for n in SBOM_ASSETS if sboms and n in sboms),
+               *([staged_fh] if info.fh_direct_sha256 else []), stage / SUMS_ASSET]
 
     stable_push = f"{tag_commit}:refs/heads/stable"
     if app_changed:

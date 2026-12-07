@@ -539,6 +539,7 @@ Markdown (and pictures under `docs/`) alone runs the docs gates only.
 | ios | macOS | the `DomovoiKit` package tests, and the app with its UI-test target compiled for the Simulator, unsigned (the UI test runs stay on a Mac with the stub house: [ios/README.md](../ios/README.md)) |
 | mac | macOS | `swift build && swift test` in `mac/` (the Mac server's package) with Xcode 16.4, picked by its path, when `mac/` or a workflow changed; started by hand ("Run workflow"), also the whole installer the way the release builds it (`mac/build.sh`, a development build, thrown away), failing if a program holds a build path |
 | sbom | ubuntu | the server's, the web's and the app's SBOMs, made as the release makes them |
+| fast-transfer helper | ubuntu | `scripts/dev/fh_direct_vendor.sh` (the lockfile check, `npm ci --ignore-scripts`, nothing banned, a reproducible `node_modules.tar` held to `domovoi/fh_direct/vendor.json`; the release runs the same script), the helper's tests, then its image built and tried |
 
 Reading a red run: open it from the README's CI badge or the Actions tab
 and pick the red job. For a pytest shard, the end of its log has the
@@ -1087,7 +1088,15 @@ switched off; that step is gone.
    `scripts/release/sbom.py`: the server's Python packages, the
    dashboard's vendored libraries and, when the app changed, the app's
    libraries; finish-release attaches them (`--sbom-dir`) and lists them in
-   `SHA256SUMS`. **attest** (Linux, after the release) records GitHub's
+   `SHA256SUMS`. **fh-direct** (Linux, read-only, beside it) makes the
+   fast-transfer helper's modules, `domovoi-fh-direct-modules.tar`, with
+   `scripts/dev/fh_direct_vendor.sh`, the script CI runs; finish-release
+   checks it against the tag's `domovoi/fh_direct/vendor.json`
+   (`--fh-direct-tar`), attaches it and lists it in `SHA256SUMS`. Houses
+   use it only when its SHA-256 is the pinned one. When the helper's
+   lockfile changes, CI's fast-transfer job fails and prints the new
+   `vendor.json`: commit that (it comes from a Linux runner; a Windows box
+   makes other bytes). **attest** (Linux, after the release) records GitHub's
    build provenance for every file in that `SHA256SUMS`, once the release
    on GitHub holds exactly those files; the signing job hands it
    `SHA256SUMS` as an artifact (`release-sums`), since GitHub drops a job

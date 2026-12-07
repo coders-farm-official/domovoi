@@ -337,13 +337,22 @@ def test_the_helper_image_shares_the_pinned_base_and_ships_no_npm() -> None:
 
 
 def test_no_vendored_dependencies_means_not_installed(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(drt, "VENDOR_TAR", tmp_path / "missing.tar")
+    import hashlib
+
+    from domovoi.friend_houses import direct_vendor as dv
+
+    monkeypatch.setattr(dv, "IN_TREE", tmp_path / "missing.tar")
+    monkeypatch.setattr(dv, "CACHE_DIR", tmp_path / "cache")
     assert drt.installed() is False
     with pytest.raises(drt.NotInstalled):
         drt.context_tar()
     tar = tmp_path / "node_modules.tar"
     tar.write_bytes(b"x" * 10)
-    monkeypatch.setattr(drt, "VENDOR_TAR", tar)
+    monkeypatch.setattr(dv, "IN_TREE", tar)
+    pin = tmp_path / "vendor.json"
+    pin.write_text(json.dumps({"asset": dv.ASSET, "sha256": hashlib.sha256(b"x" * 10).hexdigest(), "size": 10,
+                               "lockfile_sha256": dv.lockfile_sha256()}), encoding="utf-8")
+    monkeypatch.setattr(dv, "PIN_PATH", pin)
     import io
     import tarfile
 
