@@ -184,6 +184,14 @@ def test_a_photos_details_show_every_fact(driven) -> None:
     assert "/api/media/items/1/details" in o["hooks"]
 
 
+def test_the_details_keep_the_guess_and_say_it_is_one(driven) -> None:
+    """The tiles lost their caption (owner, 2026-12-06); the details keep
+    it, with the line that it is a computer's guess."""
+    blob = driven["photo"]["blob"]
+    assert f"Might show: {EVIL}" in blob
+    assert "computer’s guess" in blob
+
+
 def test_places_and_people_are_hidden_when_the_server_leaves_them_out(driven) -> None:
     blob = driven["photo_hidden_bits"]["blob"]
     assert "Place" not in blob and "Portland" not in blob

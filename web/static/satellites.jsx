@@ -2960,6 +2960,14 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
       setHeld(null);
       return;
     }
+    // The read-back closes and the box clears the moment Send is pressed.
+    // The core answers only once every room has been sent the speech (its
+    // text-to-speech first), a few seconds in which the read-back used to
+    // sit on screen with Send busy (HOME-01, Testing's web board
+    // 2026-12-05). The outcome still arrives as a toast below, and a
+    // failure puts the words back in an empty box to try again.
+    setHeld(null);
+    setMsg((m) => (m.trim() === words ? '' : m));
     setBusy(true);
     try {
       // Inspect the server's reported `announced_to` rather than
@@ -2975,10 +2983,9 @@ const Broadcast = ({ onlineCount, fire, compact = false }) => {
       } else {
         fire(`broadcasted to ${delivered.length} room${delivered.length === 1 ? '' : 's'}`);
       }
-      setMsg('');
-      setHeld(null);
     } catch (e) {
       reportMutationFailure(fire, 'broadcast', e);
+      setMsg((m) => (m.trim() ? m : words));
     } finally { setBusy(false); }
   };
   const confirm = held ? <AnnounceConfirm words={held} onSend={send} onCancel={cancel} busy={busy}/> : null;

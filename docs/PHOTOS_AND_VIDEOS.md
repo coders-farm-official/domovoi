@@ -43,9 +43,10 @@ skips that part rather than sending your photos out.
 
 The Photos page lists every photo Domovoi has found straight away,
 newest first, before any has been looked at (videos, a phone's clips in
-Pictures among them, are on the Videos page); a tile not looked at
-yet says so, and a line on top says how many are done. Descriptions,
-places, people and search by what is in them fill in as it goes. While a
+Pictures among them, are on the Videos page); a tile shows the picture
+and its date only, and a line on top says how many are done.
+Descriptions, places and people (in a photo's details) and search by what
+is in them fill in as it goes. While a
 backlog is left, Home shows a small chip, "Understanding your photos: 3,210
 of 20,000", that opens the same card.
 

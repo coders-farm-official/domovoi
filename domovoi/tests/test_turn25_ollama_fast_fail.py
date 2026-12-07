@@ -86,7 +86,11 @@ async def test_a_connect_timeout_fails_only_its_own_request() -> None:
     assert _Slow.calls == 2
 
 
-async def test_ps_timeout_does_not_open_the_window(monkeypatch) -> None:
+async def test_ps_connect_timeout_opens_the_window(monkeypatch) -> None:
+    """TURN-25 cycle 2: on Windows a refused connect takes ~2.04 s, past
+    the warmth check's 2 s limit, so it reads as a connect timeout. That
+    opens the window too (no "One moment.", no ~6 s turn); a READ timeout
+    (it connected) does not."""
     class _Client:
         def __init__(self, *a, **kw):
             pass
@@ -101,6 +105,15 @@ async def test_ps_timeout_does_not_open_the_window(monkeypatch) -> None:
             raise httpx.ConnectTimeout("timed out", request=httpx.Request("GET", url))
 
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    assert await ollama_mod._ps_or_none("http://192.168.1.20:11434", 2.0) is None
+    assert ollama_mod.known_unreachable("http://192.168.1.20:11434")
+    ollama_mod._unreachable_until.clear()
+
+    class _SlowRead(_Client):
+        async def get(self, url):
+            raise httpx.ReadTimeout("slow", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "AsyncClient", _SlowRead)
     assert await ollama_mod._ps_or_none("http://192.168.1.20:11434", 2.0) is None
     assert not ollama_mod.known_unreachable("http://192.168.1.20:11434")
 
@@ -134,11 +147,12 @@ async def test_dead_server_turn_calls_fail_well_inside_the_interim_delay() -> No
         async for _chunk in c.stream_qa("fix the wifi"):
             pass
     # The first call pays for the refusal: nothing on Linux; on Windows
-    # ~2 s for the refused connect, and up to as much again for the short
-    # /api/version check before it, whose own 2 s limit reads a ~2 s
-    # refusal as a timeout (which opens no window).
+    # ~2 s for the refused connect. The short /api/version check before it
+    # reads a ~2 s refusal as a connect timeout (its own 2 s limit), which
+    # opens the window as the refusal would, so the call after it fails at
+    # once (TURN-25 cycle 2).
     first = time.monotonic() - t0
-    assert first < 2 * ollama_mod.OLLAMA_CONNECT_TIMEOUT_SEC + 0.5, first
+    assert first < ollama_mod.OLLAMA_CONNECT_TIMEOUT_SEC + 0.5, first
     assert ollama_mod.known_unreachable(DEAD)
     t1 = time.monotonic()
     assert await c.cold_models("qa") is None
@@ -225,3 +239,14 @@ async def test_streamed_answer_still_says_the_line_for_a_slow_live_model(monkeyp
     monkeypatch.setattr(interim, "INTERIM_AFTER_SEC", 0.1)
     seen, starts, _ = await _run_turn(monkeypatch, [0.4, "Ulaanbaatar."], interim.SLOW_TEXT)
     assert seen["synth"][0] == interim.SLOW_TEXT
+
+
+async def test_the_gates_own_refusal_does_not_hold_the_window_open(monkeypatch) -> None:
+    """The /api/version check goes through the gate: while the window is
+    open the gate's own "refused moments ago" error must not restart it."""
+    c = ollama_mod.RealOllamaClient(url=DEAD, qa_model="qa", tool_model="tool")
+    ollama_mod.note_unreachable(DEAD)
+    until = dict(ollama_mod._unreachable_until)
+    await asyncio.sleep(0.01)
+    assert await c._server_version() is None
+    assert ollama_mod._unreachable_until == until

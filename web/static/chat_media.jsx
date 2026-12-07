@@ -100,10 +100,13 @@ const ChatMedia = (() => {
   };
 
   /* Where the rest are: Photos lists photos only and Videos the videos
-   * (owner, 2026-12-06), so the page follows what was found. */
-  const where = (items) => {
-    const video = items.some((it) => it.kind === 'video');
-    const photo = items.some((it) => it.kind !== 'video');
+   * (owner, 2026-12-06), so the page follows what was found: the kinds of
+   * the WHOLE result (media.kinds) when the reply carries them, else
+   * those of the cards shown. */
+  const where = (items, kinds) => {
+    const all = Array.isArray(kinds) && kinds.length ? kinds : items.map((it) => it.kind);
+    const video = all.some((k) => k === 'video');
+    const photo = all.some((k) => k !== 'video');
     if (video && photo) return 'Photos and Videos pages';
     return video ? 'Videos page' : 'Photos page';
   };
@@ -121,7 +124,7 @@ const ChatMedia = (() => {
         </div>
         {media.more || (media.count || 0) > items.length ? (
           <div className="chat-media-more">
-            {media.more ? `more than ${media.count}` : `${media.count}`} found · the rest are on the {where(items)}
+            {media.more ? `more than ${media.count}` : `${media.count}`} found · the rest are on the {where(items, media.kinds)}
           </div>
         ) : null}
         {playing && Overlay && (

@@ -128,6 +128,25 @@ def _is_connect_failure(exc: BaseException) -> bool:
     return isinstance(exc, httpx.ConnectError)
 
 
+def _short_check_failed(url: Any, exc: BaseException, *, refusals: bool = True) -> None:
+    """A short (2 s) check of Ollama (the /api/ps warmth check, the
+    /api/version check) failed. A refusal opens the fail-fast window, and
+    so does a CONNECT that timed out: a refused connect takes ~2 s to come
+    back on Windows, so inside the check's own 2 s limit it reads as a
+    timeout (TURN-25 cycle 2: the window stayed shut, the room said "One
+    moment." and the turn took ~6 s). A read that timed out had a
+    connection, and opens nothing. The window runs out after
+    UNREACHABLE_HOLD_SEC (3 s); while it is open nothing tries the server.
+
+    ``refusals=False`` for a check through the gated client (_reach_gate):
+    the gate records a real refusal itself, and its own "refused moments
+    ago" error must not hold the window open again."""
+    import httpx
+
+    if isinstance(exc, httpx.ConnectTimeout) or (refusals and _is_connect_failure(exc)):
+        note_unreachable(url)
+
+
 def _timeout(read: float | None, *, write: float = 10.0, pool: float = 5.0) -> Any:
     """httpx limits for an Ollama request: the short connect limit, then
     ``read`` between bytes."""
@@ -247,8 +266,8 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
         # The whole check stays inside its own `timeout` (the warmth check
         # must not hold up a turn for longer than it says). Where a refused
         # connect takes longer than that to come back (Windows, ~2 s), it
-        # reads as a timeout here and opens no fail-fast window; the next
-        # Ollama request, with the full connect limit, sees the refusal.
+        # reads as a connect timeout here, which opens the fail-fast window
+        # just as the refusal would (_short_check_failed).
         limits = httpx.Timeout(timeout, connect=min(timeout, OLLAMA_CONNECT_TIMEOUT_SEC))
         async with httpx.AsyncClient(timeout=limits) as c:
             resp = await c.get(url)
@@ -256,8 +275,7 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
             payload = resp.json()
         note_reachable(url)
     except Exception as e:
-        if _is_connect_failure(e):
-            note_unreachable(url)
+        _short_check_failed(url, e)
         log.warning("ollama /api/ps failed: %s", e)
         return None
     models = payload.get("models") if isinstance(payload, dict) else None
@@ -1535,6 +1553,9 @@ class RealOllamaClient:
             resp.raise_for_status()
             version = resp.json().get("version")
         except Exception as e:  # noqa: BLE001 — unknown version, not a failure
+            # Through the gate when the client has one (its refusals are
+            # recorded there); a short-lived client's refusal counts here.
+            _short_check_failed(self._url, e, refusals=not (inner is not None and hasattr(inner, "get")))
             log.debug("ollama /api/version failed: %s", e)
             return None
         return _parse_ollama_version(version)

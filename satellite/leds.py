@@ -646,7 +646,9 @@ class LEDController:
                     # blinking.
                     self._driver.set_pixel(j, r // 8, g // 8, b // 8)
             self._driver.show()
-            i = (i + 1) % n
+            # A ring of 0 pixels ([leds] enabled with num_leds = 0) has no
+            # chase to step: no ZeroDivisionError every "thinking" state.
+            i = (i + 1) % n if n > 0 else 0
             self._changed.wait(timeout=period)
 
     def _demote(self, state: str) -> None:
