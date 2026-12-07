@@ -28,7 +28,6 @@ import asyncio
 import hashlib
 import io
 import logging
-import secrets
 import struct
 import sys
 import tarfile
@@ -40,7 +39,6 @@ log = logging.getLogger("domovoi.friend_houses.shares")
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent  # .../domovoi
 DOCKERFILE = _PACKAGE_ROOT / "Dockerfile.fh-photos"
 IMAGE_TAG = "domovoi-fh-photos:latest"
-CONTAINER = "domovoi-fh-photos"
 BUILD_LABEL = "org.domovoi.build-sha256"
 MEMORY = "640m"
 MAX_INPUT = 64 * 1024 * 1024
@@ -102,6 +100,47 @@ def context_tar() -> bytes:
     return buf.getvalue()
 
 
+def slot_name(slot: int) -> str:
+    """The container name of one decode slot (the container guard expects
+    exactly these: domovoi/container_guard/expected.py)."""
+    from domovoi import docker_names
+    from domovoi.container_guard.model import PHOTOS_DECODER_PREFIX
+
+    return docker_names.docker_name(f"{PHOTOS_DECODER_PREFIX}{int(slot)}")
+
+
+_SLOTS: asyncio.Queue | None = None
+
+
+def _slots() -> asyncio.Queue:
+    global _SLOTS
+    if _SLOTS is None:
+        from domovoi.container_guard.model import PHOTOS_DECODER_SLOTS
+
+        _SLOTS = asyncio.Queue()
+        for i in range(PHOTOS_DECODER_SLOTS):
+            _SLOTS.put_nowait(i)
+    return _SLOTS
+
+
+async def _note(image_id: str) -> None:
+    try:
+        from domovoi.container_guard.engine import note_photos_image
+
+        await note_photos_image(image_id)
+    except Exception as e:  # noqa: BLE001 — the guard is told best-effort
+        log.warning("the friend photos decoder image wasn't recorded for the container guard: %s", e)
+
+
+async def _recorded() -> str | None:
+    try:
+        from domovoi.container_guard.engine import photos_image_record
+
+        return await photos_image_record()
+    except Exception:  # noqa: BLE001 — unreadable: build again, then record
+        return None
+
+
 def run_args(image_id: str, name: str) -> list[str]:
     """The ``docker run`` arguments. Pure, so tests pin every one."""
     return [
@@ -112,8 +151,15 @@ def run_args(image_id: str, name: str) -> list[str]:
         "--memory", MEMORY, "--memory-swap", MEMORY, "--pids-limit", "8", "--cpus", "1",
         "--log-driver", "none",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-photos-decoder",
+        *_house_labels(),
         image_id,
     ]
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
 
 
 _IMAGE: dict[str, str] = {}
@@ -129,8 +175,15 @@ async def ensure_image() -> str:
     rc, out, _ = await _docker("image", "inspect", "-f", "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}",
                                IMAGE_TAG, timeout=15.0)
     if rc == 0 and "|" in out and out.strip().split("|")[1] == want:
-        _IMAGE.update(sha=want, id=out.strip().split("|")[0])
-        return _IMAGE["id"]
+        image_id = out.strip().split("|")[0]
+        recorded = await _recorded()
+        if recorded in (None, image_id):
+            # Reused only when it is the image this house built (as the
+            # helper's): none on record yet is recorded now.
+            if recorded is None:
+                await _note(image_id)
+            _IMAGE.update(sha=want, id=image_id)
+            return image_id
     log.info("building the friend photos decoder image")
     rc, _, err = await _docker("build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={want}",
                                "-", timeout=BUILD_TIMEOUT_SEC, stdin=context)
@@ -140,6 +193,7 @@ async def ensure_image() -> str:
     if rc != 0:
         raise DockerFailed("the friend photos decoder was built but can't be found")
     _IMAGE.update(sha=want, id=out.strip())
+    await _note(_IMAGE["id"])
     return _IMAGE["id"]
 
 
@@ -157,13 +211,25 @@ async def decode(data: bytes) -> tuple[int, int, int, bytes]:
 
 
 async def _run(data: bytes) -> tuple[int, int, int, bytes]:
-    from domovoi.friend_houses.tor_runtime import DockerFailed, _docker
+    from domovoi.friend_houses.tor_runtime import DockerFailed
 
     try:
         image_id = await ensure_image()
     except (DockerFailed, OSError) as e:
         raise PhotoRejected(f"no decoder ({type(e).__name__})") from None
-    name = f"{CONTAINER}-{secrets.token_hex(4)}"
+    slots = _slots()
+    slot = await slots.get()
+    try:
+        return await _run_in(slot, image_id, data)
+    finally:
+        slots.put_nowait(slot)
+
+
+async def _run_in(slot: int, image_id: str, data: bytes) -> tuple[int, int, int, bytes]:
+    from domovoi.friend_houses.tor_runtime import _docker
+
+    name = slot_name(slot)
+    await _docker("rm", "-f", name, timeout=30.0)  # a slot a crash left behind
     kwargs: dict = {}
     if sys.platform == "win32":  # pragma: no cover
         import subprocess

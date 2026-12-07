@@ -303,6 +303,15 @@ listener, the core starts and stops it (only while fast transfer is on),
 so the guard expects it **stopped**: no failure when it is gone, but
 whenever it runs it must run the core's image.
 
+`domovoi-fh-photos-<n>` (`n` 0 or 1) are the friend photos decoder
+(1.6.0): a photo that arrived from a friend house is decoded only there,
+one photo per short-lived container, with no network and a read-only
+root. The core builds the image from `domovoi/Dockerfile.fh-photos`, its
+own image helper and `image_safety.py`, and records it under
+`friend_houses_photos_image_id` (`engine.note_photos_image`). Expected
+**stopped**, like the helper: whenever one runs it must run that image,
+and nothing else may wear the names.
+
 `domovoi-plugin-dec-<slug>-<n>` (`n` 0 to 3) are a plugin's decode-only
 containers (core 1.5.0, the manifest's `[isolated]` table;
 docs/PLUGIN_DEVELOPMENT.md): one per friend whose items are being

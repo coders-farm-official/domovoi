@@ -27,6 +27,7 @@ import pytest
 
 from domovoi.friend_houses import envelope as fe
 from domovoi.friend_houses import identity as fid
+from domovoi.friend_houses import photo_decoder
 from domovoi.friend_houses import photo_prep as pp
 from domovoi.friend_houses import share_wire as sw
 from domovoi.friend_houses import spaces as sp
@@ -353,3 +354,57 @@ def test_only_the_origin_changes_an_album_and_remove_is_final() -> None:
     assert not sp.album_merge(album, sp.Op("title", 4, value="Old"), origin)
     assert sp.album_merge(album, sp.Op("leave", 6), friend) and album.left    # either side leaves
     assert not sp.album_merge(album, sp.Op("add", 7, os.urandom(16)), origin)
+
+
+# ─── the containers (security F3 and F5) ─────────────────────────────────
+
+
+def _mounts(args: list[str]) -> list[str]:
+    return [args[i + 1] for i, a in enumerate(args) if a in ("-v", "--volume", "--mount")]
+
+
+def test_the_helper_reads_the_outbox_read_only_and_writes_only_the_inbox(tmp_path) -> None:
+    """F3: a prepared photo (and in P3 a hard link to a household file) in
+    the outbox can't be changed through the helper: its mount is read-only,
+    and the inbox is the only folder it can write."""
+    from domovoi.friend_houses import direct_runtime as drt
+
+    out, inn = tmp_path / "out", tmp_path / "in"
+    args = drt.run_args(image_id="sha256:" + "a" * 64, outbox=out, inbox=inn, uid=1000, gid=1000, port=6372)
+    mounts = _mounts(args)
+    assert f"{out}:{drt.OUTBOX_MOUNT}:ro" in mounts
+    writable = [m for m in mounts if not m.endswith(":ro")]
+    assert writable == [f"{inn}:{drt.INBOX_MOUNT}"]
+    assert "--read-only" in args and "ALL" in args[args.index("--cap-drop") + 1:args.index("--cap-drop") + 2]
+
+
+def test_the_friend_photos_decoder_runs_shut() -> None:
+    """F5: no network, read-only, no capabilities, no new privileges, a
+    memory cap, no mounts at all; its slot names are the ones the container
+    guard expects."""
+    from domovoi.container_guard.expected import photos_decoder_expectations
+
+    args = photo_decoder.run_args("sha256:" + "b" * 64, photo_decoder.slot_name(0))
+    assert args[args.index("--network") + 1] == "none"
+    assert "--read-only" in args and args[args.index("--cap-drop") + 1] == "ALL"
+    assert "no-new-privileges" in args and args[args.index("--memory") + 1] == photo_decoder.MEMORY
+    assert args[args.index("--memory-swap") + 1] == photo_decoder.MEMORY
+    assert not _mounts(args) and "--privileged" not in args
+    expected = {e.name for e in photos_decoder_expectations(image_id="sha256:" + "b" * 64)}
+    assert {photo_decoder.slot_name(i) for i in range(2)} == expected
+
+
+async def test_the_decoder_answer_is_checked_before_anything_is_encoded(monkeypatch) -> None:
+    async def lying(data: bytes):
+        return 2, 2, 3, b"\x00" * 11      # one byte short
+
+    monkeypatch.setattr(photo_decoder, "DECODER", lying)
+    with pytest.raises(photo_decoder.PhotoRejected):
+        await photo_decoder.decode(b"x")
+
+    async def huge(data: bytes):
+        return 10_000, 5_000, 3, b""      # past the 40 MP cap, whatever the buffer
+
+    monkeypatch.setattr(photo_decoder, "DECODER", huge)
+    with pytest.raises(photo_decoder.PhotoRejected):
+        await photo_decoder.decode(b"x")
