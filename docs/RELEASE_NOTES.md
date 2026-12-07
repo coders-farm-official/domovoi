@@ -75,6 +75,17 @@ lands.
   the tray shows "Memory: using A of B GB · change". The default is
   unchanged.
 * **Releases** carry an iPhone parts list (SBOM) beside Android's.
+* **Memory use: Smart** (Settings → System → Health, admins): the AI models
+  stay loaded during the hours your household usually talks to Domovoi,
+  learned from voice history (admins only see them; forgotten with it), and
+  are freed after a quiet spell and overnight. On a server without a
+  graphics card the model that chooses what to do stays loaded. The models
+  start loading at the wake word; the file cache is handed back right after
+  a scan, photo understanding, a backup, an import or wake-word training.
+  **Always ready** keeps today's behaviour; **Lowest memory** frees them
+  after each answer and offers a smaller model and, on Windows, a 10 GB
+  limit, each only after you say yes. Health and Setup say "using X GB now,
+  up to Y GB". Plugins follow the choice too.
 
 ### Operator notes
 
@@ -83,6 +94,26 @@ lands.
 * The guest Wi-Fi password is sealed with `~/.domovoi/secret-box.key`; the
   whole-house backup includes it.
 * Satellites need "Upgrade satellite" for the kids' room light.
+* Memory use: a new root path unit, `domovoi-cache-trim-now.path`, and the
+  service user's `/var/lib/domovoi-cache-trim/request/` folder (installed by
+  the update). `ollama_keep_alive` is now the Always ready value and the
+  most Smart ever asks for; a pinned `OLLAMA_KEEP_ALIVE` still caps it.
+
+## Unreleased — Photos shows photos only; Faces is Photos ▸ People
+
+* **Photos lists photos only.** Its grid, search, counts and progress line
+  leave videos out (the page asks `GET /api/media/search` with
+  `kind=image`). Every video is on the Videos page, which has always
+  listed the clips in the Pictures folder too.
+* **Faces is the People tab of Photos.** No Faces entry on any launcher;
+  the tab shows under the same rule the page had ("Recognize faces" on,
+  not a guest, not a shared screen, not when the server refuses).
+  `#faces`, `#faces/person/<id>`, `#faces/group/<id>` and `#faces/hidden`
+  open `#photos/people/…`. A saved menu layout or phone bar that names
+  `faces` simply drops it.
+* **The answer names the right page.** A chat or voice search that found
+  only videos says "They're on the Videos page."; photos and videos, "the
+  Photos and Videos pages". A video found by the search in Settings plays.
 
 ## 2026-11-30 — 1.5.0
 

@@ -150,7 +150,7 @@ def test_a_leftover_container_is_removed_before_the_run(fake_docker):
     rm_at = calls.index(["rm", "-f", "stale1"])
     run_at = calls.index(_the_run(calls))
     assert rm_at < run_at
-    assert ["ps", "-aq", "--filter", "label=org.domovoi.wake-train"] in calls
+    assert any(c[:2] == ["ps", "-a"] and "label=org.domovoi.wake-train" in c for c in calls)
 
 
 def test_the_run_is_named_labelled_and_capped(fake_docker):
@@ -237,7 +237,8 @@ def test_forget_removes_a_deleted_words_folder_only(fake_docker):
     r = fake_docker["run"]("--stop", "--forget", "hey_domo", "--forget", "../etc")
     assert r.returncode == 0, r.stdout + r.stderr
     scrubs = _scrubs(fake_docker["calls"]())
-    assert any(x.endswith("rm -rf /data/cache/runs/hey_domo") for x in scrubs), scrubs
+    assert any("for x in hey_domo;" in x and 'd="/data/cache/runs/$x"' in x and "rm -rf" in x
+               for x in scrubs), scrubs
     assert not any("etc" in x for x in scrubs)
     assert fake_docker["run"]("--stop", "--forget", "hey_domo", FAKE_SCRUB_RC="1").returncode == 1
 
@@ -245,7 +246,10 @@ def test_forget_removes_a_deleted_words_folder_only(fake_docker):
 @pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX sh")
 def test_keep_only_removes_every_other_words_folder(tmp_path):
     # The script the sweep runs in the container, run here on a copy of
-    # the layout (/data/cache/runs/<slug>/...).
+    # the layout (/data/cache/runs/<slug>/...). The volume is shared by
+    # every house on the Docker (1.6.0): a folder not in this house's list
+    # goes only once it is 30 days old (another house's word is never in
+    # the list), and never while a running container marks it in use.
     seen = []
     tw_scrub = tw.scrub_cache
     try:
@@ -254,13 +258,17 @@ def test_keep_only_removes_every_other_words_folder(tmp_path):
     finally:
         tw.scrub_cache = tw_scrub
     runs = tmp_path / "data" / "cache" / "runs"
-    for slug in ("hey_domovoi", "hello_domo", "hey_gone", "hey_domovoi_old"):
+    for slug in ("hey_domovoi", "hello_domo", "hey_gone", "hey_domovoi_old", "hey_other_house"):
         (runs / slug / slug / "positive_train").mkdir(parents=True)
         (runs / slug / slug / "positive_train" / "real_0001.wav").write_bytes(b"x")
+    old = time.time() - 40 * 86400
+    for slug in ("hey_gone", "hey_domovoi_old"):
+        os.utime(runs / slug, (old, old))
     script = seen[0].replace("/data/cache", tmp_path.as_posix() + "/data/cache")
     r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert sorted(x.name for x in runs.iterdir()) == ["hello_domo", "hey_domovoi"]
+    # hey_other_house: fresh, so possibly another house's word in use: kept.
+    assert sorted(x.name for x in runs.iterdir()) == ["hello_domo", "hey_domovoi", "hey_other_house"]
 
 
 def test_a_trainer_set_up_for_the_gpu_refuses_the_cpu(fake_docker):

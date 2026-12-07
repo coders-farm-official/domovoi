@@ -174,6 +174,9 @@ from domovoi.db.session import SessionLocal, engine
 #   * `plugins` and `registered_values` — registry data owned by core boot /
 #     plugin registration, not by individual tests.
 TABLES_TO_TRUNCATE = [
+    # The house's Docker identity and adoption decisions (V106).
+    "house_identity",
+    "docker_adoptions",
     # Whole-house backups made (V099).
     "house_backups",
     # The household's recipes (V100).

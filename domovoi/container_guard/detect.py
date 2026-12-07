@@ -45,6 +45,7 @@ debounce on top.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections import deque
 from dataclasses import dataclass, field
@@ -446,6 +447,18 @@ def detect(
             )
         return det
 
+    if exp.house:
+        # Another house's containers (labelled org.domovoi.house=<its
+        # suffix>; domovoi/docker_names.py): not this guard's to judge, list
+        # or start, even under a name or prefix this house uses.
+        foreign = {n for n, c in view.listed.items() if c.house and c.house != exp.house}
+        if foreign:
+            view = dataclasses.replace(
+                view,
+                listed={n: c for n, c in view.listed.items() if n not in foreign},
+                containers={n: o for n, o in view.containers.items() if n not in foreign},
+            )
+
     det = Detection(daemon_ok=True)
     live_ids: set[str] = set()
 
@@ -501,10 +514,15 @@ def detect(
         if obs is not None:
             live_ids.add(obs.id)
         in_compose = bool(exp.compose_project) and listed.compose_project == exp.compose_project
-        in_mpd = bool(exp.mpd_prefix) and name.startswith(exp.mpd_prefix or "")
+        # With a house identity, the prefixes claim only this house's
+        # labelled containers: an unlabelled one under them is an older
+        # house's (this house's own older rooms are expected by name, from
+        # its mpd_rooms), listed as unrecognized, never judged.
+        by_prefix = not exp.house or listed.house == exp.house
+        in_mpd = by_prefix and bool(exp.mpd_prefix) and name.startswith(exp.mpd_prefix or "")
         # A plugin's decoder runs only under an expected slot name, so any
         # other container under the prefix is not Domovoi's doing.
-        in_decoder = name.startswith(DECODER_CONTAINER_PREFIX)
+        in_decoder = by_prefix and name.startswith(DECODER_CONTAINER_PREFIX)
         if in_compose and (
             listed.compose_service in exp.compose_services
             or listed.compose_service in RETIRED_COMPOSE_SERVICES

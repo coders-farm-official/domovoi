@@ -79,6 +79,31 @@ class NotInstalled(DockerFailed):
     """The helper's dependencies aren't on this server (a source checkout)."""
 
 
+def container() -> str:
+    """This house's name for the container (domovoi/docker_names.py): the
+    bare ``domovoi-fh-direct`` when the house adopted it from an older core, else
+    ``domovoi-fh-direct-<suffix>``."""
+    from domovoi import docker_names
+
+    return docker_names.docker_name(CONTAINER)
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
+
+
+async def _names_ready() -> None:
+    """The house knows these containers' names (adopted or suffixed)."""
+    from domovoi import docker_names
+
+    try:
+        await docker_names.fh_ready()
+    except (docker_names.DockerUnavailable, docker_names.IdentityUnknown) as e:
+        raise DockerFailed(str(e)) from None
+
+
 def installed() -> bool:
     return VENDOR_TAR.is_file() and DOCKERFILE.is_file()
 
@@ -197,7 +222,7 @@ def run_args(*, image_id: str, outbox: Path, inbox: Path, uid: int, gid: int, po
     if not 1024 <= int(port) <= 65535:
         raise ValueError("port")
     return [
-        "run", "-i", "--rm", "--name", CONTAINER,
+        "run", "-i", "--rm", "--name", container(),
         "--network", "host",
         "--user", f"{uid}:{gid}",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -205,6 +230,7 @@ def run_args(*, image_id: str, outbox: Path, inbox: Path, uid: int, gid: int, po
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m",
         "--log-driver", "none",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-direct",
+        *_house_labels(),
         "-v", f"{outbox}:{OUTBOX_MOUNT}:ro",
         "-v", f"{inbox}:{INBOX_MOUNT}",
         image_id,
@@ -213,12 +239,13 @@ def run_args(*, image_id: str, outbox: Path, inbox: Path, uid: int, gid: int, po
 
 
 async def remove() -> None:
-    rc, _, err = await _docker("rm", "-f", CONTAINER, timeout=40.0)
+    rc, _, err = await _docker("rm", "-f", container(), timeout=40.0)
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("removing the old fast-transfer helper failed: " + err.strip()[:200])
 
 
 async def prepare() -> str:
+    await _names_ready()
     image_id = await ensure_image()
     await remove()
     return image_id

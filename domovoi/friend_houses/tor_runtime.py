@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -57,6 +58,33 @@ BUILD_TIMEOUT_SEC = 900.0
 
 class DockerFailed(RuntimeError):
     """A docker command failed; the message is safe to show an admin."""
+
+
+def container() -> str:
+    """This house's name for the container (domovoi/docker_names.py): the
+    bare ``domovoi-tor`` when the house adopted it from an older core, else
+    ``domovoi-tor-<suffix>``."""
+    from domovoi import docker_names
+
+    return docker_names.docker_name(CONTAINER)
+
+
+def _house_labels() -> list[str]:
+    from domovoi import docker_names
+
+    return docker_names.label_args()
+
+
+async def _names_ready(*, stopping: bool = False) -> None:
+    """The house knows these containers' names (adopted or suffixed). A
+    stop also goes on while a copy question is open (privacy first:
+    docker_names.fh_stop_ready)."""
+    from domovoi import docker_names
+
+    try:
+        await (docker_names.fh_stop_ready() if stopping else docker_names.fh_ready())
+    except (docker_names.DockerUnavailable, docker_names.IdentityUnknown) as e:
+        raise DockerFailed(str(e)) from None
 
 
 async def _docker(*args: str, timeout: float = 60.0, stdin: bytes | None = None) -> tuple[int, str, str]:
@@ -238,62 +266,132 @@ async def ensure_image() -> str:
     return image_id
 
 
+# The network is ONE, shared by every Domovoi house on this Docker, and
+# unlabelled on purpose: the installers' firewall (fh-firewall.sh) is keyed
+# to its subnet and bridge, so a second network per house would run outside
+# it. Each house's Tor stays isolated by its own container and keys. No
+# house ever removes it (domovoi/docker_names.py SHARED_NAMES; the guard,
+# plugin purges and uninstall.sh leave networks alone): another house's Tor
+# may be attached, and an empty network costs nothing.
+_NET_FORMAT = '{{range .IPAM.Config}}{{.Subnet}} {{end}}|{{index .Options "com.docker.network.bridge.name"}}'
+
+
+async def _network_shape() -> tuple[int, str, str]:
+    """(rc, subnets, bridge) of the existing network."""
+    rc, out, _ = await _docker("network", "inspect", "-f", _NET_FORMAT, NETWORK, timeout=15.0)
+    subnets, _, bridge = out.strip().partition("|")
+    return rc, subnets.strip(), bridge.strip()
+
+
+def _shape_problem(subnets: str, bridge: str) -> str | None:
+    """Why an existing network isn't the one the firewall fences (None:
+    it is, or Docker didn't say, which is taken as it is)."""
+    if subnets and NETWORK_SUBNET not in subnets.split():
+        return f"its subnet is {subnets}, not {NETWORK_SUBNET}"
+    if bridge and bridge != "<no value>" and bridge != NETWORK_BRIDGE:
+        return f"its bridge is {bridge}, not {NETWORK_BRIDGE}"
+    return None
+
+
 async def ensure_network() -> None:
-    rc, _, _ = await _docker("network", "inspect", NETWORK, timeout=15.0)
-    if rc == 0:
-        return
-    rc, _, err = await _docker(
-        "network", "create", "--driver", "bridge", "--subnet", NETWORK_SUBNET,
-        "-o", f"com.docker.network.bridge.name={NETWORK_BRIDGE}",
-        "--label", "org.domovoi.owner=core", NETWORK, timeout=30.0,
-    )
+    """The shared Friend Houses network: used as it is when it exists
+    (another house on this Docker may have made it), made when it doesn't.
+    One that two houses make at the same moment is fine: the one that loses
+    finds the other's. One under the name that isn't fenced by the firewall
+    (another subnet or bridge) is refused, never used."""
+    rc, subnets, bridge = await _network_shape()
     if rc != 0:
-        raise DockerFailed("creating the Friend Houses network failed: " + err.strip()[:200])
+        rc, _, err = await _docker(
+            "network", "create", "--driver", "bridge", "--subnet", NETWORK_SUBNET,
+            "-o", f"com.docker.network.bridge.name={NETWORK_BRIDGE}",
+            "--label", "org.domovoi.owner=core", NETWORK, timeout=30.0,
+        )
+        if rc == 0:
+            return
+        again, subnets, bridge = await _network_shape()
+        if again != 0:
+            raise DockerFailed("creating the Friend Houses network failed: " + err.strip()[:200])
+    why = _shape_problem(subnets, bridge)
+    if why:
+        raise DockerFailed(f"the Docker network {NETWORK} isn't the one Friend Houses' firewall "
+                           f"fences ({why}); remove it or rename it, then try again")
 
 
 def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int) -> list[str]:
     """The ``docker run`` arguments. A pure function so tests pin them."""
     return [
-        "run", "-d", "--name", CONTAINER,
+        "run", "-d", "--name", container(),
         "--network", NETWORK,
         "--user", f"{uid}:{gid}",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", "256m", "--pids-limit", "128", "--cpus", "0.5",
         "--restart", "on-failure:5",
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-tor",
+        *_house_labels(),
         "-v", f"{data}:/var/lib/fh", "-v", f"{run}:/run/fh",
         image_id,
     ]
 
 
 async def state() -> str:
-    """``running``, ``stopped`` (exists, not running) or ``absent``."""
-    rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", CONTAINER, timeout=15.0)
+    """``running``, ``stopped`` (exists, not running) or ``absent``. Raises
+    DockerFailed while the house doesn't know which name its Tor has (never
+    "absent" for a container it didn't look at)."""
+    await _names_ready()
+    rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", container(), timeout=15.0)
     if rc != 0:
         return "absent"
     return "running" if out.strip() == "true" else "stopped"
 
 
+async def _made_for_old_folder() -> bool:
+    """The container was made for a data folder this house moved away from:
+    its home stamp is this house's older one (docker_names.player_refusal:
+    this install's salt over that folder, or this very folder), not today's.
+    It still mounts the old path, so a start makes it again for the new one
+    (as the room players are), which also lets the "data folder moved" line
+    on Health clear. Another copy's container, or one Docker can't say
+    about, is never made again here."""
+    from domovoi import docker_names
+
+    now = docker_names.labels().get(docker_names.HOME_LABEL)
+    if not now:
+        return False
+    rc, out, _ = await _docker("inspect", "-f", "{{json .Config.Labels}}", container(), timeout=15.0)
+    if rc != 0:
+        return False
+    try:
+        found = json.loads(out.strip() or "null") or {}
+    except ValueError:
+        return False
+    if not isinstance(found, dict):
+        return False
+    stamp = str(found.get(docker_names.HOME_LABEL) or "")
+    return bool(stamp) and stamp != now and docker_names.player_refusal(found) is None
+
+
 async def image_current() -> bool:
-    """Whether the container exists and was made from the image :func:`start`
-    would run now (building it first when needed, as start does). False
-    means a start would recreate it, so it reads its config afresh."""
+    """Whether the container exists, was made from the image :func:`start`
+    would run now (building it first when needed, as start does) and for
+    this house's data folder as it is now. False means a start would
+    recreate it, so it reads its config afresh."""
     image_id = await ensure_image()
-    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", CONTAINER, timeout=15.0)
-    return rc == 0 and out.strip() == image_id
+    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
+    return rc == 0 and out.strip() == image_id and not await _made_for_old_folder()
 
 
 async def start(*, data: Path, run: Path) -> None:
     """Start the daemon on the current image, recreating the container when
     it was made from another one."""
+    await _names_ready()
     image_id = await ensure_image()
     await ensure_network()
-    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", CONTAINER, timeout=15.0)
-    if rc == 0 and out.strip() != image_id:
+    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
+    if rc == 0 and (out.strip() != image_id or await _made_for_old_folder()):
         await remove()
         rc = 1
     if rc == 0:
-        rc, _, err = await _docker("start", CONTAINER, timeout=60.0)
+        rc, _, err = await _docker("start", container(), timeout=60.0)
     else:
         uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (10001, 10001)
         rc, _, err = await _docker(*run_args(image_id=image_id, data=data, run=run, uid=uid, gid=gid),
@@ -303,23 +401,32 @@ async def start(*, data: Path, run: Path) -> None:
 
 
 async def stop() -> None:
-    rc, _, err = await _docker("stop", "-t", "10", CONTAINER, timeout=40.0)
+    """Stop Tor. While the house doesn't know its Tor's name (Docker slow at
+    boot, an older container it can't place) this raises, so the caller
+    retries: a stop is never reported done for a container it didn't stop
+    (going dark depends on it). An open copy question doesn't hold it
+    back (docker_names.fh_stop_ready)."""
+    await _names_ready(stopping=True)
+    rc, _, err = await _docker("stop", "-t", "10", container(), timeout=40.0)
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def restart() -> None:
-    rc, _, err = await _docker("restart", "-t", "10", CONTAINER, timeout=60.0)
+    await _names_ready()
+    rc, _, err = await _docker("restart", "-t", "10", container(), timeout=60.0)
     if rc != 0:
         raise DockerFailed("restarting the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def reload() -> None:
     """SIGHUP: tor re-reads its config and key files (no control port)."""
-    rc, _, err = await _docker("kill", "-s", "HUP", CONTAINER, timeout=15.0)
+    await _names_ready()
+    rc, _, err = await _docker("kill", "-s", "HUP", container(), timeout=15.0)
     if rc != 0:
         raise DockerFailed("reloading the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def remove() -> None:
-    await _docker("rm", "-f", CONTAINER, timeout=40.0)
+    await _names_ready()
+    await _docker("rm", "-f", container(), timeout=40.0)

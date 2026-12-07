@@ -382,6 +382,7 @@ async def test_reinstall_after_the_zip_code_was_imported_waits_for_a_restart(env
     assert result == {"enabled": True, "slug": SLUG, "restart_required": True}
     assert SLUG not in LOADER.loaded
     assert LOADER.pending_restart[SLUG]["to_version"] == "1.2.0"
+    assert LOADER.pending_restart[SLUG]["reason"] == "reinstall"
     row = await reg.get_plugin(SLUG)
     assert row is not None and row.bundled and row.enabled and row.status == "ok"
 

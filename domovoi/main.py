@@ -33,6 +33,8 @@ from fastapi import (  # noqa: E402
     UploadFile,
     WebSocket,
 )
+from fastapi.encoders import jsonable_encoder  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 from fastapi.responses import Response as FastAPIResponse  # noqa: E402
@@ -258,6 +260,11 @@ def _register_core_reapply_hooks() -> None:
         "ollama_tool_keep_alive", "ollama_num_ctx", "ollama_tool_num_ctx",
     ):
         reapply.on_reapply(field, schedule_llm_warmup)
+    # Memory use (domovoi/smart_memory.py): the loaded models get the new
+    # choice's keep-alive at once, and load now when it wants them ready.
+    from domovoi import smart_memory as _smart_memory
+
+    reapply.on_reapply("memory_use", _smart_memory.on_mode_change)
     reapply.on_reapply("log_level", _reapply_log_level)
     # The AI switch (domovoi/ai_features.py): settings takes the value the
     # save left in .env, where both processes read it (a failed write
@@ -358,6 +365,21 @@ def _warn_if_pairing_lenient() -> bool:
         "satellite once to close it."
     )
     return True
+
+
+# How long the stop waits for in-flight turn writes before cancelling them
+# (the lifespan teardown's first step, inside shutdown_teardown_sec).
+TURN_WRITES_DRAIN_SEC = 2.0
+
+
+async def _drain_turn_writes(timeout: float) -> None:
+    """The lifespan teardown's "turn writes" step: what is still running
+    after ``timeout`` is cancelled and rolls back (streaming.drain_writes)."""
+    from domovoi import streaming
+
+    late = await streaming.drain_writes(timeout=timeout)
+    if late:
+        log.warning("shutdown: %d turn write(s) still running were cancelled", late)
 
 
 @asynccontextmanager
@@ -592,11 +614,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # if the configured TTS voice has changed since the last render.
     # No-op when up-to-date; doesn't hit the network when nothing needs
     # regenerating. Skipped under stubs to keep tests deterministic.
+    # In the background, bounded (2026-12-04, Testing's board: a hung
+    # ffmpeg on the first clip held the whole boot for 10+ minutes). The
+    # satellites keep the clips they have meanwhile and are told to re-sync
+    # when it is done (_run_sounds_regenerate).
     if not settings.use_stubs:
-        try:
-            await regenerate_canned_sounds()
-        except Exception as e:
-            log.warning("canned sound regeneration raised: %s", e)
+        app.state.sounds_boot_task = asyncio.create_task(_boot_sounds(), name="sounds-boot")
 
     # The container guard (docs/CONTAINER_GUARD.md): one per process, made
     # now so its boot grace counts from here and it reads the compose file
@@ -606,6 +629,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     container_guard_engine.reset_guard(container_guard_engine.ContainerGuard())
     container_guard_engine.get_guard().compose_services()
+
+    # This house's Docker names (domovoi/docker_names.py, SDK 1.27): its
+    # identity, and the decisions about the bare-named containers an older
+    # core left (Friend Houses' adopted when they mount this house's
+    # folder). BEFORE the music players warm, Friend Houses reconciles or
+    # any plugin loads: nothing may name a container before the house
+    # knows its names. Not under stubs: no container is made there, and
+    # the suite's pinned names are the bare ones.
+    if not settings.use_stubs:
+        from domovoi import docker_names
+
+        await docker_names.boot(use_docker=True)
 
     # MPD: ensure the image exists and restart any rooms provisioned
     # in past runs so a Pi reconnect doesn't have to wait for a fresh
@@ -882,7 +917,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     #   command_capture_pruner → support_session_pruner →
     #   acquisition_budget_sweeper → guests_seen_pruner →
     #   printer_status → print_jobs →
-    #   print_history → voice_history_pruner → container_guard →
+    #   print_history → voice_history_pruner → smart_memory → container_guard →
     #   media_catalog → media_understanding → scan_reader →
     #   listenbrainz_fetch →
     #   library_alias_fetch → lyrics_scan → lyrics_fetch →
@@ -992,6 +1027,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.workers.voice_history_pruner import VoiceHistoryPruner
 
     WORKERS.add_worker(VoiceHistoryPruner(), owner="core")
+    # Memory use: Smart (1.6.0): the talking hours counted again, and the
+    # models loaded as a block of them begins (domovoi/smart_memory.py).
+    from domovoi.workers.smart_memory import SmartMemoryWorker
+
+    WORKERS.add_worker(SmartMemoryWorker(), owner="core")
     # The container guard's checks (domovoi/container_guard/): failures and
     # signs of tampering in the containers Domovoi expects.
     from domovoi.workers.container_guard import ContainerGuardWorker
@@ -1165,9 +1205,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Load the voice models into Ollama in the background, now that plugin
     # handlers are registered and the router's tool list is final — so the
     # first question after a restart doesn't pay the cold start. Never
-    # blocks boot (domovoi/llm_warmup.py).
+    # blocks boot (domovoi/llm_warmup.py). Memory use (1.6.0,
+    # domovoi/smart_memory.py) decides whether: inside the household's
+    # talking hours or in Always ready, so they are counted first; and
+    # they are forgotten whenever voice history is deleted.
+    from domovoi import smart_memory as _smart_memory
     from domovoi.llm_warmup import cancel_warm_up, schedule_warm_up
 
+    _smart_memory.subscribe_forgets()
+    if not settings.use_stubs:
+        await _smart_memory.refresh_hours()
     schedule_warm_up("boot")
     # The model queue (voice first) and how many answers at once, checked
     # again every few minutes (domovoi/model_slots.py). Not under stubs:
@@ -1234,6 +1281,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         teardown_started = asyncio.get_running_loop().time()
         await lifecycle.run_teardown(
             [
+                # First: the turns' history, timing and recording writes
+                # still in flight finish, or are cancelled (and roll back):
+                # the loop must not close under one between its UPDATE and
+                # its COMMIT, which left its row locked (domovoi/streaming.py).
+                # Quick and independent of the rest, so it runs before a slow
+                # plugin can use up the budget and leave it only the cancel
+                # grace, too short to cancel anything.
+                ("turn writes", lambda: _drain_turn_writes(TURN_WRITES_DRAIN_SEC),
+                 TURN_WRITES_DRAIN_SEC + 1.5),
                 ("LLM warm-up", cancel_warm_up, 1.0),
                 ("model slots", model_slots.stop, 1.0),
                 ("speech warm-up", cancel_speech_warm_up, 1.0),
@@ -1288,6 +1344,17 @@ app.add_middleware(LanHostMiddleware)
 # CORE-7. Added last, so it wraps the host check: the cheapest possible
 # refusal for a body nobody is going to read anyway.
 app.add_middleware(BodyLimitMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_body(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's own 422, minus what the caller sent. Its default body
+    carries each error's ``input`` (and ``ctx``), so a friend file wrapped
+    in a list or an object came straight back in the refusal, and so would
+    any other secret posted in the wrong shape. Where and why stay."""
+    errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
 
 # Plugin management API (install/confirm/enable/disable/uninstall/upgrade)
 # — every mutation depends on domovoi.auth.require_admin (structurally
@@ -2082,6 +2149,7 @@ async def handlers() -> list[HandlerInfo]:
                 "icon": h.display.icon,
             },
             example_phrases=example_phrases_of(h),
+            chat_exposed=bool(getattr(h, "chat_exposed", False)),
         )
         for h in HANDLERS
     ]
@@ -3636,6 +3704,10 @@ async def admin_snapshot() -> dict[str, Any]:
         # its 1.5 s poll, so the change reaches every open page without a
         # restart. Carries nothing else from the config.
         "home_problems_visibility": settings.home_problems_visibility,
+        # "Memory use" (smart / always_ready / lowest), for the web's own
+        # model calls (the text chat, a plugin's): its settings copy goes
+        # stale on a save. The choice only, never the learned hours.
+        "memory_use": settings.memory_use,
         # Whether a guest (no household credential) may use a playing
         # room's queue and transport (domovoi/guest_queue.py). Live here for the same
         # reason: the web hop refuses a guest itself while it is off, and
@@ -4908,7 +4980,8 @@ class _FhInviteBody(BaseModel):
 
 
 class _FhFileBody(BaseModel):
-    # Plain str: a validation error must never echo a friend file back.
+    # Plain str, and the app's 422 handler drops ``input``: a validation
+    # error must never echo a friend file back.
     file: str
     name: str | None = None
 
@@ -7335,6 +7408,21 @@ async def admin_delete_satellite(
                     "room device offline before retiring the room"
                 ),
             )
+    # The music player FIRST (DKR-4): it is removed only when it is provably
+    # this house's own and Docker answers; otherwise the purge is refused
+    # here, before any of the satellite's records change, so a refused
+    # retirement leaves the room exactly as it was (and no mpd_rooms row
+    # outlives a retired room).
+    removed_mpd: dict[str, bool] = {}
+    if purge and provisioned is not None:
+        from domovoi import mpd_provisioner
+
+        try:
+            removed_mpd = await mpd_provisioner.remove_room(room_id)
+        except mpd_provisioner.RetireRefused as e:
+            raise HTTPException(status_code=409 if e.kind == "not_ours" else 503,
+                                detail=str(e)) from None
+    async with session_scope() as s:
         removed_meta = await SatellitesRepository(s).delete(room_id)
         removed_pairing = await SatellitePairingRepository(s).reset_pairing(room_id)
         removed_approval = False
@@ -7350,12 +7438,6 @@ async def admin_delete_satellite(
     from domovoi import support_sessions
 
     await support_sessions.get_manager(app).end_for_satellite(room_id, "removed")
-    removed_mpd = {}
-    if purge and provisioned is not None:
-        from domovoi import mpd_provisioner
-
-        removed_mpd = await mpd_provisioner.remove_room(room_id)
-
     # Command recordings are not history: they exist to tune this room's
     # listening, and a room that is gone has nothing left to tune. Its
     # opt-in goes too, so a new satellite reusing the name starts off.
@@ -7665,6 +7747,10 @@ async def admin_delete_room(room_id: str) -> dict[str, Any]:
     if result == "has_satellites":
         raise HTTPException(
             status_code=409, detail="the room still has satellites — move them first")
+    # Its last known wake word and device facts go with it (TURN-23).
+    from domovoi.streaming import forget_room_wake_state
+
+    forget_room_wake_state(app, room_id, keep_word=False)
     return {"room_id": room_id, "deleted": True}
 
 
@@ -7720,6 +7806,11 @@ async def admin_merge_rooms(room_id: str, body: _MergeRoomsBody) -> dict[str, An
                 "UPDATE satellites SET output_latency_us = NULL, calibrated_at = NULL "
                 "WHERE satellite_id = :s"), {"s": sid})
     await _after_moves([(sid, room_id) for sid in moved])
+    # The merged rooms are gone: so are their wake facts (TURN-23).
+    from domovoi.streaming import forget_room_wake_state
+
+    for r in others:
+        forget_room_wake_state(app, r, keep_word=False)
     log.info("rooms: merged %s into %s (moved %s)", others, room_id, moved)
     return {"room_id": room_id, "merged": others, "moved_satellites": moved,
             "learned_samples_dropped": dropped}
@@ -7902,6 +7993,25 @@ async def admin_name_satellite(satellite_id: str, body: _SatelliteNameBody) -> d
         if not await SatellitesRepository(s).set_name(satellite_id, name):
             raise HTTPException(status_code=404, detail=f"no satellite {satellite_id!r}")
     return {"satellite_id": satellite_id, "name": name}
+
+
+#: The longest the boot's clip render may run before it is given up.
+BOOT_SOUNDS_MAX_SEC = 600.0
+
+
+async def _boot_sounds() -> None:
+    """The boot's clip render (lifespan): never awaited by the boot itself,
+    given up after BOOT_SOUNDS_MAX_SEC, and every failure only logged: no
+    clip is better than no house."""
+    try:
+        await asyncio.wait_for(_run_sounds_regenerate(), timeout=BOOT_SOUNDS_MAX_SEC)
+    except asyncio.TimeoutError:
+        log.warning("canned sound regeneration ran past %.0fs at boot and was given up; "
+                    "the satellites keep the clips they have", BOOT_SOUNDS_MAX_SEC)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 — a clip is never worth the boot
+        log.warning("canned sound regeneration raised: %s", e)
 
 
 async def _run_sounds_regenerate() -> None:
@@ -9885,7 +9995,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
         # Plugin-config write path (§4.6): the config bridge owns
         # validation, live apply, per-plugin .env persistence, and the
         # reapply-hook registry. Secrets never echo in errors.
-        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG
+        from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG, ConfigFieldRejected
 
         async with app.state.config_apply_lock:
             try:
@@ -9904,6 +10014,13 @@ async def admin_update_config(body: _AdminConfigUpdateBody) -> dict[str, Any]:
                     status_code=404,
                     detail=f"plugin {body.plugin!r} has no registered config",
                 )
+            except ConfigFieldRejected as e:
+                # Under the field's name, as a core setting's refusal is (the
+                # dashboard keeps that edit and shows why); nothing applied.
+                return {
+                    "applied": [], "restart_required": [],
+                    "rejected": {e.field: str(e)},
+                }
             except ValueError as e:
                 return {
                     "applied": [], "restart_required": [],
@@ -10248,6 +10365,33 @@ async def admin_memory() -> dict[str, Any]:
     from domovoi import host_memory
 
     return await host_memory.cached_snapshot()
+
+
+@app.get(
+    "/v1/admin/memory-use",
+    # Admin READ: the learned talking hours say when people are home
+    # (docs/SECURITY_PRIVACY.md), so no member, guest, shared screen,
+    # plugin or phone sees them. The choice is saved through the config
+    # write path (POST /v1/admin/config, admin security).
+    dependencies=[Depends(require_admin_read)],
+)
+async def admin_memory_use() -> dict[str, Any]:
+    """Settings -> System -> Health -> Memory use (domovoi/smart_memory.py):
+    the choice, the learned talking hours (or "still learning"), what each
+    voice model is kept for now, the smaller tool model Lowest memory can
+    use (offered for download only after an admin says yes), the Windows
+    ceiling Lowest memory offers, and "using X GB now, up to Y GB"."""
+    from domovoi import host_limits, smart_memory
+
+    out = smart_memory.status()
+    out["numbers"] = await smart_memory.numbers()
+    out["smaller_model"] = await smart_memory.smaller_model()
+    try:
+        limits = await asyncio.to_thread(host_limits.status)
+    except Exception:  # noqa: BLE001 - no offer without the Windows report
+        limits = None
+    out["ceiling_offer"] = smart_memory.ceiling_offer(limits)
+    return out
 
 
 class HostLimitsBody(BaseModel):

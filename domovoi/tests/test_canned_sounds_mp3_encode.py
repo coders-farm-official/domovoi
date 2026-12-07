@@ -9,9 +9,9 @@ from __future__ import annotations
 import io
 import logging
 import shutil
-import subprocess
 import threading
 import wave
+from pathlib import Path
 
 import pytest
 
@@ -30,22 +30,29 @@ def wav(seconds: float = 1.0, rate: int = 22050, width: int = 2, channels: int =
 
 
 class FakeRun:
-    def __init__(self, returncode: int = 0, stdout: bytes = b"\xff\xfbMP3", raises: BaseException | None = None):
-        self.returncode, self.stdout, self.raises = returncode, stdout, raises
-        self.calls: list[tuple[list[str], dict]] = []
+    """canned_sounds._run_bounded: records the argv, reads the input file it
+    names, writes ``stdout`` to the output file, answers ``(rc, stderr)``,
+    or ``(None, why)`` for a run that never started or ran out of time."""
 
-    def __call__(self, cmd, **kw):
-        self.calls.append((cmd, kw))
-        if self.raises is not None:
-            raise self.raises
-        return subprocess.CompletedProcess(cmd, self.returncode, self.stdout, b"boom on stderr")
+    def __init__(self, returncode: int = 0, stdout: bytes = b"\xff\xfbMP3", fails: str | None = None):
+        self.returncode, self.stdout, self.fails = returncode, stdout, fails
+        self.calls: list[tuple[list[str], float]] = []
+        self.inputs: list[bytes] = []
+
+    def __call__(self, cmd, timeout):
+        self.calls.append((cmd, timeout))
+        self.inputs.append(Path(cmd[cmd.index("-i") + 1]).read_bytes())
+        if self.fails is not None:
+            return None, self.fails
+        Path(cmd[-1]).write_bytes(self.stdout)
+        return self.returncode, "boom on stderr"
 
 
 @pytest.fixture
 def fake(monkeypatch):
     run = FakeRun()
     monkeypatch.setattr(cs.shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
-    monkeypatch.setattr(cs.subprocess, "run", run)
+    monkeypatch.setattr(cs, "_run_bounded", run)
     monkeypatch.setattr(cs, "_warned_no_ffmpeg", False)
     return run
 
@@ -53,16 +60,20 @@ def fake(monkeypatch):
 def test_the_encode_is_ffmpeg_libmp3lame_at_the_old_settings(fake) -> None:
     data = wav()
     assert cs._wav_to_mp3(data) == b"\xff\xfbMP3"
-    (cmd, kw), = fake.calls
+    (cmd, timeout), = fake.calls
     assert cmd[0] == "/usr/bin/ffmpeg"
     pairs = dict(zip(cmd[1:], cmd[2:]))
     i = cmd.index("-i")
-    assert cmd[i - 2:i + 2] == ["-f", "wav", "-i", "pipe:0"]
+    # Files, never pipes, and no stdin at all (a launcher's grandchild held
+    # the pipes and the timeout never came back: Testing's board, 2026-12-04).
+    assert cmd[i - 2:i] == ["-f", "wav"] and cmd[i + 1].endswith("in.wav")
+    assert "-nostdin" in cmd and "pipe:0" not in cmd and "pipe:1" not in cmd
+    assert fake.inputs == [data]
     assert pairs["-c:a"] == "libmp3lame"
     assert pairs["-b:a"] == "128k" and pairs["-compression_level"] == "2"     # lameenc's 128 kbps, quality 2
     assert pairs["-id3v2_version"] == "0" and pairs["-write_xing"] == "0"     # the bare stream lameenc wrote
-    assert cmd[-3:] == ["-f", "mp3", "pipe:1"]
-    assert kw["input"] == data and kw["capture_output"] is True and kw["timeout"] > 0
+    assert cmd[-3:-1] == ["-f", "mp3"] and cmd[-1].endswith("out.mp3")
+    assert timeout == cs._ENCODE_TIMEOUT_SEC > 0
     assert cs._wav_to_mp3(data, bitrate=64) and "64k" in fake.calls[-1][0]
 
 
@@ -80,10 +91,28 @@ def test_a_failing_ffmpeg_gives_none_and_says_why(fake, caplog) -> None:
     assert "exit 1" in caplog.text and "boom on stderr" in caplog.text
 
 
-@pytest.mark.parametrize("raises", [subprocess.TimeoutExpired("ffmpeg", 60), OSError("exec format error")])
-def test_a_hung_or_unrunnable_ffmpeg_gives_none(fake, raises) -> None:
-    fake.raises = raises
+@pytest.mark.parametrize("why", ["ffmpeg ran past 60s and was stopped", "exec format error"])
+def test_a_hung_or_unrunnable_ffmpeg_gives_none(fake, why) -> None:
+    fake.fails = why
     assert cs._wav_to_mp3(wav()) is None
+
+
+def test_an_ffmpeg_that_never_exits_is_stopped_with_its_children() -> None:
+    """A stand-in "ffmpeg" that starts a child of its own (as a launcher
+    shim does) and never exits: the bounded run comes back at its timeout,
+    not when the grandchild lets go."""
+    import sys
+    import time
+
+    hang = [sys.executable, "-c",
+            "import subprocess, sys, time; "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); "
+            "time.sleep(120)"]
+    t0 = time.monotonic()
+    rc, why = cs._run_bounded(hang, 2.0)
+    took = time.monotonic() - t0
+    assert rc is None and "ran past" in why
+    assert took < 30, took
 
 
 def test_empty_output_gives_none(fake) -> None:
@@ -127,3 +156,22 @@ def test_a_real_encode_is_an_mp3_of_the_same_length(tmp_path) -> None:
     f = media_tags.read(p)
     assert f.kind == "mp3" and f.tags is None
     assert f.duration == pytest.approx(2.0, abs=0.15)
+
+
+async def test_the_boot_never_waits_on_the_clips(monkeypatch, caplog) -> None:
+    """The boot starts the clip render and moves on; a render that hangs is
+    given up after BOOT_SOUNDS_MAX_SEC and only logged."""
+    import asyncio
+
+    from domovoi import main
+
+    async def hangs():
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(main, "_run_sounds_regenerate", hangs)
+    monkeypatch.setattr(main, "BOOT_SOUNDS_MAX_SEC", 0.05)
+    with caplog.at_level(logging.WARNING, logger="domovoi.main"):
+        await asyncio.wait_for(main._boot_sounds(), timeout=5)
+    assert "given up" in caplog.text
+    src = Path(main.__file__).read_text(encoding="utf-8")
+    assert 'asyncio.create_task(_boot_sounds(), name="sounds-boot")' in src

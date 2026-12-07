@@ -13,7 +13,8 @@
  *   #photos/places           — towns, "At home", "No town found";
  *   #photos/place/<name|home|none>;
  *   #photos/similar/<id>     — More like this (30 at a time, Load more).
- * People links to #faces (faces on, not a shared screen). Places only while
+ * People is #photos/people, photos.jsx's People section (faces on, not a
+ * shared screen; #faces lands there). Places only while
  * photo locations are on and not on a shared screen. Favorites never on a
  * shared screen (who liked what is the household's alone). More like this
  * only while understanding and AI are on: the server says so per photo
@@ -22,6 +23,10 @@
  * The details sheet gains a heart (only where this phone or browser is
  * someone's: details' `can_like`), who liked it, the albums it is in, "Add
  * to album" and "More like this".
+ *
+ * Photos only (owner, 2026-12-06): no video in the Timeline, Favorites,
+ * albums or anywhere here; videos live on the Videos page. The server
+ * leaves them out, so there is no photos/videos filter on these views.
  *
  * Every name, caption and place from the server is a text child.
  *
@@ -35,9 +40,17 @@ const PHOTOS_ORG_PRIVATE_LABEL = 'Only me (the photos stay in Pictures for every
 const PHOTOS_ORG_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
   'September', 'October', 'November', 'December'];
 
-// What photos.jsx's PhotosPage asks of the Timeline.
+// What photos.jsx's PhotosPage asks of the Timeline. Photos only: the
+// first argument (photos.jsx's old kind) is ignored.
 const PHOTOS_ORG_TIMELINE = {
-  path: (kind, month) => `/api/photos/timeline?x=1${kind ? `&kind=${kind}` : ''}${month ? `&month=${month}` : ''}`,
+  path: (_kind, month) => `/api/photos/timeline${month ? `?month=${month}` : ''}`,
+};
+
+// "1 photo", "3 photos" (and the paged list's noun, by its total).
+const photosOrgPhotos = (n) => `${Number(n || 0).toLocaleString()} ${n === 1 ? 'photo' : 'photos'}`;
+const photosOrgNoun = (list) => {
+  const n = typeof list.total === 'number' ? list.total : list.items.length;
+  return n === 1 ? 'photo' : 'photos';
 };
 
 const photosOrgErr = (e) => {
@@ -79,7 +92,7 @@ const PhotosOrgTabs = ({ at }) => {
   const tabs = [{ id: 'timeline', label: 'Timeline', href: '#photos' }];
   if (!shared) tabs.push({ id: 'favorites', label: 'Favorites', href: '#photos/favorites' });
   tabs.push({ id: 'albums', label: 'Albums', href: '#photos/albums' });
-  if (faces && !shared) tabs.push({ id: 'people', label: 'People', href: '#faces' });
+  if (faces && !shared) tabs.push({ id: 'people', label: 'People', href: '#photos/people' });
   if (sw.places && !shared) tabs.push({ id: 'places', label: 'Places', href: '#photos/places' });
   return (
     <nav className="photos-org-tabs" aria-label="photos views">
@@ -137,7 +150,7 @@ const PhotosOrgSelectBar = ({ sel, album = null, onChanged }) => {
   };
   return (
     <div className="photos-org-row" role="toolbar" aria-label="selected photos">
-      <span>{ids.length} selected</span>
+      <span>{ids.length.toLocaleString()} selected</span>
       <Button variant="primary" icon="folder-plus" disabled={!ids.length || busy} onClick={() => setAdding(true)}>Add to album</Button>
       {album && album.can_change_items && (
         <Button icon="minus" disabled={!ids.length || busy} onClick={remove}>Remove from album</Button>
@@ -233,8 +246,7 @@ const PhotosOrgAddToAlbum = ({ ids, onClose }) => {
 };
 
 const PhotosOrgCover = ({ cover }) => {
-  const video = cover && cover.kind === 'video';
-  const src = cover ? (video ? photosPosterUrl(cover.library_id, cover.path) : photosThumbUrl(cover.library_id, cover.path)) : null;
+  const src = cover ? photosThumbUrl(cover.library_id, cover.path) : null;
   const thumb = useMediaThumb(src);
   if (!cover) return <span className="photos-org-cover photos-org-cover-empty"><Icon name="images" size={24}/></span>;
   return (
@@ -271,7 +283,7 @@ const PhotosOrgAlbums = () => {
               <PhotosOrgCover cover={a.cover}/>
               <span className="photos-wrap"><strong>{a.name}</strong></span>
               <span className="photos-muted">
-                {a.count.toLocaleString()} {a.count === 1 ? 'photo' : 'photos'}{a.private ? ' · only me' : ''}
+                {photosOrgPhotos(a.count)}{a.private ? ' · only me' : ''}
               </span>
             </a>
           </li>
@@ -332,7 +344,7 @@ const PhotosOrgAlbum = ({ id }) => {
         <Empty title="nothing in this album yet"
                sub={album.can_change_items ? 'Open a photo and choose Add to album, or Select several on the Timeline.' : undefined}/>
       )}
-      <PhotosGrid list={list} sel={sel} noun="photos"/>
+      <PhotosGrid list={list} sel={sel} noun={photosOrgNoun(list)}/>
     </>
   );
 };
@@ -371,7 +383,7 @@ const PhotosOrgFavorites = ({ personId }) => {
           ? <Empty title="no favorites yet" sub="Open a photo and tap the heart. Your favorites are yours; everyone at home can see what you liked."/>
           : <Empty title={`nothing liked by ${(chosen && chosen.name) || 'them'} yet`}/>
       )}
-      {who && <PhotosGrid list={list} noun="photos"/>}
+      {who && <PhotosGrid list={list} noun={photosOrgNoun(list)}/>}
     </>
   );
 };
@@ -392,7 +404,7 @@ const PhotosOrgPlaces = () => {
         {data.at_home && data.at_home.count > 0 && (
           <li><a className="photos-org-album" href="#photos/place/home">
             <PhotosOrgCover cover={null}/><strong>At home</strong>
-            <span className="photos-muted">{data.at_home.count.toLocaleString()} photos</span>
+            <span className="photos-muted">{photosOrgPhotos(data.at_home.count)}</span>
           </a></li>
         )}
         {towns.map((t) => (
@@ -400,14 +412,14 @@ const PhotosOrgPlaces = () => {
             <a className="photos-org-album" href={`#photos/place/${encodeURIComponent(t.name)}`}>
               <PhotosOrgCover cover={t.cover}/>
               <strong className="photos-wrap">{t.name}</strong>
-              <span className="photos-muted">{t.count.toLocaleString()} {t.count === 1 ? 'photo' : 'photos'}</span>
+              <span className="photos-muted">{photosOrgPhotos(t.count)}</span>
             </a>
           </li>
         ))}
         {data.no_town > 0 && (
           <li><a className="photos-org-album" href="#photos/place/none">
             <PhotosOrgCover cover={null}/><strong>No town found</strong>
-            <span className="photos-muted">{data.no_town.toLocaleString()} photos</span>
+            <span className="photos-muted">{photosOrgPhotos(data.no_town)}</span>
           </a></li>
         )}
       </ul>
@@ -431,7 +443,7 @@ const PhotosOrgPlace = ({ name }) => {
         <a className="home-link" href="#photos/places">all places</a>
         <strong className="photos-wrap">{title}</strong>
       </div>
-      <PhotosGrid list={list} noun="photos"/>
+      <PhotosGrid list={list} noun={photosOrgNoun(list)}/>
     </>
   );
 };
@@ -451,6 +463,13 @@ const PhotosOrgSimilar = ({ id }) => {
   React.useEffect(() => { load(null); }, [id]);
   const list = { items: st.items, total: null, hasMore: false, loading: st.loading, error: null,
                  loadMore: () => {}, retry: () => load(st.next) };
+  // No total here: More like this ranks as it goes and shows at most the
+  // 300 closest, so the line says just that.
+  const footer = st.items.length ? (
+    <div className="photos-muted photos-org-row" role="status">
+      showing {photosOrgPhotos(st.items.length)} · More like this shows at most the 300 closest
+    </div>
+  ) : null;
   return (
     <>
       <div className="photos-org-row">
@@ -463,7 +482,7 @@ const PhotosOrgSimilar = ({ id }) => {
       {!st.loading && !st.error && !st.items.length && (
         <Empty title="nothing like it yet" sub="As Domovoi looks at more photos, ones that share what is in them, their album, people or place show up here."/>
       )}
-      <PhotosGrid list={list} noun="photos"/>
+      <PhotosGrid list={list} footer={footer}/>
       <div className="photos-org-row">
         {st.more && <Button disabled={st.loading} onClick={() => load(st.next)}>{st.loading ? 'loading…' : 'Load more'}</Button>}
         {st.capped && <span className="photos-muted">That’s the 300 closest.</span>}
@@ -474,8 +493,8 @@ const PhotosOrgSimilar = ({ id }) => {
 
 /* ── the Timeline's month jump and "On this day" ──────────────────────── */
 
-const PhotosOrgMonthJump = ({ kind, month, onMonth }) => {
-  const { data } = useApiObject(`/api/photos/months${kind ? `?kind=${kind}` : ''}`, { quiet: true });
+const PhotosOrgMonthJump = ({ month, onMonth }) => {
+  const { data } = useApiObject('/api/photos/months', { quiet: true });
   const months = (data && data.months) || [];
   if (months.length < 2) return null;
   const key = (m) => `${m.year}-${String(m.month).padStart(2, '0')}`;
@@ -493,7 +512,9 @@ const PhotosOrgMonthJump = ({ kind, month, onMonth }) => {
   );
 };
 
-const PhotosOrgMemoriesStrip = ({ compact = false }) => {
+/* In select mode (sel, the Timeline's) a tap selects, as in the grid
+ * below it, never opens the details under the select bar. */
+const PhotosOrgMemoriesStrip = ({ compact = false, sel = null }) => {
   const { data } = useApiObject('/api/photos/memories', { quiet: true });
   const [open, setOpen] = React.useState(null);
   const [all, setAll] = React.useState({});
@@ -515,13 +536,15 @@ const PhotosOrgMemoriesStrip = ({ compact = false }) => {
           <div key={g.year} className="photos-org-memory">
             <div className="photos-org-row">
               <strong className="photos-wrap">{g.title}</strong>
-              <span className="photos-muted">{g.count.toLocaleString()} {g.count === 1 ? 'photo' : 'photos'}</span>
+              <span className="photos-muted">{photosOrgPhotos(g.count)}</span>
               {!compact && g.count > items.length && <Button onClick={() => seeAll(g.year)}>See all</Button>}
               {compact && <a className="home-link" href="#photos">see in Photos</a>}
             </div>
             <div className="photos-org-strip">
               {items.slice(0, compact ? 6 : items.length).map((it) => (
-                <PhotosTile key={it.key} item={it} onOpen={(x) => setOpen(x)}/>
+                <PhotosTile key={it.key} item={it}
+                            onOpen={sel && sel.selecting ? (x) => sel.toggle(x.id) : (x) => setOpen(x)}
+                            selecting={!!(sel && sel.selecting)} selected={!!(sel && sel.selected.has(it.id))}/>
               ))}
             </div>
           </div>
@@ -616,7 +639,7 @@ const PhotosOrgPage = () => {
   const tab = view.at === 'album' ? 'albums' : view.at === 'place' ? 'places' : view.at === 'similar' ? 'timeline' : view.at;
   return (
     <div className="page photos-page">
-      <PageHeader title="Photos" sub="your photos and videos, by what is in them and when"/>
+      <PageHeader title="Photos" sub="your photos, by what is in them and when"/>
       <PhotosOrgTabs at={tab}/>
       {body}
     </div>

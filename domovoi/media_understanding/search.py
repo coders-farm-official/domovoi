@@ -387,7 +387,7 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
                  end: datetime | None = None, limit: int = 40, offset: int = 0,
                  only_ids: list[int] | None = None,
                  home: tuple[float, float] | None = None,
-                 places: bool = True) -> dict[str, Any]:
+                 places: bool = True, understood: bool = True, towns: bool = True) -> dict[str, Any]:
     """One page of hits for ``query`` (filters: ``kind``, ``start``/``end``
     as UTC instants on top of the query's own time, and ``only_ids``: only
     these items, the person filter of :mod:`.ask`).
@@ -401,7 +401,12 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     taken out of its document before matching and ranking, and no hit
     carries a place, so typing a town's name can't tell where pictures
     were taken (R7-MEDIA-3). A word an item's place shares with its
-    caption is then not matched on that item either: the safe side."""
+    caption is then not matched on that item either: the safe side.
+
+    ``understood`` False ("Understand photos and videos" off, owner
+    2026-12-03): words match the file and folder names, and the photo's
+    town while locations are on (``towns``; no AI: EXIF and the offline town list),
+    never what a model worked out (captions, tags, text, transcripts)."""
     from domovoi import household_time
     from domovoi.media_understanding import geocode
 
@@ -411,6 +416,10 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     # A file not seen at the last walk (deleted or moved away, kept for its
     # grace period in case it comes back) is not listed (1.6.0).
     where: list[str] = ["m.missing_since IS NULL"]
+    if kind and query.kind and kind != query.kind:
+        # Asked for one kind ("clip" on the photos-only Photos page): the
+        # words want the other, so nothing matches, rather than every photo.
+        where.append("FALSE")
     kind = kind or query.kind
     if kind in ("image", "video"):
         where.append("m.kind = :kind")
@@ -463,9 +472,28 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
             name_score = f"{NAME_WEIGHT} * similarity(m.rel_path, :names)"
         else:
             name_score = "0"
-        where.append(f"((numnode(q.tsq) > 0 AND {doc} @@ q.tsq) OR {name_cond})")
-        score = (f"(CASE WHEN numnode(q.tsq) > 0 THEN coalesce(ts_rank_cd({doc}, q.tsq), 0) ELSE 0 END "
-                 f"+ {name_score})")
+        if understood:
+            where.append(f"((numnode(q.tsq) > 0 AND {doc} @@ q.tsq) OR {name_cond})")
+            score = (f"(CASE WHEN numnode(q.tsq) > 0 THEN coalesce(ts_rank_cd({doc}, q.tsq), 0) ELSE 0 END "
+                     f"+ {name_score})")
+        elif places and towns:
+            # The town is not a model's words: EXIF GPS and the offline town
+            # list (stored only while locations are on). Matched from the
+            # place field, never from the search column the captions share.
+            # Its words are place_words(): as written and without accents, so
+            # "Reykjavik" finds "Reykjavík" here as the understood search does.
+            pl_names, pl_words = await _place_words_by_name(s)
+            params["pl_names"] = pl_names
+            params["pl_words"] = pl_words
+            place_join = ("LEFT JOIN unnest(CAST(:pl_names AS text[]), CAST(:pl_words AS text[])) "
+                          "AS pl(name, words) ON pl.name = m.place_name ")
+            town = "to_tsvector('english', coalesce(pl.words, m.place_name, ''))"
+            where.append(f"((numnode(q.tsq) > 0 AND m.place_name <> '' AND {town} @@ q.tsq) OR {name_cond})")
+            score = (f"(CASE WHEN numnode(q.tsq) > 0 AND m.place_name <> '' "
+                     f"THEN coalesce(ts_rank_cd({town}, q.tsq), 0) ELSE 0 END + {name_score})")
+        else:
+            where.append(name_cond)
+            score = f"({name_score})"
     place_col = "m.place_name" if places else "NULL AS place_name"
     sql = (
         f"SELECT m.id, m.library_id, m.rel_path, m.kind, m.state, m.taken_at, m.mtime, {place_col}, "

@@ -140,6 +140,10 @@ def control_room_patterns(
 
 # ─── Groups' fast paths (shared queues, domovoi/music_groups.py) ─────────
 
+#: _shared_answer: not a question about a play for several rooms (or one
+#: turned away before the play); the reply is answered the ordinary way.
+_NOT_SHARED: Any = object()
+
 #: What "play <these> everywhere" means when it is the music playing now.
 THIS_WORDS = frozenset({
     "this", "it", "this song", "this music", "the music", "what's playing",
@@ -532,6 +536,14 @@ class MusicRoomsMixin(RoomCommandsMixin):
             if unknown.verb not in ("", "play") and not await self._worth_a_room(unknown, session):
                 return await self._as_without_place(transcript, ctx, session)
             return self._room_reply(ctx, unknown_room_text(unknown.place.said, rooms))
+        if (family == "play" and ask.obj in THIS_WORDS and ask.place.kind == "rooms"
+                and not any(r.room_id == ctx.room_id for r in ask.place.rooms)
+                and not await self._this_is_a_title(ask, session)):
+            # "play this in the kitchen", "put the music on in the garage":
+            # what plays here, shared with that room — the same as "play
+            # this in the kitchen too" (owner, 2026-12-05). A song the
+            # library knows by those words ("This") still plays as a song.
+            return await self._share_here(ask.place, rooms, ctx)
         if family == "play" and ask.verb != "play" and not await self._worth_a_room(ask, session):
             # "put the kettle on in the kitchen": not a name in the library,
             # so not a request for music — the router routes it on.
@@ -550,6 +562,14 @@ class MusicRoomsMixin(RoomCommandsMixin):
             return await self._here(ask, transcript, ctx, session)
         room = self._pick_room(place.rooms)
         return await self._in_room(ask, action, room, ctx, session, only=only)
+
+    async def _this_is_a_title(self, ask: _Ask, session: AsyncSession) -> bool:
+        """Whether "this" / "it" / "the music" of a play is a song's name
+        the library knows for sure (a song called "This")."""
+        from domovoi.handlers.shared import library_match
+
+        hit = await library_match.resolve_request(session, {"any": ask.obj})
+        return hit.decision == "play" and hit.best is not None
 
     async def _worth_a_room(self, ask: _Ask, session: AsyncSession) -> bool:
         """Whether a play's object is music for sure: words that mean any
@@ -594,15 +614,21 @@ class MusicRoomsMixin(RoomCommandsMixin):
                 return await self._play_random(ctx, session)  # type: ignore[attr-defined]
             from domovoi.router import first_fast_path, run_fast_path
 
-            head = ask.head if ask.verb in ("play", "shuffle") else f"play {ask.obj}"
-            hit = first_fast_path(head)
-            if hit is not None and hit[0].name == self.name:  # type: ignore[attr-defined]
-                own = self._own_path(head)
-                hit = (self, own[0], own[1]) if own is not None else None
-            if hit is not None:
-                response = await run_fast_path(hit[0], hit[1], hit[2], ctx, session)
-                if response is not None:
-                    return response
+            # As _play_there: the command as said, then as a "play". No fast
+            # path takes "shuffle weezer" (only a bare "shuffle"), so
+            # "shuffle weezer everywhere" / "... upstairs" answered "I couldn't
+            # play that" (INT-68) while "... in the garage" played.
+            heads = [ask.head] if ask.verb in ("play", "shuffle") else []
+            heads.append(f"play {ask.obj}")
+            for head in dict.fromkeys(heads):
+                hit = first_fast_path(head)
+                if hit is not None and hit[0].name == self.name:  # type: ignore[attr-defined]
+                    own = self._own_path(head)
+                    hit = (self, own[0], own[1]) if own is not None else None
+                if hit is not None:
+                    response = await run_fast_path(hit[0], hit[1], hit[2], ctx, session)
+                    if response is not None:
+                        return response
             return await self._as_without_place(transcript, ctx, session)
         head = CONTROL_ALIASES.get(ask.head, ask.head)
         hit = self._own_path(head)
@@ -816,6 +842,9 @@ class MusicRoomsMixin(RoomCommandsMixin):
         phrase = self._place_phrase(place)
         if run_play is None and ask.obj in THIS_WORDS:
             return await self._share_here(place or Place("everywhere", "everywhere"), rooms, ctx)
+        # A "did you mean …?" asked by the play below remembers the place,
+        # so its "yes" plays for every room again (INT-68, cycle 2).
+        ctx = ctx.model_copy(update={"shared_place": self._share_words(place)})
         # Rooms that can be in a shared queue: connected, with a music player
         # of their own (one adopted but never connected has none).
         online = [r for r in rooms if r.online and r.has_player]
@@ -868,6 +897,13 @@ class MusicRoomsMixin(RoomCommandsMixin):
             response.text = response.text.replace(f"in {host_room.spoken}", phrase)
         response.data = {**(response.data or {}), "group_rooms": [host_room.room_id, *others]}
         return response
+
+    @staticmethod
+    def _share_words(place: Place | None) -> str:
+        """``place`` as words read_place() reads back on a later turn."""
+        if place is None or place.kind == "everywhere":
+            return "everywhere"
+        return f"in {place.said}"
 
     async def _share_here(self, place: Place, rooms: list[Room], ctx: Context) -> Response:
         """Other rooms hear what plays here ("play this everywhere", "share
@@ -1040,6 +1076,14 @@ class MusicRoomsMixin(RoomCommandsMixin):
     async def handle_confirmation(self, kind, data, affirmative, ctx, session):
         if kind == ROOM_OR_TITLE_KIND:
             return await self._answer_room_or_title(data, affirmative, ctx, session)
+        if affirmative:
+            parent = super()
+            shared = await self._shared_answer(
+                data, ctx, session,
+                lambda target: parent.handle_confirmation(kind, data, affirmative, target, session),
+            )
+            if shared is not _NOT_SHARED:
+                return shared
         retarget = await self._retarget(data, ctx, session)
         if retarget is None:
             return await super().handle_confirmation(kind, data, affirmative, ctx, session)  # type: ignore[misc]
@@ -1050,6 +1094,13 @@ class MusicRoomsMixin(RoomCommandsMixin):
         return self._finish_in_room(response, room, ctx)
 
     async def handle_choice_reply(self, kind, data, transcript, ctx, session):
+        parent = super()
+        shared = await self._shared_answer(
+            data, ctx, session,
+            lambda target: parent.handle_choice_reply(kind, data, transcript, target, session),
+        )
+        if shared is not _NOT_SHARED:
+            return shared
         retarget = await self._retarget(data, ctx, session)
         if retarget is None:
             return await super().handle_choice_reply(kind, data, transcript, ctx, session)  # type: ignore[misc]
@@ -1058,6 +1109,42 @@ class MusicRoomsMixin(RoomCommandsMixin):
         room, target = retarget
         response = await super().handle_choice_reply(kind, data, transcript, target, session)  # type: ignore[misc]
         return self._finish_in_room(response, room, ctx)
+
+    async def _shared_answer(self, data: Any, ctx: Context, session: AsyncSession, answer: Any):
+        """For a "did you mean …?" asked about a play for several rooms
+        ("shuffle test tomes everywhere", "... upstairs"): the answer, played
+        for that place again — here (or in one of its rooms) with every
+        other connected one hearing it — where it used to play in the
+        speaking room alone (INT-68, cycle 2). A reply that plays nothing
+        (a "no", the question asked again) comes back as it is, and one that
+        is not an answer at all ("what time is it") comes back None, so the
+        router routes the turn. :data:`_NOT_SHARED`: an ordinary question,
+        or a check before the play turned it away (the place's rooms all
+        offline, the room may not reach others) — answered as before."""
+        said_place = data.get("share_place") if isinstance(data, dict) else None
+        if not isinstance(said_place, str) or not said_place:
+            return _NOT_SHARED
+        rooms = await rooms_mod.household_rooms(session, ctx.app)
+        place = rooms_mod.read_place(said_place, rooms)
+        if place is None or place.kind not in ("everywhere", "group"):
+            return _NOT_SHARED
+        ask = _Ask(family="play", head="play", obj="", whole="", verb="", place=place)
+        answered: list[Response | None] = []
+
+        async def _run(target: Context) -> Response | None:
+            response = await answer(target)
+            answered.append(response)
+            return response
+
+        if place.kind == "group":
+            response = await self._in_group(ask, "play", place, ctx, session, run_play=_run)
+        else:
+            response = await self._everywhere(ask, "play", rooms, ctx, session, run_play=_run)
+        if not answered:
+            return _NOT_SHARED
+        if answered[0] is None:
+            return None
+        return response
 
     async def _retarget(self, data: Any, ctx: Context, session: AsyncSession):
         """For a "did you mean …?" asked about another room's play: (that

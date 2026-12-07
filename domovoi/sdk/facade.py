@@ -36,6 +36,7 @@ from domovoi.now_playing import NOW_PLAYING, NowPlayingStamp
 from domovoi.sdk.assets import AssetAPI
 from domovoi.sdk.coreconfig import CoreConfigView
 from domovoi.sdk.household import HouseholdAPI, PlacesAPI
+from domovoi.sdk.rooms import RoomsAPI
 from domovoi.sdk.http import HttpFactory
 from domovoi.sdk.library import LibraryAPI
 from domovoi.sdk.observability import get_logger
@@ -245,6 +246,8 @@ class PluginSDK:
         self.http = HttpFactory(version)
         self.household = HouseholdAPI()
         self.places = PlacesAPI()
+        # SDK 1.25: the house's rooms, and what spoken words name.
+        self.rooms = RoomsAPI()
         # SDK 1.19: apps with friends (on_mail is delivered; friends()/send_mail later in 1.5.0).
         self.friend_houses = FriendHousesAPI(slug, permitted=friend_houses)
 

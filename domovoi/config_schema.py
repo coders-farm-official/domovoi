@@ -73,6 +73,8 @@ from typing import Callable, Literal
 from domovoi.config import (
     ADMIN_RELOAD_WINDOW_MAX_MIN,
     HOME_PROBLEMS_VISIBILITY_CHOICES,
+    MEMORY_USE_CHOICES,
+    MEMORY_USE_LABELS,
     QA_THINK_CHOICES,
     STT_DENOISE_LABELS,
     STT_DENOISE_MODES,
@@ -405,17 +407,37 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "text chat picks it up when the dashboard restarts.",
         "int", tier="restart", min=0, max=32768, step=256,
     ),
+    # Memory use (1.6.0, domovoi/smart_memory.py). Shown as its own card in
+    # Settings -> System -> Health; listed here so the one write path (and
+    # its admin-security gate) saves it. Hot in the core (read at every
+    # model call); the web reads the live value from the core's snapshot.
     FieldSpec(
-        "ollama_keep_alive", "Keep models loaded for", "Models",
-        "How long Ollama keeps a model in memory after its last request. "
+        "memory_use", "Memory use", "Models",
+        "How long Domovoi keeps its AI models loaded. Smart (recommended): "
+        "ready during the hours your household usually talks to it, and the "
+        "memory is freed at other times; the first answer after a quiet "
+        "spell can take a few seconds longer. Always ready: the models stay "
+        "loaded all the time, for the fastest answers and the most memory. "
+        "Lowest memory: the models are freed a couple of minutes after each "
+        "answer, so answers after a pause start more slowly. Applies "
+        "immediately.",
+        "choice", tier="reapply", choices=list(MEMORY_USE_CHOICES),
+        choice_labels=dict(MEMORY_USE_LABELS),
+        keywords=("ram", "vmmem", "keep alive", "unload", "smart", "always ready", "lowest memory"),
+    ),
+    FieldSpec(
+        "ollama_keep_alive", "Keep models loaded for (Always ready)", "Models",
+        "How long Ollama keeps a model in memory after its last request when "
+        "Memory use is Always ready, and the most Smart or Lowest memory ever "
+        "asks for. "
         "Ollama's own default is only 5 minutes, so on a CPU host the models "
         "unload between sporadic questions and the next one pays a cold start "
         "of up to a minute (model load plus the tool-schema prefill). Use an "
         "Ollama duration: '24h', '90m', a bare number of seconds, '-1' to keep "
         "them loaded until Ollama restarts, '0' to unload after every reply. "
-        "Leave blank to let the Ollama server's own setting govern. Applies "
-        "immediately.",
-        "str", tier="reapply",
+        "Leave blank to let the Ollama server's own setting govern in Always "
+        "ready. Applies immediately.",
+        "str", section="advanced", tier="reapply",
         pattern=OLLAMA_KEEP_ALIVE_PATTERN,
         pattern_help="expected an Ollama duration such as 24h, 90m, -1 or 0",
     ),
@@ -424,7 +446,7 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "The same as 'Keep models loaded for', for the tool-routing model "
         "alone. Leave blank to use that setting. Ignored when one model "
         "serves both roles. Applies immediately.",
-        "str", tier="reapply",
+        "str", section="advanced", tier="reapply",
         pattern=OLLAMA_KEEP_ALIVE_PATTERN,
         pattern_help="expected an Ollama duration such as 24h, 90m, -1 or 0",
     ),

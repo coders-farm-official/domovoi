@@ -202,8 +202,10 @@ class CookingHandler(Handler):
         ]
         # Tried by the router only while a session is going (see the module note).
         self.session_paths = [
-            # "I'm done cooking" is voice_profile's "I'm <name>" outside a
-            # session (band 110): inside one it is ours.
+            # "I'm done cooking" is ours with or without a session: the
+            # self-introduction (voice_profile, band 110) refuses "done …"
+            # as a name, so outside one the fast path above answers
+            # NOT_COOKING.
             FastPath(STOP_RE, CookingHandler._stop_from_match),
             FastPath(NEXT_RE, CookingHandler._next),
             FastPath(REPEAT_RE, CookingHandler._repeat),

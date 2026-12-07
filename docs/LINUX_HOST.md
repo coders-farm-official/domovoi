@@ -1541,9 +1541,18 @@ root, `/usr/bin/python3 -I -S
    is trimmed automatically above 6.3 GB · last trimmed 3m ago (freed 22
    GB)*, or that it isn't trimmed here.
 
+**Right after a big job** (1.6.0, Memory use): when a library scan, photo
+and video understanding, a house backup or restore, an import from a
+removable drive or a wake-word training ends, the core touches
+`/var/lib/domovoi-cache-trim/request/now` (a folder the service user owns;
+the content is ignored) and `domovoi-cache-trim-now.path` starts the same
+trim at once instead of within 2 minutes. Same limit, same skips; at most
+once a minute from the core.
+
 `provision.sh` (the units step) and every update run install the script
-and the two units, and enable the timer whenever it isn't enabled, so an
-older install gets it with its next update. There is no
+and the three units (the service, the timer and the path unit) and the
+request folder, and enable the timer and the path unit whenever they aren't,
+so an older install gets them with its next update. There is no
 dashboard setting: the defaults are meant to need none.
 
 **For an operator**, `/etc/domovoi/cache-trim.conf` (root's, not writable
@@ -1586,6 +1595,17 @@ Ollama) and to the rest of the home network. A Tor daemon that someone
 broke into would then be inside the house. (Friend Houses' other
 container, `domovoi-fh-listener`, which reads what other houses send, has
 no network at all and needs no firewall.)
+
+**Two houses on one machine share it (1.6.0).** Every other Docker object
+a house makes carries its own name and label, but this network is ONE,
+shared by every Domovoi house on the machine and unlabelled on purpose: the
+firewall below is keyed to its subnet and bridge, so a network per house
+would run outside it. Each house's Tor runs in a container of its own
+(`domovoi-tor-<suffix>`) with its own keys, so the houses stay isolated
+from each other. A house uses the network as it finds it (another house
+may have made it; one with another subnet or bridge under the name is
+refused), and no house ever removes it: not its container guard, not a
+plugin's purge, not `uninstall.sh`. An empty network costs nothing.
 
 So the installer fences that one network off. `domovoi-fh-firewall.service`
 runs, as root, `/usr/local/lib/domovoi-fh-firewall/fh-firewall.sh`, a
@@ -3092,6 +3112,111 @@ sudo bash /opt/domovoi/scripts/linux/uninstall.sh --dry-run           # says wha
 Either way your media folders, Docker, Ollama and its models, other
 packages and the service account itself stay; the script's last lines say
 how to remove those by hand.
+
+**Two houses on one machine (1.6.0).** Since 1.6.0 each house's containers
+and volumes carry its own label (`org.domovoi.house`), and the script
+removes only its own house's, never another house's labelled ones. Two
+houses from before 1.6.0 on one machine carry no labels, so it can't tell
+them apart: it removes both houses' unlabelled `domovoi-*` containers and
+volumes, as it always did. Upgrade both to 1.6.0 first, or uninstall
+carefully (`--dry-run` lists what it would remove). Friend Houses' network,
+`domovoi-fh`, is never removed: every house on the machine shares it.
+
+**A copy of a house on the same machine.** A house restored from another's
+backup next to it would start with the same identity. Each container a
+house makes also carries a home stamp (`org.domovoi.home`, a hash of its
+data folder `~/.domovoi` and a random value kept in
+`~/.domovoi/docker-names.txt`, and `org.domovoi.home-dir`, the folder): at
+boot, before it makes anything, a house that finds a container with its
+own name but made, before this house existed, by the house whose folder
+holds its identity knows it is the copy, takes an identity of its own and
+says so on Settings → System → Health. Anything less clear is only a line
+there, and the house then stops, removes, makes again or starts only a
+room player that is provably its own: one with its own home stamp, or one
+made for its own data folder. An older core's unstamped player (recorded
+in the house's database), and one stamped for the folder the house moved
+away from, are its own too, but only while nothing is unclear (a Friend
+Houses mount Docker can't name on its own, as Docker Desktop's always are,
+is not a doubt); one stamped for another data folder, or labelled for
+another house, never is. So a music-folder change, an `mpd.conf` change,
+the image rebuild and every self-heal start leave such a player exactly as
+it is, and retiring its room is refused with nothing changed (also, with
+"try again", when Docker isn't answering), and
+Health names it to an admin: "Domovoi left the music player NAME exactly as
+it is instead of ...", with the reason and what to do (give the copy an
+identity of its own, below, or remove the player with `docker rm -f NAME`
+if it is this house's). Everyone else, and the voice, hear only that a
+container needs an admin's attention. When Docker can't say whose a player
+is, nothing is done and it is asked again later. While the copy question
+is open the house also MAKES no room player (not even one a music command
+asks for after the other copy retired its room: its name may be that
+copy's), Friend Houses is stopped and so is its Tor container, even if
+that container is the other copy's (privacy first; Health and the Friend
+Houses page say so, and it starts again by itself once the question is
+settled), Friend Houses makes or starts nothing, and plugins get no Docker
+names (docs/PLUGIN_DEVELOPMENT.md); Health names each player it didn't make
+("Domovoi didn't make the music player NAME: ..."). The doubt's line says
+what to do: remove the containers it names (every one that holds the
+doubt) if they are this house's own (left from a folder this house moved
+away from; the house looks again every minute and goes on by itself:
+the players it didn't make are made then, and one it didn't make again is
+made again at the next start), or give a copy an identity of its own.
+The same holds while the house doesn't know its identity yet. The limit: a copy made before the original ever made a stamped
+container (one made with Domovoi 1.6.0) can't be told apart this way.
+And "before this house existed" means before Domovoi 1.6.0 first ran in
+that folder: if a copy on the same machine is upgraded to 1.6.0 before its
+original, the original may be the one that takes a new identity. Both
+still end up with identities of their own, but the original's music
+players are made anew (their settings, in the database, stay).
+Moving a house's data folder is not a copy: the old folder is gone, and
+`docker-names.txt` travels with the house and keeps its salt (the stamp
+already hashes the folder's real path, so no copy in another folder can
+match it either way). Its containers are made again for the new folder
+(room players at the start, Friend Houses' Tor when Friend Houses starts),
+said as information in the log, plus a soft line on Settings → System →
+Health while any container of the old folder is left ("This house's data
+folder moved from A to B ..."); it clears by itself once they are made
+again. A move and a copy whose original was renamed (or sits on a disk that
+isn't mounted) look the same from the copy, so the line also says what to
+do if two copies of one house run: on ONE of them, stop its core and run
+
+```bash
+sudo systemctl stop domovoi-core
+sudo -u domovoi /opt/domovoi/.venv/bin/python -m domovoi.docker_names new-identity
+sudo systemctl start domovoi-core
+```
+
+It says what it will do (the old and new suffix, and for each room what
+happens to its player) and asks you to type `yes` (`--yes` skips the
+question; with no terminal, or no answer to read, it refuses with exit code
+2). It refuses while that house's core answers on its port, since a running
+core would keep the old name and strand its players; `--core-is-stopped`
+skips that check when another program holds the port. That house gets a
+Docker identity of its own. For each room:
+
+- a player stamped for THIS house's data folder is this house's: it is
+  stopped, its volume (queue, playlists, database) is COPIED into a new
+  volume for the new name, and then it is removed (freeing the room's
+  ports). The old volume is left, untouched, to the other copy of the house,
+  which still uses it: the two never share one. At the next start the new
+  player is made on the new volume. If the copy fails, nothing is switched:
+  the room stays off (its data where it was, no new, empty player), Health
+  says so, and the next start (and a retry every minute after it) tries
+  again, from the old volume, even if the older player is gone meanwhile.
+  If the old volume is gone too, the room waits for an admin: with the core
+  stopped, `python -m domovoi.docker_names release-room <room>` starts it on
+  an empty volume (or on whatever was copied into it by hand). (Not a `docker rename`: a container's labels can't change, and one
+  labelled with the old suffix would read as another house's.)
+- a player stamped for another folder belongs to the other copy: left
+  alone; this house's new player gets a new, empty volume.
+- one Domovoi can't place (no stamp) is left alone, and Health says which
+  container it is and how to remove it if it is this house's. The next
+  start looks again, and does the same for a player the command couldn't
+  look at (Docker not answering).
+
+A room player that can't take its ports (another container holds them) is
+never left running without them: it is removed or stopped again, and
+Health says which port is taken.
 
 **A new machine, or a fresh install: restore the identity from a backup.**
 Download it first, from the old install: Settings → System → About &

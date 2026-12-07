@@ -52,6 +52,10 @@ def _note_of(worker: Any) -> str | None:
     return str(note)[:300] if note else None
 
 
+#: How often a switched-off poll worker looks at its switch again.
+OFF_RECHECK_SEC = 15.0
+
+
 @dataclass
 class StartupHook:
     name: str                      # full "<slug>.<name>"
@@ -70,6 +74,9 @@ class _WorkerEntry:
     settings_source: Any
     task: asyncio.Task[None] | None = None
     stop: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set to make a switched-off loop look at its switch now (start_worker,
+    # stop_owner) instead of at its next OFF_RECHECK_SEC.
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
     state: str = "stopped"             # running | stopped | backoff | suppressed
     last_tick_at: datetime | None = None
     last_error: str | None = None
@@ -169,6 +176,7 @@ class WorkerRunner:
         entries = list(reversed(self._workers.get(owner, [])))
         for entry in entries:
             entry.stop.set()
+            entry.wake.set()
         tasks = {e.task: e for e in entries if e.task is not None and not e.task.done()}
         hook_tasks = {t for t in self._hook_tasks.pop(owner, set()) if not t.done()}
         for task in hook_tasks:
@@ -197,12 +205,24 @@ class WorkerRunner:
         """Start ONE registered worker that isn't running (its enabled
         setting was off at boot and has just been switched on, e.g. the
         wake-word trainer by Settings → Wake words). Unlike start_owner it
-        fires no startup hooks. True when it is running afterwards."""
+        fires no startup hooks. True when it is switched on and running
+        afterwards. Its loop may already run, switched off: it is woken to
+        read the switch now."""
         for entry in self._workers.get(owner, []):
             if entry.worker.name == name:
                 self._start_entry(entry)
-                return entry.task is not None and not entry.task.done()
+                entry.wake.set()
+                alive = entry.task is not None and not entry.task.done()
+                return alive and self._enabled(entry)
         return False
+
+    async def _nap(self, entry: _WorkerEntry, timeout: float) -> None:
+        """A switched-off loop's wait: until ``timeout``, a stop, or a wake."""
+        try:
+            await asyncio.wait_for(entry.wake.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+        entry.wake.clear()
 
     def remove_owner(self, owner: str) -> None:
         """Registration teardown AFTER stop_owner (disable/uninstall)."""
@@ -276,10 +296,14 @@ class WorkerRunner:
         if entry.worker.stub_suppressed and settings.use_stubs:
             entry.state = "suppressed"
             return
-        if not self._enabled(entry):
-            entry.state = "stopped"
-            return
+        # A worker's loop always runs and reads its on/off switch while it
+        # runs (_poll_loop every pass, _longrun_loop by a watcher): one
+        # switched off at boot still starts when it is switched on, and one
+        # switched off while running stops (YT-W03: every worker ignored its
+        # switch until a restart; an off switch that doesn't stop the thing
+        # is a misleading control).
         entry.stop = asyncio.Event()
+        entry.wake = asyncio.Event()
         if entry.kind == "poll":
             entry.task = asyncio.create_task(
                 self._poll_loop(entry), name=f"worker:{entry.owner}:{entry.worker.name}"
@@ -289,7 +313,7 @@ class WorkerRunner:
                 self._longrun_loop(entry),
                 name=f"worker:{entry.owner}:{entry.worker.name}",
             )
-        entry.state = "running"
+        entry.state = "running" if self._enabled(entry) else "stopped"
 
     async def _poll_loop(self, entry: _WorkerEntry) -> None:
         worker = entry.worker
@@ -298,9 +322,13 @@ class WorkerRunner:
             interval = float(
                 self._resolve_setting(entry, worker.interval_setting) or 60
             )
-            if worker.requires_online and not self._online():
-                pass  # skip the tick, keep cadence
+            enabled = self._enabled(entry)
+            if not enabled:
+                entry.state = "stopped"   # switched off: no tick, look again soon
+            elif worker.requires_online and not self._online():
+                entry.state = "running"   # skip the tick, keep cadence
             else:
+                entry.state = "running"
                 try:
                     await worker.tick()
                     entry.last_tick_at = _now()
@@ -313,28 +341,67 @@ class WorkerRunner:
                         "worker %s.%s tick failed: %s",
                         entry.owner, worker.name, e,
                     )
+            # Switched off, it looks again within OFF_RECHECK_SEC (or when
+            # woken), so turning it back on doesn't wait out a long interval.
+            if not enabled:
+                await self._nap(entry, min(interval, OFF_RECHECK_SEC))
+                continue
             try:
                 await asyncio.wait_for(entry.stop.wait(), timeout=interval)
             except asyncio.TimeoutError:
                 continue
 
+    async def _watch_switch(self, entry: _WorkerEntry, run_stop: asyncio.Event) -> None:
+        """Set ``run_stop`` (the shutdown event this run() was handed) when
+        the worker is stopped or its switch is turned off."""
+        while not run_stop.is_set():
+            if entry.stop.is_set() or not self._enabled(entry):
+                run_stop.set()
+                return
+            try:
+                await asyncio.wait_for(entry.stop.wait(), timeout=OFF_RECHECK_SEC)
+            except asyncio.TimeoutError:
+                pass
+
     async def _longrun_loop(self, entry: _WorkerEntry) -> None:
-        """§4.5 crash policy: restart run() with exponential backoff."""
+        """§4.5 crash policy: restart run() with exponential backoff. Its
+        on/off switch is followed while it runs: switched off, run()'s
+        shutdown event is set and the worker shows "stopped" (no crash, no
+        backoff); switched on again, run() starts again."""
         worker = entry.worker
         assert isinstance(worker, LongRunWorker)
         backoff = _LONGRUN_BACKOFF_INITIAL
         while not entry.stop.is_set():
+            if not self._enabled(entry):
+                entry.state = "stopped"
+                await self._nap(entry, OFF_RECHECK_SEC)
+                continue
             started = asyncio.get_running_loop().time()
+            run_stop = asyncio.Event()
+            watcher = asyncio.create_task(self._watch_switch(entry, run_stop),
+                                          name=f"worker-switch:{entry.owner}:{worker.name}")
             try:
                 entry.state = "running"
-                await worker.run(entry.stop)
+                await worker.run(run_stop)
                 if entry.stop.is_set():
                     break
+                if run_stop.is_set():
+                    # Switched off: a clean stop, not a crash.
+                    entry.state = "stopped"
+                    backoff = _LONGRUN_BACKOFF_INITIAL
+                    continue
                 entry.last_error = "run() returned before shutdown was set"
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 — the safety-net restart
+                if run_stop.is_set() and not entry.stop.is_set():
+                    # It raised on its way out after being switched off.
+                    entry.state = "stopped"
+                    continue
                 entry.last_error = str(e)
+            finally:
+                run_stop.set()
+                watcher.cancel()
             entry.consecutive_failures += 1
             healthy_for = asyncio.get_running_loop().time() - started
             if healthy_for >= _LONGRUN_HEALTHY_RESET_SEC:

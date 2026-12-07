@@ -43,11 +43,21 @@ HARNESS=0
 HAVE_TTY=0
 SVC_HOME=""
 CONFIRM_PHRASE="remove everything"
+# This house's Docker identity (domovoi/docker_names.py, the core writes it
+# to ~/.domovoi/docker-names.txt): its suffix, and the bare-named objects it
+# owns (the ones an older core made, which it adopted). Read before anything
+# is removed; empty for a house from before 1.6.0.
+HOUSE_SFX=""
+HOUSE_OWN=" "
+# 1 when some container or volume on this Docker is labelled for ANOTHER
+# house: then the unlabelled domovoi-... ones may be that house's too, and
+# only those this house owns are removed.
+OTHER_HOUSE=0
 
 # Domovoi's own units (scripts/linux/units, install-update-unit.sh, the
 # vm guard), the order they are stopped in.
 UNITS=(domovoi-web.service domovoi-core.service domovoi-db.service domovoi-update.service
-  domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-vm-guard.service
+  domovoi-cache-trim-now.path domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-vm-guard.service
   domovoi-ollama-parallel.path domovoi-ollama-parallel.service)
 # Files that only wire Domovoi into the system: removed either way. The
 # answers-at-once helper's request and state (/var/lib/domovoi-ollama-parallel)
@@ -56,7 +66,7 @@ INTEGRATION_FILES=(/etc/sudoers.d/domovoi-restart /etc/sudoers.d/domovoi-update
   /etc/systemd/system/docker.service.d/50-domovoi-media.conf
   /etc/systemd/journald.conf.d/50-domovoi.conf)
 INTEGRATION_DIRS=(/usr/local/lib/domovoi-cache-trim /usr/local/lib/domovoi-fh-firewall /usr/local/lib/domovoi-update
-  /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel)
+  /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel /var/lib/domovoi-cache-trim)
 # Domovoi's records and settings outside the home: kept with the data,
 # removed with everything.
 RECORD_PATHS=(/var/lib/domovoi-provision /var/lib/domovoi-update /etc/domovoi /etc/default/domovoi-update
@@ -186,15 +196,76 @@ fingerprint() {
   sed -n 's/^[[:space:]]*"fingerprint":[[:space:]]*"\(SHA256:[A-Za-z0-9+\/]*\)".*$/\1/p' "$1" 2>/dev/null | head -n 1
 }
 
-# Domovoi's containers and volumes (the compose project "domovoi" and the
-# rooms' players, all named domovoi-...). Empty when Docker isn't there.
-containers() {
+read_house() {
+  local f k v
+  [ -n "$SVC_HOME" ] || return 0
+  f="$ROOT$SVC_HOME/.domovoi/docker-names.txt"
+  [ -f "$f" ] || return 0
+  while read -r k v _; do
+    v=${v%$'\r'}
+    case $k in
+      suffix) [[ $v =~ ^[0-9a-f]{8}$ ]] && HOUSE_SFX=$v ;;
+      own) [[ $v =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] && HOUSE_OWN+="$v " ;;
+    esac
+  done <"$f"
+  return 0
+}
+
+# Whether any container or volume here is labelled for another house.
+find_other_house() {
+  local n h p
   command -v docker >/dev/null 2>&1 || return 0
-  as_svc docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^domovoi[-_]' || true
+  while IFS='|' read -r n h p; do
+    h=${h%$'\r'}
+    if [ -n "$h" ] && [ "$h" != "$HOUSE_SFX" ]; then OTHER_HOUSE=1; fi
+  done < <(as_svc docker ps -a --format '{{.Names}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null
+           as_svc docker volume ls --format '{{.Name}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null)
+  return 0
+}
+
+# Whether a container or volume is THIS house's: NAME, its org.domovoi.house
+# label, its compose project. Labelled: only with this house's suffix (never
+# another house's on the same Docker). Unlabelled domovoi-... names: every
+# one while no other house is labelled on this Docker (this house is the
+# only one: its older plugins' objects too, as before 1.6.0), or with no
+# identity file (a house from before 1.6.0); otherwise only the compose
+# project "domovoi" (the database, the search helper) and the names this
+# house recorded as its own.
+ours() {
+  local name=$1 house=$2 project=$3
+  if [ -n "$house" ]; then
+    [ -n "$HOUSE_SFX" ] && [ "$house" = "$HOUSE_SFX" ]
+    return
+  fi
+  [[ $name =~ ^domovoi[-_] ]] || return 1
+  [ "$project" = domovoi ] && return 0
+  [ -z "$HOUSE_SFX" ] && return 0
+  [ "$OTHER_HOUSE" = 0 ] && return 0
+  case $HOUSE_OWN in *" $name "*) return 0 ;; esac
+  return 1
+}
+
+# This house's containers and volumes (ours). Empty when Docker isn't there.
+# Networks are never removed: Friend Houses' domovoi-fh (bridge domovoi-fh0)
+# is shared by every house on this Docker, and another house's Tor may be
+# on it (docs/LINUX_HOST.md, "Friend Houses' firewall").
+containers() {
+  local n h p
+  command -v docker >/dev/null 2>&1 || return 0
+  as_svc docker ps -a --format '{{.Names}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null |
+    while IFS='|' read -r n h p; do
+      [ -n "$n" ] && ours "$n" "$h" "$p" && printf '%s\n' "$n"
+    done || true
+  return 0
 }
 volumes() {
+  local n h p
   command -v docker >/dev/null 2>&1 || return 0
-  as_svc docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E '^domovoi[-_]' || true
+  as_svc docker volume ls --format '{{.Name}}|{{.Label "org.domovoi.house"}}|{{.Label "com.docker.compose.project"}}' 2>/dev/null |
+    while IFS='|' read -r n h p; do
+      [ -n "$n" ] && ours "$n" "$h" "$p" && printf '%s\n' "$n"
+    done || true
+  return 0
 }
 
 check_system() {
@@ -205,6 +276,8 @@ check_system() {
   if [ -n "$SVC_HOME" ] && ! [[ $SVC_HOME =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then
     die "the home of $SVC_USER ($SVC_HOME) is not a plain path; remove Domovoi by hand (docs/LINUX_HOST.md)"
   fi
+  read_house
+  find_other_house
   case $CHECKOUT in
     /|/opt|/usr|/usr/*|/etc|/etc/*|/home|/root|/var|/bin|/sbin|/lib|/lib64|/boot) die "--checkout-dir $CHECKOUT is not a Domovoi program folder" ;;
   esac

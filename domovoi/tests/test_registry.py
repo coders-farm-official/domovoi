@@ -231,7 +231,8 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
             "core.room_learn_offer",
         },
         "printing": {"core.print_pick", "core.print_printer", "core.printer_pick", "core.scan_more"},
-        "lists": {"core.lists_add_which"},
+        "lists": {"core.lists_add_which", "core.lists_name_what"},
+        "voice_notes": {"core.note_what"},
         "friend_houses": {"core.friend_houses_body"},
         "documents": {
             "core.doc_pick", "core.doc_length", "core.doc_more", "core.doc_paused",
@@ -274,7 +275,9 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
             "core.printer_pick", "core.scan_ready", "core.scan_more", "core.scan_read", "core.scan_read_all",
                 "core.print_test",
         },
-        "lists": {"core.lists_create", "core.lists_clear", "core.lists_delete", "core.lists_add_which"},
+        "lists": {"core.lists_create", "core.lists_clear", "core.lists_delete", "core.lists_add_which",
+                  "core.lists_name_what"},
+        "voice_notes": {"core.note_what"},
         "documents": {
             "core.doc_pick", "core.doc_length", "core.doc_more", "core.doc_paused",
             "core.letter_author", "core.letter_dictation",

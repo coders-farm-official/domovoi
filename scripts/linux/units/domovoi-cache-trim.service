@@ -12,6 +12,10 @@ Type=oneshot
 # The root-owned copy, never the checkout's (the service user can edit that).
 # -I -S: no environment, no site-packages, no current folder on the path.
 ExecStart=/usr/bin/python3 -I -S /usr/local/lib/domovoi-cache-trim/cache-trim.py
+# Memory use (1.6.0): the doorbell's path unit, if a core rang it too often
+# and it stopped (its trigger limit), is started again here, at most once
+# per timed run. Only a FAILED one: one an operator turned off stays off.
+ExecStartPost=-/bin/sh -c 'if /usr/bin/systemctl is-failed --quiet domovoi-cache-trim-now.path; then /usr/bin/systemctl reset-failed domovoi-cache-trim-now.path; /usr/bin/systemctl --no-block start domovoi-cache-trim-now.path; fi'
 TimeoutStartSec=5min
 Nice=10
 IOSchedulingClass=idle
@@ -25,7 +29,8 @@ SyslogLevel=notice
 LogLevelMax=notice
 # It reads /proc and /etc/domovoi, asks systemd about domovoi-update, and
 # writes the root cgroup's memory.reclaim (or /proc/sys/vm/drop_caches) and
-# its status file; nothing else. No ProtectControlGroups=: that would make
+# its status file, and after a run starts its failed doorbell path unit
+# again (above); nothing else. No ProtectControlGroups=: that would make
 # /sys/fs/cgroup, and so memory.reclaim, read-only.
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -382,3 +382,105 @@ async def test_a_friends_text_is_cut_before_the_wake_phrase_filter(house) -> Non
     assert "jarvis" not in kept.lower()
     title = await sl._safe_text("y" * 49 + " hey jarvisville", ["hey jarvis"], cap=60)
     assert "jarvis" not in title.lower() and len(title) <= 60
+
+
+# ─── a friend's list whose name is taken here ────────────────────────────
+
+
+async def _offer_named(house, title: str, items=("Milk",)):
+    space_id = secrets.token_bytes(16)
+    ops = [sp.Op("share", 1, value=title)]
+    uids = []
+    for n, item in enumerate(items):
+        uids.append(secrets.token_bytes(16))
+        ops.append(sp.Op("add", 2 + n, uids[-1], item))
+    assert await sl.on_envelope(house.friend, _env(house.them, house.us, space_id, ops))
+    return space_id, uids
+
+
+async def _fresh_house_lists() -> None:
+    # What V048 seeds on a new house (the per-test TRUNCATE takes them away).
+    async with sl._db() as s:
+        await s.execute(text(
+            "INSERT INTO lists (name, name_key, position) VALUES ('To-do', 'todo', 1), ('Shopping', 'shopping', 2)"))
+
+
+async def _names() -> list[str]:
+    async with sl._db() as s:
+        return [row.name for row in await core_lists.all_lists(s)]
+
+
+@pytest.mark.parametrize(("title", "want"), [
+    ("groceries", "groceries (from The Smiths)"),   # "groceries" is the Shopping list's key
+    ("To-do", "To-do (from The Smiths)"),
+])
+async def test_a_name_taken_here_is_accepted_as_from_the_friend(house, title, want) -> None:
+    await _fresh_house_lists()
+    space_id, _ = await _offer_named(house, title)
+    made = await sl.accept(space_id.hex())
+    assert made["name"] == want
+    assert sorted(await _names()) == sorted(["To-do", "Shopping", want])   # nothing merged
+    over = {o["id"]: o for o in await sl.overview()}[space_id.hex()]
+    assert over["title"] == title and over["list_name"] == want            # theirs kept on the share
+    assert await _items(made["list_id"]) == [("Milk", False)]
+
+
+async def test_a_second_clash_gets_a_number(house) -> None:
+    await _fresh_house_lists()
+    first, _ = await _offer_named(house, "groceries")
+    second, _ = await _offer_named(house, "Groceries")
+    third, _ = await _offer_named(house, "grocery")
+    assert (await sl.accept(first.hex()))["name"] == "groceries (from The Smiths)"
+    assert (await sl.accept(second.hex()))["name"] == "Groceries (from The Smiths) 2"
+    assert (await sl.accept(third.hex()))["name"] == "grocery (from The Smiths)"
+    assert len(await _names()) == 5
+
+
+async def test_a_name_the_admin_chose_is_never_renamed(house) -> None:
+    await _fresh_house_lists()
+    space_id, _ = await _offer_named(house, "Camping")
+    with pytest.raises(sl.SharedListError, match="already a list called Shopping"):
+        await sl.accept(space_id.hex(), name="Groceries")
+    assert sorted(await _names()) == ["Shopping", "To-do"]
+
+
+async def test_a_renamed_share_still_syncs_both_ways(house) -> None:
+    await _fresh_house_lists()
+    space_id, uids = await _offer_named(house, "groceries", items=("Milk", "Eggs"))
+    made = await sl.accept(space_id.hex())
+    assert made["name"] == "groceries (from The Smiths)"
+    # Theirs reaches the renamed list...
+    await sl.on_envelope(house.friend, _env(house.them, house.us, space_id, [
+        sp.Op("done", 10, uids[0], "true"), sp.Op("add", 11, secrets.token_bytes(16), "Bread"),
+    ]))
+    assert sorted(await _items(made["list_id"])) == [("Bread", False), ("Eggs", False), ("Milk", True)]
+    # ...nothing landed on the Shopping list it clashed with...
+    async with sl._db() as s:
+        shopping = await core_lists.find_list(s, "Shopping")
+        assert shopping is not None and await core_lists.items_of(s, shopping.id) == []
+    # ...and ours goes back to them.
+    assert await sl.sync_local() == 0
+    async with sl._db() as s:
+        await core_lists.add_item(s, made["list_id"], "Butter")
+    await _bump(made["list_id"])
+    assert await sl.sync_local() == 1
+    assert [o.value for o in await _queued_ops(house) if o.op == "add"] == ["Butter"]
+    # A later batch still carrying their original name changes nothing here.
+    await sl.on_envelope(house.friend, _env(house.them, house.us, space_id, [
+        sp.Op("share", 20, value="groceries")]))
+    over = {o["id"]: o for o in await sl.overview()}[space_id.hex()]
+    assert over["title"] == "groceries" and over["list_name"] == "groceries (from The Smiths)"
+    with pytest.raises(sl.SharedListError, match="isn't waiting"):
+        await sl.accept(space_id.hex())                                     # a second accept
+
+
+def test_the_from_name_keeps_to_the_length_limit() -> None:
+    assert sl.accepted_name("groceries", "The Smiths") == "groceries (from The Smiths)"
+    assert sl.accepted_name("groceries", "The Smiths", 3) == "groceries (from The Smiths) 3"
+    long_title, long_friend = "t" * 60, "The " + "f" * 70
+    for n in (1, 2, 12):
+        got = sl.accepted_name(long_title, long_friend, n)
+        assert len(got) <= core_lists.NAME_MAX and core_lists.valid_name(got)[0] == got
+        assert "(from The ffffffff" in got                                   # some of the friend stays
+    got = sl.accepted_name("Camping", long_friend)
+    assert got.startswith("Camping (from The f") and len(got) == core_lists.NAME_MAX

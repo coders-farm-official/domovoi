@@ -63,7 +63,7 @@ def _live_url(manifest) -> str:
         "globalThis.window = { location: new URL('http://192.168.1.20:6369/'),"
         f" DomovoiPluginManifest: {json.dumps(manifest)} }};\n"
         + _live_url_js()
-        + "\nprocess.stdout.write(JSON.stringify(liveUrl('tok')));"
+        + "\nprocess.stdout.write(JSON.stringify(liveUrl()));"
     )
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True,
                          timeout=30, check=True).stdout
@@ -72,13 +72,13 @@ def _live_url(manifest) -> str:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node isn't installed")
 def test_the_games_socket_uses_the_manifest_port() -> None:
-    assert _live_url({"core_port": 6394}) == "ws://192.168.1.20:6394/v1/plugins/games/live?token=tok"
+    assert _live_url({"core_port": 6394}) == "ws://192.168.1.20:6394/v1/plugins/games/live"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node isn't installed")
 @pytest.mark.parametrize("manifest", [None, {}, {"core_port": "6394"}, {"core_port": 0}, {"core_port": 70000}])
 def test_the_games_socket_defaults_to_6370_only_when_nothing_is_known(manifest) -> None:
-    assert _live_url(manifest) == "ws://192.168.1.20:6370/v1/plugins/games/live?token=tok"
+    assert _live_url(manifest) == "ws://192.168.1.20:6370/v1/plugins/games/live"
 
 
 def test_no_page_hard_codes_the_core_port_next_to_a_token() -> None:
@@ -94,3 +94,37 @@ def test_no_page_hard_codes_the_core_port_next_to_a_token() -> None:
             if "= 6370" in line and "DEFAULT_CORE_PORT" not in line:
                 bad.append(f"{path.name}:{n}")
     assert bad == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node isn't installed")
+@pytest.mark.parametrize("token", ["tok", "#Sam's (den) key!*", "ключ, с запятой"])
+def test_the_games_socket_sends_the_token_as_a_subprotocol_not_in_the_url(token) -> None:
+    """SDK 1.26: the URL a browser prints when a socket fails, and a proxy
+    logs, carries no token; the core decodes the subprotocol back to it."""
+    import base64
+
+    from domovoi import admin_auth
+
+    script = (
+        "globalThis.window = { location: new URL('http://192.168.1.20:6369/'), DomovoiPluginManifest: {} };\n"
+        + _live_url_js()
+        + f"\nprocess.stdout.write(JSON.stringify(liveProtocols({json.dumps(token)})));"
+    )
+    offers = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True,
+                                       timeout=30, check=True).stdout)
+    assert len(offers) == 1 and offers[0].startswith(admin_auth.WS_DEVICE_TOKEN_SUBPROTOCOL_B64)
+
+    class _Ws:
+        headers = {"sec-websocket-protocol": offers[0]}
+        query_params: dict = {}
+
+    assert admin_auth.device_token_from_websocket(_Ws()) == token
+    payload = offers[0][len(admin_auth.WS_DEVICE_TOKEN_SUBPROTOCOL_B64):]
+    assert set(payload) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    assert base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode() == token
+
+
+def test_the_games_page_never_puts_the_token_in_a_url() -> None:
+    src = GAMES.read_text(encoding="utf-8")
+    assert "?token=" not in src.split("*/", 1)[1]
+    assert "new WebSocket(liveUrl(), liveProtocols(token))" in src

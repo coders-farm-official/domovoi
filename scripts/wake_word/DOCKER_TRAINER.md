@@ -507,6 +507,32 @@ word in the dashboard removes its folder too. **Turn off and free the
 space** (Settings → Voice → Wake words) removes the whole volume, the image and
 Docker's build cache, after showing their size.
 
+**Shared by every house on one Docker.** Two Domovoi houses on one machine
+(1.6.0: each has its own Docker names, `domovoi/docker_names.py`) share the
+cache volume, so the public data is downloaded once. Its run folders are the
+only per-word part, and their clean-up is safe to share:
+
+* a training run marks its folder in use (`runs/<slug>/.in-use` holds its
+  container's id; the entrypoint writes it at the start and removes it at
+  the end). A folder whose mark names a training container that is still
+  running, any house's, is never touched: not by the clean-up of recorded
+  clip copies after a stop (`--stop`, and the entrypoint's own at the start
+  of a run, which is handed the running containers' ids in
+  `WAKE_LIVE_RUNS`), not by `--forget`;
+* `--keep-only` (the words deleted while the core couldn't be told) prunes
+  only by age: a folder that isn't one of this house's words is removed
+  once it hasn't changed for 30 days (`CACHE_PRUNE_DAYS`), since another
+  house's words are never in this house's list;
+* `--stop` and `--stop-preview` stop only this house's containers (the
+  label `org.domovoi.house=<suffix>`, and an unlabelled one under the
+  pre-1.6.0 name, this house's run from before its upgrade).
+
+Two houses training a word with the same slug at the same time share its
+folder; the second waits for nothing (as with one house training it twice).
+**Turn off and free the space** removes the shared volume: Docker refuses
+while any house's training uses it, and another house downloads it again on
+its next training.
+
 The dashboard's setup warms it. By hand (the first Train otherwise spends
 ~6 min downloading on a fast line):
 ```bash

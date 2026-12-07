@@ -40,6 +40,17 @@ from domovoi.config_schema import FIELD_BY_NAME, coerce_and_validate
 from domovoi.models import Context, Intent, Response
 from domovoi.router import _COLD_START_TEXT, _LLM_UNREACHABLE_TEXT, _ready_for, route
 
+
+@pytest.fixture(autouse=True)
+def _memory_use_always_ready(monkeypatch):
+    """These tests pin the Always ready keep-alive (the settings' own
+    values, as before 1.6.0). Smart's per-call values are
+    test_smart_memory.py's."""
+    from domovoi.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "memory_use", "always_ready")
+
+
 TOOLS = [{"name": "music", "description": "play music", "parameters": {}}]
 
 

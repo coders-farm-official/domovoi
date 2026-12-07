@@ -328,7 +328,7 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
     async def execute(self, intent: Intent, ctx: Context, session: AsyncSession) -> Response:
         return self._reply(ctx, "I didn't catch a podcast or audiobook command.")
 
-    async def execute_from_tool(self, args: dict[str, Any], ctx: Context, session: AsyncSession) -> Response:
+    async def execute_from_tool(self, args: dict[str, Any], ctx: Context, session: AsyncSession) -> Response | None:
         if isinstance(args.get("room"), str) and args["room"].strip():
             # "Play the Daily in the garage" as the model read it.
             return await self.spoken_room_tool_call(args, ctx, session)
@@ -356,7 +356,10 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
             return await self._now_listening(ctx, session)
         if action == "subscribe":
             return await self._subscribe(ctx, session, query)
-        return self._reply(ctx, f"I don't know how to {action} spoken audio.")
+        # Not an action this tool has (or none at all): declined, so the
+        # Q&A model answers the turn. Never "I don't know how to <action>
+        # ..." — with an empty action that was a garbled sentence (LLM-01).
+        return None
 
     async def fallback_offline(self, intent: Intent, ctx: Context, session: AsyncSession) -> Response:
         """Offline path. Local playback of downloaded content works — resume,
@@ -598,6 +601,7 @@ class SpokenAudioHandler(SpokenAudioRoomsMixin, Handler):
             matched_handler=self.name,
             data={"item_type": item_type, "item_id": item_id, "speed": speed},
             music_action="start",
+            replaced_queue=True,
             music_stream_url=mpd_stream_url_for(ctx.room_id),
             history_text=f"I started playing the {'book' if item_type == sa.ITEM_AUDIOBOOK else 'episode'}."
             + resumed_note,

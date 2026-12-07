@@ -72,6 +72,10 @@ _QUOTED_Q_RE = re.compile(r"\?[\"'”’]")
 #: should I announce?"), or is answered by a "Say …" line of its own.
 _NO_CUE_NEEDED: dict[str, str] = {
     "domovoi/handlers/dropin.py": "its question is said by domovoi/streaming.py (prompt_dropin), cue and all",
+    "domovoi/handlers/voice_notes.py": (
+        "its one question, 'What should I note down?', is open: the answer is the note itself, "
+        "asked through ask_detail.ask (UTIL-09)"
+    ),
     "domovoi/handlers/music.py": "its questions are asked by music_choice.py / music_rooms.py, cue and all",
     "domovoi/handlers/memory.py": (
         "the memory offer is asked by router.py (cue added there); its own question, "

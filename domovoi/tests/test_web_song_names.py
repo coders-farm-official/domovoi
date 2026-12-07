@@ -124,11 +124,12 @@ const open = async () => { h.render(); await h.settle(); h.rerender(); await unt
 """
 
 
-def scenario(script: str, api: dict | None = None, setup: str = "", props: dict | None = None) -> dict:
+def scenario(script: str, api: dict | None = None, setup: str = "", props: dict | None = None,
+             fns: tuple[str, ...] = ("fire",)) -> dict:
     return {"files": FILES, "component": "SmartMatchingTab",
             "props": {"summary": SUMMARY, "admin": True, "libraryTotal": 6315, "pollMs": 0,
                       **(props or {})},
-            "fnProps": ["fire"], "api": api or {}, "setup": setup, "script": HELPERS + script}
+            "fnProps": list(fns), "api": api or {}, "setup": setup, "script": HELPERS + script}
 
 
 def page(script: str, matching: dict | None, setup: str = "") -> dict:
@@ -269,6 +270,18 @@ return { list, form, writes: h.calls.filter((c) => c.method !== 'GET'), fires: h
 """, api={STATUS: None, BATCHES: {"batches": []}, REVIEW: REVIEW_ITEMS,
           "PATCH /api/music/library/21": {"id": 21},
           "POST /api/music/library-tools/review/21/skip": {"skipped": True, "track_id": 21}}),
+    # MUS-22: the tab's counts are read again after Edit names.
+    "review_edit_counts": scenario(r"""
+await open();
+await h.click({ type: 'button', text: 'Edit names' });
+await h.type((e) => e.type === 'input' && e.props['aria-label'] === 'title', 'Stone Soup (live)');
+await h.click({ type: 'button', text: 'Save names' });
+await until(() => true);
+return { fns: h.fnCalls };
+""", api={STATUS: None, BATCHES: {"batches": []}, REVIEW: REVIEW_ITEMS,
+          "PATCH /api/music/library/21": {"id": 21},
+          "POST /api/music/library-tools/review/21/skip": {"skipped": True, "track_id": 21}},
+        fns=("fire", "onChanged")),
     "review_accept": scenario(r"""
 await open();
 await h.click({ type: 'button', text: 'Apply' });
@@ -463,6 +476,25 @@ def test_edit_names_saves_by_hand_then_decides_the_review(driven):
          "body": {"title": "Stone Soup (live)", "artist": "Hearth Ensemble", "album": None}},
         {"method": "POST", "path": "/api/music/library-tools/review/21/skip"},   # no body
     ]
+
+
+def test_the_counts_are_read_again_after_edit_names(driven):
+    """MUS-22: the status line kept its old counts after Edit names; the tab
+    asks the page to read the summary again after every review action."""
+    calls = driven["review_edit_counts"]["fns"]
+    names = [c[0] if isinstance(c, (list, tuple)) else (c.get("name") if isinstance(c, dict) else c)
+             for c in calls]
+    assert "onChanged" in names, calls
+
+
+def test_the_off_text_says_what_turns_song_recognition_on():
+    """MUS-20: it read "switched off in Settings → System → Advanced", where
+    there is no switch. It names the AcoustID key (or the Shazam add-on),
+    and the internet setting when that is what keeps it off."""
+    src = (REPO_ROOT / "web" / "static" / "music.jsx").read_text(encoding="utf-8")
+    assert 'sub="song recognition is switched off' not in src   # the old words, on screen
+    assert "song recognition turns on with an AcoustID key" in src and "Shazam add-on" in src
+    assert "sub={smartMatchingOffText(matching)}" in src
 
 
 # ── undo ──────────────────────────────────────────────────────────────────

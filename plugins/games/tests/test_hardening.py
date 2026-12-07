@@ -71,6 +71,43 @@ def test_one_failing_table_does_not_stop_the_others_ticking() -> None:
     assert good.ticks == 2 and set(h.rooms) == {"BBBB", "CCCC"}
 
 
+class Changing(Ticking):
+    """A healthy real-time session: every tick changes what players see."""
+
+    def tick(self, now):
+        super().tick(now)
+        return True
+
+    def view(self, pid):
+        return {"ticks": self.ticks}
+
+
+def test_a_raising_table_is_closed_while_the_others_keep_their_timers_and_views() -> None:
+    from domovoi_plugin_games import hub as hubmod
+
+    h = make_hub()
+    conn = h.connect()
+    h.receive(conn, {"t": "hello", "profile": {"id": "p-sam-00001", "name": "Sam"}, "key": "key-of-p-sam-00001"})
+    g = h.game_types()["spades"]
+    bad = Room("BBBB", g, "p-alex-0001", ["p-alex-0001"], {}, mode="live")
+    bad.session = Ticking(True)
+    good = Room("CCCC", g, "p-sam-00001", ["p-sam-00001"], {}, mode="live")
+    good.session = Changing(False)
+    h.rooms.update({"BBBB": bad, "CCCC": good})
+    h.seat_of["p-sam-00001"] = "CCCC"
+    rounds = hubmod.TICK_FAILS_MAX + 2
+    for _ in range(rounds):
+        h.tick()
+    assert "BBBB" not in h.rooms and "CCCC" in h.rooms      # closed after TICK_FAILS_MAX in a row
+    assert good.session.ticks == rounds                       # its timer never missed a beat
+    views = []
+    while not conn.outbox.empty():
+        m = conn.outbox.get_nowait()
+        if m["t"] == "view":
+            views.append(m["view"]["ticks"])
+    assert views == list(range(1, rounds + 1))                # ... nor its player a view
+
+
 def test_a_failing_link_tick_does_not_stop_the_tables(monkeypatch) -> None:
     h = make_hub()
     link = Link(h, transport=None, clock=Clock())

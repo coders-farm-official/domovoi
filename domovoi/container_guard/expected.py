@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable
 from urllib.parse import urlsplit
 
+from domovoi import docker_names
 from domovoi.container_guard import holds
 from domovoi.container_guard.compose import ComposeService
 from domovoi.container_guard.model import (
@@ -103,6 +104,11 @@ class ExpectedSet:
     plugin_names: frozenset[str] = frozenset()
     # Plugins that need Docker but declare no containers (not watched).
     unwatched_plugins: tuple[str, ...] = ()
+    # This house's suffix (domovoi/docker_names.py): a container labelled
+    # org.domovoi.house=<another suffix> is another house's, and the guard
+    # neither inspects, judges nor lists it. None: no house identity (every
+    # container is judged as before 1.6.0).
+    house: str | None = None
 
     def add(self, items: Iterable[Expected]) -> None:
         for e in items:
@@ -227,7 +233,7 @@ def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = N
     the core built (:func:`domovoi.container_guard.engine.note_tor_image`),
     like the music player's: nothing about it comes from a registry."""
     return Expected(
-        name=TOR_CONTAINER,
+        name=docker_names.docker_name(TOR_CONTAINER),
         owner="core",
         role="tor",
         label="the Friend Houses connection",
@@ -253,7 +259,7 @@ def listener_expectation(*, image_id: str | None, hold: str | None = None) -> Ex
     core built (:func:`domovoi.container_guard.engine.note_listener_image`),
     and nothing else may wear its name."""
     return Expected(
-        name=LISTENER_CONTAINER,
+        name=docker_names.docker_name(LISTENER_CONTAINER),
         owner="core",
         role="fh-listener",
         label="the Friend Houses listener",
@@ -278,7 +284,7 @@ def direct_expectation(*, image_id: str | None, hold: str | None = None) -> Expe
     (:func:`domovoi.container_guard.engine.note_direct_image`), and nothing
     else may wear its name."""
     return Expected(
-        name=DIRECT_CONTAINER,
+        name=docker_names.docker_name(DIRECT_CONTAINER),
         owner="core",
         role="fh-direct",
         label="the fast-transfer helper",
@@ -327,7 +333,7 @@ def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None],
         for slot in range(DECODER_SLOTS):
             out.append(
                 Expected(
-                    name=f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}",
+                    name=docker_names.docker_name(f"{DECODER_CONTAINER_PREFIX}{slug}-{slot}"),
                     owner="core",
                     role="plugin-decoder",
                     label=f"a decoder of the {name} plugin",
@@ -350,9 +356,15 @@ def mpd_expectations(
     image_id: str | None,
     warm_done: bool,
     image_id_previous: str | None = None,
+    names: dict[str, str] | None = None,
 ) -> list[Expected]:
-    """One running music player per ``(room_id, container_name)`` row."""
+    """One running music player per ``(room_id, container_name)`` row.
+    ``names``: the rooms' display names ({room_id: "Kitchen"}): the label a
+    banner reads says the room as the dashboard does, its id only when it
+    has no name ("The music player for ft-kitchen is not running", the
+    satellite board, 2026-12-04)."""
     out: list[Expected] = []
+    names = names or {}
     for room_id, container in rooms:
         hold = holds.held(f"room:{room_id}")
         if hold is None and not warm_done:
@@ -362,7 +374,7 @@ def mpd_expectations(
                 name=container,
                 owner="core",
                 role="mpd",
-                label=f"the music player for {room_id}",
+                label=f"the music player for {(names.get(room_id) or '').strip() or room_id}",
                 state=RUNNING,
                 required=True,
                 image_ref=tag_ref,
@@ -392,7 +404,11 @@ class DeclaredContainer:
     allow: frozenset[str] = frozenset()
 
 
-def declared_containers(manifest: dict[str, Any] | None) -> list[DeclaredContainer]:
+def declared_containers(manifest: dict[str, Any] | None, slug: str | None = None) -> list[DeclaredContainer]:
+    """The manifest's ``[[containers]]``. With ``slug``, each name is the one
+    this house uses for it (:func:`docker_names.plugin_declared_name`: the
+    suffixed name once the plugin recorded a decision naming it, its bare
+    name when it adopted it or never decided, as an older plugin)."""
     out: list[DeclaredContainer] = []
     for c in (manifest or {}).get("containers", []) or []:
         if not isinstance(c, dict):
@@ -404,7 +420,7 @@ def declared_containers(manifest: dict[str, Any] | None) -> list[DeclaredContain
         out.append(
             DeclaredContainer(
                 id=cid,
-                name=name,
+                name=docker_names.plugin_declared_name(slug, name) if slug else name,
                 image=image,
                 required=c.get("required", True) is not False,
                 label=str(c.get("label") or "").strip(),
@@ -641,7 +657,7 @@ async def plugin_expectations(
     pending = set(pending_restart)
     for row in rows:
         manifest = getattr(row, "manifest", None) or {}
-        decls = declared_containers(manifest)
+        decls = declared_containers(manifest, row.slug)
         names.update(d.name for d in decls)
         status = getattr(row, "status", "")
         if not decls:

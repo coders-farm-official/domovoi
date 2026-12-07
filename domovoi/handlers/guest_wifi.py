@@ -51,11 +51,16 @@ _GIVE = (r"(?:what(?:'s| is| was)|tell (?:me|us)|give (?:me|us)|say|read(?: me| 
          r"|(?:can|could|would|will) you (?:tell|give|send|read) (?:me|us))")
 _SECRET = r"(?:password|pass ?word|pass ?code|key|code|login|details|info(?:rmation)?|name|network(?: name)?)"
 
+# "How do I get on the wifi" is a request to get on it (the offer), not a
+# question for the manual: help_desk (band 106) leaves exactly this sentence
+# to us through HOWTO_JOIN (INT-27). "How do I set up the guest wifi" stays
+# the manual's.
+HOWTO_JOIN = (rf"how (?:do|can|could) (?:i|we|my guests?|guests) (?:get on|join|connect to|log ?in to|get onto)"
+              rf" {_WIFI}(?: network)?(?:,? please)?$")
 ASK_RE = re.compile(
     rf"^(?:{_GIVE} )?(?:{_WIFI} {_SECRET}|(?:the )?{_SECRET} (?:for|to|of|on) {_WIFI}(?: network)?"
     rf"|(?:the )?guest (?:network|wi[- ]?fi)(?: {_SECRET})?)(?:,? please)?$"
-    rf"|^how (?:do|can|could) (?:i|we|my guests?|guests) (?:get on|join|connect to|log ?in to|get onto)"
-    rf" {_WIFI}(?: network)?(?:,? please)?$"
+    rf"|^{HOWTO_JOIN}"
 )
 _CARD = r"(?:a |the |our |your )?(?:guest )?wi[- ]?fi (?:card|password|details|qr(?: code)?|code)"
 PRINT_RE = re.compile(rf"^print (?:out )?(?:me |us )?{_CARD}(?:,? please)?$")

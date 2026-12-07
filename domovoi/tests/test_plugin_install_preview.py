@@ -283,8 +283,11 @@ def test_scan_times_out_instead_of_hanging(tmp_path: Path, monkeypatch) -> None:
         raise subprocess.TimeoutExpired(cmd="scan", timeout=kw.get("timeout"))
 
     monkeypatch.setattr(subprocess, "run", _slow)
-    with pytest.raises(OpenEndpointScanError, match="exceeded"):
+    # Tried twice (the second with twice the time), then refused as busy
+    # (test_open_endpoint_scan_budget.py).
+    with pytest.raises(OpenEndpointScanError, match="ran out of time twice") as e:
         collect_open_endpoints(pkg, timeout=1)
+    assert e.value.timed_out is True
 
 
 def test_scan_lists_device_endpoints_in_their_own_list(tmp_path: Path) -> None:

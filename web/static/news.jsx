@@ -48,7 +48,7 @@ const TopicRow = ({ topic, onRemove, fire, internetOff = false }) => {
       await loadFeeds();
       fire('feed added');
     } catch (e) {
-      fire(isInternetOffError(e) ? INTERNET_OFF_MESSAGE : 'couldn’t add that feed');
+      fire(refusalText(e, 'couldn’t add that feed'));
     } finally { setBusy(false); }
   };
 
@@ -150,7 +150,7 @@ const TopicManager = ({ personId, topics, categories, onChanged, fire, internetO
       setFreeform('');
       fire('topic added — discovering feeds…');
       onChanged();
-    } catch (e) { fire('couldn’t add topic'); } finally { setBusy(false); }
+    } catch (e) { fire(refusalText(e, 'couldn’t add topic')); } finally { setBusy(false); }
   };
 
   const removeTopic = async (t) => {

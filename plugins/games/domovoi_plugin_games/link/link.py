@@ -155,6 +155,19 @@ def _room_info_ok(info: Any) -> bool:
                     for p in info.get("players", [])))
 
 
+def _clean_players(players: Any) -> list:
+    """A host's players with only an icon our page knows (security F: a
+    host could name "constructor"); other fields are shown as text."""
+    from domovoi_plugin_games.hub import clean_icon
+
+    out = []
+    for p in players or []:
+        if "icon" in p:
+            p = {**p, "icon": clean_icon(p.get("icon"))}
+        out.append(p)
+    return out
+
+
 class Link:
     def __init__(self, hub: Any, transport: Any, *, clock: Callable[[], float] = time.time,
                  store: Any = None) -> None:
@@ -338,7 +351,8 @@ class Link:
                               "message": str(msg.get("message", ""))[:200]}, ttl=ttl)
 
     def _info_for(self, room: Any, house: str) -> dict:
-        info = self.hub.room_info(room)
+        # Other houses' players and ours by seat id; this house's own by their ids.
+        info = self.hub.room_info(room, house=house)
         players = []
         for p in info["players"]:
             entry = {"id": p["id"], "name": p["name"], "color": p.get("color") or "#888888",
@@ -652,7 +666,8 @@ class Link:
                 self.send(house, {"t": "resync", "room": code}, ttl=TTL_MAIL if t.mode == "mail" else TTL_MOVE)
             else:
                 t.game = game.id
-                t.info = {**t.info, "game": {**t.info["game"], "plugin": game.plugin}}
+                t.info = {**t.info, "game": {**t.info["game"], "plugin": game.plugin},
+                          "players": _clean_players(t.info.get("players"))}
         self.guest[(house, code)] = t
         keys = data.get("keys")
         if isinstance(keys, dict):
@@ -898,7 +913,8 @@ class Link:
                 table.game = game.id
             if m["info"].get("state") == "lobby":
                 table.first.clear()                       # a new game at this table
-            table.info = {**m["info"], "game": {**m["info"]["game"], "plugin": game.plugin}}
+            table.info = {**m["info"], "game": {**m["info"]["game"], "plugin": game.plugin},
+                          "players": _clean_players(m["info"].get("players"))}
             table.mode = m["info"].get("mode") or table.mode
             self._save(table)
             for pid in self._focused(table):

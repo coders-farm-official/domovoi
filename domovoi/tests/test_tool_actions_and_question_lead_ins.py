@@ -44,8 +44,13 @@ def test_aliases_no_action_and_schemas_without_an_enum_are_left_to_the_handler()
     lists = HANDLER_BY_NAME["lists"]
     assert tool_action_offered(lists, {"action": "check_off", "item": "milk"})
     assert tool_action_offered(lists, {"action": "done", "item": "milk"})
+    # No action on a schema that doesn't require one: the handler's default.
+    optional = types.SimpleNamespace(tool_schema={"parameters": {
+        "properties": {"action": {"type": "string", "enum": ["a", "b"]}}}})
+    assert tool_action_offered(optional, {}) and tool_action_offered(optional, None)
+    # Where the schema requires it, none is declined (LLM-01).
     library = HANDLER_BY_NAME["library"]
-    assert tool_action_offered(library, {}) and tool_action_offered(library, None)
+    assert not tool_action_offered(library, {}) and not tool_action_offered(library, None)
     no_enum = types.SimpleNamespace(tool_schema={"parameters": {"properties": {"q": {"type": "string"}}}})
     assert tool_action_offered(no_enum, {"action": "anything"})
 
@@ -89,6 +94,56 @@ async def test_a_made_up_action_is_answered_by_qa_not_the_handler(db_session, mo
     assert routed, "the tool model was asked"
     assert "know how to" not in (resp.text or "")
     assert resp.matched_handler != "library"
+
+
+# LLM-01: "explain what a domovoi is in one sentence" reached the memory
+# tool with action "" and the house said "I don't know how to  a memory."
+# An empty action on a tool that requires one is declined like an unknown
+# one, and no handler answers a call it can't do with that sentence.
+
+_REQUIRES_ACTION = sorted(
+    name for name, h in HANDLER_BY_NAME.items()
+    if getattr(h, "plugin_slug", None) is None
+    and (((getattr(h, "tool_schema", None) or {}).get("parameters") or {}).get("properties") or {})
+    .get("action", {}).get("enum")
+    and "action" in (((h.tool_schema or {}).get("parameters") or {}).get("required") or [])
+)
+
+
+def test_some_tools_require_an_action() -> None:
+    assert "memory" in _REQUIRES_ACTION and len(_REQUIRES_ACTION) >= 5
+
+
+@pytest.mark.parametrize("name", _REQUIRES_ACTION)
+@pytest.mark.parametrize("args", [{"action": ""}, {"action": "   "}, {}, {"body": "domovoi"}])
+def test_an_empty_action_is_declined_where_one_is_required(name, args) -> None:
+    assert not tool_action_offered(HANDLER_BY_NAME[name], args)
+
+
+_TEMPLATE_HANDLERS = ["clock", "library", "music", "playlist", "reminder", "spoken_audio",
+                      "timer", "voice_notes", "voice_profile", "wifi", "memory"]
+
+
+@pytest.mark.parametrize("name", _TEMPLATE_HANDLERS)
+@pytest.mark.parametrize("action", ["", "explain", "frobnicate"])
+async def test_a_handler_declines_an_action_it_does_not_have(name, action) -> None:
+    """Called directly (the chat-mode tool bridge does not ask the router),
+    a handler answers None — declined — never "I don't know how to ..."."""
+    handler = HANDLER_BY_NAME[name]
+    args = {"kind": action} if name == "clock" else {"action": action}
+    ctx = Context(session_id=None, room_id="office", online=True)
+    assert await handler.execute_from_tool(args, ctx, None) is None
+
+
+def test_no_core_handler_keeps_the_template() -> None:
+    import pathlib
+
+    import domovoi.handlers as pkg
+
+    for f in pathlib.Path(pkg.__file__).parent.glob("*.py"):
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if "know how to" in line and not line.strip().startswith("#"):
+                raise AssertionError(f"{f.name}: {line.strip()}")
 
 
 # ─── question lead-ins ────────────────────────────────────────────────────

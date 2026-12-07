@@ -223,8 +223,10 @@ def container_label(name: str, *, mpd_prefix: str, guard_labels: dict[str, str])
     if name in guard_labels and guard_labels[name]:
         return _plain(guard_labels[name])
     if mpd_prefix and name.startswith(mpd_prefix) and len(name) > len(mpd_prefix):
-        return f"music player for {name[len(mpd_prefix):]}"
-    if name in WAKE_TRAINER_CONTAINERS:
+        from domovoi import docker_names
+
+        return f"music player for {docker_names.strip_suffix(name)[len(mpd_prefix):]}"
+    if name in WAKE_TRAINER_CONTAINERS or name.startswith(tuple(f"{c}-" for c in WAKE_TRAINER_CONTAINERS)):
         return "wake-word trainer"
     low = name.lower()
     if re.search(r"(^|[-_])postgres([-_]\d+)?$", low):

@@ -41,10 +41,12 @@ Descriptions need the house's own vision model. If the vision model is an
 Ollama cloud model, or the model server is not on your network, Domovoi
 skips that part rather than sending your photos out.
 
-The Photos page lists every photo and video Domovoi has found straight
-away, newest first, before any has been looked at; a tile not looked at
-yet says so, and a line on top says how many are done. Descriptions,
-places, people and search by what is in them fill in as it goes. While a
+The Photos page lists every photo Domovoi has found straight away,
+newest first, before any has been looked at (videos, a phone's clips in
+Pictures among them, are on the Videos page); a tile shows the picture
+and its date only, and a line on top says how many are done.
+Descriptions, places and people (in a photo's details) and search by what
+is in them fill in as it goes. While a
 backlog is left, Home shows a small chip, "Understanding your photos: 3,210
 of 20,000", that opens the same card.
 
@@ -104,26 +106,31 @@ More frames find more detail in a long video and cost more time.
 
 ## Finding things
 
-- **Photos page** (Media menu): every photo and video, newest first, with a
-  search box. Open one to see what it might show, its tags, the text found
-  in it and its date. A video found by a moment opens at that moment.
+- **Photos page** (Media menu): every photo, newest first, with a search
+  box. Open one to see what it might show, its tags, the text found in it
+  and its date. Photos shows photos only: every video, the clips a phone
+  saves in Pictures too, is on the **Videos page**. A video found in a
+  chat, by voice or by the search in Settings plays from the moment that
+  matched.
 - **Details** (the dashboard; the phone apps later): tap a photo, or a
-  video's **Info** button on its tile (on the Photos and Videos pages) or
-  in the player, for everything
+  video's **Info** button on its tile (on the Videos page and a person's
+  page) or in the player, for everything
   Domovoi worked out about the file: its name, folder, size and date, the
   place (with locations on), the people in it (with faces on; never on a
   shared screen, and a hidden group's faces only for an admin), whether it
   has been looked at, when, with which vision model and any error code,
   and for a video what its frames might show, what is said in it (with
   times) and its summary. A time plays the video from there.
-- **Videos page**: its search also looks inside videos.
+- **Videos page**: its search box matches file and folder names only. To
+  find a video by what is in it or said in it, ask by voice or in a chat,
+  or use the search in Settings → Chat & AI → Photos and videos.
 - **Words, times and places** can be mixed: "dog at the beach last summer",
   "Christmas 2021", "photos from Portland", "at home". A month, season or
   holiday with no year means every year's. A file that hasn't been looked
   at yet is still found by its file and folder names.
 - **By voice**: "show me photos of the beach from last summer", "find the
   video where we sang happy birthday". Domovoi says how many it found and
-  that they are on the Photos page. When it recognizes your voice and a
+  where they are: the Photos page for photos, the Videos page for videos. When it recognizes your voice and a
   phone is marked as yours (Settings → Household → Phones & browsers, "This
   phone belongs to"), it asks "Should I send them to your phone?"; say yes and the
   results arrive on your phone as a chat, "Photos: …", with the same cards
@@ -145,8 +152,9 @@ two small face models once (about 39 MB), then goes back over every photo
 and video already looked at.
 
 - **Who can do what.** Guests, and any device marked as a shared screen,
-  see nothing: no Faces page and no names. A paired phone or browser sees
-  the Faces page, names a group, says "yes, this is Sarah" or "not this
+  see nothing: no People tab and no names. A paired phone or browser sees
+  **People**, a tab of the Photos page (it was the Faces page until
+  December 2026; an old `#faces` link opens it), names a group, says "yes, this is Sarah" or "not this
   person", hides a stranger's group, and merges or splits groups nobody is
   named in. An admin also merges or splits a named person's faces, moves a
   group or a face that is someone's to someone else, works with hidden
@@ -156,7 +164,7 @@ and video already looked at.
 - **A name searches people.** With faces on, "photos of Sarah" works, by
   voice only for a voice Domovoi recognizes (or a phone's chat mic), never
   for a guest and never on a shared screen.
-- **Forget my face.** On your own Faces page, from the phone or browser
+- **Forget my face.** On your own page in Photos → People, from the phone or browser
   that has been yours ("this is me") since before your faces were named,
   or by an admin: every saved face of that person is deleted and one
   pattern tied to nobody is kept, so new photos of them aren't grouped
@@ -195,8 +203,9 @@ by default** and an admin turns on **Use photo locations**.
 
 Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places**.
 
-- **Timeline:** every photo and video by the date it was taken, newest
-  first. **Jump to** picks a month. The search box still finds them by
+- **Timeline:** every photo by the date it was taken, newest first.
+  Photos only: videos, phone camera clips included, are on the Videos
+  page, and can't be hearted or put in an album. **Jump to** picks a month. The search box still finds them by
   words and times.
 - **On this day:** photos taken on today's date in earlier years, above
   the Timeline ("3 years ago · Snow day"). An admin can also show it on
@@ -224,7 +233,10 @@ Media → Photos has tabs: **Timeline · Favorites · Albums · People · Places
 
 With **Understand photos and videos** off, the Timeline, Favorites,
 Albums, Places and "On this day" still work; searching by what is in a
-picture, faces and More like this need it on.
+picture, faces and More like this need it on. While it is off, search
+finds photos by their file and folder names (and, with **Use photo
+locations** on, their town), and descriptions, text
+and what is said in videos aren't shown, even ones worked out before.
 
 Deleting a photo through Files takes it out of its albums and favorites.
 Excluding its folder doesn't: when you include the folder again, the

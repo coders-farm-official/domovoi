@@ -1,5 +1,6 @@
-"""Media ▸ Photos and Media ▸ Faces (1.5.0, media understanding slice 5;
-design MEDIA-UNDERSTANDING §6, §8, §9; web/static/photos.jsx).
+"""Media ▸ Photos and its People tab (1.5.0, media understanding slice 5;
+design MEDIA-UNDERSTANDING §6, §8, §9; web/static/photos.jsx; photos only
+and Faces as Photos ▸ People: owner, 2026-12-06).
 
 Driven in ``jsx_interact_harness.js`` (components.jsx + photos.jsx, the
 data layer scripted). What is pinned:
@@ -10,9 +11,13 @@ data layer scripted). What is pinned:
 * the honest states: understanding off with nothing catalogued (links to
   Settings → Chat & AI → Photos and videos), nothing looked at yet (the
   grid still lists everything, with a progress line), a guest;
-* a video hit opens the player at the moment the search matched;
-* Faces is on no launcher while faces are off, for a guest, or on a shared
-  screen, and the page asks the server for nothing there;
+* Photos shows photos only: the search asks for ``kind=image``, a video
+  the server sends anyway is left off, and no photos/videos filter is left;
+  the counts are the photos'; a video on a person's page plays;
+* Faces is on no launcher at all; People is a tab of Photos only while
+  faces are on (never off, refused, for a guest or on a shared screen),
+  and nothing about faces is asked for without it; the old ``#faces``
+  addresses open Photos ▸ People;
 * admin controls (merge, split, move, show a hidden group) only for an
   admin; nothing asks "who is this?"; strangers' small groups behind
   "show more";
@@ -95,6 +100,7 @@ return Object.assign({
   checkboxes: els.filter((e) => e.type === 'input' && e.props.type === 'checkbox').length,
   selects: els.filter((e) => e.type === 'select').length,
   buttons: els.filter((e) => e.type === 'button').map((e) => String(e.text).trim()),
+  labels: els.filter((e) => e.type === 'button').map((e) => String(e.props['aria-label'] || '')),
   hooks: h.hookCalls.slice(),
   calls: h.calls.map((c) => ({ method: c.method, path: c.path, body: c.body })),
   overlay: h.global('__overlay'),
@@ -137,6 +143,31 @@ FACES_API = {
     "POST /api/faces/groups/12/name": {"group_id": 12, "person_id": 7, "faces": 4},
 }
 
+PERSON_ITEMS_VIDEO = {"person_id": 7, "has_more": False, "items": [
+    {"item_id": 1, "library_id": "core:pictures", "rel_path": "2024/a.jpg", "kind": "image",
+     "taken_at": None, "moments": [], "confirmed": True, "faces": 1},
+    {"item_id": 2, "library_id": "core:videos", "rel_path": "clips/b.mp4", "kind": "video",
+     "taken_at": None, "moments": [83.0], "confirmed": True, "faces": 1}]}
+
+ROUTES = r"""
+const W = h.global('window');
+return { faces: W.resolveRoute('#faces'), person: W.resolveRoute('#faces/person/7'),
+         group: W.resolveRoute('#Faces/group/12/'), hidden: W.resolveRoute('faces/hidden'),
+         photos: W.resolveRoute('#photos'), people: W.resolveRoute('#photos/people'),
+         proto: W.resolveRoute('#constructor'), moves: W.PAGE_ROUTE_MOVES };
+"""
+
+
+# Settings → Chat & AI → Photos and videos: search "cake", then play the video hit.
+SEARCH_IN_SETTINGS = (
+    "const box = (el) => el.type === 'input' && el.props['aria-label'] === 'Search photos and videos';"
+    " await h.type(box, 'cake');"
+    " await h.submit((el) => el.type === 'form' && h.findAll((x) => box(x) && h.ancestors(x).includes(el)).length > 0);"
+    " await h.settle(); h.rerender();"
+    " await h.click((el) => el.type === 'button' && el.props['aria-label'] === 'play b.mp4');"
+    " await h.settle(); h.rerender();"
+)
+
 NAV = r"""
 const W = h.global('window');
 const items = (opts) => W.navItemsFor({ plugins: [] }, opts).map((it) => it.route);
@@ -154,11 +185,13 @@ def driven(tmp_path_factory) -> dict:
         "photos_evil": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS,
                                           "GET /api/faces/status": {"enabled": False}},
                            _snap("await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '').includes('open a.jpg'));")),
-        "photos_video": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
-                            _snap("await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '').includes('play b.mp4'));")),
+        "photos_grid": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
+                           _snap()),
         "photos_search": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
-                             _snap("await h.type({ type: 'input' }, 'beach 2024'); await h.submit({ type: 'form' });"
-                                   " await h.click({ type: 'button', text: 'videos' });")),
+                             _snap("await h.type({ type: 'input' }, 'beach 2024'); await h.submit({ type: 'form' });")),
+        "person_video": _sc("PhotosPage", {**FACES_API, "GET /api/faces/people/7/items": PERSON_ITEMS_VIDEO},
+                            _snap("await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '').includes('play b.mp4'));"),
+                            admin=False, hash_="photos/people/person/7"),
         "photos_off": _sc("PhotosPage", {"GET /api/media-understanding": {"settings": {"enabled": False}, "progress": {}}},
                           _snap()),
         "photos_off_admin_words": _sc("PhotosPage", {"GET /api/media-understanding": {"settings": {"enabled": False}, "progress": {}}},
@@ -173,36 +206,51 @@ def driven(tmp_path_factory) -> dict:
                               _snap("await h.type({ type: 'input' }, 'zebra'); await h.submit({ type: 'form' });")),
         "photos_guest": _sc("PhotosPage", {"GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
                             _snap(), guest=True),
+        "tabs_on": _sc("PhotosPage", {**FACES_API, "GET /api/media-understanding": MU_ON,
+                                      "GET /api/media/search": HITS}, _snap(), admin=False),
+        "tabs_off": _sc("PhotosPage", {**FACES_API, "GET /api/faces/status": {"enabled": False},
+                                       "GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
+                        _snap(), admin=False, hash_="photos/people"),
+        "tabs_refused": _sc("PhotosPage", {**FACES_API, "GET /api/faces/status": {"__error": {"status": 403, "message": "shared"}},
+                                           "GET /api/media-understanding": MU_ON, "GET /api/media/search": HITS},
+                            _snap(), admin=False, hash_="photos/people"),
+        "people_tab_click": _sc("PhotosPage", {**FACES_API, "GET /api/media-understanding": MU_ON,
+                                               "GET /api/media/search": HITS},
+                                _snap("await h.click({ type: 'button', text: 'People' }); await h.settle(); h.rerender();"),
+                                admin=False),
+        "old_faces_link": _sc("PhotosPage", FACES_API, _snap(), admin=False, hash_="faces/person/7"),
+        "routes": _sc("Empty", {}, ROUTES),
         "nav_off": _sc("Empty", {"GET /api/faces/status": {"enabled": False}}, NAV),
         "nav_on": _sc("Empty", {"GET /api/faces/status": {"enabled": True}}, NAV),
         "nav_refused": _sc("Empty", {"GET /api/faces/status": {"__error": {"status": 403, "message": "shared"}}}, NAV),
         "nav_guest": _sc("Empty", {"GET /api/faces/status": {"enabled": True}}, NAV, guest=True),
-        "faces_shared": _sc("FacesPage", FACES_API, _snap(), shared=True),
-        "faces_guest": _sc("FacesPage", FACES_API, _snap(), guest=True),
-        "faces_off": _sc("FacesPage", {**FACES_API, "GET /api/faces/status": {"enabled": False}}, _snap(), admin=False),
-        "faces_home": _sc("FacesPage", FACES_API, _snap(), admin=False),
-        "faces_home_more": _sc("FacesPage", FACES_API, _snap("await h.click({ type: 'button', text: 'show more' });"), admin=False),
-        "faces_home_admin": _sc("FacesPage", FACES_API, _snap()),
-        "person_household": _sc("FacesPage", FACES_API, _snap(
-            "await h.click({ type: 'button', text: 'not this person' });"), admin=False, hash_="faces/person/7"),
-        "person_confirm": _sc("FacesPage", FACES_API, _snap(
-            "await h.click({ type: 'button', text: 'yes, Sarah' });"), admin=False, hash_="faces/person/7"),
-        "person_own": _sc("FacesPage", FACES_API, _snap(
+        "faces_shared": _sc("PhotosPage", {**FACES_API, "GET /api/media-understanding": MU_ON,
+                                           "GET /api/media/search": HITS}, _snap(), shared=True, hash_="photos/people"),
+        "faces_guest": _sc("PhotosPage", FACES_API, _snap(), guest=True, hash_="photos/people"),
+        "faces_home": _sc("PhotosPage", FACES_API, _snap(), admin=False, hash_="photos/people"),
+        "faces_home_more": _sc("PhotosPage", FACES_API, _snap("await h.click({ type: 'button', text: 'show more' });"),
+                               admin=False, hash_="photos/people"),
+        "faces_home_admin": _sc("PhotosPage", FACES_API, _snap(), hash_="photos/people"),
+        "person_household": _sc("PhotosPage", FACES_API, _snap(
+            "await h.click({ type: 'button', text: 'not this person' });"), admin=False, hash_="photos/people/person/7"),
+        "person_confirm": _sc("PhotosPage", FACES_API, _snap(
+            "await h.click({ type: 'button', text: 'yes, Sarah' });"), admin=False, hash_="photos/people/person/7"),
+        "person_own": _sc("PhotosPage", FACES_API, _snap(
             "await h.click({ type: 'button', text: 'Forget my face' });",
             "{ dialog: h.text().join(' \\n '), postsBefore: h.calls.filter((c) => c.method === 'POST').length }"),
-            admin=False, owner={"id": 7, "name": "Sarah"}, hash_="faces/person/7"),
-        "person_own_confirmed": _sc("FacesPage", FACES_API, _snap(
+            admin=False, owner={"id": 7, "name": "Sarah"}, hash_="photos/people/person/7"),
+        "person_own_confirmed": _sc("PhotosPage", FACES_API, _snap(
             "await h.click({ type: 'button', text: 'Forget my face' });"
             " await h.click((el) => el.type === 'button' && String(el.text).trim() === 'Forget face');"),
-            admin=False, owner={"id": 7, "name": "Sarah"}, hash_="faces/person/7"),
-        "person_someone_else": _sc("FacesPage", FACES_API, _snap(), admin=False, owner={"id": 8, "name": "Alex"},
-                                   hash_="faces/person/7"),
-        "person_admin": _sc("FacesPage", FACES_API, _snap(), hash_="faces/person/7"),
-        "group_household": _sc("FacesPage", FACES_API, _snap(
+            admin=False, owner={"id": 7, "name": "Sarah"}, hash_="photos/people/person/7"),
+        "person_someone_else": _sc("PhotosPage", FACES_API, _snap(), admin=False, owner={"id": 8, "name": "Alex"},
+                                   hash_="photos/people/person/7"),
+        "person_admin": _sc("PhotosPage", FACES_API, _snap(), hash_="photos/people/person/7"),
+        "group_household": _sc("PhotosPage", FACES_API, _snap(
             "await h.type({ type: 'input' }, 'sarah'); await h.submit({ type: 'form' });"),
-            admin=False, hash_="faces/group/12"),
-        "group_view": _sc("FacesPage", FACES_API, _snap(), admin=False, hash_="faces/group/12"),
-        "group_admin": _sc("FacesPage", FACES_API, _snap(), hash_="faces/group/12"),
+            admin=False, hash_="photos/people/group/12"),
+        "group_view": _sc("PhotosPage", FACES_API, _snap(), admin=False, hash_="photos/people/group/12"),
+        "group_admin": _sc("PhotosPage", FACES_API, _snap(), hash_="photos/people/group/12"),
         "faces_off_confirm": {"files": ["web/static/components.jsx", "web/static/media_understanding.jsx"],
                               "component": "window.DomovoiSettingsSections['photos-and-videos'].Panel",
                               "api": {"GET /api/media-understanding": {**MU_ON, "face_count": 9, "ai_on": True}},
@@ -211,8 +259,15 @@ def driven(tmp_path_factory) -> dict:
                                   "const sw = h.findAll((el) => el.type === 'input' && el.props.type === 'checkbox')[1];"
                                   " await h.type((el) => el === sw, false);",
                                   "{ putsBefore: h.calls.filter((c) => c.method === 'PUT').length }")},
-        "hidden_household": _sc("FacesPage", {**FACES_API, "GET /api/faces/hidden": {"groups": [{"group_id": 40, "faces": 2}]}},
-                                _snap(), admin=False, hash_="faces/hidden"),
+        "settings_search_video": {
+            "files": ["web/static/components.jsx", "web/static/media_understanding.jsx"],
+            "component": "window.DomovoiSettingsSections['photos-and-videos'].Panel",
+            "api": {"GET /api/media-understanding": {**MU_ON, "ai_on": True}, "GET /api/media/search": HITS},
+            "setup": _setup(),
+            "script": _snap(SEARCH_IN_SETTINGS,
+                            "{ dialogs: h.findAll((el) => el.props && el.props.role === 'dialog').length }")},
+        "hidden_household": _sc("PhotosPage", {**FACES_API, "GET /api/faces/hidden": {"groups": [{"group_id": 40, "faces": 2}]}},
+                                _snap(), admin=False, hash_="photos/people/hidden"),
     }, tmp_path_factory.mktemp("photos"))
 
 
@@ -223,8 +278,9 @@ def test_a_caption_with_html_in_it_stays_text(driven) -> None:
     assert f"Might show: {EVIL}" in o["blob"]
     assert "<b>beach</b>, dog" in o["blob"] and "Text in it: <script>alert(2)</script>" in o["blob"]
     assert o["html"] == 0 and o["onerror"] == 0
-    # the tile and the details' pictures, and nothing a caption made
-    assert o["imgs"] == 3
+    # the photo's tile and the details' picture (the video is left off),
+    # and nothing a caption made
+    assert o["imgs"] == 2
 
 
 def test_the_source_never_renders_html() -> None:
@@ -235,26 +291,70 @@ def test_the_source_never_renders_html() -> None:
     assert "window.confirm" not in (STATIC / "media_understanding.jsx").read_text(encoding="utf-8")
 
 
-def test_a_video_hit_opens_the_player_at_the_moment(driven) -> None:
-    assert driven["photos_video"]["overlay"] == {"rel": "clips/b.mp4", "at": 83.0}
+def test_a_tile_is_the_picture_and_its_date_only(driven) -> None:
+    """Owner, 2026-12-06: no "Might show" guess under the tiles, and no
+    "a computer's guess" line under the grid; the description stays in the
+    photo's details. The tile's label is the file's name, never a caption."""
+    o = driven["photos_grid"]
+    assert "Might show" not in o["blob"] and "guess" not in o["blob"]
+    assert "a.jpg" not in o["blob"]                 # the name is the label, not text
+    assert "open a.jpg" in o["labels"]
+    assert not [x for x in o["labels"] if "Might show" in x or "beach" in x]
+    assert "Jul 1, 2024" in o["blob"] or "2024" in o["blob"]
 
 
-def test_the_search_asks_the_server_with_the_words_and_the_kind(driven) -> None:
+def test_photos_shows_no_video(driven) -> None:
+    """Owner, 2026-12-06: Photos is photos only. The search asks for photos,
+    and a video the server sends anyway is left off: no tile, no play
+    button, no Info, no poster."""
+    o = driven["photos_grid"]
+    assert "open a.jpg" in o["labels"]
+    assert "b.mp4" not in o["blob"] and not [x for x in o["labels"] if "b.mp4" in x]
+    assert not [b for b in o["buttons"] if "b.mp4" in b or b == "Info"]
+    assert not [h for h in o["hooks"] if "/api/videos/poster" in h]
+    assert o["overlay"] is None
+    # no photos/videos filter is left: nothing to switch
+    for word in ("all", "photos", "videos"):
+        assert word not in o["buttons"], word
+    assert "Search photos" in o["inputs"] and "Search photos and videos" not in o["inputs"]
+    src = (STATIC / "photos.jsx").read_text(encoding="utf-8")
+    assert "PHOTOS_KINDS" not in src and "photos-kinds" not in src
+
+
+def test_a_video_found_by_the_search_in_settings_opens_the_player(driven) -> None:
+    """Search still finds videos (Settings → Photos and videos, chat,
+    voice); a video hit plays from its moment, and never opens the Photos
+    details sheet."""
+    o = driven["settings_search_video"]
+    assert "/api/media/search?q=cake&limit=20" in [c["path"] for c in o["calls"]]
+    assert "play from 1:23" in o["buttons"]
+    assert o["overlay"] == {"rel": "clips/b.mp4", "at": 0}
+    assert o["dialogs"] == 0 and "Vision model" not in o["blob"]
+
+
+def test_the_search_asks_the_server_for_photos_only(driven) -> None:
     hooks = driven["photos_search"]["hooks"]
-    assert "/api/media/search?q=" in hooks
-    assert "/api/media/search?q=beach%202024" in hooks
-    assert "/api/media/search?q=beach%202024&kind=video" in hooks
+    assert "/api/media/search?q=&kind=image" in hooks
+    assert "/api/media/search?q=beach%202024&kind=image" in hooks
+    assert not [h for h in hooks if h.startswith("/api/media/search") and "kind=image" not in h]
+
+
+def test_a_video_on_a_persons_page_plays_at_its_moment(driven) -> None:
+    """The person's page stays as it was: their photos and videos, and a
+    video opens the player (never the details sheet first)."""
+    o = driven["person_video"]
+    assert o["overlay"] == {"rel": "clips/b.mp4", "at": 83.0}
 
 
 def test_understanding_off_says_so_and_links_to_settings(driven) -> None:
     o = driven["photos_off"]
     # 1.6.0: the catalogue walks with understanding off too, so an empty
     # page says nothing was found yet, and that searching by content is off.
-    assert "no photos or videos found yet" in o["blob"] and "Understanding photos and videos is off" in o["blob"]
+    assert "no photos found yet" in o["blob"] and "Understanding photos and videos is off" in o["blob"]
     assert "turn it on" in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"]
     assert not [h for h in o["hooks"] if h.startswith("/api/media/search")]
-    assert "Search photos and videos" not in o["inputs"]
+    assert "Search photos" not in o["inputs"]
     assert "an admin turns it on" in driven["photos_off_admin_words"]["blob"]
 
 
@@ -264,9 +364,10 @@ def test_nothing_looked_at_yet_still_lists_them(driven) -> None:
     line on top says how far understanding got (test_web_media_first_use.py)."""
     o = driven["photos_nothing_yet"]
     assert "nothing looked at yet" not in o["blob"]
-    assert "None of 12 looked at so far." in o["blob"]
+    # the photos' count only: 10 photos (the 2 videos are on Videos)
+    assert "None of 10 looked at so far." in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"]
-    assert "/api/media/search?q=" in o["hooks"]
+    assert "/api/media/search?q=&kind=image" in o["hooks"]
     assert "nothing found" in driven["photos_no_hits"]["blob"]
 
 
@@ -276,44 +377,79 @@ def test_a_guest_sees_no_photos_and_asks_for_nothing(driven) -> None:
     assert o["hooks"] == [] and "Might show" not in o["blob"]
 
 
-# ─── Faces on the launchers ───────────────────────────────────────────────
+# ─── Faces: on no launcher; People, a tab of Photos ──────────────────────
 
-def test_faces_is_on_no_launcher_until_the_server_says_faces_are_on(driven) -> None:
+def test_faces_is_on_no_launcher_even_with_faces_on(driven) -> None:
     for name in ("nav_off", "nav_on", "nav_refused", "nav_guest"):
         assert "faces" not in driven[name]["before"], name
-        assert "photos" in driven[name]["before"], name
-    assert "faces" not in driven["nav_off"]["after"]
-    assert "faces" in driven["nav_on"]["after"]
+        assert "faces" not in driven[name]["after"], name
+        assert "photos" in driven[name]["after"], name
     assert "faces" not in driven["nav_on"]["shared"]
-    assert "faces" not in driven["nav_refused"]["after"]
-    assert "faces" not in driven["nav_guest"]["after"] and driven["nav_guest"]["asked"] == 0
+    assert driven["nav_guest"]["asked"] == 0
 
 
-def test_photos_and_faces_are_core_routes_in_the_media_group() -> None:
+def test_photos_is_the_core_route_and_faces_is_kept_for_the_old_address() -> None:
     comps = (STATIC / "components.jsx").read_text(encoding="utf-8")
-    assert "routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos', 'faces'] }," in comps
+    assert "routes: ['music', 'podcasts', 'audiobooks', 'videos', 'photos'] }," in comps
+    assert "{ route: 'faces'" not in comps and "label: 'Faces'" not in comps
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert "photos: () => window.PhotosPage," in html and "faces: () => window.FacesPage," in html
+    # faces stays a core route (no plugin can take the old address) and
+    # opens Photos (the shell rewrites it to #photos/people first)
+    assert "photos: () => window.PhotosPage," in html and "faces: () => window.PhotosPage," in html
+    assert "window.FacesPage" not in html
+    assert "window.FacesPage" not in (STATIC / "photos.jsx").read_text(encoding="utf-8")
     assert html.index('src="videos.jsx"') < html.index('src="photos.jsx"')
 
 
-def test_a_shared_screen_and_a_guest_get_no_faces_page(driven) -> None:
+def test_old_faces_addresses_open_photos_people(driven) -> None:
+    r = driven["routes"]
+    assert r["faces"] == "photos/people"
+    assert r["person"] == "photos/people/person/7"
+    assert r["group"] == "photos/people/group/12"
+    assert r["hidden"] == "photos/people/hidden"
+    assert r["photos"] == "photos" and r["people"] == "photos/people"
+    # an inherited name is no move
+    assert r["proto"] == "constructor"
+    assert r["moves"] == {"faces": ["photos", "people"]}
+    # an old link in the address bar (no rewrite yet) still opens the person
+    o = driven["old_faces_link"]
+    assert "yes, Sarah" in o["buttons"] and "People" in o["buttons"]
+    assert "/api/faces/people/7/items" in o["hooks"]
+
+
+def test_people_is_a_tab_of_photos_while_faces_are_on(driven) -> None:
+    on = driven["tabs_on"]
+    assert "Photos" in on["buttons"] and "People" in on["buttons"]
+    # the Photos tab by default: the grid, and none of People's reads
+    assert "/api/media/search?q=&kind=image" in on["hooks"]
+    assert not [h for h in on["hooks"] if h.startswith("/api/faces/people")]
+    click = driven["people_tab_click"]
+    assert "/api/faces/people" in click["hooks"] and "Sarah" in click["blob"]
+    assert "the people in your photos and videos; only this household sees them" in click["blob"]
+
+
+def test_people_is_hidden_when_faces_are_off_or_the_server_refuses(driven) -> None:
+    """Off, or a refusal: no People tab, nothing about faces asked for past
+    the status, and an old People address shows the photos."""
+    for name in ("tabs_off", "tabs_refused"):
+        o = driven[name]
+        assert "People" not in o["buttons"], name
+        assert not [h for h in o["hooks"] if h.startswith("/api/faces")], name
+        assert "Sarah" not in o["blob"], name
+        assert "/api/media/search?q=&kind=image" in o["hooks"], name
+
+
+def test_a_shared_screen_and_a_guest_get_no_people(driven) -> None:
     for name in ("faces_shared", "faces_guest"):
         o = driven[name]
         assert not [h for h in o["hooks"] if h.startswith("/api/faces")], name
-        assert "Sarah" not in o["blob"], name
-    assert "not on a shared screen" in driven["faces_shared"]["blob"]
+        assert "Sarah" not in o["blob"] and "People" not in o["buttons"], name
+    # a shared screen still has the photos; a guest has neither
+    assert "/api/media/search?q=&kind=image" in driven["faces_shared"]["hooks"]
     assert "paired devices only" in driven["faces_guest"]["blob"]
 
 
-def test_faces_off_says_so(driven) -> None:
-    o = driven["faces_off"]
-    assert "recognizing faces is off" in o["blob"] and "An admin turns it on" in o["blob"]
-    assert "#settings/photos-and-videos" in o["hrefs"]
-    assert not [h for h in o["hooks"] if h.startswith("/api/faces/people")]
-
-
-# ─── Faces: the household and the admin ──────────────────────────────────
+# ─── People: the household and the admin ─────────────────────────────────
 
 def test_the_overview_names_people_and_folds_strangers_away(driven) -> None:
     o = driven["faces_home"]
@@ -379,7 +515,7 @@ def test_forget_my_face_asks_first_and_says_what_goes(driven) -> None:
 
 def test_the_phone_layout_has_nothing_wider_than_the_screen() -> None:
     css = (STATIC / "styles.css").read_text(encoding="utf-8")
-    part = css[css.index("Media ▸ Photos and Faces (photos.jsx"):]
+    part = css[css.index("Media ▸ Photos and its People tab (photos.jsx"):]
     for grid in (".photos-grid", ".faces-grid", ".faces-cards"):
         rule = re.search(re.escape(grid) + r" \{[^}]*\}", part).group(0)
         assert re.search(r"minmax\(min\(\d+px, 100%\), 1fr\)", rule), grid

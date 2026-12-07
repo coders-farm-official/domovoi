@@ -1796,11 +1796,20 @@
       // destroyed). Only a live editor's content may be saved: getHTML()
       // falls back to the content it was OPENED with, which a save must
       // never write back over what has been edited since.
-      isLive: () => !!(bridge.editor && !bridge.editor.isDestroyed),
+      isLive: () => !bridge.destroyed && !!(bridge.editor && !bridge.editor.isDestroyed),
       focus: () => { if (bridge.editor) bridge.editor.commands.focus(); },
       setFonts: (registry) => { if (bridge.setFonts) bridge.setFonts(registry); },
       setReadOnly: (v) => { bridge.readOnly = !!v; if (bridge.applyEditable) bridge.applyEditable(); },
-      destroy: () => { try { root.unmount(); } catch (e) { /* already gone */ } },
+      // Dead at once (isLive is false, so a save that arrives now is
+      // refused, as before), unmounted on the next tick: the overlay
+      // calls this from its own effect cleanup, while React is still
+      // committing, and unmounting a root then logs "Attempted to
+      // synchronously unmount a root while React was already rendering"
+      // (Testing's web board, 2026-12-04).
+      destroy: () => {
+        bridge.destroyed = true;
+        setTimeout(() => { try { root.unmount(); } catch (e) { /* already gone */ } }, 0);
+      },
     };
     bridge.api = api;
     bridge.insertPictures = (files, at) => {

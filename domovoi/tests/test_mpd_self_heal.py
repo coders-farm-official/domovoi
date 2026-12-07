@@ -131,6 +131,10 @@ class FakeRooms:
         monkeypatch.setattr(mpd_provisioner, "_after_start", self.after_start)
         monkeypatch.setattr(mpd_provisioner, "frozen_by", self.frozen_by)
         monkeypatch.setattr(mpd_provisioner, "_trusted_image_ids", self.trusted)
+        monkeypatch.setattr(mpd_provisioner, "_room_recorded", self.recorded)
+
+    async def recorded(self, room_id, container):
+        return True                     # every room here is in mpd_rooms
 
     def _name(self, target: str) -> str:
         return target[3:] if target.startswith("id-") else target
@@ -869,7 +873,7 @@ async def test_a_room_s_container_is_made_from_the_local_image_only(monkeypatch,
         http_port=8050, music_dir=str(tmp_path), volume_name="v")
     # The data volume's one-off handover first (R7-SUPPLY2-3), then the
     # player: both from the local image only.
-    hand, run = seen
+    hand, run = [c for c in seen if c[0] != "inspect"]     # the port look comes after
     assert hand[:2] == ("run", "--rm") and hand[hand.index("--pull") + 1] == "never"
     assert run[:2] == ("run", "-d") and run[run.index("--pull") + 1] == "never"
 

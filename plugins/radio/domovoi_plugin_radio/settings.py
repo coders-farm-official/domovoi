@@ -9,9 +9,19 @@ shadow the file (documented core-wide caveat).
 
 from __future__ import annotations
 
+import dataclasses
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from domovoi.sdk import FieldSpec
+
+
+def _range(lo: float | None = None, hi: float | None = None) -> dict:
+    """``min=`` / ``max=`` for a number setting, on a core whose FieldSpec
+    takes them (SDK 1.24: the core refuses a save outside the range). An
+    older core's FieldSpec has neither, and gets nothing."""
+    names = {f.name for f in dataclasses.fields(FieldSpec)}
+    return {k: v for k, v in (("min", lo), ("max", hi)) if v is not None and k in names}
 
 
 class RadioSettings(BaseSettings):
@@ -81,26 +91,33 @@ class RadioSettings(BaseSettings):
     fingerprinter_timeout_sec: float = 300.0
 
 
+# The three worker switches (sampler, ICY poller, fingerprinter) are hot:
+# the worker runtime reads a worker's enabled_setting every pass, so a save
+# stops or starts it within a tick (Testing's plugin board, 2026-12-05: they
+# answered restart_required although the workers stopped in 7-16 s). The
+# SDR fields stay restart: core.py reads them once, at load.
 RADIO_FIELDSPECS: list[FieldSpec] = [
     FieldSpec(
         name="sampler_enabled", label="Audio sampler worker",
         help="Sample favorited stations with ffmpeg and identify songs.",
-        group="Detection", kind="bool", tier="restart",
+        group="Detection", kind="bool",
     ),
     FieldSpec(
-        name="default_sample_interval_sec", label="Default sample interval",
+        name="default_sample_interval_sec", **_range(30, 86400),
+        label="Default sample interval",
         help="Seconds between samples for newly favorited stations.",
         group="Detection", kind="int",
     ),
     FieldSpec(
-        name="dedup_window_sec", label="Re-detection cooldown",
+        name="dedup_window_sec", **_range(0, 86400),
+        label="Re-detection cooldown",
         help="Ignore a repeat of the same song on the same station within this many seconds.",
         group="Detection", kind="int",
     ),
     FieldSpec(
         name="icy_poller_enabled", label="ICY metadata poller",
         help="Read now-playing titles from stations' stream metadata (cheap; preferred over sampling).",
-        group="Detection", kind="bool", tier="restart",
+        group="Detection", kind="bool",
     ),
     FieldSpec(
         name="detections_retention_days", label="Detections retention (days)",
@@ -147,7 +164,7 @@ RADIO_FIELDSPECS: list[FieldSpec] = [
     FieldSpec(
         name="fingerprinter_enabled", label="Library fingerprinter",
         help="Fingerprint library tracks so radio samples match songs you already own without an online lookup.",
-        group="Fingerprinting", kind="bool", tier="restart",
+        group="Fingerprinting", kind="bool",
     ),
     FieldSpec(
         name="fingerprinter_match_threshold", label="Match threshold",

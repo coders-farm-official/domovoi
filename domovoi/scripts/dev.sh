@@ -16,8 +16,9 @@ REPO_ROOT="$(cd "$CORE_DIR/.." && pwd)"
 # below refuses.
 (cd "$REPO_ROOT" && python -m domovoi.env_bootstrap --repair)
 
-(cd "$CORE_DIR" && docker compose up -d postgres)
-(cd "$CORE_DIR" && docker compose run --rm flyway)
+# stdin from /dev/null: compose never stops on a question.
+(cd "$CORE_DIR" && docker compose up -d postgres </dev/null)
+(cd "$CORE_DIR" && docker compose run --rm flyway </dev/null)
 
 # Web answers (the weather, "check that online", news topics) go through the
 # local search helper, SearXNG. Start it when this box is answered Yes or
@@ -29,7 +30,7 @@ case "$(printf '%s' "${DOMOVOI_MANAGE_SEARXNG:-1}" | tr '[:upper:]' '[:lower:]')
     INTERNET_POLICY="$(cd "$REPO_ROOT" && python -m domovoi.egress --print-policy 2>/dev/null | tr -d '[:space:]' || true)"
     case "$INTERNET_POLICY" in
       always|sometimes)
-        (cd "$CORE_DIR" && docker compose up -d searxng) \
+        (cd "$CORE_DIR" && docker compose up -d searxng </dev/null) \
           || echo "warning: could not start the search helper (SearXNG); web answers stay off until it runs: (cd domovoi && docker compose up -d searxng)" >&2
         ;;
     esac
