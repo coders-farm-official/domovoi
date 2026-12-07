@@ -1,4 +1,4 @@
--- V112 — HEIC photos paired with their JPEG copy (1.6.0; design note
+-- V113 — HEIC photos paired with their JPEG copy (1.6.0; design note
 -- 1.6.0/FRIEND-SHARES.md section 1.3, owner question 18).
 --
 -- The house never decodes HEIC itself (there is no permissively licensed
@@ -12,7 +12,7 @@
 -- Deleting the JPEG's row unpairs the HEIC (SET NULL); a HEIC with no pair
 -- stays as before.
 --
--- (V111 is held for P3's received-file flags.)
+-- (V112 is held for P3's received-file flags.)
 --
 -- IF NOT EXISTS throughout. No semicolon or double dash inside a
 -- statement: the test kits split this file naively.

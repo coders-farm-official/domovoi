@@ -1,4 +1,4 @@
--- V109 — Photos and files between friend houses: the share records (1.6.0,
+-- V110 — Photos and files between friend houses: the share records (1.6.0,
 -- P2 and P3; design note 1.6.0/FRIEND-SHARES.md section 5.1).
 --
 -- A share is one offer of photos (P2) or files (P3) between this house and

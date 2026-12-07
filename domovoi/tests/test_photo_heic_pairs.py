@@ -1,4 +1,4 @@
-"""HEIC photos paired with their JPEG copy (1.6.0, V112; FRIEND-SHARES
+"""HEIC photos paired with their JPEG copy (1.6.0, V113; FRIEND-SHARES
 1.3, owner question 18).
 
 The phones upload a HEIC photo with a JPEG copy of the same name. The
