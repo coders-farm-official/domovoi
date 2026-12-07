@@ -54,11 +54,14 @@ function addrKey (host, port) {
 }
 
 class Endpoint extends EventEmitter {
-  constructor ({ port, log = () => {}, loopbackOk = false, udx = new UDX() } = {}) {
+  // ownAddresses: this machine's own addresses (LAN and IPv6), read when
+  // needed, so a candidate that is this helper itself is never probed.
+  constructor ({ port, log = () => {}, loopbackOk = false, udx = new UDX(), ownAddresses = () => [] } = {}) {
     super()
     this.port = port
     this.log = log
     this.loopbackOk = loopbackOk
+    this.ownAddresses = ownAddresses
     this.udx = udx
     this.sockets = {}
     this.attempts = new Map() // attempt id hex -> Attempt
@@ -102,6 +105,16 @@ class Endpoint extends EventEmitter {
     }
   }
 
+  // Whether host:port is this helper's own port. Two friend houses often
+  // have the same LAN address (both 192.168.1.100, say): the friend's LAN
+  // candidate is then this helper itself, and its own probes would pass
+  // the MAC (both sides hold the same tokens).
+  isSelf (host, port) {
+    if (port !== this.port) return false
+    if (host === '::1' || /^127\./.test(host)) return true
+    return this.ownAddresses().includes(host)
+  }
+
   send (family, buf, port, host) {
     const s = this.sockets[family]
     if (!s) return false
@@ -128,7 +141,9 @@ class Endpoint extends EventEmitter {
   }
 
   // One STUN lookup to `server` ({ name, port }): its answer, or null.
-  async lookup (server, { resolve = dns.lookup } = {}) {
+  // `stats.sent` counts the lookups whose request actually went out (the
+  // name resolved), so "nobody answered" can be told from "no DNS".
+  async lookup (server, { resolve = dns.lookup, stats = null } = {}) {
     let host
     try {
       host = (await resolve(server.name, { family: 4 })).address
@@ -139,6 +154,7 @@ class Endpoint extends EventEmitter {
     const { txid, packet } = stun.request()
     const key = txid.toString('hex')
     const release = this.allow(host, server.port)
+    if (stats) stats.sent = (stats.sent || 0) + 1
     try {
       for (let i = 0; i < 2; i++) {
         const got = new Promise(resolve => {
@@ -219,7 +235,7 @@ class Attempt {
     if (this.closed) return Promise.resolve({ ok: false, reason: 'cancelled' })
     const active = step === 'punch' || (step === 'dial') === this.initiator
     const targets = this.remote.filter(c => this.ep.sockets[c.family] &&
-      nat.usable(c.address, { loopbackOk: this.ep.loopbackOk }) &&
+      nat.usable(c.address, { loopbackOk: this.ep.loopbackOk }) && !this.ep.isSelf(c.address, c.port) &&
       (step === 'punch' || DIAL_KINDS.has(c.kind)))
     for (const t of targets) this.releases.push(this.ep.allow(t.address, t.port))
     this.confirmed = new Map()
@@ -255,6 +271,7 @@ class Attempt {
 
   _onProbe (family, buf, rinfo) {
     if (this.closed || !this._finish) return
+    if (this.ep.isSelf(rinfo.host, rinfo.port)) return // our own probe, looped back
     const p = probe.verify(this.key, buf)
     if (!p) return // wrong MAC: no answer at all
     const k = addrKey(rinfo.host, rinfo.port)

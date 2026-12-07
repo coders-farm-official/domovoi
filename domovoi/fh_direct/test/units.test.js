@@ -69,6 +69,12 @@ test('addresses a probe may go to', () => {
 test('NAT labels from two STUN answers', () => {
   const a = (address, port) => ({ address, port })
   assert.equal(nat.classify([], 6372), 'unknown')
+  // Nobody answered: blocked only when two servers were really asked.
+  assert.equal(nat.classify([], 6372, [], 2), 'udp_blocked')
+  assert.equal(nat.classify([null, null], 6372, [], 2), 'udp_blocked')
+  assert.equal(nat.classify([], 6372, [], 1), 'unknown')
+  assert.equal(nat.classify([], 6372, [], 0), 'unknown') // lookups off, or no DNS
+  assert.equal(nat.classify([a('203.0.113.7', 6372)], 6372, [], 2), 'keeps_port')
   assert.equal(nat.classify([a('203.0.113.7', 6372), a('203.0.113.7', 6372)], 6372), 'keeps_port')
   assert.equal(nat.classify([a('203.0.113.7', 41000), a('203.0.113.7', 41000)], 6372), 'one_mapping')
   assert.equal(nat.classify([a('203.0.113.7', 41000), a('203.0.113.7', 41001)], 6372), 'changes_port')

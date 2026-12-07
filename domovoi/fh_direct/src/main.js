@@ -28,12 +28,17 @@ class Helper {
     this.write = write || (o => process.stdout.write(JSON.stringify(o) + '\n'))
     this.log = log || (m => process.stderr.write(control.redact(m) + '\n'))
     this.router = router || new Router()
-    this.ep = endpoint || new Endpoint({ port, log: this.log, loopbackOk })
+    this.ep = endpoint || new Endpoint({ port, log: this.log, loopbackOk, ownAddresses: () => this._own() })
     this.loopbackOk = loopbackOk
     this.localAddresses = localAddresses || (() => nat.localAddresses())
     this.prepared = new Map() // attempt hex -> { keyPair, token, at }
     this.live = new Map() // attempt hex -> { attempt, stream, mux }
     this.bound = false
+  }
+
+  _own () {
+    const { lan, ipv6 } = this.localAddresses()
+    return [...lan, ...ipv6]
   }
 
   start () {
@@ -87,14 +92,17 @@ class Helper {
     }
     report.stun = []
     const answers = []
+    const stats = { sent: 0 }
     for (const s of o.stun.slice(0, 2)) {
-      const a = this.bound ? await this.ep.lookup(s) : null
+      const a = this.bound ? await this.ep.lookup(s, { stats }) : null
       report.stun.push({ name: s.name, ok: !!a })
       this.log(a ? `STUN ${s.name} answered` : `STUN ${s.name} did not answer`)
       if (a) answers.push(a)
     }
     report.mapped = answers[0] ? { address: answers[0].address, port: answers[0].port } : null
-    report.nat = nat.classify(answers, this.port, local.lan)
+    // Two servers asked and neither answered: outgoing UDP is blocked here
+    // (TRANSPORT.md 5, "This network doesn't allow direct connections").
+    report.nat = nat.classify(answers, this.port, local.lan, stats.sent)
     const situation = nat.routerSituation(report.external, answers[0] && answers[0].address)
     report.carrier_nat = situation.carrierNat
     report.two_routers = situation.twoRouters
