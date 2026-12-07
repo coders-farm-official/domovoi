@@ -521,6 +521,13 @@ async def test_web_clear_needs_an_admin_bearer_and_log_needs_an_adult(db_session
         assert r.status_code == 200 and r.json()["can_clear"] is False
         r = await c.get("/api/kids-rooms/log", headers={**household, KEY_HEADER: "key-kit-phone"})
         assert r.status_code == 403 and r.json()["code"] == "not_a_household_adult"
+        # The household token's answers set the read-only media cookie
+        # (#131, R7F-WEB-1): it reads like the household token, so with it
+        # alone the log is still for an adult's phone only...
+        r = await c.get("/api/kids-rooms/log")
+        assert r.status_code == 403 and r.json()["code"] == "not_a_household_adult"
+        # ...and with neither the token nor the cookie it is nothing at all.
+        c.cookies.clear()
         assert (await c.get("/api/kids-rooms/log")).status_code == 401
         # The phone's list: Sam's phone may listen to the nursery.
         r = await c.get("/api/kids-rooms/mine", headers={**household, KEY_HEADER: "key-sam-phone"})
