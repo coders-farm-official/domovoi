@@ -515,6 +515,66 @@ namespace Domovoi.Windows.Helper
             o.Say("set " + Paths.ServiceName + " to Manual and left it stopped");
         }
 
+        // -- existing-house: is there a Domovoi with data here already? --
+        // Setup asks before it changes anything, so a hand-run Setup over
+        // an install (a repair or an upgrade) never offers to remove it if
+        // it fails, and never parks it. house=yes when the distro's disk
+        // (the database, settings and the house identity) is in
+        // Paths.Distro, or DomovoiHost recorded an import or a finished
+        // provision (host-state.json). It errs towards yes: a wrong yes
+        // only means a failed first install isn't offered the undo, a
+        // wrong no would offer to delete a house. A folder that is a link
+        // counts as a disk: nothing is guessed through it.
+        public static void ExistingHouse(Output o)
+        {
+            bool disk = false, imported = false, provisioned = false;
+            try
+            {
+                disk = File.Exists(Paths.DistroDisk) || (Directory.Exists(Paths.Distro) && Folders.IsReparse(Paths.Distro));
+            }
+            catch (IOException) { disk = true; }
+            catch (UnauthorizedAccessException) { disk = true; }
+            Dictionary<string, object> st = null;
+            try { st = ReadHostFile(Path.Combine(Paths.HostOut, "host-state.json")); }
+            catch (FormatException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidOperationException) { }
+            if (st != null)
+            {
+                imported = Json.Bool(st, "imported") == true;
+                provisioned = Json.Str(st, "result") == "ok";
+            }
+            o.Kv("disk", disk ? "yes" : "no");
+            o.Kv("imported", imported ? "yes" : "no");
+            o.Kv("provisioned", provisioned ? "yes" : "no");
+            o.Kv("house", disk || imported || provisioned ? "yes" : "no");
+            // DomovoiHost as Setup found it, before it changes anything: a
+            // failure puts it back so (running: started again; stopped and
+            // Automatic: stopped, Automatic; stopped and Manual, a parked
+            // half-install or an owner's choice: parked again).
+            string svc = "missing", start = "";
+            try
+            {
+                using (var s = HostService.Find())
+                {
+                    if (s != null)
+                    {
+                        s.Refresh();
+                        svc = s.Status == ServiceControllerStatus.Running ? "running"
+                            : s.Status == ServiceControllerStatus.Stopped ? "stopped" : "pending";
+                        start = s.StartType == ServiceStartMode.Automatic ? "auto"
+                            : s.StartType == ServiceStartMode.Manual ? "manual"
+                            : s.StartType == ServiceStartMode.Disabled ? "disabled" : "";
+                    }
+                }
+            }
+            catch (InvalidOperationException) { svc = ""; start = ""; }
+            catch (System.ComponentModel.Win32Exception) { svc = ""; start = ""; }
+            o.Kv("service", svc);
+            o.Kv("start", start);
+        }
+
         public static void HostRetry(Output o)
         {
             Ledger l = NeedLedger();

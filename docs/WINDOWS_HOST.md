@@ -153,9 +153,28 @@ signature, before it runs it.
    models, less without them); **Stop Setup** stops waiting, and after four hours Setup asks
    whether to keep waiting. When `provision.sh` asks for a restart of the
    distro, the service does it and runs the script once more to confirm.
-   If you stop Setup and don't remove what it did, the service is set to
-   Manual and left stopped, so it doesn't carry on at every boot; running
-   Setup again picks up where it stopped.
+   If a first install stops or fails, Setup asks whether to remove what it
+   changed so far; **No**, keep it, is the default. Kept, the service is
+   set to Manual and left stopped, so it doesn't carry on at every boot;
+   running Setup again picks up where it stopped. (Data brought back from
+   the last install is never offered for removal.)
+
+   **Run again over an existing Domovoi** (a repair or an upgrade by hand,
+   such as after a Windows update that didn't finish), a failure never
+   offers to remove anything and never parks the service: your Domovoi
+   and its data (the database, settings and the house's identity) are
+   kept as they were, and Setup puts DomovoiHost back as it found it: if
+   it was running, back to Automatic and started again; if it was
+   stopped, left stopped with its start type (stopped and Manual, as a
+   half-finished install that was kept, stays Manual, so it doesn't carry
+   on at every boot). Not when Windows is about to restart: nothing
+   changed it yet, and it starts by itself after the restart, as the
+   Preparing page says. The last page says what failed
+   and has **Copy logs**; run Setup again to carry on. Setup decides
+   this before it changes anything, from the helper's `existing-house`:
+   the distro's disk in `C:\ProgramData\Domovoi\distro`, or DomovoiHost's
+   record of an import or a finished setup (`host-state.json`). A first
+   install that carries on after a restart is still a first install.
 
    **The ports are checked again** where it matters: the downloads take
    most of the install, and a program can take a port meanwhile (a Docker
@@ -437,8 +456,10 @@ what is already gone.
 - **Remove everything** deletes the database, history, voice profiles and
   the house's identity with the distro (`wsl --unregister`), after a second
   confirmation; every room must then be set up again after a new install.
-  Setup's own undo of a failed first install removes everything
-  (`/KEEPDATA=0`); a silent uninstall otherwise keeps the data.
+  Setup's own undo of a failed first install, when you answer Yes,
+  removes everything (`/KEEPDATA=0 /SETUPUNDO=1`; Setup never offers it
+  over an existing Domovoi). Any other silent uninstall keeps the data,
+  `/KEEPDATA=0` included.
 
 To see what uninstall would do: add `--keep-data` to the dry run below for
 the default.
@@ -943,8 +964,10 @@ That is a pattern match, not a guarantee: look through the copies before
 you share them.
 
 - **Setup stopped partway:** run Setup again; it carries on, and
-  `provision.sh` resumes where it stopped. Or uninstall, which undoes a
-  half-finished setup too. On a Domovoi that was already running, the tray
+  `provision.sh` resumes where it stopped. Over an existing Domovoi, a
+  Setup that stops keeps Domovoi and its data as they were, and starts it
+  again if it was running. A first install that stopped can also be uninstalled, which
+  undoes a half-finished setup too. On a Domovoi that was already running, the tray
   icon's menu and the dashboard's Version card say a Setup didn't finish,
   where and why, until one does.
 - **Setup run again "didn't update Linux":** by design. Setup over an

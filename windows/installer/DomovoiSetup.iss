@@ -265,6 +265,16 @@ var
     is written. }
   UpdateMode, LinuxFirst, TraysStopped, ResultWritten, HostStopped: Boolean;
   SavedInternet, SavedMediaRoot, LinuxOutcome: String;
+  { A hand-run Setup over a Domovoi that has data already (a repair or an
+    upgrade; FindExistingHouse, decided in InitializeSetup before anything
+    changes). Its failure never offers "Remove what Setup has changed"
+    (that uninstalls, and the undo deletes the database) and never parks
+    the service: DomovoiHost goes back as Setup found it (HostWasRunning,
+    and HostStartType: auto, manual, disabled or '' unknown, from the
+    same probe), unless Windows is about to restart (RestartPending; it
+    starts by itself then). }
+  ExistingHouse, HostWasRunning, RestartPending: Boolean;
+  HostStartType: String;
   { The Ubuntu image the job step hands DomovoiHost: the download, or (an
     update) the pinned copy DomovoiHost's folder already holds. }
   ImagePath: String;
@@ -1513,7 +1523,17 @@ begin
   else
   begin
     WizardForm.FinishedHeadingLabel.Caption := 'Setup did not finish';
-    if UndoOnExit then
+    if ExistingHouse then
+    begin
+      WizardForm.FinishedLabel.Caption := FailureText + #13#10#13#10 + 'Your Domovoi and its data are kept as they were. Run Setup again to carry on.';
+      if HostStopped and HostWasRunning and not RestartPending then
+        WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + ' Domovoi starts again when you click Finish.'
+      else if HostStopped and not RestartPending then
+        WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + ' Domovoi stays stopped, as it was before Setup.';
+    end
+    else if UseKeptDir <> '' then
+      WizardForm.FinishedLabel.Caption := FailureText + #13#10#13#10 + 'The data kept from your last install is safe: Setup doesn''t remove it. Run Setup again to carry on.'
+    else if UndoOnExit then
       WizardForm.FinishedLabel.Caption := FailureText + #13#10#13#10 + 'When you click Finish, Domovoi''s uninstaller removes everything Setup changed.'
     else
       WizardForm.FinishedLabel.Caption := FailureText + #13#10#13#10 + 'What Setup changed so far is still there. Run Setup again to carry on, or remove it with Settings > Apps > Installed apps > Domovoi > Uninstall.';
@@ -1532,12 +1552,18 @@ end;
 
 { True when the user clicked Stop Setup and confirmed. }
 function StopConfirmed: Boolean;
+var
+  Stop: Boolean;
 begin
   Result := False;
   if not StopRequested then
     Exit;
   StopRequested := False;
-  if MsgBox('Stop Setup now? Domovoi is not finished. You can run Setup again later and it carries on, or remove what Setup did.', mbConfirmation, MB_YESNO) = IDYES then
+  if ExistingHouse then
+    Stop := MsgBox('Stop Setup now? Setup is not finished. Your Domovoi and its data are kept as they were, and you can run Setup again later to carry on.', mbConfirmation, MB_YESNO) = IDYES
+  else
+    Stop := MsgBox('Stop Setup now? Domovoi is not finished. You can run Setup again later and it carries on, or remove what Setup did.', mbConfirmation, MB_YESNO) = IDYES;
+  if Stop then
   begin
     FailureText := 'You stopped Setup before Domovoi was ready.';
     Result := True;
@@ -2077,6 +2103,38 @@ begin
   Result := True;
 end;
 
+{ -- a hand-run Setup over an existing Domovoi --------------------------- }
+
+{ True when this PC already has a Domovoi with data: the helper's
+  existing-house (the distro's disk is in C:\ProgramData\Domovoi\distro, or
+  DomovoiHost recorded an import or a finished provision). Asked once, in
+  InitializeSetup, before anything changes, so a first install that stops
+  half-way is never taken for one, and a first install that carries on
+  after a restart (/resume=1, still before any disk) is still a first
+  install. A helper that can't answer: the same disk and record checked
+  here, erring towards yes (a wrong yes only drops the undo offer; a wrong
+  no would offer to delete a house). }
+function FindExistingHouse: Boolean;
+var
+  Lines: TArrayOfString;
+  Code: Integer;
+begin
+  if RunHelper(TmpHelper, 'existing-house', Lines, Code) and (Code = 0) and (KvValue(Lines, 'house') <> '') then
+  begin
+    Result := KvValue(Lines, 'house') <> 'no';
+    HostStartType := KvValue(Lines, 'start');
+    Log('Existing Domovoi: ' + KvValue(Lines, 'house') + ' (disk ' + KvValue(Lines, 'disk') + ', imported ' +
+      KvValue(Lines, 'imported') + ', provisioned ' + KvValue(Lines, 'provisioned') + '; DomovoiHost ' +
+      KvValue(Lines, 'service') + ', start ' + HostStartType + ')');
+    Exit;
+  end;
+  { The distro folder as a link counts too, as the helper does. }
+  Result := FileExists(ExpandConstant('{commonappdata}\Domovoi\distro\ext4.vhdx')) or
+    (DirExists(ExpandConstant('{commonappdata}\Domovoi\distro')) and not IsPlainDir(ExpandConstant('{commonappdata}\Domovoi\distro'))) or
+    FileExists(ExpandConstant('{commonappdata}\Domovoi\host\out\host-state.json'));
+  Log('Existing Domovoi: the helper did not answer (' + KvValue(Lines, 'error') + '); by the files: ' + IntToStr(Ord(Result)));
+end;
+
 { The outcome, for the tray: /updateresult names the file (a result.txt). }
 procedure WriteUpdateResult;
 var
@@ -2168,6 +2226,8 @@ begin
   ExtractTemporaryFile('{#Helper}');
   { An offline kit beside this Setup, or /kit= (never for an update: the
     Windows update comes from the release, online). }
+  if not UpdateMode then
+    ExistingHouse := FindExistingHouse;
   if not UpdateMode then
     KitRoot := FindKit;
   if KitRoot <> '' then
@@ -2475,7 +2535,7 @@ begin
     NextWords;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function PrepareToInstallSteps(var NeedsRestart: Boolean): String;
 var
   Lines: TArrayOfString;
   Code: Integer;
@@ -2502,6 +2562,13 @@ begin
     and the tray icons, theirs. }
   if FileExists(AppHelper) then
   begin
+    { Whether it ran, so a failure over an existing Domovoi puts it back
+      as it was (DeinitializeSetup: running, started again; stopped, left
+      stopped with its start type, HostStartType, put back). Unknown counts
+      as running. }
+    HostWasRunning := True;
+    if RunHelper(AppHelper, 'host-status', Lines, Code) and (KvValue(Lines, 'service') = 'stopped') then
+      HostWasRunning := False;
     HostStopped := True;
     RunHelper(AppHelper, 'host-stop', Lines, Code);
   end;
@@ -2520,6 +2587,7 @@ begin
         Exit;
       end;
       NeedsRestart := True;
+      RestartPending := True;
       Result := 'Windows has to restart to finish turning on Virtual Machine Platform. Setup starts again by itself after you sign in, and carries on from here.';
       FailureText := Result;
       Exit;
@@ -2551,6 +2619,7 @@ begin
         Exit;
       end;
       NeedsRestart := True;
+      RestartPending := True;
       Result := 'Windows has to restart to finish installing WSL. Setup starts again by itself after you sign in, and carries on from here.';
       Exit;
     end;
@@ -2559,6 +2628,20 @@ begin
   end;
   if Result <> '' then
     FailureText := Result;
+end;
+
+{ The Preparing page shows only what PrepareToInstallSteps returns: over
+  an existing Domovoi it also says the house is kept, and, before a
+  restart, whether Domovoi starts again after it (DomovoiHost was stopped
+  to replace its file, and starts at boot as it did). }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := PrepareToInstallSteps(NeedsRestart);
+  if (Result = '') or UpdateMode or not ExistingHouse then
+    Exit;
+  Result := Result + #13#10#13#10 + 'Your Domovoi and its data are kept as they were.';
+  if RestartPending and HostStopped and HostWasRunning then
+    Result := Result + ' Domovoi is stopped until Windows restarts, and starts again after the restart.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -2576,10 +2659,20 @@ begin
         uninstall deletes the database), and the service isn't parked:
         Domovoi keeps running as it is, and the result says what failed. }
       Log('Update mode: the repair did not finish; everything is kept as it is: ' + FailureText)
+    else if not InstallOk and ExistingHouse then
+      { The same over an existing Domovoi run by hand (a repair or an
+        upgrade): nothing is offered for removal, nothing is parked, and
+        DeinitializeSetup starts DomovoiHost again. }
+      Log('Over an existing Domovoi: Setup did not finish; Domovoi and its data are kept as they were: ' + FailureText)
     else if not InstallOk then
     begin
-      UndoOnExit := MsgBox(FailureText + #13#10#13#10 + 'Remove what Setup has changed so far? (Recommended unless you want to run Setup again later to carry on. Either way, the last page has a Copy logs button.)',
-        mbConfirmation, MB_YESNO) = IDYES;
+      { A first install. Data kept from the last install that this run
+        brought back (UseKeptDir) is the household's: never offered for
+        removal either. Otherwise asked, with No (keep) the default, also
+        when message boxes are suppressed. }
+      if UseKeptDir = '' then
+        UndoOnExit := SuppressibleMsgBox(FailureText + #13#10#13#10 + 'Remove what Setup has changed so far? If you keep it, you can run Setup again later to carry on. Either way, the last page has a Copy logs button.',
+          mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
       { Kept for later: DomovoiHost stopped and set to Manual, so it doesn't
         start provisioning again at every boot. Setup sets it back. }
       if not UndoOnExit and FileExists(AppHelper) then
@@ -2592,6 +2685,7 @@ procedure DeinitializeSetup;
 var
   Code: Integer;
   Lines: TArrayOfString;
+  HostVerb: String;
 begin
   { The code was only ever in memory; drop it. }
   SetupCodeText := '';
@@ -2612,9 +2706,40 @@ begin
     { This account's icon again (the others start at their sign-in). }
     if TraysStopped then
       StartTray;
+  end
+  else if ExistingHouse then
+  begin
+    { A hand-run Setup over an existing Domovoi: never the undo, and, every
+      way it can fail after the host was stopped, DomovoiHost put back as
+      Setup found it (the account step sets it to Automatic, and the run
+      may have started it), best effort: running, back to Automatic and
+      started (host-start does both), as the update does; stopped and
+      Automatic, stopped (host-stop keeps the start type); stopped and
+      Manual or Disabled (a parked half-install, or the owner's choice),
+      stopped and Manual again (host-park), so it doesn't provision at
+      every boot. Not when Windows is about to restart: nothing changed
+      it yet, and it starts (or not) by itself then. }
+    UndoOnExit := False;
+    if HostStopped and not InstallOk and not RestartPending and FileExists(AppHelper) then
+    begin
+      if HostWasRunning then
+        HostVerb := 'host-start'
+      else if (HostStartType = 'manual') or (HostStartType = 'disabled') then
+        HostVerb := 'host-park'
+      else
+        HostVerb := 'host-stop';
+      if RunHelper(AppHelper, HostVerb, Lines, Code) and (Code = 0) then
+        Log('Over an existing Domovoi: DomovoiHost put back as it was after the failure (' + HostVerb + ')')
+      else
+        Log('Over an existing Domovoi: ' + HostVerb + ' did not work: ' + KvValue(Lines, 'error'));
+    end;
+    if TraysStopped and not InstallOk and FileExists(ExpandConstant('{app}\DomovoiTray.exe')) then
+      StartTray;
   end;
+  { Only a first install's own undo, which says so (/SETUPUNDO=1): the
+    uninstaller keeps the data of any other silent run. }
   if UndoOnExit and FileExists(ExpandConstant('{uninstallexe}')) then
-    Exec(ExpandConstant('{uninstallexe}'), '/SILENT /NORESTART /KEEPDATA=0', '', SW_SHOWNORMAL, ewNoWait, Code);
+    Exec(ExpandConstant('{uninstallexe}'), '/SILENT /NORESTART /KEEPDATA=0 /SETUPUNDO=1', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 { -- uninstall (PLAN 7) ------------------------------------------------- }
@@ -2622,9 +2747,11 @@ end;
 { Keep the data (the default, S3-4) or remove everything: asked first. Kept:
   the distro's disk, with the database, settings and the house identity,
   in an administrators-only C:\ProgramData\Domovoi-kept-<time>; the next
-  Setup offers to use it, so the rooms reconnect by themselves. Silent
-  (Setup's own undo of a failed first install passes /KEEPDATA=0): as the
-  command line says, keep by default. }
+  Setup offers to use it, so the rooms reconnect by themselves. Silent:
+  the data is kept. Only Setup's own undo of a failed first install
+  removes it (/KEEPDATA=0 with /SETUPUNDO=1, which Setup passes only when
+  it found no Domovoi with data before it started); /KEEPDATA=0 alone is
+  refused and the data kept. }
 function InitializeUninstall: Boolean;
 var
   Choice: Integer;
@@ -2632,7 +2759,14 @@ begin
   Result := True;
   UninstallKeepData := ExpandConstant('{param:keepdata|1}') <> '0';
   if UninstallSilent then
+  begin
+    if not UninstallKeepData and (ExpandConstant('{param:setupundo|0}') <> '1') then
+    begin
+      Log('A silent uninstall with /KEEPDATA=0 that isn''t Setup''s own undo of a first install: the data is kept');
+      UninstallKeepData := True;
+    end;
     Exit;
+  end;
   Choice := TaskDialogMsgBox('Keep your Domovoi data?',
     'Keep my data (recommended): Domovoi is removed, and its database, settings and the house''s identity are kept on this PC (C:\ProgramData\Domovoi-kept-..., administrators only). Install Domovoi again and it picks them up: your rooms reconnect by themselves.' + #13#10#13#10 +
     'Remove everything: also deletes the database (history, voice profiles, settings) and the house''s identity. Every room must then be set up again after a new install.' + #13#10#13#10 +
