@@ -719,6 +719,8 @@ const VoicesPanel = () => {
  *   POST  /api/config/version/pull · git pull --ff-only → { pulled, new_sha, error, notice }
  *   POST  /api/config/version/channel · follow stable or main; HEAD never moves → { ok, changed, channel, error }
  *   POST  /api/config/version/dev-notice/dismiss · the one-time development-channel notice is read → { ok }
+ *   POST  /api/config/version/put-back · after a refused update, the files back to the installed commit
+ *                                    (files_not_installed; an admin's, confirmed) → { ok, message, error, … }
  *   POST  /api/config/version/restart · bounce core+web, or start the update unit → { ok, mode, units, error }
  *   POST  /api/config/version/windows-request · a Windows install: ask the tray for the Windows step → { ok, request, tray }
  *   POST  /api/config/version/windows-request/cancel · withdraw it while nobody at the PC has started it → { ok }
@@ -1413,6 +1415,8 @@ const VersionSection = () => {
   const [fire, node] = useToast();
   const [checking, setChecking] = React.useState(false);
   const [pulling, setPulling] = React.useState(false);
+  // "Put the files back" (files_not_installed) is being sent.
+  const [puttingBack, setPuttingBack] = React.useState(false);
   // The restart under way: 'apply' (Restart to apply changes) or 'plain'
   // (Restart Domovoi); null when there is none.
   const [restarting, setRestarting] = React.useState(null);
@@ -1743,6 +1747,35 @@ const VersionSection = () => {
     }
   };
 
+  // A refused update left the program files at a commit the update unit
+  // never installed (files_not_installed): put them back to the installed
+  // one. An admin's press, confirmed every time; the server moves nothing
+  // by itself, and refuses when the files changed since this read.
+  const putBack = async () => {
+    const f = core && core.files_not_installed;
+    if (!f) return;
+    if (!await askConfirm(
+      `Put the files back to ${f.installed_version}?\n\n` +
+      `The program files on this server are at ${f.checkout_version}, which was never installed. ` +
+      `Domovoi moves them back to the installed version (${shortCommit(f.installed_sha)}). ` +
+      'Nothing else changes, and nothing restarts. If any program file was changed by hand, ' +
+      'Domovoi says so and changes nothing.'
+    )) return;
+    setPuttingBack(true);
+    try {
+      const res = await apiPost('/api/config/version/put-back',
+                                { checkout_sha: f.checkout_sha, installed_sha: f.installed_sha });
+      if (res && res.ok) fire(res.message || `Put back to ${f.installed_version}.`);
+      else fire(`Not put back: ${(res && res.error) || 'unknown'}`);
+    } catch (e) {
+      reportMutationFailure(fire, 'the put-back', e);
+    } finally {
+      setPuttingBack(false);
+      setStatus(null);
+      refreshCore();
+    }
+  };
+
   // The restart itself (confirm, bounce, wait for the server to come back)
   // is restartDomovoiServer in components.jsx, shared with the Plugins
   // page's "restart to finish the upgrade". `plain`: Restart Domovoi, with
@@ -1859,6 +1892,11 @@ const VersionSection = () => {
   // to offer but another check later.
   const badSha = core && core.bad_sha;
   const upstreamIsBad = !!(badSha && status && status.upstream_sha === badSha);
+  // The last update was refused and the checkout is a commit the update
+  // unit never installed (git_version.files_not_installed): the put-back's
+  // offer below.
+  const notInstalled = core && core.files_not_installed && core.files_not_installed.checkout_sha
+    ? core.files_not_installed : null;
   // One action at a time, in the order the operator actually needs them:
   // code already on disk beats fetching more of it, and "check" is only
   // honest when we have no reason to think anything is pending.
@@ -2119,6 +2157,36 @@ const VersionSection = () => {
         </div>
       )}
       {lastUpdate && <LastUpdateWarnings lastUpdate={lastUpdate}/>}
+      {notInstalled && mode !== 'busy' && (
+        // R7F-UPDATE-1: the update was refused, and the checkout is a
+        // commit the update unit never installed. The offer is an admin's;
+        // nothing moves without the press and its confirmation.
+        <div className="version-not-installed" style={{ padding: '0 16px 12px', fontSize: 12, color: 'var(--warn-ink)',
+                                                       display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <span>
+            The program files on this computer are at a version that wasn’t installed
+            (<span className="mono">{notInstalled.checkout_version}</span>).{' '}
+            {notInstalled.running_installed
+              ? 'The house is still running the installed version, but a restart would use these files.'
+              : 'Domovoi is already running these files: it restarted after they changed.'}
+            {notInstalled.installed_present
+              ? <React.Fragment>{' '}Put the files back to the installed version
+                  (<span className="mono">{notInstalled.installed_version}</span>)?</React.Fragment>
+              : <React.Fragment>{' '}This server’s copy of the code doesn’t hold the installed version
+                  (<span className="mono">{notInstalled.installed_version}</span>), so the files can’t be put back from here.</React.Fragment>}
+            {notInstalled.installed_present && !admin && ' An admin can put them back here.'}
+          </span>
+          {notInstalled.installed_present && admin && (
+            <span>
+              <Button variant="secondary" icon="rotate-ccw" onClick={putBack}
+                      disabled={puttingBack || pulling || !!restarting}
+                      title="moves the program files back to the version the update installed; asks first, restarts nothing">
+                {puttingBack ? 'Putting back…' : 'Put the files back'}
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
       {codePending && mode !== 'busy' && (
         <div style={{ padding: '0 16px 12px', fontSize: 12, color: 'var(--warn-ink)' }}>
           New code is on disk but this process is still running the old

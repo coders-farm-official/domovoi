@@ -106,8 +106,9 @@ def _run(*args: str) -> subprocess.CompletedProcess[str]:
     CalledProcessError is NOT raised here since check=False); the async
     wrappers catch and translate. No prompts, and the timeout holds
     (:mod:`domovoi.git_run`)."""
-    # The fast-forward writes the whole update into the tree: its own bound.
-    timeout = _MERGE_TIMEOUT_SEC if args[:1] == ("merge",) else _GIT_TIMEOUT_SEC
+    # The fast-forward writes the whole update into the tree, and the
+    # put-back (files_not_installed) the whole way back: their own bound.
+    timeout = _MERGE_TIMEOUT_SEC if args[:1] in (("merge",), ("reset",)) else _GIT_TIMEOUT_SEC
     return _git(args, timeout)
 
 
@@ -260,11 +261,13 @@ async def version_state() -> dict:
         track = {"branch": None, "remote": None, "merge": None, "channel": None, "intended": None}
         newest = None
         dev_notice = False
+        not_installed = None
     else:
         checkout_label = await asyncio.to_thread(_checkout_label, checkout)
         track = await asyncio.to_thread(tracking)
         newest = await asyncio.to_thread(latest_release)
         dev_notice = await asyncio.to_thread(dev_channel_migration, track)
+        not_installed = await asyncio.to_thread(files_not_installed, last)
     return {
         # `sha` stays for backwards compatibility with existing callers —
         # and now means the RUNNING code, which is what they meant to ask.
@@ -332,6 +335,12 @@ async def version_state() -> dict:
         # A commit that failed to apply and was rolled back. The panel stops
         # offering a pull while the upstream still points at it.
         "bad_sha": _bad_sha(last),
+        # The last update was refused and the checkout is not the commit the
+        # update unit last applied (files_not_installed): the files a
+        # restart would run were never installed. The Version card offers
+        # an admin the put-back (POST /v1/admin/version/put-back). None
+        # otherwise.
+        "files_not_installed": not_installed,
         # The checkout's signature state (see "Signed updates" below):
         # {status, signer, key, enforced, allowed_signers, detail}.
         "signature": signature,
@@ -1724,6 +1733,198 @@ def _applied_sha() -> str | None:
     except OSError:
         return None
     return text if _FULL_SHA_RE.match(text) else None
+
+
+# ─── Files that were never installed (R7F-UPDATE-1) ──────────────────────
+#
+# A refused update changes nothing: root runs nothing from the checkout
+# (scripts/linux/apply-update.sh, check_upstream and check_signature;
+# scripts/linux/update-verifier.sh). But the checkout itself may already
+# sit at a commit the update unit never installed: a `git pull` by hand as
+# the service user, say. (The dashboard's Pull checks before it moves the
+# tree, and root checks again at the restart.) The core runs its Python
+# from the checkout, so a restart that doesn't go through the update unit
+# (a reboot, systemd starting a core that ended) would run that code.
+#
+# So the Version card says so, and offers to put the files back to the
+# commit the update unit last applied (owner decision 2026-12-07): an
+# admin's press, confirmed every time, never automatic. Domovoi never moves
+# the code back without the household's say. Only the checkout moves: a
+# refused run touched nothing else (no dependencies, no database, no
+# images), so `git reset --keep` to that commit, as the service user (the
+# one this process runs as, who owns the checkout), is the whole put-back.
+# It is refused while tracked files have local changes: those are the
+# household's, and nothing here throws them away.
+
+#: The put-back's refusal while tracked files have local changes.
+PUT_BACK_CHANGES_MESSAGE = (
+    "Some program files were changed by hand on this server, so Domovoi didn't put anything back "
+    "(it never throws away changes). Keep or undo those changes on the server first, then try again"
+)
+
+
+def _tracked_changes() -> list[str] | None:
+    """Blocking. Tracked files with uncommitted changes (``git status
+    --porcelain``, untracked files left out), plus the files hidden from
+    that by skip-worktree or assume-unchanged (whose changes git can't
+    see, as apply-update.sh's preflight says); None when git can't say."""
+    status = _run("status", "--porcelain", "--untracked-files=no")
+    listed = _run("ls-files", "-v")
+    if status.returncode != 0 or listed.returncode != 0:
+        return None
+    out = [line[3:] for line in status.stdout.splitlines() if line.strip()]
+    for line in listed.stdout.splitlines():
+        # "h file": assume-unchanged (a lowercase tag); "S file": skip-worktree.
+        if len(line) > 2 and line[1] == " " and (line[0].islower() or line[0] == "S"):
+            out.append(line[2:])
+    return out
+
+
+def files_not_installed(last: dict | None) -> dict | None:
+    """Blocking. When the update unit's last run was refused and the
+    checkout's HEAD is not the commit it last applied (``applied_sha``,
+    root's file beside last-result.json), what the Version card needs to
+    offer the put-back; else None. Never raises.
+
+    ``{checkout_sha, checkout_version, installed_sha, installed_version,
+    installed_present, running_installed}``: ``installed_present`` is
+    whether the checkout holds the installed commit (the put-back needs
+    it), ``running_installed`` whether this process runs it (else it
+    already runs the files that were never installed)."""
+    if not isinstance(last, dict) or last.get("status") != "refused":
+        return None
+    try:
+        installed = _applied_sha()
+        if installed is None:
+            return None
+        head = _full_sha("HEAD")
+        if head is None or head == installed:
+            return None
+        present = _full_sha(installed) == installed
+        running = boot_sha().removesuffix("-dirty")
+        return {
+            "checkout_sha": head,
+            "checkout_version": version_label(head),
+            "installed_sha": installed,
+            "installed_version": version_label(installed) if present else installed[:7],
+            "installed_present": present,
+            "running_installed": bool(_SHORT_SHA_RE.match(running)) and installed.startswith(running),
+        }
+    except Exception as e:  # noqa: BLE001 — the version card must still render
+        log.warning("can't tell whether the checkout is the installed commit: %s", e)
+        return None
+
+
+def _put_back_answer(error: str) -> dict:
+    return {"ok": False, "changed": False, "sha": None, "version": None, "message": None,
+            "error": error[:_ERROR_MAX_CHARS], "restart_needed": False}
+
+
+def _put_back_locked(checkout_sha: str, installed_sha: str) -> dict:
+    """Blocking. The put-back itself, under :func:`_checkout_lock`."""
+    with _checkout_lock():
+        last = read_last_update()
+        if self_restart.underway(last):
+            raise _CheckoutBusy()
+        state = files_not_installed(last)
+        if state is None:
+            return _put_back_answer(
+                "The program files are already the installed version, so nothing was changed"
+            )
+        if state["checkout_sha"] != checkout_sha or state["installed_sha"] != installed_sha:
+            return _put_back_answer(
+                "The program files changed since this page read them, so nothing was changed. "
+                "Look at the Version card again"
+            )
+        if not state["installed_present"]:
+            return _put_back_answer(
+                f"This server's copy of the code doesn't hold the installed version "
+                f"({installed_sha[:7]}), so the files can't be put back from here; nothing was changed"
+            )
+        changed = _tracked_changes()
+        if changed is None:
+            return _put_back_answer(
+                "git couldn't say whether program files were changed by hand, so nothing was changed"
+            )
+        if changed:
+            shown = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+            return _put_back_answer(f"{PUT_BACK_CHANGES_MESSAGE} (changed: {shown})")
+        head = state["checkout_sha"]
+        _tidy_checkout()
+        try:
+            proc = _run("reset", "--keep", installed_sha)
+        except subprocess.TimeoutExpired:
+            # git_run killed it and removed its locks; what it had written
+            # goes back to HEAD's (the rule the pull's clean-up uses).
+            _put_back(head, installed_sha, "was stopped")
+            raise
+        if proc.returncode != 0:
+            _put_back(head, installed_sha, "failed")
+            return _put_back_answer(
+                f"The files couldn't be put back: {_git_failure(proc, 'git reset failed')}"
+            )
+        now = _full_sha("HEAD")
+        if now != installed_sha:
+            return _put_back_answer(
+                f"git said the files were put back, but the checkout is at {(now or 'an unknown commit')[:7]}"
+            )
+    invalidate_sha_cache()
+    invalidate_label_cache()
+    invalidate_signature_cache()
+    label = state["installed_version"]
+    log.warning(
+        "put back: an admin put the program files back from %s (%s), which the update unit never "
+        "installed, to the installed %s (%s)",
+        head[:12], state["checkout_version"], installed_sha[:12], label,
+    )
+    restart_needed = not state["running_installed"]
+    return {
+        "ok": True,
+        "changed": True,
+        "sha": installed_sha,
+        "version": label,
+        "message": f"Put back to {label}."
+                   + (" Restart Domovoi so it runs that version again." if restart_needed else ""),
+        "error": None,
+        # This process already runs the files that were never installed:
+        # the restart that loads the installed version again is the update
+        # unit's plain restart (HEAD is the commit it last applied).
+        "restart_needed": restart_needed,
+    }
+
+
+async def put_back_files(checkout_sha: str, installed_sha: str) -> dict:
+    """Put the program files back to the commit the update unit last
+    applied, after a refused update left the checkout at one it never
+    installed (:func:`files_not_installed`). An admin's request, which
+    names both commits it was shown: anything else now (the files moved
+    meanwhile, or nothing to put back) changes nothing. Refused, changing
+    nothing, while a restart or update is under way, and while tracked
+    files have local changes (:data:`PUT_BACK_CHANGES_MESSAGE`). Never
+    restarts anything, and never raises.
+
+    ``{ok, changed, sha, version, message, error, restart_needed}``:
+    ``message`` "Put back to 1.5.0." on success, ``error`` the plain
+    reason otherwise."""
+    if not (_FULL_SHA_RE.match(checkout_sha or "") and _FULL_SHA_RE.match(installed_sha or "")):
+        return _put_back_answer("That isn't a version this server can put back")
+    last = await asyncio.to_thread(read_last_update)
+    if await asyncio.to_thread(self_restart.underway, last):
+        return _put_back_answer("A restart or update is under way; try again once it has finished")
+    try:
+        return await asyncio.to_thread(_put_back_locked, checkout_sha, installed_sha)
+    except _CheckoutBusy:
+        return _put_back_answer("A restart or update is under way; try again once it has finished")
+    except FileNotFoundError:
+        return _put_back_answer("git isn't installed on this server, so nothing was changed")
+    except subprocess.TimeoutExpired:
+        return _put_back_answer(
+            f"Putting the files back took longer than {_MERGE_TIMEOUT_SEC:g} s and was stopped; "
+            "Domovoi cleaned up after it, so try again"
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("put back failed: %s", e)
+        return _put_back_answer(f"The files couldn't be put back: {e}")
 
 
 async def _hand_signed_release_to_root(commit: str, signature: dict | None, *,

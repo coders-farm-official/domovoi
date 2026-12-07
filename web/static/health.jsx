@@ -310,7 +310,12 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
     else {
       const last = version.last_update;
       const st = last && last.status;
-      if (st === 'failed' || st === 'rollback_failed') {
+      if (version.files_not_installed) {
+        // R7F-UPDATE-1: refused, and the files a restart would run were
+        // never installed. The put-back is on About & updates (an admin's).
+        add({ ...c, tone: 'warn', at: last && last.finished_at,
+              text: 'not applied · the program files are at a version that wasn’t installed' });
+      } else if (st === 'failed' || st === 'rollback_failed') {
         add({ ...c, tone: 'err', at: last.finished_at, text: 'the last update failed' });
       } else if (st === 'rolled_back' || (version.bad_sha && st !== 'ok')) {
         add({ ...c, tone: 'warn', at: last && last.finished_at, text: 'the last update was rolled back' });

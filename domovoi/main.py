@@ -4342,6 +4342,36 @@ async def admin_version_dev_notice_dismiss() -> dict[str, Any]:
     return await git_version.dev_notice_dismiss()
 
 
+class _PutBackBody(BaseModel):
+    # Both commits the Version card showed (files_not_installed): the
+    # put-back goes ahead only while they are still what it would do.
+    checkout_sha: str = Field(..., min_length=40, max_length=64)
+    installed_sha: str = Field(..., min_length=40, max_length=64)
+
+
+@app.post(
+    "/v1/admin/version/put-back",
+    # Security tier, like the pull: it moves the code on disk that this
+    # process and /v1/satellite-code serve from. Bearer-only; 501 until an
+    # admin password exists.
+    dependencies=[Depends(require_admin_security)],
+)
+async def admin_version_put_back(body: _PutBackBody) -> dict[str, Any]:
+    """After a refused update left the program files at a commit the
+    update unit never installed (``files_not_installed`` in
+    ``GET /v1/admin/version``), put them back to the one it last applied
+    (``git_version.put_back_files``: ``git reset --keep``, as the service
+    user). Only on this request, never by itself. Answers ``{ok, changed,
+    sha, version, message, error, restart_needed}``; refused with ``ok:
+    false`` and the reason, nothing changed, when the files no longer match
+    what the card showed, while a restart or update is under way, or while
+    tracked files have local changes. Restarts nothing.
+
+    Not held by the container guard's freeze: it moves the files back to
+    the version the update unit installed, never to new code."""
+    return await git_version.put_back_files(body.checkout_sha, body.installed_sha)
+
+
 @app.post(
     "/v1/admin/version/restart",
     # Security tier: this bounces the host's services. Same gate as the

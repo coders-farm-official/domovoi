@@ -530,6 +530,32 @@ async def pull_version(request: Request):
     )
 
 
+class VersionPutBackRequest(BaseModel):
+    checkout_sha: str = Field(..., min_length=40, max_length=64)
+    installed_sha: str = Field(..., min_length=40, max_length=64)
+
+
+@router.post(
+    "/config/version/put-back",
+    # Security tier at both hops, like the pull: it moves the code on disk.
+    dependencies=[Depends(require_admin_security)],
+)
+async def put_back_version(body: VersionPutBackRequest, request: Request):
+    """Settings → About & updates's "Put the files back": after a refused
+    update left the program files at a commit the update unit never
+    installed, move them back to the one it last applied. Only on this
+    request, after the card's confirmation; ``checkout_sha`` and
+    ``installed_sha`` are the two commits the card showed. Proxy of the
+    core's ``POST /v1/admin/version/put-back`` → ``{ok, changed, sha,
+    version, message, error, restart_needed}``."""
+    return bridge_response(
+        *await post_admin(
+            "/v1/admin/version/put-back", body.model_dump(), headers=auth_forward_headers(request),
+            timeout=_VERSION_GIT_TIMEOUT_SEC,
+        )
+    )
+
+
 class WindowsStepRequest(BaseModel):
     after_linux: bool = False
 

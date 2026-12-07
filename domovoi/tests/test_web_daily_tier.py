@@ -268,6 +268,8 @@ def test_the_code_adjacent_mutations_are_on_the_admin_tier(method, path) -> None
 # lifts the container guard's freeze).
 SECURITY_TIER = [
     ("POST", "/api/config/version/pull"),
+    # The put-back after a refused update (R7F-UPDATE-1).
+    ("POST", "/api/config/version/put-back"),
     ("POST", "/api/containers/incidents/{incident_id}/clear"),
     # A room's settings decide when and how long its microphone listens.
     ("PATCH", "/api/satellites/{room_id}/config"),
@@ -552,6 +554,8 @@ async def test_a_fresh_install_keeps_its_grace(
 
 SECURITY_FAMILIES = {
     "version-pull": ("POST", "/api/config/version/pull", None, "config", "post_admin"),
+    "version-put-back": ("POST", "/api/config/version/put-back",
+                         {"checkout_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "installed_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "config", "post_admin"),
     "incident-clear": ("POST", "/api/containers/incidents/1/clear", {"note": "ours"},
                        "containers", "post_admin"),
     "satellite-config": ("PATCH", "/api/satellites/kitchen/config",

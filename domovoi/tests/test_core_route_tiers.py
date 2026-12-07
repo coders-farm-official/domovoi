@@ -142,6 +142,9 @@ LIVE_MIC_TIER = [
 # wear the security tier: an admin Bearer, and 501 before setup.
 SECURITY_TIER = [
     ("POST", "/v1/admin/version/pull"),
+    # Putting the program files back to the installed commit after a
+    # refused update (R7F-UPDATE-1): it moves the code on disk, like the pull.
+    ("POST", "/v1/admin/version/put-back"),
     ("POST", "/v1/admin/containers/incidents/{incident_id}/clear"),
     # The re-match (dry run and apply) and the undo of a batch of song
     # recognition's name changes (2026-11-28): library-wide name rewrites
@@ -590,6 +593,7 @@ BODIES: dict[str, dict[str, Any]] = {
     "/v1/admin/music/queue/{room_id}/remove": {"song_ids": [1]},
     "/v1/admin/music/queue/{room_id}/move": {"song_id": 1, "to_position": 0},
     "/v1/admin/library/tag-changes/undo": {"batch_id": "6f3e2a1c-5b7d-4c8e-9a0f-1d2c3b4a5e61"},
+    "/v1/admin/version/put-back": {"checkout_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "installed_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 }
 
 GATED_POSTS = DEVICE_TIER + ADMIN_TIER + LIVE_MIC_TIER + SECURITY_TIER

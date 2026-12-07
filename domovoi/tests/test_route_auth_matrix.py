@@ -307,6 +307,10 @@ SECURITY_TIER_ROUTES = [
     # The update channel (stable / main): what every later pull, and so
     # the update unit's root run, follows.
     ("core", "POST", "/v1/admin/version/channel"),
+    # The put-back after a refused update (R7F-UPDATE-1): it moves the
+    # code on disk back to the installed commit.
+    ("core", "POST", "/v1/admin/version/put-back"),
+    ("web", "POST", "/api/config/version/put-back"),
     # The update from an offline kit (1.5.0, P5) ends in the root update
     # unit, like pull and restart: no pre-setup grace (round 7, R7-ROUTE-6).
     ("core", "POST", "/v1/admin/offline-kit/update"),
