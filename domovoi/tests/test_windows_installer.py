@@ -935,13 +935,14 @@ def test_the_update_mode_asks_nothing_and_never_uninstalls():
     # The undo question is never asked in update mode, and UndoOnExit is
     # only ever set by it.
     step = _pascal_block(s, "procedure CurStepChanged")
-    assert step.index("if not InstallOk and UpdateMode then") < step.index("UndoOnExit := MsgBox(")
+    assert step.index("if not InstallOk and UpdateMode then") < step.index("UndoOnExit := SuppressibleMsgBox(")
     assert "else if not InstallOk then" in step
-    assert s.count("UndoOnExit := MsgBox(") == 1
+    assert s.count("UndoOnExit := SuppressibleMsgBox(") == 1
     assert [line.strip() for line in s.splitlines() if "UndoOnExit :=" in line] == [
-        "UndoOnExit := MsgBox(FailureText + #13#10#13#10 + 'Remove what Setup has changed so far? "
-        "(Recommended unless you want to run Setup again later to carry on. Either way, the last page has a "
-        "Copy logs button.)',",
+        "UndoOnExit := SuppressibleMsgBox(FailureText + #13#10#13#10 + 'Remove what Setup has changed so far? "
+        "If you keep it, you can run Setup again later to carry on. Either way, the last page has a "
+        "Copy logs button.',",
+        "UndoOnExit := False;",
         "UndoOnExit := False;",
     ]
     deinit = _pascal_block(s, "procedure DeinitializeSetup")
@@ -957,6 +958,86 @@ def test_the_update_mode_asks_nothing_and_never_uninstalls():
     assert "GetCustomSetupExitCode" in s and "Result := 10;" in _pascal_block(s, "function GetCustomSetupExitCode")
     result = _pascal_block(s, "procedure WriteUpdateResult")
     assert "CompareText(ExtractFileName(Path), 'result.txt') <> 0" in result
+
+
+def test_a_failed_setup_over_an_existing_domovoi_keeps_it():
+    """A hand-run Setup over an existing Domovoi (a repair or an upgrade:
+    the documented repair path, and what a household does when the tray's
+    update breaks) isn't update mode. When it failed, it offered "Remove
+    what Setup has changed so far? (Recommended ...)", whose Yes ran the
+    uninstaller with /KEEPDATA=0 and deleted the database and the house
+    identity; No parked DomovoiHost (stopped, Manual). Now: whether a
+    Domovoi with data is here is decided before anything changes, and its
+    failure never offers the undo, never parks, and starts DomovoiHost
+    again; a first install's question has No as its default."""
+    s = SCRIPT.read_text(encoding="ascii")
+    # Decided once, in InitializeSetup, before anything changes (and so
+    # again after a first install's restart, still before any disk).
+    init = _pascal_block(s, "function InitializeSetup")
+    assert "ExistingHouse := FindExistingHouse;" in init
+    assert s.count("ExistingHouse := ") == 1
+    find = _pascal_block(s, "function FindExistingHouse")
+    assert "RunHelper(TmpHelper, 'existing-house'" in find
+    assert "Result := KvValue(Lines, 'house') <> 'no';" in find
+    assert r"FileExists(ExpandConstant('{commonappdata}\Domovoi\distro\ext4.vhdx'))" in find
+    assert init.index("ExistingHouse := FindExistingHouse;") < init.index("Result := True;")
+    # The helper's verb: read-only, from Setup's temporary folder.
+    program = (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
+    assert '"existing-house", "help" }' in program
+    assert 'case "existing-house": Steps.ExistingHouse(o); return 0;' in program
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    verb = steps[steps.index("public static void ExistingHouse"):]
+    verb = verb[: verb.index("\n        }\n")]
+    assert "File.Exists(Paths.DistroDisk)" in verb
+    assert 'Json.Bool(st, "imported") == true' in verb and 'Json.Str(st, "result") == "ok"' in verb
+    assert 'o.Kv("house", disk || imported || provisioned ? "yes" : "no");' in verb
+    # The failure over an existing Domovoi: no question, no host-park.
+    step = _pascal_block(s, "procedure CurStepChanged")
+    existing = step[step.index("else if not InstallOk and ExistingHouse then"): step.index("else if not InstallOk then")]
+    assert "UndoOnExit" not in existing and "host-park" not in existing and "MsgBox" not in existing
+    assert step.index("if not InstallOk and UpdateMode then") < step.index("else if not InstallOk and ExistingHouse then") \
+        < step.index("UndoOnExit := SuppressibleMsgBox(") < step.index("'host-park'")
+    # The first install's question: No is the default (also when message
+    # boxes are suppressed), and nothing calls it recommended.
+    assert "mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;" in step
+    assert "(Recommended" not in step and "Recommended unless" not in s
+    # Data brought back from the last install is never offered for removal.
+    assert step.index("if UseKeptDir = '' then") < step.index("UndoOnExit := SuppressibleMsgBox(")
+    # DomovoiHost back to Automatic and started (host-start does both),
+    # only when it ran before Setup stopped it, and not before a restart.
+    prep = _pascal_block(s, "function PrepareToInstall")
+    assert prep.index("RunHelper(AppHelper, 'host-status'") < prep.index("HostStopped := True;") < prep.index("'host-stop'")
+    assert prep.count("RestartPending := True;") == prep.count("NeedsRestart := True;") == 2
+    deinit = _pascal_block(s, "procedure DeinitializeSetup")
+    branch = deinit[deinit.index("else if ExistingHouse then"):]
+    branch = branch[: branch.index("\n  end;")]
+    assert "UndoOnExit := False;" in branch and "host-park" not in branch
+    assert "if HostStopped and HostWasRunning and not InstallOk and not RestartPending and FileExists(AppHelper) then" in branch
+    assert "RunHelper(AppHelper, 'host-start'" in branch and "StartTray;" in branch
+    assert deinit.index("else if ExistingHouse then") < deinit.index("if UndoOnExit and FileExists(ExpandConstant('{uninstallexe}'))")
+    host_start = steps[steps.index("public static void HostStart"):]
+    assert host_start.index("HostService.SetAutomatic(true);") < host_start.index("HostService.Start(")
+    # host-park appears once in the whole script: the first install's No.
+    assert s.count("'host-park'") == 1
+    # The finish page: what failed, Copy logs, and the house kept.
+    finish = _pascal_block(s, "procedure ShowFinish")
+    assert "CopyLogsButton.Visible := not InstallOk and FileExists(AppHelper);" in finish
+    assert finish.index("if ExistingHouse then") < finish.index("else if UndoOnExit then")
+    assert "FailureText + #13#10#13#10 + 'Your Domovoi and its data are kept as they were. Run Setup again to carry on.'" in finish
+    stop = _pascal_block(s, "function StopConfirmed")
+    assert "Your Domovoi and its data are kept as they were" in stop
+    # The uninstaller: a silent /KEEPDATA=0 removes the data only for
+    # Setup's own undo of a first install (/SETUPUNDO=1); the interactive
+    # "Remove everything" is unchanged.
+    assert "'/SILENT /NORESTART /KEEPDATA=0 /SETUPUNDO=1'" in deinit
+    assert [line.strip() for line in s.splitlines() if "{uninstallexe}'), '" in line] == [
+        "Exec(ExpandConstant('{uninstallexe}'), '/SILENT /NORESTART /KEEPDATA=0 /SETUPUNDO=1', '', SW_SHOWNORMAL, ewNoWait, Code);"
+    ]
+    uninit = _pascal_block(s, "function InitializeUninstall")
+    silent = uninit[uninit.index("if UninstallSilent then"): uninit.index("Choice := TaskDialogMsgBox(")]
+    assert "if not UninstallKeepData and (ExpandConstant('{param:setupundo|0}') <> '1') then" in silent
+    assert "UninstallKeepData := True;" in silent
+    assert "UninstallKeepData := Choice = IDYES;" in uninit
 
 
 def test_the_update_mode_after_review_round_1():

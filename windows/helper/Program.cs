@@ -2,8 +2,8 @@
 // Windows, one verb per call, so Setup's Pascal script stays a UI. It is
 // installed in C:\Program Files\Domovoi (admin-owned) and every verb that
 // changes the PC runs from there, elevated, as Setup's child. Only the
-// read-only preflight, check-media and saved-ai (which changes nothing but
-// a one-off request file in host\in, deleted again) also run from Setup's
+// read-only preflight, check-media, existing-house and saved-ai (which
+// changes nothing but a one-off request file in host\in, deleted again) also run from Setup's
 // temporary folder, before anything is installed, the way Setup's own
 // engine does.
 //
@@ -32,6 +32,7 @@
 //   run-update --from DIR --run NAME --tag T [--commit SHA] [--linuxfirst]   the Windows step, elevated (Update.cs)
 //   linux-update [--wait] [--run NAME]              the Linux part of the Windows update (Update.cs)
 //   saved-answers                                   read-only: the answers Setup's update mode keeps
+//   existing-house                                  read-only: house=yes when a Domovoi with data is here (Steps.ExistingHouse)
 //   adopt-kept --dir DIR                            S3-4: move a kept distro disk back in
 //   kept-data | check-backup --file FILE            S3-4, read-only: kept data; a backup's shape
 //   uninstall [--dry-run] [--keep-data]             exit 3: done, with leftovers
@@ -73,7 +74,7 @@ namespace Domovoi.Windows.Helper
 
     static class Program
     {
-        static readonly HashSet<string> ReadOnly = new HashSet<string> { "preflight", "vmp-status", "wsl-status", "host-status", "plan", "check-media", "saved-answers", "kit-check", "kept-data", "check-backup", "help" };
+        static readonly HashSet<string> ReadOnly = new HashSet<string> { "preflight", "vmp-status", "wsl-status", "host-status", "plan", "check-media", "saved-answers", "kit-check", "kept-data", "check-backup", "existing-house", "help" };
 
         static int Main(string[] argv)
         {
@@ -141,6 +142,7 @@ namespace Domovoi.Windows.Helper
                     case "host-status": Steps.HostStatusOut(o); return 0;
                     case "host-retry": Steps.HostRetry(o); return 0;
                     case "host-park": Steps.HostPark(o); return 0;
+                    case "existing-house": Steps.ExistingHouse(o); return 0;
                     case "check-media": Steps.CheckMedia(o, a.Req("--root")); return 0;
                     case "setup-code": return Steps.ReadSetupCode(o, a.Opt("--lan-ip"));
                     case "saved-ai": Steps.SavedAi(o); return 0;
