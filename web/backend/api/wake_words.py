@@ -56,7 +56,7 @@ from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
     require_admin_security,
-    require_device_read,
+    require_device_media,
 )
 from domovoi import wake_clip_quality as wq
 from domovoi import wake_default
@@ -679,7 +679,8 @@ def _preview_root() -> Path:
     "/preview/{job}/{name}/audio",
     # Device READ, like a recorded clip's audio: the <audio> element can't
     # set a header. These are synthetic voices, nobody's recording.
-    dependencies=[Depends(require_device_read)],
+    # Loaded by URL: the media gate (R7F-WEB-2).
+    dependencies=[Depends(require_device_media)],
 )
 async def preview_audio(
     job: str = PathParam(..., pattern=_PREVIEW_JOB_RE),
@@ -737,8 +738,9 @@ async def list_clips(wake_word_id: int) -> WakeClipList:
     # for paired devices only. The <audio> element that plays it cannot set
     # a header, so the dashboard cookie and ?device_token= pass as they do
     # on every media read. The clip LIST beside it (names, quality metrics,
-    # an amplitude envelope) carries no audio and stays open.
-    dependencies=[Depends(require_device_read)],
+    # an amplitude envelope) carries no audio and stays open. Loaded by
+    # URL: the media gate, which also takes the media cookie (R7F-WEB-2).
+    dependencies=[Depends(require_device_media)],
 )
 async def clip_audio(
     wake_word_id: int,

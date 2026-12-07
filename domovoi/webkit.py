@@ -56,7 +56,7 @@ from domovoi.admin_auth import (
     DEVICE_TOKEN_HEADER,
     check_admin_request,
     require_device,
-    require_device_read,
+    require_device_media,
 )
 from domovoi.db.session import SessionLocal, engine, session_scope
 
@@ -161,8 +161,8 @@ def device_endpoint(fn: Callable[..., Any]) -> Callable[..., Any]:
     device-tier routes refuse it (``admin_auth.require_device``: 401 / 403
     cookie-only / 429 once a source keeps guessing), and the pre-setup LAN
     grace applies. On a GET it gates the read the way the core's media
-    reads are gated (``require_device_read`` — the cookie and
-    ``?device_token=`` also pass).
+    reads are gated (``require_device_media`` — the dashboard cookie, the
+    read-only media cookie and ``?device_token=`` also pass).
 
     Keep code-adjacent, destructive-beyond-recovery and long server-side
     jobs on the admin default. Every device-tier route is listed on the
@@ -401,7 +401,14 @@ async def enforce_route_tier(request: Request) -> None:
     tier = endpoint_tier(request.scope.get("endpoint"))
     if method in ("GET", "HEAD"):
         if tier == "device":
-            await require_device_read(request)
+            # The media gate, not require_device_read (R7F-WEB-2): plugin
+            # pages load some device-tier GETs BY URL through the core
+            # bundle's withDeviceToken (imagegen's pictures, sleep's sound
+            # streams), and on the dashboard's own server those carry only
+            # the media cookie. The SDK has no way yet to say which plugin
+            # GETs are by-URL, so every @device_endpoint GET keeps taking
+            # the cookie; narrowing it needs a marker in the SDK first.
+            await require_device_media(request)
             REQUEST_TIER.set("device")
             return
         # No credential was asked for; a Depends(admin_required) on the

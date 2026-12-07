@@ -123,7 +123,12 @@ from sqlalchemy import text
 
 from domovoi import (ai_features, chat_access, chat_titles, egress, executors, house_facts, image_safety, live_env,
                      lookup_answer, uncertainty)
-from domovoi.admin_auth import request_is_guest, require_device, require_device_read
+from domovoi.admin_auth import (
+    request_is_guest,
+    require_device,
+    require_device_media,
+    require_device_read,
+)
 from domovoi.chat_access import VIEWER, Action, Viewer
 from domovoi.clients import ollama as ollama_client
 from domovoi.help_desk import admin_tasks as help_admin_tasks
@@ -3977,7 +3982,10 @@ async def _picture_heads_up(thread_id: int, user_row_id: int | None, question: s
                          heads_up=decision.card.to_json() | {"chosen": None})
 
 
-@router.get("/uploads/{token}", dependencies=READ)
+# Loaded BY URL (an <img>/<video>/<audio>, window.open or a download
+# link): the media gate, the only one that also takes the read-only media
+# cookie (R7F-WEB-2, pinned in domovoi/tests/test_media_cookie.py).
+@router.get("/uploads/{token}", dependencies=[Depends(require_device_media)])
 async def get_upload(token: str, viewer: Viewer = VIEWER):
     """Serve a staged/persisted chat image inline (for rendering in the
     transcript). Token-addressed — the client never names paths. The token

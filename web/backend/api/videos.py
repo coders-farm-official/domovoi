@@ -57,7 +57,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi.admin_auth import require_device, require_device_media, require_device_read
 from domovoi.config import settings as core_settings
 from web.backend.api.audio_serve import (
     VIDEO_CONTENT_TYPES,
@@ -82,8 +82,14 @@ router = APIRouter(
     tags=["videos"],
     # Reads at the device tier; the two position writes add the header-only
     # gate on top (a cookie must never authorize a write).
-    dependencies=[Depends(require_device_read)],
 )
+
+# The JSON reads the page fetches with its headers take the household read
+# gate; the stream and the poster, which a <video> / <img> loads BY URL,
+# take the media gate, the only one that also takes the read-only media
+# cookie (R7F-WEB-2). The two position writes wear require_device.
+READ = [Depends(require_device_read)]
+MEDIA = [Depends(require_device_media)]
 
 # The walk has no count cap (owner decision 2026-10-12: every list pages, and
 # the walk is cached between pages); media_walk keeps a time budget. An
@@ -262,7 +268,7 @@ def _videos_answer(
     return {"videos": page, **fields, **extra}
 
 
-@router.get("/list")
+@router.get("/list", dependencies=READ)
 async def list_videos(
     q: Optional[str] = Query(None, max_length=200,
                              description="Case-insensitive substring of the file name or its path"),
@@ -330,7 +336,7 @@ def _sweep_orphan_posters(parts: list[tuple[MediaLibrary, listing_cache.Snapshot
 
 
 # ─── GET /stream ─────────────────────────────────────────────────────────────
-@router.get("/stream")
+@router.get("/stream", dependencies=MEDIA)
 async def stream(
     request: Request,
     library_id: str = Query(...),
@@ -418,7 +424,7 @@ async def _make_walked_poster(lib: MediaLibrary, path: str, jpg: Path) -> str:
     return await _extract_poster(target, jpg)
 
 
-@router.get("/poster")
+@router.get("/poster", dependencies=MEDIA)
 async def poster(
     library_id: str = Query(...),
     path: str = Query(...),
@@ -505,7 +511,7 @@ def _person_clause(person_id: Optional[int]) -> str:
     return "person_id = :person" if person_id is not None else "person_id IS NULL"
 
 
-@router.get("/position")
+@router.get("/position", dependencies=READ)
 async def get_position(
     library_id: str = Query(...),
     path: str = Query(...),
@@ -591,7 +597,7 @@ async def clear_position(body: PositionClear) -> dict[str, bool]:
     return {"cleared": True}
 
 
-@router.get("/recent")
+@router.get("/recent", dependencies=READ)
 async def recent(
     device_id: str = Query(...),
     person_id: Optional[int] = Query(None),

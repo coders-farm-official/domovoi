@@ -55,7 +55,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from domovoi import chat_access
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi.admin_auth import require_device, require_device_media, require_device_read
 from domovoi.chat_access import VIEWER, Action, Viewer
 from domovoi.clients import ollama as ollama_client
 from domovoi.drafts import ats, blocks, diff, docx_file, kinds, pdf_file, phrases, prompts, templates
@@ -683,7 +683,10 @@ async def save_draft(draft_id: int, body: SaveBody, request: Request,
             "check": check.as_json(), "library_id": "core:documents"}
 
 
-@router.get("/drafts/{draft_id}/export", dependencies=READ)
+# Loaded BY URL (an <img>/<video>/<audio>, window.open or a download
+# link): the media gate, the only one that also takes the read-only media
+# cookie (R7F-WEB-2, pinned in domovoi/tests/test_media_cookie.py).
+@router.get("/drafts/{draft_id}/export", dependencies=[Depends(require_device_media)])
 async def export_draft(draft_id: int, version: Optional[int] = Query(None, ge=1),
                        format: Optional[Literal["docx", "pdf"]] = Query(None),
                        template: Optional[str] = Query(None, max_length=40),

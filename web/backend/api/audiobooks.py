@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi.admin_auth import require_device, require_device_media, require_device_read
 from domovoi.config import settings as core_settings
 from domovoi.models import is_phone_room
 from domovoi import spoken_audio as sa
@@ -356,7 +356,10 @@ async def book_audio(
     return serve_audio_range(resolved, request, download_name=dl_name)
 
 
-@router.get("/{book_id}/download", dependencies=[Depends(require_device_read)])
+# Loaded BY URL (an <img>/<video>/<audio>, window.open or a download
+# link): the media gate, the only one that also takes the read-only media
+# cookie (R7F-WEB-2, pinned in domovoi/tests/test_media_cookie.py).
+@router.get("/{book_id}/download", dependencies=[Depends(require_device_media)])
 async def download_book(book_id: int) -> Response:
     """Save a whole book to the requesting device. Single-file books come
     back as the file itself (attachment); folder books are zipped as the

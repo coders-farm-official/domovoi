@@ -356,7 +356,8 @@ async def test_plugin_details_visible_tiers(monkeypatch) -> None:
 
 
 def test_the_audiobook_download_is_a_device_read(monkeypatch) -> None:
-    assert admin_auth.require_device_read in _gates(web_app, "GET", "/api/audiobooks/{book_id}/download")
+    # Loaded by URL (a download link): the media gate (R7F-WEB-2).
+    assert admin_auth.require_device_media in _gates(web_app, "GET", "/api/audiobooks/{book_id}/download")
     install_fake_db(monkeypatch, admin=True, sessions={ADMIN}, device_token=DEVICE)
     assert _web().get("/api/audiobooks/1/download").status_code == 401
 

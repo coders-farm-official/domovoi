@@ -307,8 +307,9 @@ class MediaCookieMiddleware:
     runs over LAN HTTP. Never fatal: a failure here costs a picture, not
     the answer it rides on.
 
-    The name says media, but the cookie opens every GET/HEAD behind
-    ``require_device_read`` (the household read half), never a write.
+    The cookie opens only the GET/HEAD routes behind
+    ``require_device_media`` (what a page loads by URL, R7F-WEB-2): never a
+    JSON read on ``require_device_read``, never a write.
     """
 
     def __init__(self, app: Any) -> None:

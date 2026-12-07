@@ -55,12 +55,12 @@ Three gates, from weakest to strongest:
   older install both are — by its canonical form
   (:func:`normalize_device_token`), so typing a phrase back stays
   forgiving about case, spaces and underscores.
-  :func:`require_device_read` is its read-only half for media the browser
-  fetches by URL and the rest of the household's GETs: it also takes the
-  dashboard cookie, the read-only **media cookie**
-  (:func:`issue_media_cookie`, GET/HEAD only, every read on this gate,
-  not only media) and a
-  ``?device_token=`` query, none of which may authorize a change.
+  :func:`require_device_read` is its read-only half: it also takes the
+  dashboard cookie and a ``?device_token=`` query, neither of which may
+  authorize a change. :func:`require_device_media` is the same gate for
+  the routes a page loads BY URL (thumbnails, streams, raw serves,
+  downloads), and the only one that also takes the read-only **media
+  cookie** (:func:`issue_media_cookie`, GET/HEAD only).
 * :func:`require_admin_mutation` / :func:`require_admin_read` — the
   **admin tier**: Bearer (or cookie for reads). Keeps the pre-setup grace.
 * :func:`require_admin_security` — the **security tier** (config write,
@@ -2587,12 +2587,13 @@ DEVICE_TOKEN_QUERY = "device_token"
 # link a person copied. The dashboard's own media reads now ride this cookie
 # instead, and the token stays in headers.
 #
-# Scope, plainly: the name says "media", but the cookie opens EVERY GET/HEAD
-# behind :func:`require_device_read` — the whole household READ half, not
-# only pictures and video: chat threads, documents, lists, calendar,
-# people, plugin device-tier GETs. That is the same reach the dashboard
-# cookie and ``?device_token=`` already had on this gate; what the media
-# cookie never opens is a write or any other gate.
+# Scope (R7F-WEB-2): the cookie opens only the GET/HEAD routes behind
+# :func:`require_device_media` — the ones a page loads BY URL (pictures,
+# posters, streams, raw serves, exports, downloads; the set is pinned by
+# domovoi/tests/test_media_cookie.py) — plus plugin ``@device_endpoint``
+# GETs for now (domovoi/webkit.py explains why). It never opens a JSON
+# read the dashboard fetches with its headers (:func:`require_device_read`),
+# a write, or any other gate.
 #
 # Value: ``<expiry unix seconds>.<base64url HMAC-SHA256>`` over a label, the
 # CURRENT ``household_device_tokens.token_hash`` and the expiry, keyed by a
@@ -2831,21 +2832,30 @@ async def refresh_media_cookie(
 
 def presented_media_cookies(conn: Any) -> list[str]:
     """Every media cookie the request carries (one per Domovoi port the
-    browser holds one for), capped at :data:`_MEDIA_COOKIE_MAX_TRIED`."""
+    browser holds one for), capped at :data:`_MEDIA_COOKIE_MAX_TRIED`.
+    The one named for THIS request's own port (:func:`media_cookie_name`
+    of its Host) comes first, so a pile of other ``domovoi_media_*``
+    cookies can never push it past the cap."""
     try:
         cookies = conn.cookies
     except Exception:  # noqa: BLE001 — a scope without headers
         return []
-    found = [
+    try:
+        own = media_cookie_name(conn.headers.get("host"))
+    except Exception:  # noqa: BLE001 — no headers to read
+        own = None
+    first = cookies.get(own) if own else None
+    found = [first] if first else []
+    found += [
         v for k, v in cookies.items()
-        if (k == MEDIA_COOKIE_NAME or k.startswith(MEDIA_COOKIE_NAME + "_")) and v
+        if k != own and (k == MEDIA_COOKIE_NAME or k.startswith(MEDIA_COOKIE_NAME + "_")) and v
     ]
     return found[:_MEDIA_COOKIE_MAX_TRIED]
 
 
 async def media_cookie_passes(request: Request) -> bool:
     """Whether ``request`` carries a good media cookie. Says nothing about
-    the method: :func:`require_device_read` checks that first, and no other
+    the method: :func:`require_device_media` checks that first, and no other
     gate calls this. Cookies of the wrong shape or already expired are
     dropped before the database is asked; the rest share ONE read of the
     key and token hash. A database that does not answer is 503, as for
@@ -2864,46 +2874,21 @@ async def media_cookie_passes(request: Request) -> bool:
     return any(_media_cookie_checks(material, v) is not None for v in values)
 
 
-async def require_device_read(request: Request) -> None:
-    """Dependency for DEVICE-TIER READS — the household's read half: the
-    media serves the dashboard points at rather than fetches (thumbnails,
-    posters, video streams, image/document raw serves, file downloads) and
-    the GETs of chat threads, documents, lists, calendar, people and plugin
-    device-tier routes.
-
-    Accepts everything :func:`require_device` does, plus two credentials a
-    read may safely take and a mutation may not:
-
-    * the **dashboard cookie** — a GET that only renders bytes carries no
-      CSRF risk (that is why ``require_admin_read`` accepts it too), and a
-      browser that has just reloaded holds the cookie and nothing else
-      until the operator signs in again;
-    * the **media cookie** (:func:`issue_media_cookie`), GET/HEAD only —
-      what the web dashboard's own ``<img>``/``<video>``/``window.open``
-      requests carry now, instead of the token in the URL (R7F-WEB-1). It
-      opens every GET/HEAD on this gate, not only media. It is not the
-      token and cannot be turned back into it;
-    * ``?device_token=`` — an ``<img>``/``<video>``/``window.open`` request
-      cannot carry a header at all, so the household token may ride in the
-      query for these reads. It is the same secret either way; putting it
-      in a URL costs referrer/-log exposure, which is why nothing that
-      writes will look at it. Kept for the phone apps' media loaders and a
-      dashboard pointed at ANOTHER server (a cross-site ``<img>`` carries
-      no SameSite=Strict cookie).
-
-    Nothing here loosens :func:`require_device`: no credential at all is
-    still 401.
-    """
+async def _device_read_gate(request: Request, *, media_cookie: bool) -> None:
+    """The shared body of :func:`require_device_read` and
+    :func:`require_device_media`; only ``media_cookie`` differs."""
     result = await check_device_request(request)
     if result in ("ok", "admin", "pre-setup", "cookie-only"):
         return
-    # The media cookie: GET/HEAD only, checked right here and nowhere else
-    # (require_device and every admin gate never look at it). "throttled"
-    # only arises when this request ALSO presented a token: then the answer
-    # stays the 429. A cookie-only request from a throttled source is not
-    # "throttled" here and reads on a good cookie (accepted: no guess).
+    # The media cookie: GET/HEAD only, and only on the media gate
+    # (require_device_read, require_device and every admin gate never look
+    # at it). "throttled" only arises when this request ALSO presented a
+    # token: then the answer stays the 429. A cookie-only request from a
+    # throttled source is not "throttled" here and reads on a good cookie
+    # (accepted: no guess).
     if (
-        result != "throttled"
+        media_cookie
+        and result != "throttled"
         and request.method in MEDIA_COOKIE_METHODS
         and await media_cookie_passes(request)
     ):
@@ -2922,6 +2907,50 @@ async def require_device_read(request: Request) -> None:
         status_code=401,
         detail=f"{DEVICE_TOKEN_HEADER} or admin session required",
     )
+
+
+async def require_device_read(request: Request) -> None:
+    """Dependency for DEVICE-TIER READS — the household's read half: the
+    GETs of chat threads, documents, lists, calendar, people, rooms and the
+    like, which the dashboard FETCHES with its headers.
+
+    Accepts everything :func:`require_device` does, plus two credentials a
+    read may safely take and a mutation may not:
+
+    * the **dashboard cookie** — a GET that only renders bytes carries no
+      CSRF risk (that is why ``require_admin_read`` accepts it too), and a
+      browser that has just reloaded holds the cookie and nothing else
+      until the operator signs in again;
+    * ``?device_token=`` — the household token in the query. It is the
+      same secret either way; putting it in a URL costs referrer/-log
+      exposure, which is why nothing that writes will look at it. Kept for
+      the phone apps and a dashboard pointed at ANOTHER server.
+
+    NOT the read-only media cookie (R7F-WEB-2): that opens only the routes
+    a page loads by URL, which wear :func:`require_device_media`.
+
+    Nothing here loosens :func:`require_device`: no credential at all is
+    still 401.
+    """
+    await _device_read_gate(request, media_cookie=False)
+
+
+async def require_device_media(request: Request) -> None:
+    """Dependency for the household reads a page loads BY URL — an
+    ``<img>``, ``<video>``, ``<audio>``, ``window.open`` or download link,
+    which cannot carry a header: thumbnails, posters, video streams, raw
+    image and document serves, document and draft exports, file and
+    audiobook downloads, chat uploads and attachments, wake-word clips
+    (R7F-WEB-2). The set is pinned by ``domovoi/tests/test_media_cookie.py``
+    so adding one is a deliberate act.
+
+    Everything :func:`require_device_read` accepts, plus the read-only
+    **media cookie** (:func:`issue_media_cookie`) on GET/HEAD — what the
+    web dashboard's own media requests carry instead of the token in the
+    URL (R7F-WEB-1). It is not the token and cannot be turned back into
+    it, and no other gate reads it.
+    """
+    await _device_read_gate(request, media_cookie=True)
 
 
 # ─── The chat-tool callback tier: a per-boot shared secret ────────────────

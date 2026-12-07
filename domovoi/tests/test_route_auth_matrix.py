@@ -722,9 +722,11 @@ def _get_gates(key: tuple[str, str]) -> list[Any]:
 )
 def test_speech_read_needs_a_paired_device(label, path) -> None:
     calls = _get_gates((label, path))
-    assert admin_auth.require_device_read in calls, (
+    # require_device_media is the same gate for what a page loads BY URL
+    # (it also takes the read-only media cookie, R7F-WEB-2).
+    assert admin_auth.require_device_read in calls or admin_auth.require_device_media in calls, (
         f"{label} GET {path} returns household speech or personal content — it "
-        f"must depend on require_device_read (paired devices only)"
+        f"must depend on require_device_read or require_device_media (paired devices only)"
     )
 
 
