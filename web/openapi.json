@@ -6,6 +6,21 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/auth/media-cookie": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Media Cookie Touch",
+        "description": "Renew this browser's read-only media cookie (R7F-WEB-1). The work is\nthe gate's: a valid ``X-Device-Token`` marks the request, and\n``MediaCookieMiddleware`` sets a fresh cookie on this answer when the\nbrowser's is missing, bad or past half its life. The dashboard calls it\non a timer (a page left open with no API calls \u2014 a room display, a tab\nover a weekend \u2014 would otherwise outlive its cookie) and when a picture\nfails, then retries the picture once. Device tier, no body.",
+        "operationId": "media_cookie_touch_api_auth_media_cookie_get",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/api/auth/status": {
       "get": {
         "tags": [

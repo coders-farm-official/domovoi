@@ -62,9 +62,10 @@ const officeLoadScript = (url) => {
 window.OfficeSuite = { officeLoadScript, fmtBytes };
 
 /* ---- raw / text / download helpers ------------------------ */
-/* Built on API_BASE, the server the switcher selected (FE-6). These URLs
- * carry THAT server's household token (withDeviceToken reads it per
- * server), so an origin-relative path sent one box's token to another:
+/* Built on API_BASE, the server the switcher selected (FE-6). For another
+ * selected server these URLs carry THAT server's household token
+ * (withDeviceToken reads it per server; this page's own server takes the
+ * media cookie instead), so an origin-relative path sent one box's token to another:
  * the request went to whichever box served the page, and its access log
  * kept the selected box's credential. Both helpers are absolute when a
  * server is selected; apiFetch and fetch leave an absolute URL alone. */

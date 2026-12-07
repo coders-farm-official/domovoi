@@ -307,7 +307,7 @@ def test_no_art_is_a_quiet_cacheable_404_and_nothing_is_stored(library, tmp_path
     r = get(library.add(album / "t.mp3"))
     assert r.status_code == 404
     assert "etag" not in r.headers
-    assert r.headers["cache-control"] == "public, max-age=300"
+    assert r.headers["cache-control"] == "private, max-age=300"
     assert files_under(tmp_path) == before      # no sentinel, no copy, anywhere
 
 
@@ -423,7 +423,7 @@ def test_strong_etag_and_cache_control(library):
     r = get(tid)
     etag = r.headers["etag"]
     assert etag.startswith('"') and etag.endswith('"') and not etag.startswith("W/")
-    assert r.headers["cache-control"] == "public, max-age=86400"
+    assert r.headers["cache-control"] == "private, max-age=86400"
     assert get(tid).headers["etag"] == etag                # stable while nothing changes
 
 
@@ -435,7 +435,7 @@ def test_if_none_match_is_a_304_with_no_body(library, form):
     assert r.status_code == 304
     assert r.content == b""
     assert r.headers["etag"] == etag
-    assert r.headers["cache-control"] == "public, max-age=86400"
+    assert r.headers["cache-control"] == "private, max-age=86400"
 
 
 def test_a_stale_etag_gets_the_picture(library):
@@ -744,7 +744,7 @@ def test_a_sized_cover_is_made_once_and_has_its_own_etag(library, thumbs, monkey
     first = _sized(tid, "s")
     small_etag = first.headers["etag"]
     assert small_etag != full_etag and small_etag.startswith('"') and not small_etag.startswith("W/")
-    assert first.headers["cache-control"] == "public, max-age=86400"
+    assert first.headers["cache-control"] == "private, max-age=86400"
     assert len(list((thumbs / "covers" / "s").glob("*.webp"))) == 1
 
     made = []

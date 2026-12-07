@@ -138,7 +138,7 @@ def serve_audio_range(
     if content_type is None:
         content_type = _AUDIO_CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
     rng = parse_range(request.headers.get("range"), file_size)
-    base = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=86400"}
+    base = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=86400"}
     if download_name:
         base.update(attachment_headers(download_name))
 

@@ -56,8 +56,11 @@ Three gates, from weakest to strongest:
   (:func:`normalize_device_token`), so typing a phrase back stays
   forgiving about case, spaces and underscores.
   :func:`require_device_read` is its read-only half for media the browser
-  fetches by URL: it also takes the dashboard cookie and a
-  ``?device_token=`` query, neither of which may authorize a change.
+  fetches by URL and the rest of the household's GETs: it also takes the
+  dashboard cookie, the read-only **media cookie**
+  (:func:`issue_media_cookie`, GET/HEAD only, every read on this gate,
+  not only media) and a
+  ``?device_token=`` query, none of which may authorize a change.
 * :func:`require_admin_mutation` / :func:`require_admin_read` — the
   **admin tier**: Bearer (or cookie for reads). Keeps the pre-setup grace.
 * :func:`require_admin_security` — the **security tier** (config write,
@@ -84,6 +87,7 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -2226,6 +2230,7 @@ async def _classify_device(
                 pending.append(source)
                 if await validate_device_token(s, presented):
                     DEVICE_TOKEN_BACKOFF.record_success(source)
+                    _note_device_token_ok(conn)
                     return "ok"
                 # Judged wrong: counted NOW (review 2026-10-17, L1). Only a
                 # failure of the token check itself hands the reservation
@@ -2575,10 +2580,296 @@ async def require_device_after_setup(
 DEVICE_TOKEN_QUERY = "device_token"
 
 
+# ─── The read-only media cookie (R7F-WEB-1) ───────────────────────────────
+#
+# The web dashboard used to put the household token itself in every media
+# URL (``?device_token=``), so the token sat in history, access logs and any
+# link a person copied. The dashboard's own media reads now ride this cookie
+# instead, and the token stays in headers.
+#
+# Scope, plainly: the name says "media", but the cookie opens EVERY GET/HEAD
+# behind :func:`require_device_read` — the whole household READ half, not
+# only pictures and video: chat threads, documents, lists, calendar,
+# people, plugin device-tier GETs. That is the same reach the dashboard
+# cookie and ``?device_token=`` already had on this gate; what the media
+# cookie never opens is a write or any other gate.
+#
+# Value: ``<expiry unix seconds>.<base64url HMAC-SHA256>`` over a label, the
+# CURRENT ``household_device_tokens.token_hash`` and the expiry, keyed by a
+# random 256-bit server secret kept in ``household_settings``
+# (:data:`MEDIA_COOKIE_KEY_SETTING`, minted once by whichever process needs
+# it first, shared by core and web through the database). So:
+#
+# * the token is not in it, and the cookie cannot be brute-forced back into
+#   the token offline: without the server key a guessed token predicts no
+#   MAC. That matters because a cookie reaches EVERY port of this host (a
+#   media server or a printer page next door receives it too), and a chosen
+#   token may be weak;
+# * a rotation (:func:`rotate_device_token`, :func:`set_device_token`)
+#   changes ``token_hash``, which ends every cookie minted before it — no
+#   list of cookies to revoke;
+# * it expires on its own after :data:`MEDIA_COOKIE_MAX_AGE_SEC`.
+#
+# Throttle: a bad or expired cookie is NOT charged to
+# :data:`DEVICE_TOKEN_BACKOFF`, deliberately. The backoff exists because a
+# presented TOKEN is a guess at a 64-bit (or weaker, chosen) secret. A
+# cookie is not: forging one means guessing a 256-bit HMAC under a key the
+# caller never sees, and — because the key is not derived from the token —
+# a forged cookie is not a way to test a token guess either, so it opens no
+# side door around the ladder. The common bad cookie is a household
+# browser's stale one right after a rotation (every thumbnail on its page
+# at once); charging those would throttle the same browser's next, correct
+# X-Device-Token. A bad cookie is simply not a credential: the request
+# falls through to the query token and, without one, the usual 401.
+# A source already throttled for wrong TOKENS is refused (429) only when it
+# presents a token again; a cookie-only request from it still reads on a
+# good cookie — accepted, since the cookie is no guess.
+#
+# Who sets it: the web process, on the response to any request whose
+# presented household token (``X-Device-Token`` in practice; the query or
+# a socket subprotocol count the same) just validated — never on an admin
+# Bearer or a cookie alone (web/backend/middleware.py
+# ``MediaCookieMiddleware``), when the browser's copy is missing, stale or
+# past half its life. :func:`_classify_device` marks such a request in the
+# ASGI scope (:data:`DEVICE_TOKEN_OK_SCOPE_KEY`); the middleware does the
+# rest. The dashboard learns every media URL from an API answer, and that
+# answer carried the cookie, so the first ``<img>`` after a fresh sign-in
+# or a newly typed token already has it.
+
+MEDIA_COOKIE_NAME = "domovoi_media"
+MEDIA_COOKIE_MAX_AGE_SEC = 24 * 3600
+# Re-minted on a validated request once less than this is left.
+MEDIA_COOKIE_REFRESH_SEC = 12 * 3600
+# A cookie claiming to live longer than a fresh one could is refused
+# outright (clock skew allowance on top).
+_MEDIA_COOKIE_SKEW_SEC = 300
+MEDIA_COOKIE_METHODS = ("GET", "HEAD")
+MEDIA_COOKIE_KEY_SETTING = "media_cookie_key"
+_MEDIA_COOKIE_LABEL = b"domovoi-media-read-v1"
+# At most this many media cookies are tried per request (one per Domovoi a
+# browser talks to on this host; see :func:`media_cookie_name`).
+_MEDIA_COOKIE_MAX_TRIED = 8
+# The only shape a minted cookie has: up to 12 ASCII digits, a dot, and the
+# 43-character unpadded base64url of a SHA-256 MAC (:func:`_media_mac`).
+_MEDIA_COOKIE_SHAPE = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{43}", re.ASCII)
+DEVICE_TOKEN_OK_SCOPE_KEY = "domovoi.device_token_ok"
+
+
+def _note_device_token_ok(conn: Any) -> None:
+    """Mark ``conn`` as one whose ``X-Device-Token`` (or other presented
+    household token) validated, for the web process's media-cookie
+    middleware. Harmless anywhere nothing reads it (the core)."""
+    try:
+        conn.scope[DEVICE_TOKEN_OK_SCOPE_KEY] = True
+    except Exception:  # noqa: BLE001 — a test double without a scope
+        pass
+
+
+def media_cookie_name(host_header: str | None) -> str:
+    """The cookie's name for a server reached at ``host_header``.
+
+    Port-qualified (``domovoi_media_6370``) because a browser sends a cookie
+    to every PORT of a host: two Domovoi servers on one machine (a test
+    lane beside the house) would otherwise overwrite each other's cookie on
+    every call and blank each other's pictures. A host with no explicit
+    port gets the bare name."""
+    host = (host_header or "").strip()
+    port = ""
+    if host.startswith("["):  # [v6]:port
+        _, _, rest = host.partition("]")
+        port = rest[1:] if rest.startswith(":") else ""
+    elif host.count(":") == 1:
+        port = host.rsplit(":", 1)[1]
+    port = port if port.isdigit() and len(port) <= 5 else ""
+    return f"{MEDIA_COOKIE_NAME}_{port}" if port else MEDIA_COOKIE_NAME
+
+
+def _media_mac(key: bytes, token_hash: str, expiry: int) -> str:
+    msg = b"|".join((_MEDIA_COOKIE_LABEL, token_hash.encode(), str(expiry).encode()))
+    digest = hmac.new(key, msg, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _media_key_bytes(value: Any) -> bytes | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if not isinstance(value, dict):
+        return None
+    key = value.get("key")
+    if not isinstance(key, str) or len(key) < 32:
+        return None
+    return key.encode("ascii", "ignore") or None
+
+
+_MEDIA_MATERIAL_SQL = (
+    "SELECT t.token_hash AS token_hash, s.value AS media_key "
+    "FROM household_device_tokens t "
+    "LEFT JOIN household_settings s ON s.key = :k "
+    "WHERE t.id = 1"
+)
+
+
+async def _media_cookie_material(
+    session: AsyncSession, *, mint_key: bool = False
+) -> tuple[bytes, str] | None:
+    """``(server key, current token_hash)``, the two inputs of every media
+    cookie MAC — or None when there is no household token yet, or no key
+    and ``mint_key`` is False (no cookie can have been minted then). The
+    one place this feature reads the database, so DB-free tests replace
+    just this."""
+    row = (
+        await session.execute(text(_MEDIA_MATERIAL_SQL), {"k": MEDIA_COOKIE_KEY_SETTING})
+    ).first()
+    if row is None or not getattr(row, "token_hash", None):
+        return None
+    key = _media_key_bytes(getattr(row, "media_key", None))
+    if key is None and mint_key:
+        # Two processes may race here: the first INSERT wins and both read
+        # it back, so there is only ever one key.
+        await session.execute(
+            text(
+                "INSERT INTO household_settings (key, value) "
+                "VALUES (:k, CAST(:v AS jsonb)) ON CONFLICT (key) DO NOTHING"
+            ),
+            {"k": MEDIA_COOKIE_KEY_SETTING, "v": json.dumps({"key": secrets.token_urlsafe(32)})},
+        )
+        row = (
+            await session.execute(text(_MEDIA_MATERIAL_SQL), {"k": MEDIA_COOKIE_KEY_SETTING})
+        ).first()
+        key = _media_key_bytes(getattr(row, "media_key", None)) if row is not None else None
+    if key is None:
+        return None
+    return key, row.token_hash
+
+
+async def issue_media_cookie(
+    session: AsyncSession, *, now: float | None = None
+) -> tuple[str, int] | None:
+    """A fresh media cookie for the CURRENT household token:
+    ``(value, max_age)``, or None when there is no token row. The caller
+    must already have validated the token this browser presented (the web
+    middleware only calls this for a request :func:`_classify_device`
+    marked); nothing here looks at a presented credential."""
+    material = await _media_cookie_material(session, mint_key=True)
+    if material is None:
+        return None
+    key, token_hash = material
+    expiry = int(now if now is not None else time.time()) + MEDIA_COOKIE_MAX_AGE_SEC
+    return f"{expiry}.{_media_mac(key, token_hash, expiry)}", MEDIA_COOKIE_MAX_AGE_SEC
+
+
+def _media_cookie_live_expiry(value: str | None, now: float | None = None) -> int | None:
+    """The expiry a media cookie CLAIMS, when its shape is right and that
+    expiry is still ahead (and no further ahead than a fresh cookie could
+    be); else None. No database and no MAC: the cheap filter in front of
+    both, so a cookie of the wrong shape never reaches ``int()`` or
+    ``hmac.compare_digest`` (``"²"`` passes ``str.isdigit`` and then makes
+    ``int`` raise; a non-ASCII MAC makes ``compare_digest`` raise
+    ``TypeError``: either used to surface as a 503)."""
+    raw = (value or "").strip()
+    if not _MEDIA_COOKIE_SHAPE.fullmatch(raw):
+        return None
+    expiry = int(raw.partition(".")[0])
+    t = int(now if now is not None else time.time())
+    if expiry <= t or expiry > t + MEDIA_COOKIE_MAX_AGE_SEC + _MEDIA_COOKIE_SKEW_SEC:
+        return None
+    return expiry
+
+
+def _media_cookie_checks(
+    material: tuple[bytes, str], value: str, now: float | None = None
+) -> int | None:
+    """:func:`media_cookie_expiry` with the key and token hash already
+    read, so one request reads them once however many cookies it tries."""
+    expiry = _media_cookie_live_expiry(value, now)
+    if expiry is None:
+        return None
+    key, token_hash = material
+    mac = value.strip().partition(".")[2]
+    if not hmac.compare_digest(_media_mac(key, token_hash, expiry), mac):
+        return None
+    return expiry
+
+
+async def media_cookie_expiry(
+    session: AsyncSession, value: str | None, *, now: float | None = None
+) -> int | None:
+    """The expiry of a GOOD media cookie (right shape, right MAC for the
+    current token, not expired, not claiming more life than a fresh one),
+    else None. Never raises on what the browser sent."""
+    if _media_cookie_live_expiry(value, now) is None:
+        return None
+    material = await _media_cookie_material(session)
+    if material is None:
+        return None
+    return _media_cookie_checks(material, value or "", now)
+
+
+async def refresh_media_cookie(
+    session: AsyncSession, current: str | None, *, now: float | None = None
+) -> tuple[str, int] | None:
+    """For the web middleware, on a request whose household token just
+    validated: a fresh cookie ``(value, max_age)`` when ``current`` is
+    missing, bad, stale (the token rotated) or has less than
+    :data:`MEDIA_COOKIE_REFRESH_SEC` left — else None. Reads the key and
+    the token hash ONCE for both the check and the mint."""
+    material = await _media_cookie_material(session, mint_key=True)
+    if material is None:
+        return None
+    t = now if now is not None else time.time()
+    if current:
+        expiry = _media_cookie_checks(material, current, t)
+        if expiry is not None and expiry - t > MEDIA_COOKIE_REFRESH_SEC:
+            return None
+    key, token_hash = material
+    expiry = int(t) + MEDIA_COOKIE_MAX_AGE_SEC
+    return f"{expiry}.{_media_mac(key, token_hash, expiry)}", MEDIA_COOKIE_MAX_AGE_SEC
+
+
+def presented_media_cookies(conn: Any) -> list[str]:
+    """Every media cookie the request carries (one per Domovoi port the
+    browser holds one for), capped at :data:`_MEDIA_COOKIE_MAX_TRIED`."""
+    try:
+        cookies = conn.cookies
+    except Exception:  # noqa: BLE001 — a scope without headers
+        return []
+    found = [
+        v for k, v in cookies.items()
+        if (k == MEDIA_COOKIE_NAME or k.startswith(MEDIA_COOKIE_NAME + "_")) and v
+    ]
+    return found[:_MEDIA_COOKIE_MAX_TRIED]
+
+
+async def media_cookie_passes(request: Request) -> bool:
+    """Whether ``request`` carries a good media cookie. Says nothing about
+    the method: :func:`require_device_read` checks that first, and no other
+    gate calls this. Cookies of the wrong shape or already expired are
+    dropped before the database is asked; the rest share ONE read of the
+    key and token hash. A database that does not answer is 503, as for
+    every other credential check — never a silent 401."""
+    values = [v for v in presented_media_cookies(request) if _media_cookie_live_expiry(v)]
+    if not values:
+        return False
+    try:
+        async with session_scope() as s:
+            material = await _media_cookie_material(s)
+    except Exception as e:  # DB down ⇒ fail closed, as "try again"
+        log.warning("media cookie check failed: %s", e)
+        raise AuthCheckUnavailable() from e
+    if material is None:
+        return False
+    return any(_media_cookie_checks(material, v) is not None for v in values)
+
+
 async def require_device_read(request: Request) -> None:
-    """Dependency for DEVICE-TIER READS — the media serves the dashboard
-    points at rather than fetches: thumbnails, posters, video streams,
-    image/document raw serves, file downloads.
+    """Dependency for DEVICE-TIER READS — the household's read half: the
+    media serves the dashboard points at rather than fetches (thumbnails,
+    posters, video streams, image/document raw serves, file downloads) and
+    the GETs of chat threads, documents, lists, calendar, people and plugin
+    device-tier routes.
 
     Accepts everything :func:`require_device` does, plus two credentials a
     read may safely take and a mutation may not:
@@ -2587,17 +2878,35 @@ async def require_device_read(request: Request) -> None:
       CSRF risk (that is why ``require_admin_read`` accepts it too), and a
       browser that has just reloaded holds the cookie and nothing else
       until the operator signs in again;
+    * the **media cookie** (:func:`issue_media_cookie`), GET/HEAD only —
+      what the web dashboard's own ``<img>``/``<video>``/``window.open``
+      requests carry now, instead of the token in the URL (R7F-WEB-1). It
+      opens every GET/HEAD on this gate, not only media. It is not the
+      token and cannot be turned back into it;
     * ``?device_token=`` — an ``<img>``/``<video>``/``window.open`` request
       cannot carry a header at all, so the household token may ride in the
       query for these reads. It is the same secret either way; putting it
       in a URL costs referrer/-log exposure, which is why nothing that
-      writes will look at it.
+      writes will look at it. Kept for the phone apps' media loaders and a
+      dashboard pointed at ANOTHER server (a cross-site ``<img>`` carries
+      no SameSite=Strict cookie).
 
     Nothing here loosens :func:`require_device`: no credential at all is
     still 401.
     """
     result = await check_device_request(request)
     if result in ("ok", "admin", "pre-setup", "cookie-only"):
+        return
+    # The media cookie: GET/HEAD only, checked right here and nowhere else
+    # (require_device and every admin gate never look at it). "throttled"
+    # only arises when this request ALSO presented a token: then the answer
+    # stays the 429. A cookie-only request from a throttled source is not
+    # "throttled" here and reads on a good cookie (accepted: no guess).
+    if (
+        result != "throttled"
+        and request.method in MEDIA_COOKIE_METHODS
+        and await media_cookie_passes(request)
+    ):
         return
     candidate = (request.query_params.get(DEVICE_TOKEN_QUERY) or "").strip()
     if candidate and result != "throttled":

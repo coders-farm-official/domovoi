@@ -1662,7 +1662,7 @@ async def stream_audio(
         # Library files are immutable-ish; let the browser + service worker
         # cache aggressively. The URL is keyed by track id, and re-index
         # replaces the row rather than mutating the file in place.
-        "Cache-Control": "public, max-age=86400",
+        "Cache-Control": "private, max-age=86400",
     }
     if download:
         # Library files are stored on disk as <artist>/<title>.<ext>, so the
@@ -1742,11 +1742,11 @@ _COVER_FOLDER_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 # leaflet, artist photo, a 32x32 file icon) is only a last resort.
 _FRONT_COVER = 3
 _OTHER_PICTURE = 0
-_COVER_CACHE_CONTROL = "public, max-age=86400"
+_COVER_CACHE_CONTROL = "private, max-age=86400"
 # "No cover" is cacheable briefly, so a re-render or a page flip back doesn't
 # ask the disk again, while a cover.jpg dropped into the folder still shows
 # up within minutes.
-_COVER_MISS_CACHE_CONTROL = "public, max-age=300"
+_COVER_MISS_CACHE_CONTROL = "private, max-age=300"
 # Part of every ETag: bump it when what this route would serve for the same
 # files changes, so clients holding an old ETag fetch again.
 _COVER_ETAG_VERSION = b"cover-v1"

@@ -380,9 +380,20 @@ const _claimKeyHeader = () => {
 const apiHeaders = () => ({ ..._authHeaders(), ..._deviceIdHeader(), ..._claimKeyHeader(), ...REQUESTED_WITH });
 
 // Media the BROWSER fetches by URL — <img src>, <video src>, window.open —
-// can't carry a header, so the household device token rides in the query
-// for those reads (the server honours it there for reads only). Returns the
-// url unchanged when this browser holds no token yet.
+// can't carry a header. On THIS page's own server those reads ride the
+// read-only media cookie (R7F-WEB-1, domovoi/admin_auth.py): HttpOnly,
+// SameSite=Strict, set by the server on the answer to any API call whose
+// X-Device-Token was good, and not the token itself (despite the name it
+// opens every GET on the server's household read gate, not only media,
+// and never a write). So a same-origin URL
+// is returned UNCHANGED: the household token no longer lands in history,
+// access logs or a copied link.
+//
+// The one exception is a dashboard pointed at ANOTHER Domovoi (the server
+// switcher, API_BASE): an <img> from this page to that host is a cross-site
+// request, which never carries a SameSite=Strict cookie, so there the token
+// still rides in the query (the server honours it for reads only), as it
+// did before. Returns the url unchanged when this browser holds no token.
 // Auth owns the storage and keys the token PER SERVER (`<key>@<base>`,
 // bare key for same-origin), so read through it rather than guessing the
 // key here: otherwise a dashboard pointed at another Domovoi would put no
@@ -394,11 +405,98 @@ const deviceToken = () => {
   } catch { /* Auth not loaded yet - fall through */ }
   try { return localStorage.getItem(DEVICE_TOKEN_KEY) || null; } catch { return null; }
 };
+// True only when `url` provably points at another origin than this page.
+// Anything unparseable, or no window to compare with, counts as same-origin:
+// the safe failure is a picture that needs a reload, not a token in a URL.
+const _isCrossOriginUrl = (url) => {
+  try {
+    const here = window.location;
+    return new URL(String(url), here.href).origin !== here.origin;
+  } catch { return false; }
+};
 const withDeviceToken = (url) => {
+  if (!_isCrossOriginUrl(url)) return url;
   const token = deviceToken();
   if (!token) return url;
   return `${url}${url.includes('?') ? '&' : '?'}device_token=${encodeURIComponent(token)}`;
 };
+
+// Keeping the media cookie alive. Any API call carrying a good token renews
+// it once it is past half its 24 h life, but a page can sit open with no API
+// call at all (the room display, a tab over a weekend) and outlive it; its
+// pictures would then 401. So, on this page's own server only (another
+// server's media carries its token in the query, above):
+// * every 4 h, and when the page comes back into view after 4 h away, one
+//   cheap device-tier call (GET /api/auth/media-cookie) renews it;
+// * recover(), for a picture that failed: the same call, shared by every
+//   picture failing at once and at most one per 30 s, so the caller can
+//   retry its picture once after it settles.
+// No token held: nothing to renew, and nothing is asked.
+const MEDIA_COOKIE_RENEW_MS = 4 * 3600 * 1000;
+const MEDIA_COOKIE_RECOVER_GAP_MS = 30 * 1000;
+const MediaCookie = (() => {
+  let last = 0;          // the last renewal asked for, by any path
+  let lastRecover = 0;   // the last one a failed picture asked for
+  let lastOk = false;    // ...and whether it went through
+  let pending = null;
+  // The renewal clock. It runs only on a real browser page (a document
+  // with a visibilityState) and only while this browser holds a token:
+  // armed at load when it already does, and by any renewal that goes out.
+  // One timer at a time; a timer that fires before its time (a test
+  // harness's immediate or fake setTimeout) is NOT re-armed, so it can
+  // never spin; and it never holds a Node process open (unref).
+  let armed = false;
+  const realPage = () => {
+    try {
+      return typeof document !== 'undefined' && typeof document.visibilityState === 'string'
+        && typeof document.addEventListener === 'function';
+    } catch { return false; }
+  };
+  const arm = () => {
+    if (armed || !realPage()) return;
+    armed = true;
+    const due = Date.now() + MEDIA_COOKIE_RENEW_MS;
+    try {
+      const t = setTimeout(() => {
+        armed = false;
+        if (Date.now() < due - 1000) return;            // fired early: not a real clock
+        if (Date.now() - last >= MEDIA_COOKIE_RENEW_MS) touch(); else arm();
+      }, MEDIA_COOKIE_RENEW_MS);
+      if (t && t.unref) t.unref();
+    } catch { armed = false; }
+  };
+  const touch = () => {
+    if (API_BASE && _isCrossOriginUrl(API_BASE)) return Promise.resolve(false);
+    if (!deviceToken()) return Promise.resolve(false);
+    if (pending) return pending;
+    last = Date.now();
+    arm();
+    pending = fetch(`${API_BASE}/api/auth/media-cookie`, {
+      credentials: 'include', cache: 'no-store', headers: apiHeaders(),
+    }).then((r) => r.ok, () => false).then((ok) => { pending = null; return ok; });
+    return pending;
+  };
+  const recover = () => {
+    if (pending) return pending;
+    // Inside the gap, every picture gets the answer the last renewal got.
+    if (Date.now() - lastRecover < MEDIA_COOKIE_RECOVER_GAP_MS) return Promise.resolve(lastOk);
+    lastRecover = Date.now();
+    return touch().then((ok) => { lastOk = ok; return ok; });
+  };
+  // Not at once: the page's own first API calls set the cookie on load.
+  last = Date.now();
+  if (realPage()) {
+    let hasToken = false;
+    try { hasToken = !!deviceToken(); } catch { /* storage refused */ }
+    if (hasToken && !(API_BASE && _isCrossOriginUrl(API_BASE))) arm();
+    try {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - last >= MEDIA_COOKIE_RENEW_MS) touch();
+      });
+    } catch { /* no listener */ }
+  }
+  return { touch, recover };
+})();
 
 // ─── Resuming an action across a sign-in ────────────────────────────
 //
@@ -1644,7 +1742,12 @@ const mediaThumbIdent = (url) => {
 const useMediaThumb = (url) => {
   const [tries, setTries] = React.useState(0);
   const [waiting, setWaiting] = React.useState(false);
-  React.useEffect(() => { setTries(0); setWaiting(false); }, [url]);
+  // An <img> error cannot say 204 (not made yet) from 401 (the media cookie
+  // ran out on a page left idle), so the FIRST error renews the cookie
+  // (MediaCookie.recover, shared and rate-limited) and asks once more; only
+  // an error after that waits for media_thumbs.ready.
+  const recovered = React.useRef(false);
+  React.useEffect(() => { setTries(0); setWaiting(false); recovered.current = false; }, [url]);
   const ident = React.useMemo(() => (url ? mediaThumbIdent(url) : null), [url]);
   useStateEvents(['media_thumbs.ready'], (ev) => {
     if (!waiting || !ident) return;
@@ -1654,7 +1757,14 @@ const useMediaThumb = (url) => {
     if (hit) { setWaiting(false); setTries((n) => n + 1); }
   });
   const src = url && tries ? `${url}${url.includes('?') ? '&' : '?'}r=${tries}` : url;
-  return { src, waiting, onError: () => setWaiting(true) };
+  const onError = () => {
+    if (recovered.current) { setWaiting(true); return; }
+    recovered.current = true;
+    MediaCookie.recover().then((renewed) => {
+      if (renewed) setTries((n) => n + 1); else setWaiting(true);
+    });
+  };
+  return { src, waiting, onError };
 };
 
 // Sidebar count badges. Computed from the same lists each page uses;
@@ -2103,7 +2213,7 @@ const openRoomQueue = (room) => {
 Object.assign(window, {
   apiGet, apiPost, apiPatch, apiPut, apiDelete, deviceDownload,
   apiFetch, apiFetchRaw, apiUpload,
-  apiHeaders, withDeviceToken,
+  apiHeaders, withDeviceToken, MediaCookie,
   stateBus, ServerStore, ServerRestart, DeviceIdentity, ClaimKey, apiErrorText, isAuthFailure,
   mutationErrorText, reportMutationFailure, deviceBlockReason, clipSentence,
   requirementsConflictText,
