@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -114,7 +115,15 @@ class Lab:
         return name
 
     def bridge(self, name: str) -> None:
-        self.sh("ip", "-n", name, "link", "add", "br0", "type", "bridge")
+        # A fixed MAC: a Linux bridge without one takes the lowest MAC of
+        # its ports and changes it as ports join. On the fake internet the
+        # rows' routers join one after another, so a router that learned
+        # the gateway's MAC (its ping at build time) kept sending to a MAC
+        # the bridge no longer had; the bridge passed those frames up as
+        # "for another host" and IP dropped them. Every STUN request (sent
+        # via the gateway) was lost, while router-to-router traffic (same
+        # subnet, no gateway) got through: CI run 47931251355.
+        self.sh("ip", "-n", name, "link", "add", "br0", "address", bridge_mac(name), "type", "bridge")
         self.sh("ip", "-n", name, "link", "set", "br0", "up")
 
     def plug(self, parent: str, child: str, child_if: str) -> None:
@@ -149,6 +158,26 @@ class Lab:
             self.sh("ip", "netns", "del", name, check=False)
             shutil.rmtree(Path("/etc/netns") / name, ignore_errors=True)
         self.namespaces.clear()
+
+
+def bridge_mac(namespace: str) -> str:
+    """A fixed, locally administered unicast MAC for a namespace's bridge."""
+    digest = hashlib.sha256(namespace.encode()).digest()
+    return ":".join(f"{b:02x}" for b in (bytes([0x02]) + digest[:5]))
+
+
+def stun_why(report: dict[str, Any]) -> str:
+    """Where a NAT label came from, per STUN server: "answered in N ms", "no
+    answer within N ms" or "no lookup sent"."""
+    parts = []
+    for x in report.get("stun") or []:
+        if x.get("ok"):
+            parts.append(f"{x.get('name')} answered in {x.get('ms')} ms")
+        elif x.get("sent"):
+            parts.append(f"{x.get('name')}: no answer within {x.get('ms')} ms")
+        else:
+            parts.append(f"{x.get('name')}: no lookup sent")
+    return "; ".join(parts) or "no servers asked"
 
 
 class LabError(Exception):
@@ -388,7 +417,8 @@ class Helper:
         except asyncio.TimeoutError:
             self.waiting.pop(order["id"], None)
             self.log(f"  [{self.name}] <- no answer to {op} in {timeout:.0f} s")
-            return {"ev": "failed", "reason": "timeout"}
+            # Not an event the helper sends: a row never passes on it.
+            return {"ev": "lab_no_answer", "op": op}
         self.log(f"  [{self.name}] <- {json.dumps(out)}")
         return out
 
@@ -420,6 +450,9 @@ class Row:
     reached; for dial_back, the responder's view), or "failed" with
     `reason`. nat_a / nat_b: the NAT label each helper must report.
     hint: words the page's network sentence for house a must contain.
+    offer_kinds / answer_kinds: kinds of address the OFFER (house a's) or
+    the ANSWER (house b's) must carry, so a failure row fails with the
+    address it is about on offer, not for want of it.
     """
 
     id: str
@@ -469,13 +502,15 @@ ROWS: list[Row] = [
         HouseSpec(outer="cgn"), HouseSpec(), {"outcome": "connected", "step": "punch", "kind": "stun"}),
     Row("cgn_own_forward", "Carrier NAT: a forward on that house's router doesn't help",
         HouseSpec(outer="cgn", forward="inner"), HouseSpec(nat="random"),
-        {"outcome": "failed", "reason": "no_packets"}),
+        {"outcome": "failed", "reason": "no_packets", "nat_a": "keeps_port", "nat_b": "changes_port",
+         "offer_kinds": ("forward",)}),
     Row("cgn_friend_forward", "Carrier NAT: the friend's port forward works",
         HouseSpec(outer="cgn"), HouseSpec(nat="random", forward="inner"),
         {"outcome": "connected", "step": "dial", "kind": "forward"}),
     Row("two_routers_inner_only", "Two routers in a row: a forward on the inner one only doesn't help",
         HouseSpec(outer="isp_box", forward="inner"), HouseSpec(nat="random"),
-        {"outcome": "failed", "reason": "no_packets"}),
+        {"outcome": "failed", "reason": "no_packets", "nat_a": "keeps_port", "nat_b": "changes_port",
+         "offer_kinds": ("forward",)}),
     Row("two_routers_both", "Two routers in a row: the forward on both works",
         HouseSpec(outer="isp_box", forward="both"), HouseSpec(nat="random"),
         {"outcome": "connected", "step": "dial_back", "kind": "forward"}),
@@ -518,6 +553,18 @@ async def probe(h: Helper, house: House) -> dict[str, Any]:
 
 def kinds(cands) -> set[str]:
     return {dw.Kind(c.kind).name.lower() for c in cands}
+
+
+def step_answer_problem(side: str, step: str, r: dict[str, Any]) -> str | None:
+    """None when ``r`` is the helper's own result for an attempt step: the
+    ``step`` event, connected or failed with no_packets (nothing got
+    through). A timeout here, an error event (``failed``: a broken order,
+    an unknown attempt) or another reason never counts as "no packets"."""
+    if r.get("ev") != "step":
+        return f"house {side}, {step}: {r.get('ev')} ({r.get('reason') or r.get('op')}), not the step's result"
+    if not r.get("ok") and r.get("reason") != "no_packets":
+        return f"house {side}, {step}: failed with {r.get('reason')}, not no_packets"
+    return None
 
 
 def build_row(row: Row, lab: Lab, index: int) -> tuple[House, House]:
@@ -578,6 +625,9 @@ async def run_row(row: Row, a: House, b: House, node: str, log) -> dict[str, Any
                                                      pq_r))).msg
         log(f"  ANSWER from b: {[c.as_dict() for c in ans.candidates]}")
         got["nat_a"], got["nat_b"] = rep_a.get("nat"), rep_b.get("nat")
+        got["labels"] = (f"a {rep_a.get('nat')} ({stun_why(rep_a)}), "
+                         f"b {rep_b.get('nat')} ({stun_why(rep_b)})")
+        got["offer_kinds"], got["answer_kinds"] = sorted(kinds(offer.candidates)), sorted(kinds(ans.candidates))
         psk = dw.direct_pq_psk(attempt, pq_i, pq_r).hex()  # both pq_halfs known: core sends psk
 
         order = dr.step_order(mine=kinds(mine), theirs=kinds(ans.candidates), punch_here=sa.punch,
@@ -602,6 +652,10 @@ async def run_row(row: Row, a: House, b: House, node: str, log) -> dict[str, Any
                 responder())
             got["steps"].append(f"{step}: a {'ok' if ra.get('ok') else ra.get('reason')}, "
                                 f"b {'ok' if rb.get('ok') else rb.get('reason')}")
+            problems = [x for x in (step_answer_problem("a", step, ra), step_answer_problem("b", step, rb)) if x]
+            if problems:
+                got.update(outcome="helper_error", error="; ".join(problems))
+                return got
             if ra.get("ok") and rb.get("ok"):
                 connected = (step, ra, rb)
                 break
@@ -610,10 +664,10 @@ async def run_row(row: Row, a: House, b: House, node: str, log) -> dict[str, Any
                 return got
 
         if connected is None:
-            # core's run_test: both_strict when the friend's STATUS and this
-            # house's own report both say "changes port", else no_packets.
-            strict = rep_b.get("nat") == "changes_port" and rep_a.get("nat") == "changes_port"
-            got.update(outcome="failed", reason="both_strict" if strict else "no_packets")
+            # core's own decision (run_test): the friend's STATUS carries its
+            # NAT label as core encodes it, this house's report its own.
+            peer = dw.Status(0, dw.Router.UNKNOWN, ds.nat_code(rep_b.get("nat")), dr.HELPER_VERSION)
+            got.update(outcome="failed", reason=dw.REASON_CODES[ds.give_up_reason(peer, rep_a)])
         else:
             step, ra, rb = connected
             got.update(outcome="connected", step=step,
@@ -666,6 +720,10 @@ def compare(row: Row, got: dict[str, Any]) -> list[str]:
         want = e.get(f"nat_{side}")
         if want and got.get(f"nat_{side}") != want:
             bad.append(f"house {side} NAT label {got.get(f'nat_{side}')}, expected {want}")
+    for which in ("offer", "answer"):
+        for kind in e.get(f"{which}_kinds", ()):
+            if kind not in (got.get(f"{which}_kinds") or ()):
+                bad.append(f"no {kind} address in the {which.upper()} ({got.get(f'{which}_kinds')})")
     if e.get("hint") and e["hint"] not in (got.get("hint") or ""):
         bad.append(f"page sentence {got.get('hint')!r}, expected one with {e['hint']!r}")
     return bad
@@ -765,7 +823,8 @@ async def main_async(args) -> int:
                     dump_rules(labs[row.id], logs[row.id].append)
                 got["seconds"] = round(time.monotonic() - t0, 1)
                 results[row.id] = (got, bad, logs[row.id])
-                say(f"{'ok      ' if not bad else 'MISMATCH'} {row.id} ({got['seconds']} s): {describe_got(got)}")
+                say(f"{'ok      ' if not bad else 'MISMATCH'} {row.id} ({got['seconds']} s): {describe_got(got)}"
+                    + (f"; NAT labels: {got['labels']}" if got.get("labels") else ""))
 
         await asyncio.gather(*(one(r) for r in rows if r.id in houses))
         stun_reader.cancel()
@@ -824,7 +883,8 @@ async def main_async(args) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--node", default=shutil.which("node") or "node", help="the Node.js to run the helper with")
-    p.add_argument("--parallel", type=int, default=6, help="rows at once (default 6)")
+    p.add_argument("--parallel", type=int, default=3, help="rows at once (default 3: each row is two Node "
+                   "helpers and its punch windows are timed, so a 4-CPU runner isn't packed)")
     p.add_argument("--only", default="", help="comma-separated row ids")
     args = p.parse_args()
     if sys.platform != "linux" or os.geteuid() != 0:

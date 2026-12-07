@@ -1138,6 +1138,15 @@ static partial class Tests
             True(Firewall.RemoveScript().Contains("-like 'Domovoi-*'"), "the uninstaller's removal covers it");
             True(!Firewall.Plan("192.168.1.0/24").Any(x => x.Name.StartsWith(Firewall.FastTransferRulePrefix)), "never part of the LAN plan");
             True(Firewall.AddScript(Firewall.Plan("192.168.1.0/24")).Contains("-like 'Domovoi-*'"), "each Setup or update run takes it away first");
+            // With no private home-network address the step adds nothing,
+            // but an earlier run's rules (an old Domovoi-FastTransfer-*
+            // among them) still go: the removal runs before that early return.
+            string steps = System.IO.File.ReadAllText(RepoFile(@"windows\helper\Steps.cs"));
+            int noLan = steps.IndexOf("if (lan == null || !lan.Private)", StringComparison.Ordinal);
+            int early = steps.IndexOf("added no firewall rules: this PC has no private home-network address", StringComparison.Ordinal);
+            True(noLan > 0 && early > noLan, "the no-address branch is where it was");
+            True(steps.Substring(noLan, early - noLan).Contains("PowerShell(Firewall.RemoveScript(), o)"), "old rules removed with no private address");
+            Eq(0, PsErrors(Firewall.RemoveScript()).Length, "the removal parses");
         });
         Run("fast transfer: the switch as DomovoiHost reads it", delegate
         {

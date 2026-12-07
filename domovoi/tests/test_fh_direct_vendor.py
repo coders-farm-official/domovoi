@@ -5,6 +5,7 @@ the tar with the one shared script. No database, no network, no Docker."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
 import io
@@ -39,6 +40,7 @@ def _pin(tmp_path: Path, monkeypatch, *, data: bytes | None = TAR, lockfile: str
     monkeypatch.setattr(dv, "PIN_PATH", pin)
     monkeypatch.setattr(dv, "CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(dv, "IN_TREE", tmp_path / "checkout" / "node_modules.tar")
+    monkeypatch.setattr(dv, "_release_tag", lambda: "v1.6.0")  # a release's version, whatever pyproject says
     return pin
 
 
@@ -105,7 +107,9 @@ def test_a_hash_mismatch_is_refused_and_nothing_is_built(tmp_path, monkeypatch, 
     path = dv.cached_path(dv.pin()) if where == "cache" else dv.IN_TREE
     path.parent.mkdir(parents=True)
     path.write_bytes(bad)
-    assert drt.installed()                                     # a file is there...
+    # A file of the pinned size counts as there until it is hashed; one of
+    # another size doesn't count at all (so the pinned one is downloaded).
+    assert drt.installed() is (len(bad) == len(TAR))
     with pytest.raises(drt.VendorRefused, match="don't match the ones this version of Domovoi pins"):
         drt.context_tar()                                      # ...but it is never used
     assert not issubclass(drt.VendorRefused, drt.NotInstalled)
@@ -160,6 +164,7 @@ def test_fetch_downloads_the_pinned_asset_from_this_versions_release(tmp_path, m
 
     monkeypatch.setattr(fetchers, "_turned_off", lambda what: None)
     monkeypatch.setattr(fetchers, "_fetch_pinned", fake_fetch)
+    monkeypatch.setattr(dv, "_release_tag", lambda: android_app.release_tag())
     monkeypatch.setattr(android_app, "release_tag", lambda: "v1.6.0")
     ok, message = dv.fetch()
     assert ok, message
@@ -205,6 +210,152 @@ async def test_a_failed_download_waits_before_the_next(tmp_path, monkeypatch) ->
 
     monkeypatch.setattr(dv, "fetch", works)
     assert await ds._ensure_vendor() is True
+
+
+def _fake_fetch(monkeypatch, *, status: int | None = None, data: bytes = TAR) -> list[str]:
+    """fetchers._fetch_pinned writing ``data``, or answering HTTP ``status``."""
+    from domovoi.satellite_media import fetchers
+
+    urls: list[str] = []
+
+    def fake(url, dest, *, sha256, size, progress=None):
+        urls.append(url)
+        if status is not None:
+            raise fetchers.PinnedFetchError(f"HTTP {status}", reason=fetchers.PinnedFetchError.server_answered(status))
+        dest.write_bytes(data)
+
+    monkeypatch.setattr(fetchers, "_turned_off", lambda what: None)
+    monkeypatch.setattr(fetchers, "_fetch_pinned", fake)
+    return urls
+
+
+@pytest.mark.parametrize("where", ["cache", "checkout"])
+def test_a_stale_tar_of_another_size_is_passed_over_and_the_pinned_one_downloaded(tmp_path, monkeypatch,
+                                                                                    where) -> None:
+    _pin(tmp_path, monkeypatch)
+    stale = dv.cached_path(dv.pin()) if where == "cache" else dv.IN_TREE
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"an older node_modules.tar")
+    assert not drt.installed() and drt.obtainable()            # not "installed": turning it on downloads
+    urls = _fake_fetch(monkeypatch)
+    ok, message = dv.fetch()
+    assert ok, message
+    assert len(urls) == 1 and drt.installed() and drt.vendor_bytes() == TAR
+    if where == "checkout":
+        assert stale.read_bytes() == b"an older node_modules.tar"   # never deleted, only skipped
+
+
+class _FakeProc:
+    """HelperProc whose start builds the context, as drt.prepare does."""
+
+    def __init__(self, port: int) -> None:
+        self.port, self.bound, self.stopped = port, True, False
+        self.ready = asyncio.get_running_loop().create_future()
+
+    @property
+    def running(self) -> bool:
+        return not self.stopped
+
+    async def start(self) -> None:
+        drt.context_tar()
+        self.ready.set_result(True)
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+def _service_state(monkeypatch, tmp_path) -> None:
+    from domovoi import admin_auth
+
+    monkeypatch.setattr(admin_auth, "CONFIG_DIR", tmp_path / "config")
+    monkeypatch.setattr(ds, "_STATE", dict(ds._STATE, helper=None, problem=None, vendor_next=0.0,
+                                           vendor_note=None, vendor_refused=False))
+    monkeypatch.setattr(ds, "HelperProc", _FakeProc)
+
+
+async def test_a_same_size_tar_refused_at_build_falls_through_to_the_download(tmp_path, monkeypatch) -> None:
+    _pin(tmp_path, monkeypatch)
+    _service_state(monkeypatch, tmp_path)
+    dv.IN_TREE.parent.mkdir()
+    dv.IN_TREE.write_bytes(TAR[:-1] + b"!")                    # the pinned size, other bytes
+    assert drt.installed() and await ds._ensure_vendor() is True
+    urls = _fake_fetch(monkeypatch)
+    h = await ds._start_helper(6372)
+    assert isinstance(h, _FakeProc) and h.running            # downloaded, then started on the pinned bytes
+    assert len(urls) == 1 and ds._STATE["vendor_refused"] is False and ds._STATE["problem"] is None
+    assert dv.IN_TREE.read_bytes() == TAR[:-1] + b"!"          # the checkout's file is left alone
+
+
+async def test_a_refused_tar_and_a_failed_download_say_not_installed_and_wait(tmp_path, monkeypatch) -> None:
+    _pin(tmp_path, monkeypatch)
+    _service_state(monkeypatch, tmp_path)
+    dv.IN_TREE.parent.mkdir()
+    dv.IN_TREE.write_bytes(TAR[:-1] + b"!")
+    urls = _fake_fetch(monkeypatch, status=503)
+    assert await ds._start_helper(6372) is None
+    assert ds._STATE["problem"] == "not_installed"             # not helper_down forever
+    assert ds._STATE["vendor_next"] > 0 and len(urls) == 1
+    assert await ds._ensure_vendor() is False and len(urls) == 1   # the 15-minute wait holds
+    note = json.loads((tmp_path / "config" / ds.FIREWALL_STATE_NAME).read_text(encoding="utf-8"))
+    assert note == {"enabled": False, "port": None}
+
+
+async def test_the_firewall_note_follows_the_vendor_check(tmp_path, monkeypatch) -> None:
+    _pin(tmp_path, monkeypatch)
+    _service_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(ds, "is_mac", lambda: False)
+    monkeypatch.setattr(ds, "_native_windows", lambda: False)
+    monkeypatch.setattr(ds, "_fh_enabled", lambda: True)
+    monkeypatch.setattr(ds, "_policy", lambda: "always")
+    monkeypatch.setattr(ds, "wanted", lambda house: True)
+
+    async def settings():
+        return dr.Settings(enabled=True, port=7000)
+
+    monkeypatch.setattr(ds, "load_settings", settings)
+    _fake_fetch(monkeypatch, status=503)
+    note = tmp_path / "config" / ds.FIREWALL_STATE_NAME
+    await ds.reconcile()                                       # wanted, but the helper's files can't be had
+    assert ds._STATE["problem"] == "not_installed"
+    assert json.loads(note.read_text(encoding="utf-8")) == {"enabled": False, "port": None}
+    monkeypatch.setitem(ds._STATE, "vendor_next", 0.0)
+    _fake_fetch(monkeypatch)
+    await ds.reconcile()
+    assert isinstance(ds._STATE["helper"], _FakeProc) and ds._STATE["problem"] is None
+    assert json.loads(note.read_text(encoding="utf-8")) == {"enabled": True, "port": 7000}
+
+
+def test_a_404_for_this_versions_asset_is_remembered_and_the_page_says_so(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ds, "is_mac", lambda: False)
+    monkeypatch.setattr(ds, "_native_windows", lambda: False)
+    monkeypatch.setattr(ds, "_fh_enabled", lambda: True)
+    _pin(tmp_path, monkeypatch)
+    assert ds.availability(dr.Settings()) == (True, None)
+    _fake_fetch(monkeypatch, status=500)                       # not definite: still offered
+    assert dv.fetch()[0] is False and dv.obtainable()
+    _fake_fetch(monkeypatch, status=404)
+    assert dv.fetch()[0] is False
+    assert not dv.obtainable() and not drt.obtainable()
+    assert ds.availability(dr.Settings()) == (
+        False, "Fast transfer needs the helper from a Domovoi release; this build doesn't have one.")
+    monkeypatch.setattr(dv, "_release_tag", lambda: "v1.6.1")  # an update asks again
+    assert dv.obtainable()
+    monkeypatch.setattr(dv, "_release_tag", lambda: "v1.6.0")
+    _fake_fetch(monkeypatch)                                   # the release got its files after all
+    assert dv.fetch()[0] is True
+    assert dv.obtainable() and not (dv.CACHE_DIR / dv.NO_RELEASE_NOTE).exists()
+
+
+def test_a_build_whose_version_is_no_release_offers_no_download(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ds, "is_mac", lambda: False)
+    monkeypatch.setattr(ds, "_native_windows", lambda: False)
+    monkeypatch.setattr(ds, "_fh_enabled", lambda: True)
+    _pin(tmp_path, monkeypatch)
+    monkeypatch.setattr(dv, "_release_tag", lambda: None)
+    assert ds.availability(dr.Settings()) == (False, dv.NO_RELEASE)
+    dv.IN_TREE.parent.mkdir()
+    dv.IN_TREE.write_bytes(TAR)                                # a developer's own tar: usable all the same
+    assert ds.availability(dr.Settings()) == (True, None)
 
 
 # ─── the page ─────────────────────────────────────────────────────────────
@@ -283,7 +434,9 @@ def test_ci_and_the_release_both_make_the_tar_with_the_shared_script() -> None:
         for inline in ("npm ci", "npm install", "tar --sort", "fh_direct_lockcheck.py", "hyperdht"):
             assert inline not in runs, inline
         (node,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/setup-node@")]
-        assert node["with"]["node-version"] == "20"
+        # An exact Node (and so npm): the tar's bytes are npm's output, and
+        # the pin came from this version. A floating "20" could move them.
+        assert node["with"]["node-version"] == "20.20.2"
     assert rel["permissions"] == {"contents": "read"} and "environment" not in rel
     assert "secrets." not in yaml.safe_dump(rel, width=10**9)
     script = (REPO / SCRIPT).read_text(encoding="utf-8")

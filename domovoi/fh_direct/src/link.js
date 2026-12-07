@@ -38,7 +38,10 @@ const CHOOSE_AFTER_MS = 250
 const STREAM_DEADLINE_MS = 10000
 const KEEPALIVE_MS = 15000
 const IDLE_MS = 120000
-const STUN_TIMEOUT_MS = 2500
+// A STUN lookup: resent on this schedule (RFC 5389's doubling, from 0.5 s),
+// an answer to any send accepted for STUN_WAIT_MS from the first.
+const STUN_RESEND_MS = [500, 1500, 3500]
+const STUN_WAIT_MS = 8000
 const KIND_PRIORITY = ['lan', 'ipv6', 'upnp', 'forward', 'stun', 'cached', 'guess', 'reflexive']
 const DIAL_KINDS = new Set(['lan', 'ipv6', 'upnp', 'forward', 'cached'])
 
@@ -108,11 +111,12 @@ class Endpoint extends EventEmitter {
   // Whether host:port is this helper's own port. Two friend houses often
   // have the same LAN address (both 192.168.1.100, say): the friend's LAN
   // candidate is then this helper itself, and its own probes would pass
-  // the MAC (both sides hold the same tokens).
-  isSelf (host, port) {
+  // the MAC (both sides hold the same tokens). `own`: the addresses
+  // already read (an attempt reads them once, not per probe).
+  isSelf (host, port, own = null) {
     if (port !== this.port) return false
     if (host === '::1' || /^127\./.test(host)) return true
-    return this.ownAddresses().includes(host)
+    return (own || this.ownAddresses()).includes(host)
   }
 
   send (family, buf, port, host) {
@@ -123,7 +127,12 @@ class Endpoint extends EventEmitter {
       this.log('BUG: a send to an address that is not allowed right now was refused')
       return false
     }
-    s.trySend(buf, port, host)
+    if (s.closing) return false
+    try {
+      s.trySend(buf, port, host)
+    } catch {
+      return false // not sent: never counted as asked or probed
+    }
     return true
   }
 
@@ -142,34 +151,55 @@ class Endpoint extends EventEmitter {
 
   // One STUN lookup to `server` ({ name, port }): its answer, or null.
   // `stats.sent` counts the lookups whose request actually went out (the
-  // name resolved), so "nobody answered" can be told from "no DNS".
-  async lookup (server, { resolve = dns.lookup, stats = null } = {}) {
+  // name resolved and send() took it), so "nobody answered" can be told
+  // from "no DNS" or "nothing was sent".
+  // The request is sent again at STUN_RESEND_MS, one transaction id
+  // throughout, and an answer to any of the sends counts until
+  // `waitMs` after the first: a slow path or a loaded machine only delays
+  // the answer, it never turns it into "no answer".
+  // `info`, when given, gets { sent, ms }: whether a request went out, and
+  // how long the lookup took (for the NAT report's "why").
+  async lookup (server, { resolve = dns.lookup, stats = null, info = null, waitMs = STUN_WAIT_MS } = {}) {
+    const t0 = Date.now()
+    const done = (v, sent) => {
+      if (info) Object.assign(info, { sent, ms: Date.now() - t0 })
+      return v
+    }
     let host
     try {
       host = (await resolve(server.name, { family: 4 })).address
     } catch {
-      return null
+      return done(null, false)
     }
-    if (!nat.usable(host, { loopbackOk: this.loopbackOk })) return null
+    if (!nat.usable(host, { loopbackOk: this.loopbackOk })) return done(null, false)
     const { txid, packet } = stun.request()
     const key = txid.toString('hex')
     const release = this.allow(host, server.port)
-    if (stats) stats.sent = (stats.sent || 0) + 1
+    let sent = false
+    const timers = []
     try {
-      for (let i = 0; i < 2; i++) {
-        const got = new Promise(resolve => {
-          this.stunWaits.set(key, { resolve, host, port: server.port })
-          setTimeout(() => resolve(null), STUN_TIMEOUT_MS)
+      const answer = await new Promise(resolve => {
+        this.stunWaits.set(key, {
+          host,
+          port: server.port,
+          resolve: buf => {
+            const parsed = stun.parseResponse(buf, txid)
+            if (parsed) resolve(parsed) // anything else: keep waiting
+          }
         })
-        this.send(4, packet, server.port, host)
-        const buf = await got
-        if (buf) {
-          const parsed = stun.parseResponse(buf, txid)
-          if (parsed) return parsed
+        const fire = () => {
+          if (this.send(4, packet, server.port, host) && !sent) {
+            sent = true
+            if (stats) stats.sent = (stats.sent || 0) + 1
+          }
         }
-      }
-      return null
+        fire()
+        for (const at of STUN_RESEND_MS) if (at < waitMs) timers.push(setTimeout(fire, at))
+        timers.push(setTimeout(() => resolve(null), waitMs))
+      })
+      return done(answer, sent)
     } finally {
+      for (const t of timers) clearTimeout(t)
       this.stunWaits.delete(key)
       release()
     }
@@ -215,6 +245,13 @@ class Attempt {
     this.reflexive = new Set()
     this.closed = false
     this.stream = null
+    this._own = null // this machine's addresses, read once per attempt
+  }
+
+  _isSelf (host, port) {
+    if (port !== this.ep.port) return false
+    if (!this._own) this._own = this.ep.ownAddresses()
+    return this.ep.isSelf(host, port, this._own)
   }
 
   _kindOf (host, port) {
@@ -235,7 +272,7 @@ class Attempt {
     if (this.closed) return Promise.resolve({ ok: false, reason: 'cancelled' })
     const active = step === 'punch' || (step === 'dial') === this.initiator
     const targets = this.remote.filter(c => this.ep.sockets[c.family] &&
-      nat.usable(c.address, { loopbackOk: this.ep.loopbackOk }) && !this.ep.isSelf(c.address, c.port) &&
+      nat.usable(c.address, { loopbackOk: this.ep.loopbackOk }) && !this._isSelf(c.address, c.port) &&
       (step === 'punch' || DIAL_KINDS.has(c.kind)))
     for (const t of targets) this.releases.push(this.ep.allow(t.address, t.port))
     this.confirmed = new Map()
@@ -271,7 +308,7 @@ class Attempt {
 
   _onProbe (family, buf, rinfo) {
     if (this.closed || !this._finish) return
-    if (this.ep.isSelf(rinfo.host, rinfo.port)) return // our own probe, looped back
+    if (this._isSelf(rinfo.host, rinfo.port)) return // our own probe, looped back
     const p = probe.verify(this.key, buf)
     if (!p) return // wrong MAC: no answer at all
     const k = addrKey(rinfo.host, rinfo.port)
@@ -412,4 +449,4 @@ class Attempt {
   }
 }
 
-module.exports = { Endpoint, Attempt, LinkError, streamIds, PROBE_WINDOW_MS, MAX_PROBES, KIND_PRIORITY }
+module.exports = { Endpoint, Attempt, LinkError, streamIds, PROBE_WINDOW_MS, MAX_PROBES, KIND_PRIORITY, STUN_WAIT_MS }

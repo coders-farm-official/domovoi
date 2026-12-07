@@ -59,6 +59,13 @@ MAX_BYTES = 256 * 1024 * 1024
 NOT_YET = "Fast transfer isn't available yet: this house doesn't have the helper."
 REFUSED = ("The fast-transfer helper's files don't match the ones this version of Domovoi pins, "
            "so the helper wasn't built.")
+#: What the page says when this build can't download the helper: its
+#: version isn't a release, or the release has no helper files.
+NO_RELEASE = "Fast transfer needs the helper from a Domovoi release; this build doesn't have one."
+#: Where a definite "not found" for this version's asset is remembered, so
+#: the page stops offering a download that can't happen. Keyed by the tag
+#: and the pin: an update (another tag or pin) asks again.
+NO_RELEASE_NOTE = "no-release.json"
 
 _SHA = re.compile(r"^[0-9a-f]{64}\Z")
 
@@ -124,16 +131,66 @@ def _candidates(p: Pin) -> list[Path]:
     return [cached_path(p), IN_TREE]
 
 
+def _right_size(path: Path, p: Pin) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size == p.size
+    except OSError:
+        return False
+
+
 def present() -> bool:
-    """A pinned tar is on this server (not yet hashed: :func:`verified_bytes`
-    does that). Cheap enough for every page view."""
+    """A tar of the pinned size is on this server (not yet hashed:
+    :func:`verified_bytes` does that). Cheap enough for every page view. A
+    file of another size (an old ``node_modules.tar`` left in the checkout,
+    say) doesn't count, so the house downloads the pinned one; the
+    checkout's own file is never deleted, only passed over."""
     p = pin()
-    return p is not None and any(c.is_file() for c in _candidates(p))
+    return p is not None and any(_right_size(c, p) for c in _candidates(p))
+
+
+def _release_tag() -> str | None:
+    from domovoi import android_app
+
+    return android_app.release_tag()
+
+
+def _no_release_path() -> Path:
+    return CACHE_DIR / NO_RELEASE_NOTE
+
+
+def _remembered_missing(tag: str, p: Pin) -> bool:
+    try:
+        raw = json.loads(_no_release_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and raw.get("tag") == tag and raw.get("sha256") == p.sha256
+
+
+def _remember_missing(tag: str, p: Pin) -> None:
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        _no_release_path().write_text(json.dumps({"tag": tag, "sha256": p.sha256}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def why_not_obtainable() -> str | None:
+    """None when this build can download the pinned tar; otherwise the
+    sentence the page shows instead of the controls: no pin
+    (:data:`NOT_YET`), or no release to download it from (:data:`NO_RELEASE`:
+    the version isn't a release's, or its release answered "not found")."""
+    p = pin()
+    if p is None:
+        return NOT_YET
+    tag = _release_tag()
+    if tag is None or _remembered_missing(tag, p):
+        return NO_RELEASE
+    return None
 
 
 def obtainable() -> bool:
-    """This checkout pins a tar, so the house can fetch it."""
-    return pin() is not None
+    """This checkout pins a tar and names a release that may have it."""
+    return why_not_obtainable() is None
 
 
 def verified_bytes() -> bytes:
@@ -171,29 +228,33 @@ def asset_url(tag: str) -> str:
 def fetch() -> tuple[bool, str]:
     """Download the pinned tar from this checkout's release on GitHub.
     Blocking: run it off the event loop. ``(ok, message)``."""
-    from domovoi import android_app
     from domovoi.satellite_media import fetchers
 
     p = pin()
     if p is None:
         return False, NOT_YET
     dest = cached_path(p)
-    if dest.is_file():
+    if _right_size(dest, p):
         return True, "the helper's files are already here"
+    dest.unlink(missing_ok=True)  # a cut-short download: replaced
     refused = fetchers._turned_off("the fast-transfer helper")
     if refused:
         return refused
-    tag = android_app.release_tag()
+    tag = _release_tag()
     if tag is None:
         return False, "this checkout names no release to download the helper from"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
         fetchers._fetch_pinned(asset_url(tag), dest, sha256=p.sha256, size=p.size)
     except Exception as e:  # noqa: BLE001 — said plainly, tried again later
+        if (isinstance(e, fetchers.PinnedFetchError)
+                and e.reason == fetchers.PinnedFetchError.server_answered(404)):
+            _remember_missing(tag, p)  # this version's release has no helper: the page says so
         return False, f"the helper's files couldn't be downloaded from the release {tag}: {e}"
     for old in CACHE_DIR.glob("*.tar"):
         if old != dest:
             old.unlink(missing_ok=True)
+    _no_release_path().unlink(missing_ok=True)
     return True, f"the helper's files were downloaded from the release {tag}"
 
 

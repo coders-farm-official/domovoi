@@ -74,6 +74,9 @@ test('NAT labels from two STUN answers', () => {
   assert.equal(nat.classify([null, null], 6372, [], 2), 'udp_blocked')
   assert.equal(nat.classify([], 6372, [], 1), 'unknown')
   assert.equal(nat.classify([], 6372, [], 0), 'unknown') // lookups off, or no DNS
+  // The router took a UPnP / NAT-PMP mapping: not every UDP path is shut.
+  assert.equal(nat.classify([], 6372, [], 2, true), 'unknown')
+  assert.equal(nat.classify([], 6372, [], 2, false), 'udp_blocked')
   assert.equal(nat.classify([a('203.0.113.7', 6372)], 6372, [], 2), 'keeps_port')
   assert.equal(nat.classify([a('203.0.113.7', 6372), a('203.0.113.7', 6372)], 6372), 'keeps_port')
   assert.equal(nat.classify([a('203.0.113.7', 41000), a('203.0.113.7', 41000)], 6372), 'one_mapping')

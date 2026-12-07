@@ -55,6 +55,7 @@ _STATE: dict[str, Any] = {
     "map_users": 0,
     "vendor_next": 0.0,  # monotonic time before which no new download of the helper's files starts
     "vendor_note": None,  # why the last download failed (logs only)
+    "vendor_refused": False,  # the files here were refused at build time: download the pinned ones
 }
 #: After a failed download of the helper's files, the next try waits this long.
 VENDOR_RETRY_SEC = 15 * 60
@@ -473,19 +474,24 @@ def _note_firewall(enabled: bool, port: int) -> None:
 async def _ensure_vendor() -> bool:
     """The helper's pinned files are here, downloading them from the
     release when they aren't (at most once per VENDOR_RETRY_SEC after a
-    failure). False when they can't be had now."""
+    failure). False when they can't be had now. Files the image build
+    refused (``vendor_refused``) count as not here, so the pinned ones are
+    downloaded next to them."""
     global _VENDOR_LOCK
     from domovoi.friend_houses import direct_runtime as drt
     from domovoi.friend_houses import direct_vendor
 
-    if drt.installed():
+    def here() -> bool:
+        return drt.installed() and not _STATE.get("vendor_refused")
+
+    if here():
         return True
     if not drt.obtainable():
         return False
     if _VENDOR_LOCK is None:
         _VENDOR_LOCK = asyncio.Lock()
     async with _VENDOR_LOCK:
-        if drt.installed():
+        if here():
             return True
         if time.monotonic() < _STATE["vendor_next"]:
             return False
@@ -493,6 +499,7 @@ async def _ensure_vendor() -> bool:
         if ok:
             log.info("fast transfer: %s", message)
             _STATE["vendor_note"] = None
+            _STATE["vendor_refused"] = False
             return drt.installed()
         _STATE["vendor_next"] = time.monotonic() + VENDOR_RETRY_SEC
         _STATE["vendor_note"] = message
@@ -502,8 +509,6 @@ async def _ensure_vendor() -> bool:
 
 async def reconcile() -> None:
     """Start or stop the helper to match the settings and the gates."""
-    from domovoi.friend_houses.tor_runtime import DockerFailed
-
     h = _STATE["helper"]
     if h is None and (not _fh_enabled() or _policy() == "never" or is_mac() or _native_windows()):
         if not _native_windows():
@@ -511,10 +516,12 @@ async def reconcile() -> None:
         return  # nothing runs and nothing should: no database read needed
     house = await load_settings()
     want = wanted(house)
-    _note_firewall(want, house.port)
     if want and not await _ensure_vendor():
         _STATE["problem"] = "not_installed"
         want = False
+    # Written after the vendor check: the Windows rule is asked for only
+    # while the helper can actually run.
+    _note_firewall(want, house.port)
     if h is not None and (not want or not h.running or h.port != house.port):
         for live in list(_LIVE.values()):
             live.cancel(dw.Reason.HELPER_DOWN if want else dw.Reason.OFF_HERE)
@@ -527,19 +534,44 @@ async def reconcile() -> None:
             _STATE["problem"] = None
         return
     if h is None:
-        h = HelperProc(house.port)
-        try:
-            await h.start()
-            if not await asyncio.wait_for(h.ready, 120.0):
-                raise HelperDown()
-        except (DockerFailed, OSError, HelperDown, asyncio.TimeoutError) as e:
-            log.warning("fast transfer: the helper couldn't start (%s)", type(e).__name__)
-            _STATE["problem"] = "helper_down"
-            await h.stop()
+        h = await _start_helper(house.port)
+        if h is None:
             return
         _STATE["helper"] = h
         _STATE["problem"] = None if h.bound else "port_busy"
         log.info("fast transfer: the helper is running")
+
+
+async def _start_helper(port: int) -> "HelperProc | None":
+    """Start the helper, or None with ``problem`` set. Files the image build
+    refuses (not the pinned bytes, an old ``node_modules.tar`` in the
+    checkout, say) count as not installed: the pinned ones are downloaded
+    (with the same wait after a failure) and the start is tried once more."""
+    from domovoi.friend_houses import direct_runtime as drt
+    from domovoi.friend_houses.tor_runtime import DockerFailed
+
+    for tries_left in (1, 0):
+        h = HelperProc(port)
+        try:
+            await h.start()
+            if not await asyncio.wait_for(h.ready, 120.0):
+                raise HelperDown()
+            return h
+        except (drt.VendorRefused, drt.NotInstalled) as e:
+            await h.stop()
+            log.warning("fast transfer: the helper's files can't be used (%s)", type(e).__name__)
+            _STATE["vendor_refused"] = True
+            if tries_left and await _ensure_vendor():
+                continue
+            _STATE["problem"] = "not_installed"
+            _note_firewall(False, port)
+            return None
+        except (DockerFailed, OSError, HelperDown, asyncio.TimeoutError) as e:
+            log.warning("fast transfer: the helper couldn't start (%s)", type(e).__name__)
+            _STATE["problem"] = "helper_down"
+            await h.stop()
+            return None
+    return None
 
 
 async def shutdown() -> None:
@@ -679,10 +711,23 @@ def my_status(house: dr.Settings, f: FriendInfo) -> dw.Status:
         flags = (flags & ~dw.F_ON_FOR_FRIEND) | dw.F_NOT_AVAILABLE
     router = {"upnp": dw.Router.UPNP, "igd2": dw.Router.IGD2, "natpmp": dw.Router.NATPMP,
               "none": dw.Router.NONE}.get(str(p.get("router")), dw.Router.UNKNOWN)
-    nat = {"open": dw.Nat.OPEN, "keeps_port": dw.Nat.KEEPS_PORT, "one_mapping": dw.Nat.ONE_MAPPING,
-           "changes_port": dw.Nat.CHANGES_PORT,
-           "udp_blocked": dw.Nat.UDP_BLOCKED}.get(str(p.get("nat")), dw.Nat.UNKNOWN)
-    return dw.Status(flags, router, nat, dr.HELPER_VERSION)
+    return dw.Status(flags, router, nat_code(p.get("nat")), dr.HELPER_VERSION)
+
+
+def nat_code(label: Any) -> dw.Nat:
+    """A NAT report's label (the helper's ``nat``) as STATUS carries it."""
+    return {"open": dw.Nat.OPEN, "keeps_port": dw.Nat.KEEPS_PORT, "one_mapping": dw.Nat.ONE_MAPPING,
+            "changes_port": dw.Nat.CHANGES_PORT,
+            "udp_blocked": dw.Nat.UDP_BLOCKED}.get(str(label), dw.Nat.UNKNOWN)
+
+
+def give_up_reason(peer_status: dw.Status | None, report: dict[str, Any]) -> dw.Reason:
+    """Why a Test failed when no step connected: both_strict when the
+    friend's STATUS and this house's own NAT report both say "changes
+    port", else no_packets. The NAT lab calls this too."""
+    strict = (peer_status is not None and peer_status.nat is dw.Nat.CHANGES_PORT
+              and str(report.get("nat")) == "changes_port")
+    return dw.Reason.BOTH_STRICT if strict else dw.Reason.NO_PACKETS
 
 
 class _Signal:
@@ -1287,9 +1332,7 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
             await live.signal.send(dw.result(a.attempt_id, dw.Result(False, None, why, 0, 0)))
         if a.phase is not dr.Phase.CONNECTED:
             a.move("give_up")
-            strict = (f.peer_status is not None and f.peer_status.nat is dw.Nat.CHANGES_PORT
-                      and str(report.get("nat")) == "changes_port")
-            a.fail(dw.Reason.BOTH_STRICT if strict else dw.Reason.NO_PACKETS)
+            a.fail(give_up_reason(f.peer_status, report))
             raise _Stop()
         tested = await h.call("test-transfer", timeout=TEST_TRANSFER_SEC, attempt=a.attempt_id.hex(),
                               bytes=dr.TEST_BYTES)
@@ -1357,17 +1400,21 @@ def _step_failed(step: str, why: dw.Reason, friend_name: str) -> str:
 
 def availability(house: dr.Settings) -> tuple[bool, str | None]:
     """(whether the controls are shown, the sentence when they aren't).
-    A house whose Domovoi pins the helper's files shows them before it has
-    downloaded them: turning fast transfer on downloads them."""
+    A house whose Domovoi pins the helper's files, and is a release that
+    has them, shows them before it has downloaded them: turning fast
+    transfer on downloads them. A build that can't download them (not a
+    release's version, or its release answered "not found") says so
+    instead of offering a download that can't happen."""
     from domovoi.friend_houses import direct_runtime as drt
-    from domovoi.friend_houses import direct_vendor
 
     if is_mac():
         return False, dw.sentence(dw.Reason.NOT_AVAILABLE)
     if _native_windows():
         return False, "Fast transfer runs on the server's Linux side."
-    if not drt.installed() and not drt.obtainable():
-        return False, direct_vendor.NOT_YET
+    if not drt.installed():
+        why = drt.why_not_obtainable()
+        if why is not None:
+            return False, why
     if not _fh_enabled():
         return False, "Turn on Friend Houses first."
     return True, None

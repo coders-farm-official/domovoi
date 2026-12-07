@@ -75,12 +75,15 @@ function localAddresses (interfaces = os.networkInterfaces()) {
 //   one_mapping   one mapping per port, another number (punchable)
 //   changes_port  a new mapping per destination (hard)
 //   udp_blocked   no answer at all, though at least two servers were asked
-//                 (their names resolved and the requests went out)
+//                 (their names resolved and the requests went out), and
+//                 the router didn't take a mapping either
 //   unknown       otherwise, with fewer than two answers
 // `asked`: how many servers a request was actually sent to.
-function classify (answers, localPort, ownAddresses = [], asked = 0) {
+// `routerMapped`: the router's UPnP / NAT-PMP mapping worked, so the router
+// is reachable and not every UDP path is shut: never "blocked" then.
+function classify (answers, localPort, ownAddresses = [], asked = 0, routerMapped = false) {
   const ok = answers.filter(a => a && a.address)
-  if (!ok.length) return asked >= 2 ? 'udp_blocked' : 'unknown'
+  if (!ok.length) return asked >= 2 && !routerMapped ? 'udp_blocked' : 'unknown'
   if (ok.some(a => ownAddresses.includes(a.address))) return 'open'
   if (ok.length < 2) return ok[0].port === localPort ? 'keeps_port' : 'unknown'
   const [a, b] = ok
