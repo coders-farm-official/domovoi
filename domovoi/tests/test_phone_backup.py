@@ -7,7 +7,7 @@ copy linked without an upload, the household's linked after one); the
 per-person limit (its stored default, the admin's change, the message);
 the disk reserve; path traversal in folder and file names; the size caps;
 an earlier version kept; a file deleted on the house is backed up again;
-videos to the Videos folder and everything else to Pictures (V108), each
+videos to the Videos folder and everything else to Pictures (V109), each
 listed once on the Videos page and never as a photo.
 """
 

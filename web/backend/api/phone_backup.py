@@ -8,7 +8,7 @@ Pictures folder, both under ``Phone backups/<person>/<phone>/<folder>/…``
 file it as one (:func:`library_for`: ``catalog.VIDEO_EXTENSIONS``, by the
 name's extension). Both are Files libraries, so the whole household sees
 the backups there; Photos lists the photos (its catalogue walks Pictures)
-and the Videos page lists the videos once, from the Videos folder (V108
+and the Videos page lists the videos once, from the Videos folder (V109
 ``library`` says which folder each manifest row is relative to). On a
 Windows or Mac house they are the host's own Pictures and Videos folders,
 so the backups sit on the host disk, not inside the house's private
@@ -109,7 +109,7 @@ BACKUP_DIR = "Phone backups"
 STAGING_DIR = ".domovoi-upload-staging"
 PICTURES_LIBRARY = "core:pictures"
 VIDEOS_LIBRARY = "core:videos"
-#: The two places a backed-up file can go (V108 ``library``), their Files
+#: The two places a backed-up file can go (V109 ``library``), their Files
 #: library and the name people read.
 PICTURES = "pictures"
 VIDEOS = "videos"

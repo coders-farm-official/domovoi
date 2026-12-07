@@ -2565,7 +2565,7 @@ credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 
 ### 3.13b Phone backup (1.6.0)
 
-`web/backend/api/phone_backup.py`, V101, V108. A paired phone copies the
+`web/backend/api/phone_backup.py`, V101, V109. A paired phone copies the
 folders it chose to the house, **one way only**: phone → house. **Videos
 land in the Videos library, everything else (photos and any other file) in
 Pictures**, both under `Phone backups/<person>/<phone>/<folder>/<path on

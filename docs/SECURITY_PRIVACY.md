@@ -5139,7 +5139,7 @@ stops a listener's phone from being recorded by another device.
 ## Phone backup (1.6.0)
 
 A phone copies the folders its owner chose to the house, one way only
-(`web/backend/api/phone_backup.py`, V101, V108; the contract is
+(`web/backend/api/phone_backup.py`, V101, V109; the contract is
 [API_REFERENCE.md §3.13b](API_REFERENCE.md#313b-phone-backup-160)).
 
 **Visible to the household, on purpose** (owner decision). Backups land in
