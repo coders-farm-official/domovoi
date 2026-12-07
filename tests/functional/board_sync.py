@@ -156,7 +156,8 @@ def pick_list(item: dict, lists: list[dict]) -> tuple[str, bool]:
 
 def _auth_rows(tier: str, d: dict) -> tuple[list[str], list[str]]:
     gates = ", ".join(d.get("gates") or []) or "none"
-    cookie = any(g in ("require_device_read", "require_admin_read", "require_admin_security_read")
+    cookie = any(g in ("require_device_read", "require_device_media", "require_admin_read",
+                         "require_admin_security_read")
                  for g in d.get("gates") or [])
     callers = ["signed out (no credential)", "a paired device (X-Device-Token)",
                "a household member (their own device, a chat they own)",

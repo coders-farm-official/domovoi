@@ -383,9 +383,9 @@ const apiHeaders = () => ({ ..._authHeaders(), ..._deviceIdHeader(), ..._claimKe
 // can't carry a header. On THIS page's own server those reads ride the
 // read-only media cookie (R7F-WEB-1, domovoi/admin_auth.py): HttpOnly,
 // SameSite=Strict, set by the server on the answer to any API call whose
-// X-Device-Token was good, and not the token itself (despite the name it
-// opens every GET on the server's household read gate, not only media,
-// and never a write). So a same-origin URL
+// X-Device-Token was good, and not the token itself. It opens only the
+// routes a page loads by URL (the server's media gate, R7F-WEB-2), never a
+// JSON read or a write. So a same-origin URL
 // is returned UNCHANGED: the household token no longer lands in history,
 // access logs or a copied link.
 //
@@ -439,12 +439,24 @@ const MediaCookie = (() => {
   let lastRecover = 0;   // the last one a failed picture asked for
   let lastOk = false;    // ...and whether it went through
   let pending = null;
+  // The token whose renewal the server REFUSED (401/403): never sent
+  // again from here until the page holds a different one, so a stale
+  // token is not presented on every failed picture (and charged for it).
+  let refusedToken = null;
+  // A monotonic clock where there is one: a wall clock set back must not
+  // make a real timer look early.
+  const mono = () => {
+    try { if (typeof performance !== 'undefined' && performance.now) return performance.now(); }
+    catch { /* no performance */ }
+    return Date.now();
+  };
   // The renewal clock. It runs only on a real browser page (a document
   // with a visibilityState) and only while this browser holds a token:
   // armed at load when it already does, and by any renewal that goes out.
-  // One timer at a time; a timer that fires before its time (a test
-  // harness's immediate or fake setTimeout) is NOT re-armed, so it can
-  // never spin; and it never holds a Node process open (unref).
+  // One timer at a time; a timer that fires early by more than half its
+  // interval (a test harness's immediate or fake setTimeout) is NOT
+  // re-armed, so it can never spin; and it never holds a Node process open
+  // (unref).
   let armed = false;
   const realPage = () => {
     try {
@@ -455,11 +467,11 @@ const MediaCookie = (() => {
   const arm = () => {
     if (armed || !realPage()) return;
     armed = true;
-    const due = Date.now() + MEDIA_COOKIE_RENEW_MS;
+    const due = mono() + MEDIA_COOKIE_RENEW_MS;
     try {
       const t = setTimeout(() => {
         armed = false;
-        if (Date.now() < due - 1000) return;            // fired early: not a real clock
+        if (mono() < due - MEDIA_COOKIE_RENEW_MS / 2) return;   // fired early: not a real timer
         if (Date.now() - last >= MEDIA_COOKIE_RENEW_MS) touch(); else arm();
       }, MEDIA_COOKIE_RENEW_MS);
       if (t && t.unref) t.unref();
@@ -467,13 +479,17 @@ const MediaCookie = (() => {
   };
   const touch = () => {
     if (API_BASE && _isCrossOriginUrl(API_BASE)) return Promise.resolve(false);
-    if (!deviceToken()) return Promise.resolve(false);
+    const token = deviceToken();
+    if (!token || token === refusedToken) return Promise.resolve(false);
     if (pending) return pending;
     last = Date.now();
     arm();
     pending = fetch(`${API_BASE}/api/auth/media-cookie`, {
       credentials: 'include', cache: 'no-store', headers: apiHeaders(),
-    }).then((r) => r.ok, () => false).then((ok) => { pending = null; return ok; });
+    }).then((r) => {
+      if (r.status === 401 || r.status === 403) refusedToken = token;
+      return r.ok;
+    }, () => false).then((ok) => { pending = null; return ok; });
     return pending;
   };
   const recover = () => {

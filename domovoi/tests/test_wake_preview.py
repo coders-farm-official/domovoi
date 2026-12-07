@@ -322,7 +322,8 @@ def test_routes_wear_their_tiers():
     assert admin_auth.require_admin_mutation in _gates(core_app, "POST", "/v1/admin/wake/preview")
     assert admin_auth.require_admin_read in _gates(web_app, "GET", "/api/wake-words/preview")
     assert admin_auth.require_admin_mutation in _gates(web_app, "POST", "/api/wake-words/preview")
-    assert admin_auth.require_device_read in _gates(
+    # Played by an <audio> by URL: the media gate (R7F-WEB-2).
+    assert admin_auth.require_device_media in _gates(
         web_app, "GET", "/api/wake-words/preview/{job}/{name}/audio")
     assert admin_auth.require_admin_mutation in _gates(
         web_app, "POST", "/api/wake-words/{wake_word_id}/synthetic-copy")

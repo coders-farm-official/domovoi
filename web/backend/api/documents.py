@@ -112,7 +112,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from domovoi import executors, richdoc
-from domovoi.admin_auth import require_admin_mutation, require_device, require_device_read
+from domovoi.admin_auth import (
+    require_admin_mutation,
+    require_device,
+    require_device_media,
+    require_device_read,
+)
 from domovoi.config import settings as core_settings
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.api.files_security import (
@@ -132,6 +137,10 @@ log = logging.getLogger(__name__)
 # archive of the whole folder). A household device holds DEVICE; only the
 # operator holds ADMIN.
 DAILY = [Depends(require_device_read)]
+# Loaded BY URL (an <img>/<video>/<audio>, window.open or a download
+# link): the media gate, the only one that also takes the read-only media
+# cookie (R7F-WEB-2, pinned in domovoi/tests/test_media_cookie.py).
+MEDIA = [Depends(require_device_media)]
 DEVICE = [Depends(require_device)]
 ADMIN = [Depends(require_admin_mutation)]
 
@@ -1694,7 +1703,7 @@ def assert_docx_lines(text_: str) -> None:
         )
 
 
-@router.get("/export/doc/{rel_path:path}", dependencies=DAILY)
+@router.get("/export/doc/{rel_path:path}", dependencies=MEDIA)
 async def export_doc(rel_path: str, fmt: Literal["docx"] = Query("docx")) -> Response:
     """Export a markdown/text document as .docx (attachment). ``.doc`` is
     a legacy binary format nothing open writes reliably — Word opens
@@ -1740,7 +1749,7 @@ def _download_headers(stem: str, ext: str) -> dict[str, str]:
 _ASCII_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9 ._()-]")
 
 
-@router.get("/export/sheet/{rel_path:path}", dependencies=DAILY)
+@router.get("/export/sheet/{rel_path:path}", dependencies=MEDIA)
 async def export_sheet(
     rel_path: str, fmt: Literal["csv", "xlsx"] = Query("csv")
 ) -> Response:
@@ -2199,7 +2208,7 @@ async def upload_documents(
 
 
 # ─── Browser-facing raw serve (PDFs / images / open-raw fallback) ───
-@router.get("/raw/{rel_path:path}", dependencies=DAILY)
+@router.get("/raw/{rel_path:path}", dependencies=MEDIA)
 async def serve_raw(rel_path: str) -> FileResponse:
     """Serve a file's bytes to the BROWSER (plain ``window.open`` works)
     with the right ``Content-Type``. PDFs and pictures render inline —

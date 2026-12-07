@@ -18,7 +18,7 @@ installed Image Generation plugin (Coders Farm), which manages a local
 ComfyUI engine and serves its own pages/routes under
 ``/api/plugins/imagegen``.
 
-Both endpoints are DEVICE tier (``require_device_read``, REV-1): they
+Both endpoints are DEVICE tier (``require_device_media``, REV-1; R7F-WEB-2): they
 serve the same libraries the Files surface lets a paired household client
 browse, and a phone that can list a folder should be able to see the
 thumbnails in it. Because an ``<img src>`` cannot set a header, that gate
@@ -42,7 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from domovoi import executors, image_safety
-from domovoi.admin_auth import require_device_read
+from domovoi.admin_auth import require_device_media
 from domovoi.config import settings as core_settings
 from web.backend.api import media_thumbs
 from web.backend.api.documents import _IMAGE_EXTS
@@ -54,7 +54,9 @@ log = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/images",
     tags=["images"],
-    dependencies=[Depends(require_device_read)],
+    # Both routes are loaded BY URL (<img src>, window.open): the media
+    # gate, which also takes the read-only media cookie (R7F-WEB-2).
+    dependencies=[Depends(require_device_media)],
 )
 
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(_IMAGE_EXTS)

@@ -53,7 +53,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import ai_features, chat_access, doc_extract
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi.admin_auth import require_device, require_device_media, require_device_read
 from domovoi.chat_access import VIEWER, Action, Viewer
 from domovoi.doc_extract import runner
 from domovoi.doc_qa import answer as qa
@@ -341,7 +341,10 @@ async def document_parts(token: str, viewer: Viewer = VIEWER) -> dict[str, Any]:
     return {"meta": cache.get("meta"), "parts": parts}
 
 
-@router.get("/documents/{token}/file", dependencies=READ)
+# Loaded BY URL (an <img>/<video>/<audio>, window.open or a download
+# link): the media gate, the only one that also takes the read-only media
+# cookie (R7F-WEB-2, pinned in domovoi/tests/test_media_cookie.py).
+@router.get("/documents/{token}/file", dependencies=[Depends(require_device_media)])
 async def document_file(token: str, viewer: Viewer = VIEWER):
     """The original file: a PDF inline (the dashboard opens it at
     ``#page=N``), anything else as a download. Household content, read on
