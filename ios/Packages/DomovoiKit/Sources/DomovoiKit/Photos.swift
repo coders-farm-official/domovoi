@@ -1,13 +1,19 @@
 import Foundation
 
 // ---------------------------------------------------------------------------
-// Photos (1.6.0): the dashboard's Photos and Faces pages
+// Photos (1.6.0): the dashboard's Photos page and its People tab
 // (web/static/photos.jsx) on the phone, over the same routes and the same
 // tiers. The port of Android 1ff2f0d7's `ui/screens/photos/PhotosModels.kt`,
-// rule for rule and word for word:
+// rule for rule and word for word.
+//
+// Photos only (owner, 2026-12-06): Photos lists photos, never videos. Videos,
+// a phone's clips in Pictures among them, are on the Videos screens. The
+// search asks for `kind=image`, and a video any list sends anyway is left
+// off (``PhotosRules/photosOnly(_:)``). Only a person's page (People) still
+// lists their videos, as the dashboard's does.
 //
 //   GET  /api/media-understanding             switches and progress (household)
-//   GET  /api/media/search?q=&kind=&cursor=   the timeline and the search (household)
+//   GET  /api/media/search?q=&kind=image&cursor=   the search (household)
 //   GET  /api/media/items/{id}/details        one file's details (household)
 //   GET  /api/media/items/details?library_id=&path=   the same, by its file
 //   GET  /api/faces/status|people             (household; never a shared screen)
@@ -15,7 +21,9 @@ import Foundation
 //   GET  /api/faces/people/{id}/items         a person's photos and videos
 //   POST /api/faces/groups/{id}/name|hide, /face/{id}/confirm|not-this-person,
 //        /split, /people/{id}/forget
-//   GET  /api/files/browse                    Albums: the folders in Pictures
+//   GET  /api/files/browse                    Folders: the folders in Pictures
+//   /api/photos/...                           the Timeline, Favorites, Albums, Places,
+//                                             On this day, More like this (PhotosOrganize.swift)
 //   POST /api/files/delete                    deleting (admin: the Files rule)
 //   Thumbnails: /api/images/thumb (photos), /api/videos/poster (videos).
 //
@@ -35,28 +43,12 @@ public enum PhotosConfig {
     public static let pageSize = 40
     /// The search box's longest query (the server's `Q_MAX`).
     public static let queryMax = 300
-    /// The Pictures library: what Albums lists the folders of.
+    /// The Pictures library: what Folders lists the folders of.
     public static let picturesLibrary = "core:pictures"
     /// The pushes that mean the switches or the progress moved.
     public static let understandingEvents: Set<String> = ["media_understanding.changed"]
     /// The thumbnail worker's word that a picture it said 204 for is saved.
     public static let thumbsReady = "media_thumbs.ready"
-}
-
-/// The dashboard's kinds filter: all, photos, videos.
-public enum PhotoKind: String, CaseIterable, Sendable {
-    case all, photos, videos
-
-    /// The search route's `kind`, or nil for all.
-    public var param: String? {
-        switch self {
-        case .all: return nil
-        case .photos: return "image"
-        case .videos: return "video"
-        }
-    }
-
-    public var label: String { rawValue }
 }
 
 // MARK: - wire models (lenient: a field an older server leaves out is its default)
@@ -209,7 +201,7 @@ public struct PersonItem: Equatable, Sendable, PagedRow {
 }
 
 /// One file in a Pictures folder (`GET /api/files/browse` `entries`).
-public struct AlbumEntry: Equatable, Sendable, PagedRow {
+public struct FolderEntry: Equatable, Sendable, PagedRow {
     public static var itemsKey: String { "entries" }
 
     public var name = "", rel = ""
@@ -228,11 +220,11 @@ public struct AlbumEntry: Equatable, Sendable, PagedRow {
         kind = c.opt(String.self, .kind) ?? "other"
     }
 
-    /// Whether an album lists this entry: a folder (another album), a photo
-    /// or a video.
-    public var inAlbum: Bool { isDir || kind == "image" || kind == "video" }
+    /// Whether Folders lists this entry: a folder or a photo. Photos only:
+    /// a video in Pictures (a phone's clip) is on the Videos screens.
+    public var inFolder: Bool { isDir || kind == "image" }
 
-    /// An album's file: found by its library and path.
+    /// A folder's file: found by its library and path.
     public func item(libraryID: String) -> PhotoItem {
         PhotoItem(
             key: "f\(libraryID)/\(rel)", id: nil, libraryID: libraryID, path: rel,
@@ -455,6 +447,8 @@ public struct DetailsPage: Equatable, Sendable, Decodable {
 
 /// `GET /api/media/items/{id}/details` (or by library and path).
 public struct MediaDetails: Equatable, Sendable, Decodable {
+    /// The catalogue id (nil from an older server).
+    public var id: Int64?
     public var kind: String?, name: String?, folder: String?, library: String?
     public var sizeBytes: Int64?
     public var durationS: Double?
@@ -475,11 +469,20 @@ public struct MediaDetails: Equatable, Sendable, Decodable {
     public var transcript: [DetailsLine] = []
     public var transcriptPage: DetailsPage?
     public var summaryText: String?, suggestedTitle: String?
+    // Photos organizing (1.6.0): the caller's own heart, whether this phone
+    // may heart it or add it to an album, who liked it (left out on a shared
+    // screen), the albums it is in that the caller may see, and whether More
+    // like this is on offer.
+    public var favorite = false, canLike = false, canOrganize = false
+    public var likedBy: [LikedBy]?
+    public var albums: [AlbumRef] = []
+    public var similar = false
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case kind, name, folder, library, missing, understanding, analysis, tags, text, place, faces, frames, transcript, summary
+        case id, kind, name, folder, library, missing, understanding, analysis, tags, text, place, faces, frames, transcript, summary
+        case favorite, albums, similar, canLike = "can_like", canOrganize = "can_organize", likedBy = "liked_by"
         case sizeBytes = "size_bytes", durationS = "duration_s", takenAt = "taken_at", dateFrom = "date_from"
         case mightShow = "might_show", textCut = "text_cut", framesPage = "frames_page", transcriptPage = "transcript_page"
     }
@@ -492,6 +495,7 @@ public struct MediaDetails: Equatable, Sendable, Decodable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.opt(Int64.self, .id)
         kind = c.opt(String.self, .kind); name = c.opt(String.self, .name)
         folder = c.opt(String.self, .folder); library = c.opt(String.self, .library)
         sizeBytes = c.opt(Int64.self, .sizeBytes); durationS = c.opt(Double.self, .durationS)
@@ -515,13 +519,17 @@ public struct MediaDetails: Equatable, Sendable, Decodable {
         if let s = try? c.nestedContainer(keyedBy: SKeys.self, forKey: .summary) {
             summaryText = s.opt(String.self, .text); suggestedTitle = s.opt(String.self, .suggestedTitle)
         }
+        favorite = c.flag(.favorite); canLike = c.flag(.canLike); canOrganize = c.flag(.canOrganize)
+        likedBy = c.opt([Lenient<LikedBy>].self, .likedBy)?.compactMap(\.value)
+        albums = c.opt([Lenient<AlbumRef>].self, .albums)?.compactMap(\.value) ?? []
+        similar = c.flag(.similar)
     }
 }
 
 // MARK: - one tile, whatever list it came from
 
 /// A photo or video as a tile and its details: from a search hit, a person's
-/// item, or a file in an album. `id` is its catalogue id, nil for an album's
+/// item, or a file in a folder. `id` is its catalogue id, nil for a folder's
 /// file (its details are then found by library and path).
 public struct PhotoItem: Equatable, Sendable {
     public let key: String
@@ -552,7 +560,7 @@ public struct PhotoItem: Equatable, Sendable {
     }
 }
 
-private func blankless(_ s: String?) -> String? {
+func blankless(_ s: String?) -> String? {
     guard let s, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     return s
 }
@@ -605,15 +613,17 @@ public enum PhotosRules {
         return p.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? p
     }
 
-    /// The small line on a tile Domovoi hasn't looked at yet (`photosTileState`).
-    public static func tileState(_ item: PhotoItem) -> String? {
-        if item.analysed { return nil }
-        switch item.state {
-        case "failed": return "couldn’t be read"
-        case "skipped": return "skipped"
-        case "running": return "being looked at now"
-        default: return "not looked at yet"
-        }
+    /// Photos only: a list's hits as tiles, any video the server sends
+    /// anyway left off (it is on the Videos screens).
+    public static func photosOnly(_ hits: [MediaHit]) -> [PhotoItem] {
+        hits.map(\.item).filter { !$0.video }
+    }
+
+    /// The line under a tile: its date, nothing more (owner, 2026-12-06: no
+    /// "Might show" guess and no "not looked at yet" on a tile; they are in
+    /// the details). Nil when it has no date.
+    public static func tileDate(_ item: PhotoItem, in zone: TimeZone = .current) -> String? {
+        blankless(dayLabel(item.takenAt, in: zone))
     }
 
     /// What the runner's state means, in words (`PHOTOS_STATES`).
@@ -629,24 +639,24 @@ public enum PhotosRules {
         }
     }
 
-    public static let mightBeWrong = "Descriptions are a computer’s guess at what a picture shows, and are sometimes wrong."
     public static let mightBeWrongOne = "A description is a computer’s guess at what a picture shows, and is sometimes wrong."
     public static let settingsWhere = "Settings → Chat & AI → Photos and videos, on the dashboard"
     public static let searchHint = "dog at the beach, christmas 2023, snow last winter"
     public static let title = "Photos"
-    public static let subtitle = "your photos and videos, by what is in them and when"
+    public static let subtitle = "your photos, by what is in them and when"
+    /// The subtitle on the People tab.
+    public static let peopleSubtitle = "the people in your photos and videos; only this household sees them"
+    /// Where the videos are, under the empty words (a link to Videos).
+    public static let videosLink = "Videos"
     /// Deleting on a shared screen: not here (the Files screen's words).
     public static let deleteShared = "deleting is on the dashboard"
 
     public static func mightShow(_ text: String) -> String { "Might show: \(text)" }
 
-    /// Totals across photos and videos (`photosTotals`).
+    /// The photos' totals (`photosTotals`): photos only, as the page lists
+    /// them; the videos are on the Videos screens.
     public static func totals(_ mu: MediaUnderstanding?) -> MuKind {
-        guard let p = mu?.progress else { return MuKind() }
-        return MuKind(
-            total: p.photos.total + p.videos.total, done: p.photos.done + p.videos.done,
-            left: p.photos.left + p.videos.left, failed: p.photos.failed + p.videos.failed
-        )
+        mu?.progress.photos ?? MuKind()
     }
 
     /// `1,010`: grouped, US style, as the dashboard and Android.
@@ -674,28 +684,27 @@ public enum PhotosRules {
     /// Why there is nothing to list yet (`PhotosNotReady`): title and line.
     public static func notReady(_ mu: MediaUnderstanding, admin: Bool) -> (title: String, line: String) {
         if !mu.settings.enabled {
-            return ("understanding photos and videos is off",
-                    "Domovoi lists your photos and videos here, and finds them by what is in them, once it is on. "
-                    + "\(admin ? "Turn it on" : "An admin turns it on") in Settings. Your pictures are in Files meanwhile.")
+            return ("no photos found yet",
+                    "Domovoi looks through Pictures and the other media folders every hour and lists your photos here by date. "
+                    + "Videos are on the Videos page. "
+                    + "Understanding photos and videos is off, so it doesn’t search by what is in them; "
+                    + "\(admin ? "turn it on" : "an admin turns it on") in Settings. Files shows the folders as they are.")
         }
-        return ("no photos or videos found yet",
-                "Domovoi looks through Pictures, Videos and the other media folders every hour (Rescan in Settings "
-                + "looks now), and lists them here as it finds them. Files shows the folders as they are.")
+        return ("no photos found yet",
+                "Domovoi looks through Pictures and the other media folders every hour (Rescan in Settings "
+                + "looks now), and lists them here as it finds them. Videos are on the Videos page; "
+                + "Files shows the folders as they are.")
     }
 
-    /// The empty grid's words (the dashboard's, by kind and search).
-    public static func emptyGrid(_ kind: PhotoKind, searched: Bool) -> (title: String, line: String) {
+    /// The empty grid's words (the dashboard's): photos only.
+    public static func emptyGrid(searched: Bool) -> (title: String, line: String) {
         if searched { return ("nothing found", "Try other words, or a time like “last summer” or “2023”.") }
-        switch kind {
-        case .videos: return ("no videos yet", "Put them in the Pictures or Videos library.")
-        case .photos: return ("no photos yet", "Put them in the Pictures or Videos library.")
-        case .all: return ("no photos or videos yet", "Put them in the Pictures or Videos library.")
-        }
+        return ("no photos yet", "Put them in the Pictures library. Videos are on the Videos page.")
     }
 
-    /// Which tabs show: people only with faces on, and never on a shared screen.
-    public static func tabs(facesOn: Bool, shared: Bool) -> [String] {
-        ["timeline", "albums"] + (facesOn && !shared ? ["people"] : [])
+    /// Which tabs show, in the owner's order (``PhotosOrganizeRules/tabs(facesOn:shared:placesOn:)``).
+    public static func tabs(facesOn: Bool, shared: Bool, placesOn: Bool = false) -> [String] {
+        PhotosOrganizeRules.tabs(facesOn: facesOn, shared: shared, placesOn: placesOn).map(\.label)
     }
 
     // MARK: the timeline
@@ -766,10 +775,11 @@ public enum PhotosRules {
     public static let facesStatus = "/api/faces/status"
     public static let people = "/api/people"
 
-    public static func searchPath(_ query: String, kind: PhotoKind) -> String {
+    /// The search: photos only (`kind=image`).
+    public static func searchPath(_ query: String) -> String {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let cut = String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(PhotosConfig.queryMax)))
-        return "/api/media/search?q=\(enc(cut))" + (kind.param.map { "&kind=\($0)" } ?? "")
+        return "/api/media/search?q=\(enc(cut))&kind=image"
     }
 
     /// A tile's picture: a photo's thumbnail at `size` (s, m, l, xl), a
@@ -791,7 +801,7 @@ public enum PhotosRules {
         base + (base.contains("?") ? "&" : "?") + (frames ? "frames_from=\(from)" : "segments_from=\(from)")
     }
 
-    public static func albumPath(_ path: String, deviceID: String?) -> String {
+    public static func folderPath(_ path: String, deviceID: String?) -> String {
         FilePath.browse(libraryID: PhotosConfig.picturesLibrary, path: path, deviceID: deviceID) + "&sort=newest"
     }
 
@@ -808,16 +818,16 @@ public enum PhotosRules {
         "/api/faces/groups/\(groupID)" + (limit.map { "?limit=\($0)" } ?? "")
     }
 
-    // MARK: albums
+    // MARK: folders
 
-    /// The title of the album at `path`: its folder's name, "Pictures" at the top.
-    public static func albumTitle(_ path: String) -> String {
+    /// The title of the folder at `path`: its name, "Pictures" at the top.
+    public static func folderTitle(_ path: String) -> String {
         let name = fileName(path)
         return name.trimmingCharacters(in: .whitespaces).isEmpty ? "Pictures" : name
     }
 
-    /// The album above `path`, or nil at the top.
-    public static func albumUp(_ path: String) -> String? {
+    /// The folder above `path`, or nil at the top.
+    public static func folderUp(_ path: String) -> String? {
         var p = path
         while p.hasSuffix("/") { p.removeLast() }
         if p.trimmingCharacters(in: .whitespaces).isEmpty { return nil }

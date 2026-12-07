@@ -79,29 +79,56 @@ struct PhotoThumbView: View {
     }
 }
 
-/// One tile of a grid: the picture, a video's play badge (and the moment a
-/// search matched), and the line for a photo Domovoi hasn't looked at yet.
-/// A tap opens it (a photo's details, a video plays); a video's Info, and a
-/// long press on any tile, opens its details, as on the dashboard.
+/// One tile of a grid: the picture and its date, nothing more (owner,
+/// 2026-12-06: no "Might show" guess and no "not looked at yet" line on a
+/// tile; the description and its disclaimer are in the details). Its label
+/// is the file's name, never a caption. A tap opens a photo's details; a long
+/// press opens them too, as on the dashboard.
+///
+/// Photos lists photos only. A video tile (its play badge and Info button)
+/// is drawn only on a person's page, which still lists their videos.
 struct PhotoTileView: View {
     let item: PhotoItem
     let thumbs: PhotoThumbStore
     let onOpen: (PhotoItem) -> Void
     let onInfo: (PhotoItem) -> Void
+    /// Select mode (add to album, remove from album): a tap picks the tile.
+    var selecting = false
+    var selected = false
+    /// The date under the picture (off where a row's heading already says
+    /// when, as "On this day" does).
+    var showsDate = true
+
+    private var verb: String {
+        if selecting { return selected ? "unselect" : "select" }
+        return item.video ? "play" : "open"
+    }
 
     var body: some View {
         Button { onOpen(item) } label: {
-            Color.clear
-                .aspectRatio(1, contentMode: .fit)
-                .overlay { PhotoThumbView(libraryID: item.libraryID, path: item.path, video: item.video, thumbs: thumbs) }
-                .overlay(alignment: .bottomLeading) { badge }
-                .overlay(alignment: .bottom) { stateLine }
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .contentShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 2) {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay { PhotoThumbView(libraryID: item.libraryID, path: item.path, video: item.video, thumbs: thumbs) }
+                    .overlay(alignment: .bottomLeading) { badge }
+                    .overlay(alignment: .topLeading) { picked }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay {
+                        if selected { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.brand, lineWidth: 3) }
+                    }
+                if showsDate {
+                    // Always a line, so the grid's rows stay even.
+                    Text(verbatim: PhotosRules.tileDate(item) ?? " ")
+                        .font(.caption2)
+                        .foregroundStyle(Color.fgMuted)
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
-            if item.video {
+            if item.video && !selecting {
                 Button { onInfo(item) } label: {
                     Image(systemName: "info.circle.fill")
                         .symbolRenderingMode(.palette)
@@ -117,8 +144,19 @@ struct PhotoTileView: View {
         .contextMenu {
             Button { onInfo(item) } label: { Label("info", systemImage: "info.circle") }
         }
-        .accessibilityLabel(Text(verbatim: "\(item.video ? "play" : "open") \(item.name)"))
+        .accessibilityLabel(Text(verbatim: "\(verb) \(item.name)"))
+        .accessibilityAddTraits(selecting && selected ? .isSelected : [])
         .accessibilityAction(named: Text("info")) { onInfo(item) }
+    }
+
+    @ViewBuilder private var picked: some View {
+        if selecting {
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(.white)
+                .background(Circle().fill(.black.opacity(0.35)))
+                .padding(4)
+        }
     }
 
     @ViewBuilder private var badge: some View {
@@ -132,19 +170,6 @@ struct PhotoTileView: View {
             .padding(.vertical, 1)
             .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
             .padding(4)
-        }
-    }
-
-    @ViewBuilder private var stateLine: some View {
-        if let state = PhotosRules.tileState(item) {
-            Text(verbatim: state)
-                .font(.caption2)
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.black.opacity(0.5))
         }
     }
 }

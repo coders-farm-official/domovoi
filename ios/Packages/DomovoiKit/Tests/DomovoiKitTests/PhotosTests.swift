@@ -25,20 +25,21 @@ final class PhotosTests: XCTestCase {
         XCTAssertEqual("i7", photo.key)
         XCTAssertFalse(photo.video)
         XCTAssertEqual("a dog on a beach", photo.mightShow)
-        XCTAssertNil(PhotosRules.tileState(photo))
         XCTAssertTrue(video.video)
         XCTAssertEqual("party.mp4", video.name)
         XCTAssertEqual(42.5, video.atS)
-        XCTAssertEqual("being looked at now", PhotosRules.tileState(video))
+        // Photos only: a video the server sends anyway is left off.
+        XCTAssertEqual(["i7"], PhotosRules.photosOnly(page.items).map(\.key))
     }
 
-    func testATileNotLookedAtSaysSoInTheDashboardsWords() {
-        var base = PhotoItem(key: "k", id: 1, libraryID: "core:pictures", path: "a.jpg", name: "a.jpg", video: false, analysed: false)
-        XCTAssertEqual("not looked at yet", PhotosRules.tileState(base))
-        base.state = "failed"
-        XCTAssertEqual("couldn’t be read", PhotosRules.tileState(base))
-        base.state = "skipped"
-        XCTAssertEqual("skipped", PhotosRules.tileState(base))
+    func testATileIsThePictureAndItsDateOnly() {
+        // Owner, 2026-12-06: no caption and no "not looked at yet" on a tile,
+        // only its date (the description stays in the details).
+        var base = PhotoItem(key: "k", id: 1, libraryID: "core:pictures", path: "a.jpg", name: "a.jpg", video: false,
+                             takenAt: "2024-07-04T12:00:00Z", mightShow: "a dog", analysed: false)
+        XCTAssertEqual("Jul 4, 2024", PhotosRules.tileDate(base, in: utc))
+        base.takenAt = nil
+        XCTAssertNil(PhotosRules.tileDate(base, in: utc), "no date: an empty line, never the caption")
         XCTAssertEqual("waiting to be looked at", PhotosRules.stateWords("pending"))
         XCTAssertEqual("looked at", PhotosRules.stateWords("done"))
         XCTAssertEqual("Might show: a cat", PhotosRules.mightShow("a cat"))
@@ -60,11 +61,11 @@ final class PhotosTests: XCTestCase {
     }
 
     func testTheRoutesAreTheDashboards() {
-        XCTAssertEqual("/api/media/search?q=dog%20at%20the%20beach", PhotosRules.searchPath(" dog at the beach ", kind: .all))
-        XCTAssertEqual("/api/media/search?q=&kind=video", PhotosRules.searchPath("", kind: .videos))
-        XCTAssertEqual("/api/media/search?q=&kind=image", PhotosRules.searchPath("", kind: .photos))
-        let long = PhotosRules.searchPath(String(repeating: "x", count: 400), kind: .all)
-        XCTAssertEqual(300, long.components(separatedBy: "q=")[1].count)
+        // Photos only: the search always asks for photos.
+        XCTAssertEqual("/api/media/search?q=dog%20at%20the%20beach&kind=image", PhotosRules.searchPath(" dog at the beach "))
+        XCTAssertEqual("/api/media/search?q=&kind=image", PhotosRules.searchPath(""))
+        let long = PhotosRules.searchPath(String(repeating: "x", count: 400))
+        XCTAssertEqual(300, long.components(separatedBy: "q=")[1].components(separatedBy: "&")[0].count)
         XCTAssertEqual(
             "/api/images/thumb?library_id=core%3Apictures&path=2024%2Fa%20b.jpg&size=m",
             PhotosRules.thumbPath(libraryID: "core:pictures", path: "2024/a b.jpg", video: false)
@@ -79,9 +80,9 @@ final class PhotosTests: XCTestCase {
                        PhotosRules.morePath("/api/media/items/9/details", frames: true, from: 100))
         XCTAssertEqual("/api/media/items/details?library_id=l&path=p&segments_from=200",
                        PhotosRules.morePath("/api/media/items/details?library_id=l&path=p", frames: false, from: 200))
-        XCTAssertTrue(PhotosRules.albumPath("Trips/2024", deviceID: "dev-1")
+        XCTAssertTrue(PhotosRules.folderPath("Trips/2024", deviceID: "dev-1")
             .hasPrefix("/api/files/browse?library_id=core%3Apictures&path=Trips%2F2024"))
-        XCTAssertTrue(PhotosRules.albumPath("", deviceID: "dev-1").hasSuffix("&sort=newest"))
+        XCTAssertTrue(PhotosRules.folderPath("", deviceID: "dev-1").hasSuffix("&sort=newest"))
         // A photo shares as its original, a video as its file: never an address.
         XCTAssertEqual("/api/images/raw?library_id=core%3Apictures&path=a.jpg", PhotosRules.sharePath(byID))
         let film = PhotoItem(key: "v", id: 2, libraryID: "core:videos", path: "x.mp4", name: "x.mp4", video: true)
@@ -112,13 +113,28 @@ final class PhotosTests: XCTestCase {
             settings: MuSettings(enabled: true),
             progress: MuProgress(photos: MuKind(total: 1000, done: 200, left: 800), videos: MuKind(total: 10, done: 10))
         )
-        XCTAssertEqual(MuKind(total: 1010, done: 210, left: 800), PhotosRules.totals(going))
-        XCTAssertTrue(PhotosRules.progressLine(going, admin: false)!.hasPrefix("210 of 1,010 looked at so far."))
+        // Photos only: the page counts the photos it lists, not the videos.
+        XCTAssertEqual(MuKind(total: 1000, done: 200, left: 800), PhotosRules.totals(going))
+        XCTAssertTrue(PhotosRules.progressLine(going, admin: false)!.hasPrefix("200 of 1,000 looked at so far."))
+        let videosOnly = MediaUnderstanding(settings: MuSettings(enabled: true), progress: MuProgress(videos: MuKind(total: 4)))
+        XCTAssertEqual(0, PhotosRules.totals(videosOnly).total, "videos alone: no photos to list")
         let done = MediaUnderstanding(settings: MuSettings(enabled: true), progress: MuProgress(photos: MuKind(total: 5, done: 5)))
         XCTAssertNil(PhotosRules.progressLine(done, admin: false))
-        XCTAssertEqual("understanding photos and videos is off", PhotosRules.notReady(off, admin: false).title)
-        XCTAssertEqual("nothing found", PhotosRules.emptyGrid(.all, searched: true).title)
-        XCTAssertEqual("no videos yet", PhotosRules.emptyGrid(.videos, searched: false).title)
+        // Off, the house still lists them by date (the dashboard's words).
+        XCTAssertEqual("no photos found yet", PhotosRules.notReady(off, admin: false).title)
+        XCTAssertTrue(PhotosRules.notReady(off, admin: false).line.contains("Videos are on the Videos page."))
+        XCTAssertTrue(PhotosRules.notReady(off, admin: false).line.contains("an admin turns it on in Settings"))
+        XCTAssertTrue(PhotosRules.notReady(off, admin: true).line.contains("; turn it on in Settings"))
+        XCTAssertEqual("no photos found yet", PhotosRules.notReady(done, admin: false).title)
+        XCTAssertTrue(PhotosRules.notReady(done, admin: false).line.contains("Videos are on the Videos page"))
+        XCTAssertEqual("nothing found", PhotosRules.emptyGrid(searched: true).title)
+        XCTAssertEqual("no photos yet", PhotosRules.emptyGrid(searched: false).title)
+        XCTAssertEqual("Put them in the Pictures library. Videos are on the Videos page.", PhotosRules.emptyGrid(searched: false).line)
+        XCTAssertEqual("your photos, by what is in them and when", PhotosRules.subtitle)
+        for words in [PhotosRules.notReady(off, admin: true), PhotosRules.notReady(done, admin: true),
+                      PhotosRules.emptyGrid(searched: false)] {
+            XCTAssertFalse(words.title.contains("videos"), words.title)
+        }
     }
 
     func testAFaceIsCutFromItsPhotoWithAMargin() {
@@ -168,9 +184,9 @@ final class PhotosTests: XCTestCase {
     }
 
     func testPeopleIsATabOnlyWithFacesOnAndNeverOnASharedScreen() {
-        XCTAssertEqual(["timeline", "albums", "people"], PhotosRules.tabs(facesOn: true, shared: false))
-        XCTAssertEqual(["timeline", "albums"], PhotosRules.tabs(facesOn: false, shared: false))
-        XCTAssertEqual(["timeline", "albums"], PhotosRules.tabs(facesOn: true, shared: true))
+        XCTAssertEqual(["timeline", "favorites", "albums", "folders", "people"], PhotosRules.tabs(facesOn: true, shared: false))
+        XCTAssertEqual(["timeline", "favorites", "albums", "folders"], PhotosRules.tabs(facesOn: false, shared: false))
+        XCTAssertEqual(["timeline", "albums", "folders"], PhotosRules.tabs(facesOn: true, shared: true))
     }
 
     func testDeleteIsTheFilesRule() {
@@ -181,17 +197,17 @@ final class PhotosTests: XCTestCase {
         XCTAssertFalse(deletesAdminHeld(signedIn, sharedScreen: true), "never on a shared screen")
     }
 
-    func testAnAlbumIsAFolderInPictures() {
-        XCTAssertEqual("Pictures", PhotosRules.albumTitle(""))
-        XCTAssertEqual("2024", PhotosRules.albumTitle("Trips/2024"))
-        XCTAssertNil(PhotosRules.albumUp(""))
-        XCTAssertEqual("", PhotosRules.albumUp("Trips"))
-        XCTAssertEqual("Trips", PhotosRules.albumUp("Trips/2024"))
-        XCTAssertTrue(AlbumEntry(name: "x", isDir: true).inAlbum)
-        XCTAssertTrue(AlbumEntry(name: "x.jpg", kind: "image").inAlbum)
-        XCTAssertTrue(AlbumEntry(name: "x.mp4", kind: "video").inAlbum)
-        XCTAssertFalse(AlbumEntry(name: "x.pdf", kind: "pdf").inAlbum)
-        let item = AlbumEntry(name: "a.jpg", rel: "Trips/a.jpg", kind: "image").item(libraryID: PhotosConfig.picturesLibrary)
+    func testFoldersAreTheFoldersInPictures() {
+        XCTAssertEqual("Pictures", PhotosRules.folderTitle(""))
+        XCTAssertEqual("2024", PhotosRules.folderTitle("Trips/2024"))
+        XCTAssertNil(PhotosRules.folderUp(""))
+        XCTAssertEqual("", PhotosRules.folderUp("Trips"))
+        XCTAssertEqual("Trips", PhotosRules.folderUp("Trips/2024"))
+        XCTAssertTrue(FolderEntry(name: "x", isDir: true).inFolder)
+        XCTAssertTrue(FolderEntry(name: "x.jpg", kind: "image").inFolder)
+        XCTAssertFalse(FolderEntry(name: "x.mp4", kind: "video").inFolder, "photos only: a clip is on Videos")
+        XCTAssertFalse(FolderEntry(name: "x.pdf", kind: "pdf").inFolder)
+        let item = FolderEntry(name: "a.jpg", rel: "Trips/a.jpg", kind: "image").item(libraryID: PhotosConfig.picturesLibrary)
         XCTAssertNil(item.id)
         XCTAssertEqual("/api/media/items/details?library_id=core%3Apictures&path=Trips%2Fa.jpg", PhotosRules.detailsPath(item))
     }
