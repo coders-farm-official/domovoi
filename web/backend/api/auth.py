@@ -287,6 +287,23 @@ class PasswordChangeRequest(BaseModel):
     new_password: str = Field(..., min_length=10, max_length=256)
 
 
+@router.get(
+    "/media-cookie",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(admin_auth.require_device)],
+)
+async def media_cookie_touch() -> Response:
+    """Renew this browser's read-only media cookie (R7F-WEB-1). The work is
+    the gate's: a valid ``X-Device-Token`` marks the request, and
+    ``MediaCookieMiddleware`` sets a fresh cookie on this answer when the
+    browser's is missing, bad or past half its life. The dashboard calls it
+    on a timer (a page left open with no API calls — a room display, a tab
+    over a weekend — would otherwise outlive its cookie) and when a picture
+    fails, then retries the picture once. Device tier, no body."""
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/status")
 async def auth_status(request: Request, response: Response) -> dict[str, Any]:
     """Open probe the dashboard uses to decide setup-vs-login-vs-quiet.

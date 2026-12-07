@@ -263,8 +263,8 @@ const DpReconnect = ({ show }) => show ? (
  * `satellites.room_media.changed`. Shown over everything until the server drops
  * them (the push says so) or `expires_in_ms` runs out here. Captions are a
  * picture model's words: text only, never markup, as "Might show: …".
- * Thumbnails go through the dashboard's own routes with the household
- * token (withDeviceToken), as the other images on this page do. */
+ * Thumbnails go through the dashboard's own routes on the read-only media
+ * cookie (withDeviceToken), as the other images on this page do. */
 const dpMediaDate = (iso) => {
   if (!iso) return null;
   const d = new Date(`${String(iso).slice(0, 10)}T12:00:00`);

@@ -111,7 +111,7 @@ async def raw(
         filename=target.name,
         content_disposition_type=disposition_for(media_type, target.name),
         headers={
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "private, max-age=86400",
             **inert_headers(media_type, target.name),
         },
     )
