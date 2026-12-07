@@ -1606,7 +1606,14 @@ object or a graft. Said plainly:
   (the core, the dashboard, a plugin) can choose what the update runs as
   root. An edited, hidden (`skip-worktree`) or symlinked file in the
   working tree changes nothing; an unsigned commit is refused before any of
-  it runs.
+  it runs as root. A refusal does not move the checkout back, though: a
+  pull that skipped the core's check (a bare `git pull` by hand) leaves the
+  unsigned commit's files on disk, and the core and the dashboard, which run
+  from them as the service user, start from them at their next restart (a
+  reboot or a crash as much as a Restart). The refusal says so when HEAD is
+  not the commit last installed, with the command that moves the files back
+  (R7F-UPDATE-1). The dashboard's own pull checks the signature, and on
+  `stable` the signed release, before it moves the tree.
 - **Without them** (the default until signing is switched on), the copy is
   simply the commit HEAD names. Edits that aren't committed still change
   nothing root runs, but anyone who can write the checkout (code running as
@@ -1621,7 +1628,8 @@ object or a graft. Said plainly:
   the release's manifest, signed with Domovoi's release key (the one
   `install.sh` pins), must name that commit. The core checks it before the
   pull moves the tree, and root's verifier checks it again, with its own
-  copy of the key, before anything of the commit runs; the manifest
+  copy of the key, before anything of the commit runs as root (a checkout
+  moved there some other way keeps its files, as above); the manifest
   reaches root as two refs fetched with HEAD, and only its signature is
   trusted. So a stolen GitHub token or a compromised maintainer session
   that moves `stable` to a commit no release signed gets nothing onto a
