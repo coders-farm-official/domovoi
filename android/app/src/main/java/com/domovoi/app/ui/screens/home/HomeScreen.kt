@@ -57,6 +57,11 @@ import com.domovoi.app.ui.shell.LocalOpenSettingsTab
 import com.domovoi.app.ui.shell.PhoneBar
 import com.domovoi.app.ui.shell.Route
 import com.domovoi.app.ui.shell.SidebarCounts
+import com.domovoi.app.ui.screens.photos.MemoriesStrip
+import com.domovoi.app.ui.screens.photos.PhotoMemories
+import com.domovoi.app.ui.screens.photos.PhotosSettings
+import com.domovoi.app.ui.screens.photos.memoriesOnHome
+import com.domovoi.app.ui.screens.photos.memoriesPath
 import com.domovoi.app.update.AppUpdateCard
 import com.domovoi.app.update.rememberAppUpdateNotice
 import com.domovoi.app.ui.screens.manual.ManualRepository
@@ -192,6 +197,18 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         if (paired) ServerNotice(it.prefs.serverUrl.value, UpdateNotices.read(it.api)) else null
     }
     var noticeAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // "On this day" (1.6.0, Photos organizing): only when an admin turned on
+    // "Show 'On this day' on Home" (GET /api/photos/settings, off by
+    // default), and only for the household: never an unpaired phone (a
+    // guest) and never a shared screen. Nothing on Home when the day has none.
+    val photosHome = rememberApi(paired, shared) {
+        if (paired && !shared) runCatching { it.api.get("/api/photos/settings").decode<PhotosSettings>() }.getOrNull() else null
+    }
+    val memoriesOn = memoriesOnHome(photosHome.data, paired, shared)
+    val memories = rememberApi(memoriesOn, dayStartMs(nowMs, zone)) {
+        if (memoriesOn) runCatching { it.api.get(memoriesPath(null)).decode<PhotoMemories>().groups }.getOrNull() else null
+    }
+    val memoryGroups = memories.data.orEmpty().takeIf { memoriesOn }.orEmpty()
 
     // When the rooms and the timers were last read (each read is a new object).
     val satsAt = remember(sats.data) { System.currentTimeMillis() }
@@ -581,6 +598,13 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         )
     }
 
+    // A photo on the card opens Photos, where "On this day" leads the Timeline.
+    val memoriesSec: @Composable () -> Unit = {
+        com.domovoi.app.ui.components.DomovoiCard(Modifier.fillMaxWidth()) {
+            MemoriesStrip(compact = true, memoryGroups, onOpen = { navigate(Route.Photos) }, onSeePhotos = { navigate(Route.Photos) })
+        }
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoCol = !compact && maxWidth >= TWO_COLUMN_MIN
         val sideBySide = maxWidth >= SIDE_BY_SIDE_MIN
@@ -625,6 +649,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                         ) {
                             attentionSec()
                             announceSec()
+                            if (memoryGroups.isNotEmpty()) memoriesSec()
                         }
                     }
                 }
@@ -636,6 +661,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 item(key = "rooms") { roomsSec() }
                 item(key = "announce") { announceSec() }
                 item(key = "today") { todaySec() }
+                if (memoryGroups.isNotEmpty()) item(key = "memories") { memoriesSec() }
                 if (compact) {
                     item(key = "everything") {
                         HomeEverything(

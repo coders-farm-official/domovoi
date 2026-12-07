@@ -71,6 +71,11 @@ class PhoneBarTest {
         assertNull(PhoneBar.decode("{oops"))
         // A name this build doesn't know (a route renamed or removed) drops.
         assertEquals(listOf(Route.Home, Route.Music), PhoneBar.decode("[\"Home\",\"Hologram\",\"Music\"]"))
+        // Faces is no screen of its own (it is Photos ▸ People since
+        // 2026-12-06): a bar or nav that names it drops it.
+        assertEquals(listOf(Route.Home, Route.Photos), PhoneBar.decode("[\"Home\",\"Faces\",\"Photos\"]"))
+        assertNull(routeForNavKey("faces"))
+        assertTrue(Route.entries.none { it.name.equals("Faces", ignoreCase = true) })
         assertEquals(default, PhoneBar.routes(PhoneBar.decode("{oops"), none, shared = false))
     }
 

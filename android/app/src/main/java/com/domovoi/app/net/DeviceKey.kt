@@ -40,7 +40,8 @@ const val WANT_DEVICE_KEY = "want_device_key"
  * the deliveries' catch-up read, the state socket, the phone admin grant,
  * a person's music mix, listening history, up next and the room plays that
  * say whose music a room follows, faces, the shared-screen checks of photo
- * search, the device's own row ("this is me", the registration itself:
+ * search and a photo's details, Photos organizing (hearts, albums), the
+ * device's own row ("this is me", the registration itself:
  * `device_key_ok` is only true when the registration presents it), and away
  * chat's setup (`/api/away`: enrol, turn off, status). Nothing
  * else: the key proves nothing anywhere else, so it goes nowhere else.
@@ -57,6 +58,12 @@ object DeviceKeyRoutes {
         "/api/music/up-next",
         "/api/faces",
         "/api/media/search",
+        // Photos organizing (1.6.0): who is asking decides the hearts, the
+        // private albums and who may change an album (photos_organize.py
+        // `viewer`), and a photo's details carry the same flags
+        // (media_details.py: can_like, can_organize, liked_by).
+        "/api/photos",
+        "/api/media/items",
         "/api/devices",
         // Away chat's setup (1.5.0): enrol, turn off, status. The house
         // resolves the phone from its key alone.

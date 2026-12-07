@@ -14,7 +14,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,37 +37,41 @@ import com.domovoi.app.ui.components.rememberPager
 import com.domovoi.app.ui.theme.Domovoi
 
 /*
- * Albums: the folders in the Pictures library, as Files lists them
- * (GET /api/files/browse, newest first, a page at a time). The dashboard's
- * Photos has no albums of its own; a folder is how a house already groups
- * its pictures (a trip, a year, Phone backups), so that is what an album is
- * here. An album shows its folders first, then its photos and videos; a
- * tile opens the same details as the timeline (found by its library and
- * path, "not looked at yet" when the catalogue hasn't got it).
+ * Folders: the folders in the Pictures library, as Files lists them
+ * (GET /api/files/browse, newest first, a page at a time). A folder is how
+ * a house already groups its pictures on disk (a trip, a year, Phone
+ * backups); albums (PhotoAlbums.kt) are Domovoi's own hand-picked sets and
+ * never move a file. A folder shows its folders first, then its photos
+ * (photos only: a video in Pictures, a phone's clip, is on the Videos
+ * screen); a tile opens the same details as the timeline (found by its
+ * library and path, "not looked at yet" when the catalogue hasn't got it).
  */
 
-/** The title of the album at [path]: its folder's name, "Pictures" at the top. */
-internal fun albumTitle(path: String): String = path.trimEnd('/').substringAfterLast('/').ifBlank { "Pictures" }
+/** The empty Folders tab's line. */
+internal const val FOLDERS_EMPTY_LINE = "The folders in the Pictures library show here. Files moves pictures into them."
 
-/** The album above [path], or null at the top. */
-internal fun albumUp(path: String): String? =
+/** The title of the folder at [path]: its folder's name, "Pictures" at the top. */
+internal fun folderTitle(path: String): String = path.trimEnd('/').substringAfterLast('/').ifBlank { "Pictures" }
+
+/** The folder above [path], or null at the top. */
+internal fun folderUp(path: String): String? =
     if (path.isBlank()) null else path.trimEnd('/').substringBeforeLast('/', missingDelimiterValue = "")
 
 @Composable
-internal fun AlbumPage(
+internal fun FolderPage(
     path: String,
-    onAlbum: (String) -> Unit,
+    onFolder: (String) -> Unit,
     onOpen: (PhotoItem) -> Unit,
     onInfo: (PhotoItem) -> Unit,
 ) {
     val app = LocalApp.current
-    val pager = rememberPager<AlbumEntry>(path, pageSize = PHOTOS_PAGE_SIZE, keyOf = { it.rel }, eventTypes = setOf(FILES_CHANGED)) { a, req ->
-        a.api.get(Paging.path(albumPath(path, a.prefs.deviceId), req)).toPage("entries", loadedBefore = req.offset)
+    val pager = rememberPager<FolderEntry>(path, pageSize = PHOTOS_PAGE_SIZE, keyOf = { it.rel }, eventTypes = setOf(FILES_CHANGED)) { a, req ->
+        a.api.get(Paging.path(folderPath(path, a.prefs.deviceId), req)).toPage("entries", loadedBefore = req.offset)
     }
     val paged by pager.state.collectAsState()
     val grid = rememberLazyGridState()
     LoadMoreNearEnd(grid, pager)
-    val shown = paged.items.filter { it.inAlbum() }
+    val shown = paged.items.filter { it.inFolder() }
     val folders = shown.filter { it.is_dir }
     val files = shown.filter { !it.is_dir }
     LazyVerticalGrid(
@@ -83,11 +87,11 @@ internal fun AlbumPage(
         }
         items(folders, key = { "d${it.rel}" }, span = { GridItemSpan(maxLineSpan) }) { f ->
             Row(
-                Modifier.fillMaxWidth().clickable { onAlbum(f.rel) }.padding(vertical = 10.dp),
+                Modifier.fillMaxWidth().clickable { onFolder(f.rel) }.padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(Icons.Outlined.PhotoAlbum, contentDescription = null, tint = Domovoi.colors.brand, modifier = Modifier.size(22.dp))
+                Icon(Icons.Outlined.Folder, contentDescription = null, tint = Domovoi.colors.brand, modifier = Modifier.size(22.dp))
                 Text(f.name, style = MaterialTheme.typography.bodyLarge, color = Domovoi.colors.fg,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -96,8 +100,8 @@ internal fun AlbumPage(
         if (paged.loaded && shown.isEmpty() && !paged.hasMore && paged.error == null) {
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                 EmptyState(
-                    if (path.isBlank()) "no albums yet" else "nothing in this album",
-                    "Folders in the Pictures library are albums here. Files moves pictures into them.",
+                    if (path.isBlank()) "no folders yet" else "nothing in this folder",
+                    FOLDERS_EMPTY_LINE,
                 )
             }
         }

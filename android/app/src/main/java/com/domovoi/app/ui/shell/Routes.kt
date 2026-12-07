@@ -56,9 +56,11 @@ enum class Route(val label: String, val icon: ImageVector) {
     Audiobooks("Audiobooks", Icons.AutoMirrored.Filled.MenuBook),
     Videos("Videos", Icons.Filled.Movie),
 
-    /** The household's photos and videos (1.6.0, the web's #photos and
-     *  #faces): the timeline, albums (the folders in Pictures) and, while
-     *  faces are on and not on a shared screen, the people in them
+    /** The household's photos (1.6.0, the web's #photos; photos only since
+     *  2026-12-06, videos are on [Videos]): the timeline, favorites, albums
+     *  (Domovoi's own), folders (the folders in Pictures), and, while they
+     *  are on and not on a shared screen, People (the faces: the web's old
+     *  #faces, now a tab here and no screen of its own) and places
      *  (ui/screens/photos/). Core, so ungated. */
     Photos("Photos", Icons.Filled.PhotoLibrary),
     Images("Images", Icons.Filled.Image),

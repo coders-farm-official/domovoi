@@ -31,19 +31,24 @@ class PhotosModelsTest {
         val (photo, video) = page.items.map { it.toItem() }
         assertEquals("i7", photo.key)
         assertFalse(photo.video)
+        // The caption is kept for the details sheet; a tile never shows it.
         assertEquals("a dog on a beach", photo.mightShow)
-        assertNull(tileState(photo))
         assertTrue(video.video)
         assertEquals("party.mp4", video.name)
         assertEquals(42.5, video.atS!!, 0.0)
-        assertEquals("being looked at now", tileState(video))
     }
 
-    @Test fun aTileNotLookedAtSaysSoInTheDashboardsWords() {
-        val base = PhotoItem("k", 1, "core:pictures", "a.jpg", "a.jpg", video = false, analysed = false)
-        assertEquals("not looked at yet", tileState(base))
-        assertEquals("couldn’t be read", tileState(base.copy(state = "failed")))
-        assertEquals("skipped", tileState(base.copy(state = "skipped")))
+    @Test fun photosListsPhotosOnly() {
+        val hits = listOf(
+            MediaHit(id = 1, path = "a.jpg", kind = "image"),
+            MediaHit(id = 2, path = "clip.mp4", kind = "video"),
+            MediaHit(id = 3, path = "b.jpg"),
+        )
+        // A video the server sends anyway is left off; it is on the Videos screen.
+        assertEquals(listOf(1L, 3L), hits.photosOnly().map { it.id })
+    }
+
+    @Test fun stateWordsAreTheDashboards() {
         assertEquals("waiting to be looked at", stateWords("pending"))
         assertEquals("looked at", stateWords("done"))
         assertEquals("Might show: a cat", mightShow("a cat"))
@@ -66,9 +71,10 @@ class PhotosModelsTest {
     }
 
     @Test fun theRoutesAreTheDashboards() {
-        assertEquals("/api/media/search?q=dog%20at%20the%20beach", searchPath(" dog at the beach ", PhotoKind.All))
-        assertEquals("/api/media/search?q=&kind=video", searchPath("", PhotoKind.Videos))
-        assertEquals(300, searchPath("x".repeat(400), PhotoKind.All).substringAfter("q=").length)
+        // Photos only: the search always asks for kind=image.
+        assertEquals("/api/media/search?q=dog%20at%20the%20beach&kind=image", searchPath(" dog at the beach "))
+        assertEquals("/api/media/search?q=&kind=image", searchPath(""))
+        assertEquals(300, searchPath("x".repeat(400)).substringAfter("q=").substringBefore("&").length)
         assertEquals(
             "/api/images/thumb?library_id=core%3Apictures&path=2024%2Fa%20b.jpg&size=m",
             thumbPath("core:pictures", "2024/a b.jpg", video = false),
@@ -83,8 +89,8 @@ class PhotosModelsTest {
         assertEquals("/api/media/items/9/details?frames_from=100", morePath("/api/media/items/9/details", true, 100))
         assertEquals("/api/media/items/details?library_id=l&path=p&segments_from=200",
             morePath("/api/media/items/details?library_id=l&path=p", false, 200))
-        assertTrue(albumPath("Trips/2024", "dev-1").startsWith("/api/files/browse?library_id=core%3Apictures&path=Trips%2F2024"))
-        assertTrue(albumPath("", "dev-1").endsWith("&sort=newest"))
+        assertTrue(folderPath("Trips/2024", "dev-1").startsWith("/api/files/browse?library_id=core%3Apictures&path=Trips%2F2024"))
+        assertTrue(folderPath("", "dev-1").endsWith("&sort=newest"))
     }
 
     @Test fun aThumbnailWaitsForTheWorkersPush() {
@@ -109,13 +115,28 @@ class PhotosModelsTest {
             settings = MuSettings(enabled = true),
             progress = MuProgress(photos = MuKind(total = 1000, done = 200, left = 800), videos = MuKind(total = 10, done = 10)),
         )
-        assertEquals(MuKind(total = 1010, done = 210, left = 800), totals(going))
-        assertTrue(progressLine(going, admin = false)!!.startsWith("210 of 1,010 looked at so far."))
+        // Photos only: the videos' progress is the Videos screen's, not counted here.
+        assertEquals(MuKind(total = 1000, done = 200, left = 800), totals(going))
+        assertTrue(progressLine(going, admin = false)!!.startsWith("200 of 1,000 looked at so far."))
+        val onlyVideos = MediaUnderstanding(progress = MuProgress(videos = MuKind(total = 10, done = 10)))
+        assertEquals(0, totals(onlyVideos).total)
         val done = going.copy(progress = MuProgress(photos = MuKind(total = 5, done = 5)))
         assertNull(progressLine(done, admin = false))
-        assertEquals("understanding photos and videos is off", notReady(off, admin = false).first)
-        assertEquals("nothing found", emptyGrid(PhotoKind.All, searched = true).first)
-        assertEquals("no videos yet", emptyGrid(PhotoKind.Videos, searched = false).first)
+        // Off, the photos are still listed by date (the basic pass): only the search by content waits.
+        // The web's words: photos, and where the videos are.
+        assertEquals("no photos found yet", notReady(off, admin = false).first)
+        assertTrue(notReady(off, admin = false).second.contains("Videos are on the Videos page."))
+        assertTrue(notReady(off, admin = false).second.contains("an admin turns it on in Settings"))
+        assertTrue(notReady(off, admin = true).second.contains("turn it on in Settings"))
+        val on = MediaUnderstanding(settings = MuSettings(enabled = true))
+        assertEquals("no photos found yet", notReady(on, admin = false).first)
+        assertTrue(notReady(on, admin = false).second.contains("Videos are on the Videos page"))
+        assertEquals("nothing found", emptyGrid(searched = true).first)
+        assertEquals("no photos yet" to "Put them in the Pictures library. Videos are on the Videos page.", emptyGrid(searched = false))
+        listOf(notReady(off, true), notReady(on, true), emptyGrid(false), emptyGrid(true)).forEach { (t, l) ->
+            assertFalse(t, t.contains("photos and videos") || t.contains("photos or videos"))
+            assertFalse(l, l.contains("photos or videos"))
+        }
     }
 
     @Test fun aFaceIsCutFromItsPhotoWithAMargin() {
@@ -162,23 +183,35 @@ class PhotosModelsTest {
         assertTrue(forgetBody("Sam").endsWith("This can’t be undone."))
     }
 
-    @Test fun peopleIsATabOnlyWithFacesOnAndNeverOnASharedScreen() {
-        assertEquals(listOf("timeline", "albums", "people"), photosTabs(facesOn = true, shared = false))
-        assertEquals(listOf("timeline", "albums"), photosTabs(facesOn = false, shared = false))
-        assertEquals(listOf("timeline", "albums"), photosTabs(facesOn = true, shared = true))
+    @Test fun theTabsAreInTheOwnersOrderAndHideWhatAScreenMayNotShow() {
+        val all = PhotosTab.entries.map { it.label }
+        assertEquals(listOf("timeline", "favorites", "albums", "folders", "people", "places"), all)
+        assertEquals(all, photosTabs(facesOn = true, shared = false, placesOn = true).map { it.label })
+        assertEquals(listOf("timeline", "favorites", "albums", "folders"),
+            photosTabs(facesOn = false, shared = false, placesOn = false).map { it.label })
+        // A shared screen: no favorites, people or places, whatever is on.
+        assertEquals(listOf("timeline", "albums", "folders"),
+            photosTabs(facesOn = true, shared = true, placesOn = true).map { it.label })
+        // People: only while the server says faces are on (a refusal or no
+        // answer is null: hidden), and never on a shared screen.
+        assertTrue(facesShown(facesEnabled = true, shared = false))
+        assertFalse(facesShown(facesEnabled = false, shared = false))
+        assertFalse(facesShown(facesEnabled = null, shared = false))
+        assertFalse(facesShown(facesEnabled = true, shared = true))
     }
 
-    @Test fun anAlbumIsAFolderInPictures() {
-        assertEquals("Pictures", albumTitle(""))
-        assertEquals("2024", albumTitle("Trips/2024"))
-        assertNull(albumUp(""))
-        assertEquals("", albumUp("Trips"))
-        assertEquals("Trips", albumUp("Trips/2024"))
-        assertTrue(AlbumEntry(name = "x", is_dir = true).inAlbum())
-        assertTrue(AlbumEntry(name = "x.jpg", kind = "image").inAlbum())
-        assertTrue(AlbumEntry(name = "x.mp4", kind = "video").inAlbum())
-        assertFalse(AlbumEntry(name = "x.pdf", kind = "pdf").inAlbum())
-        val item = AlbumEntry(name = "a.jpg", rel = "Trips/a.jpg", kind = "image").toItem(PICTURES_LIBRARY)
+    @Test fun aFolderIsAFolderInPictures() {
+        assertEquals("Pictures", folderTitle(""))
+        assertEquals("2024", folderTitle("Trips/2024"))
+        assertNull(folderUp(""))
+        assertEquals("", folderUp("Trips"))
+        assertEquals("Trips", folderUp("Trips/2024"))
+        assertTrue(FolderEntry(name = "x", is_dir = true).inFolder())
+        assertTrue(FolderEntry(name = "x.jpg", kind = "image").inFolder())
+        // Photos only: a clip in Pictures is on the Videos screen.
+        assertFalse(FolderEntry(name = "x.mp4", kind = "video").inFolder())
+        assertFalse(FolderEntry(name = "x.pdf", kind = "pdf").inFolder())
+        val item = FolderEntry(name = "a.jpg", rel = "Trips/a.jpg", kind = "image").toItem(PICTURES_LIBRARY)
         assertNull(item.id)
         assertEquals("/api/media/items/details?library_id=core%3Apictures&path=Trips%2Fa.jpg", detailsPath(item))
     }

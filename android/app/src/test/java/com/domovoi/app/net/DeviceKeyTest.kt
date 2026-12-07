@@ -479,6 +479,23 @@ class DeviceKeyTest {
         assertFalse(DeviceKeyRoutes.carries("/v1/dropin/kitchen"))
     }
 
+    @Test fun photosOrganizingAndAPhotosDetailsCarryTheKey() {
+        // The server reads who is asking (hearts, private albums, who may
+        // change an album) from the key: every /api/photos route, and the
+        // details that carry can_like and can_organize.
+        listOf(
+            "/api/photos/timeline?month=2024-07", "/api/photos/months", "/api/photos/favorites?person_id=3",
+            "/api/photos/favorites/people", "/api/photos/items/7/favorite", "/api/photos/items/7/albums",
+            "/api/photos/albums", "/api/photos/albums/4", "/api/photos/albums/4/items", "/api/photos/places",
+            "/api/photos/places/items?at_home=true", "/api/photos/memories?year=2020",
+            "/api/photos/items/7/similar?cursor=x", "/api/photos/settings", "/api/media/items/7/details",
+            "/api/media/items/details?library_id=core%3Apictures&path=a.jpg",
+        ).forEach { assertTrue(it, DeviceKeyRoutes.carries(it)) }
+        assertFalse(DeviceKeyRoutes.carries("/api/photosx"))
+        assertFalse(DeviceKeyRoutes.carries("/api/media/itemsx/7"))
+        assertFalse(DeviceKeyRoutes.carries("/api/images/thumb?library_id=core%3Apictures&path=a.jpg"))
+    }
+
     @Test fun aNewInstallsFirstIdIsTwelveHexFromSecureRandomAndAnOldOneIsKept() {
         // R7-APP-7: no more android-XXXX from kotlin.random.
         val first = firstDeviceId(null)

@@ -1,6 +1,7 @@
 package com.domovoi.app.ui.screens.photos
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
@@ -38,6 +41,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -131,27 +135,55 @@ internal fun Thumb(
 }
 
 /**
- * One tile of a grid: the picture, a video's play badge (and the moment a
- * search matched), and the line for a photo Domovoi hasn't looked at yet.
- * A tap opens it (a photo's details, a video plays); a video's Info opens
- * its details, as on the dashboard.
+ * One tile of a grid: the picture and its date, nothing more (owner,
+ * 2026-12-06: no "Might show" guess on a tile; it is in the details). Its
+ * label is the file's name, never a caption. A tap opens a photo's details.
+ *
+ * Photos' own lists hold photos only. The one place a video still reaches a
+ * tile is a person's page (People ▸ a person, unchanged): there it gets its
+ * play badge, a tap plays it and its Info opens its details.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PhotoTile(item: PhotoItem, onOpen: (PhotoItem) -> Unit, onInfo: (PhotoItem) -> Unit) {
-    val state = tileState(item)
+internal fun PhotoTile(
+    item: PhotoItem,
+    onOpen: (PhotoItem) -> Unit,
+    onInfo: (PhotoItem) -> Unit,
+    /** Select mode (Add to album, Remove from album): a tap picks the tile. */
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    val day = dayLabel(item.takenAt)
+    val verb = when {
+        selecting -> if (selected) "unselect" else "select"
+        item.video -> "play"
+        else -> "open"
+    }
     Box(
-        Modifier
-            .fillMaxWidth()
+        modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(6.dp))
-            .combinedClickable(onClick = { onOpen(item) }, onLongClick = { onInfo(item) })
-            .semantics { contentDescription = "${if (item.video) "play" else "open"} ${item.name}" },
+            .then(if (selected) Modifier.border(3.dp, Domovoi.colors.brand, RoundedCornerShape(6.dp)) else Modifier)
+            .combinedClickable(onClick = { onOpen(item) }, onLongClick = if (selecting) null else ({ onInfo(item) }))
+            .semantics {
+                contentDescription = "$verb ${item.name}"
+                if (selecting) this.selected = selected
+            },
     ) {
         Thumb(item.libraryId, item.path, item.video, Modifier.fillMaxSize())
+        if (selecting) {
+            Icon(
+                if (selected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(22.dp)
+                    .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(11.dp)),
+            )
+        }
         if (item.video) {
             Row(
-                Modifier.align(Alignment.BottomStart).padding(4.dp)
+                Modifier.align(if (selecting) Alignment.TopEnd else Alignment.TopStart).padding(4.dp)
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 4.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -160,7 +192,7 @@ internal fun PhotoTile(item: PhotoItem, onOpen: (PhotoItem) -> Unit, onInfo: (Ph
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
                 item.atS?.let { Text(fmtDur(it), style = MaterialTheme.typography.labelSmall, color = Color.White) }
             }
-            IconButton(
+            if (!selecting) IconButton(
                 onClick = { onInfo(item) },
                 modifier = Modifier.align(Alignment.TopEnd).size(32.dp)
                     .semantics { contentDescription = "info about ${item.name}" },
@@ -171,9 +203,9 @@ internal fun PhotoTile(item: PhotoItem, onOpen: (PhotoItem) -> Unit, onInfo: (Ph
                 )
             }
         }
-        state?.let {
+        if (day.isNotEmpty()) {
             Text(
-                it,
+                day,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
                 maxLines = 1,
