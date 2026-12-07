@@ -19,6 +19,9 @@ public final class MusicPlaylistsModel {
 
     public let read: ApiRead<[Playlist]>
 
+    /// The tab's "new playlist" form (core-0218).
+    public let newPlaylist: MusicNewPlaylistModel
+
     // MARK: - what is drawn
 
     /// Something to tell the person. Taken by the screen, as
@@ -36,6 +39,7 @@ public final class MusicPlaylistsModel {
     public init(container: AppContainer, deviceID: String) {
         self.container = container
         self.deviceID = deviceID
+        self.newPlaylist = MusicNewPlaylistModel(container: container)
         let client = container.client
         self.read = ApiRead(in: container, eventTypes: Self.events) {
             // A **bare array**, not a wrapper. Three of Home's four reads on
@@ -89,7 +93,20 @@ public final class MusicPlaylistsModel {
 
     public func received(_ event: StateEvent) { read.received(event) }
 
-    public func serverChanged() { read.serverChanged() }
+    public func serverChanged() {
+        read.serverChanged()
+        newPlaylist.serverChanged()
+    }
+
+    /// Make the playlist the form describes: the new one (the tab opens it),
+    /// or nil with the form's error set. The list is read again and the
+    /// toast says so, as the web's does.
+    public func createPlaylist() async -> Playlist? {
+        guard let made = await newPlaylist.create() else { return nil }
+        toast = MusicMoreStrings.createdPlaylist(made.name)
+        read.refresh()
+        return made
+    }
 
     public func takeToast() -> String? {
         defer { toast = nil }
