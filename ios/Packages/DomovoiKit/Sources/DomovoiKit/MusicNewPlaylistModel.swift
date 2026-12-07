@@ -5,12 +5,13 @@ import Observation
 /// 2026-12-04): a blank playlist made from the tab itself, as the dashboard's
 /// PlaylistsTab makes one (`music.jsx` `PlaylistForm` and `onCreatePlaylist`).
 ///
-/// The same four fields the web's form posts, in one request to the same
-/// create route the add-to-playlist sheet uses (`POST /api/playlists`,
-/// ``MusicPlaylistPath/create``): a trimmed name, and a description, a cover
-/// colour and an emoji, each sent as `null` when left empty (the web's
-/// `playlistFields`). It makes an **empty** playlist, and the tab then opens
-/// it.
+/// The web form's fields, in one request to the same create route the
+/// add-to-playlist sheet uses (`POST /api/playlists`,
+/// ``MusicPlaylistPath/create``): a trimmed name, and a description and an
+/// emoji, each sent as `null` when left empty (the web's `playlistFields`).
+/// The web's cover colour is left out, as on Android (095807c2c): the app's
+/// playlist edit form has no colour either. It makes an **empty** playlist,
+/// and the tab then opens it.
 ///
 /// Who may: anyone the server lets make one. The route is the device tier
 /// (`playlists.py`), the web's button is on the tab for everyone who sees the
@@ -18,7 +19,8 @@ import Observation
 ///
 /// What goes wrong is said, never swallowed: a name already taken (409, the
 /// unique index on lower-cased names) in plain words; no answer from the
-/// house in plain words; any other refusal in the house's own sentence. The
+/// house as "Creating the playlist failed (offline?)"; any other refusal in
+/// the house's own sentence (``failureText(_:_:)``, Android's words). The
 /// form stays open with the typing in it, as the web's does.
 @MainActor
 @Observable
@@ -34,8 +36,6 @@ public final class MusicNewPlaylistModel {
     public var name = ""
     public var description = ""
     public var emoji = ""
-    /// The cover colour as `#rrggbb`, or nil for none (the badge's own fill).
-    public var color: String?
 
     /// Whether the form is open.
     public private(set) var open = false
@@ -58,8 +58,7 @@ public final class MusicNewPlaylistModel {
     public var preview: Playlist {
         Playlist(
             name: name,
-            coverEmoji: MusicMoreStrings.clampEmoji(emoji).isEmpty ? nil : MusicMoreStrings.clampEmoji(emoji),
-            coverColor: color
+            coverEmoji: MusicMoreStrings.clampEmoji(emoji).isEmpty ? nil : MusicMoreStrings.clampEmoji(emoji)
         )
     }
 
@@ -80,7 +79,6 @@ public final class MusicNewPlaylistModel {
         name = ""
         description = ""
         emoji = ""
-        color = nil
         error = nil
     }
 
@@ -101,7 +99,7 @@ public final class MusicNewPlaylistModel {
         busy = true
         error = nil
         defer { busy = false }
-        let body = Self.body(name: wanted, description: description, color: color, emoji: emoji)
+        let body = Self.body(name: wanted, description: description, emoji: emoji)
         do throws(DomovoiError) {
             let made = try await client.post(MusicPlaylistPath.create, body: body, as: Playlist.self)
             guard made.id != MusicPlaylistPath.favoritesID else {
@@ -119,7 +117,7 @@ public final class MusicNewPlaylistModel {
 
     /// The web's `playlistFields`: the name trimmed, and each optional field
     /// trimmed and sent as `null` when empty.
-    nonisolated static func body(name: String, description: String, color: String?, emoji: String) -> Data {
+    nonisolated static func body(name: String, description: String, emoji: String) -> Data {
         func opt(_ s: String?) -> Any {
             let t = (s ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? NSNull() : t
@@ -128,22 +126,17 @@ public final class MusicNewPlaylistModel {
         let fields: [String: Any] = [
             "name": name,
             "description": opt(note),
-            "cover_color": opt(color),
             "cover_emoji": opt(MusicMoreStrings.clampEmoji(emoji)),
         ]
-        // Four strings or nulls: always encodable.
+        // Strings or nulls: always encodable.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data("{}".utf8)
     }
 
-    /// A failed create in words: a taken name plainly, no answer plainly,
-    /// and anything else in the house's own sentence.
+    /// A failed create in words (Android's `createPlaylistErrorText`): a
+    /// taken name plainly, and anything else as every failure is said, the
+    /// house's own sentence or "Creating the playlist failed (offline?)".
     nonisolated static func failure(_ trouble: DomovoiError, name: String) -> String {
         if trouble.failure?.status == 409 { return MusicMoreStrings.playlistNameTaken(name) }
-        switch trouble {
-        case .unreachable, .noServer:
-            return MusicMoreStrings.newPlaylistOffline
-        default:
-            return houseFailure(trouble, MusicMoreStrings.createFailed)
-        }
+        return failureText(MusicMoreStrings.creatingPlaylist, trouble)
     }
 }

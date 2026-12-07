@@ -54,20 +54,24 @@ final class MusicNewPlaylistTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    func testTheBodyIsTheWebsFourFieldsWithEmptyOnesAsNull() throws {
+    func testTheBodyIsTheWebsFieldsWithEmptyOnesAsNull() throws {
         let full = try XCTUnwrap(try JSONSerialization.jsonObject(with: MusicNewPlaylistModel.body(
-            name: "road trip", description: "  long drives ", color: "#7c5cff", emoji: " 🚗 "
+            name: "road trip", description: "  long drives ", emoji: " 🚗 "
         )) as? [String: Any])
         XCTAssertEqual("road trip", full["name"] as? String)
         XCTAssertEqual("long drives", full["description"] as? String)
-        XCTAssertEqual("#7c5cff", full["cover_color"] as? String)
         XCTAssertEqual("🚗", full["cover_emoji"] as? String)
+        XCTAssertNil(full["cover_color"], "no color, as on Android")
         let bare = try XCTUnwrap(try JSONSerialization.jsonObject(with: MusicNewPlaylistModel.body(
-            name: "x", description: " ", color: nil, emoji: ""
+            name: "x", description: " ", emoji: ""
         )) as? [String: Any])
         XCTAssertTrue(bare["description"] is NSNull)
-        XCTAssertTrue(bare["cover_color"] is NSNull)
         XCTAssertTrue(bare["cover_emoji"] is NSNull)
+        let long = try XCTUnwrap(try JSONSerialization.jsonObject(with: MusicNewPlaylistModel.body(
+            name: "n", description: String(repeating: "d", count: 600), emoji: "abcdef"
+        )) as? [String: Any])
+        XCTAssertEqual(MusicNewPlaylistModel.descriptionMax, (long["description"] as? String)?.count)
+        XCTAssertEqual(4, (long["cover_emoji"] as? String)?.count)
     }
 
     func testCreateMakesAnEmptyPlaylistAndHandsItBackToOpen() async throws {
@@ -103,7 +107,7 @@ final class MusicNewPlaylistTests: XCTestCase {
         form.name = "Road Trip"
         let made = await form.create()
         XCTAssertNil(made)
-        XCTAssertEqual("There's already a playlist called \"Road Trip\". Pick another name.", form.error)
+        XCTAssertEqual("There’s already a playlist called “Road Trip”. Pick another name.", form.error)
         XCTAssertTrue(form.open)
         XCTAssertEqual("Road Trip", form.name, "the typing stays")
     }
@@ -115,7 +119,7 @@ final class MusicNewPlaylistTests: XCTestCase {
         form.name = "road trip"
         let made = await form.create()
         XCTAssertNil(made)
-        XCTAssertEqual(MusicMoreStrings.newPlaylistOffline, form.error)
+        XCTAssertEqual("Creating the playlist failed (offline?)", form.error)
         XCTAssertTrue(form.open)
     }
 
@@ -145,11 +149,11 @@ final class MusicNewPlaylistTests: XCTestCase {
         let form = MusicNewPlaylistModel(container: rig { .json("{}") })
         form.toggle()
         form.name = "x"
-        form.color = "#112233"
+        form.emoji = "🚗"
         form.toggle()
         XCTAssertFalse(form.open)
         XCTAssertEqual("", form.name)
-        XCTAssertNil(form.color)
+        XCTAssertEqual("", form.emoji)
         form.toggle()
         form.name = "y"
         form.serverChanged()
@@ -159,6 +163,9 @@ final class MusicNewPlaylistTests: XCTestCase {
 
     func testTheEmptyTabLeadsWithTheButtonAndKeepsTheHint() {
         XCTAssertEqual("new playlist", MusicMoreStrings.newPlaylist)
+        XCTAssertEqual("0 playlists", MusicMoreStrings.playlistsCount(0))
+        XCTAssertEqual("1 playlist", MusicMoreStrings.playlistsCount(1))
+        XCTAssertEqual("3 playlists", MusicMoreStrings.playlistsCount(3))
         XCTAssertEqual("create one above, tap + on a library row, or say \"make a new playlist called X\"",
                        MusicMoreStrings.noPlaylistsNote)
     }

@@ -1,6 +1,5 @@
 import DomovoiKit
 import SwiftUI
-import UIKit
 
 /// Music's `playlists` tab: "new playlist" first, then the house's
 /// playlists, and one tap to play one.
@@ -10,7 +9,7 @@ import UIKit
 /// with the dashboard about which playlist is first.
 ///
 /// **"new playlist"** (core-0218, the web's PlaylistsTab): the button opens
-/// the web's form in place (name, description, cover color, emoji); `create`
+/// the web's form in place (name, description, emoji); `create`
 /// makes an empty playlist with the add-to-playlist sheet's route and opens
 /// it (``MusicNewPlaylistModel``). A taken name, no answer and any refusal
 /// are said under the form, which keeps the typing.
@@ -80,24 +79,33 @@ struct MusicPlaylistsView: View {
         }
     }
 
-    /// "new playlist", or "cancel" while the form is open (the web's toolbar
-    /// button).
+    /// The web's toolbar: the count, and "new playlist" ("cancel" while the
+    /// form is open).
     private var newPlaylistButton: some View {
         let open = playlists.newPlaylist.open
-        return Button { playlists.newPlaylist.toggle() } label: {
-            Label(open ? MusicMoreStrings.cancel : MusicMoreStrings.newPlaylist,
-                  systemImage: open ? "xmark" : "plus")
-                .frame(minHeight: 44)
-                .contentShape(.rect)
+        return HStack(spacing: 8) {
+            if let count = playlists.count {
+                Text(MusicMoreStrings.playlistsCount(count))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.fgMuted)
+            }
+            Spacer(minLength: 0)
+            Button { playlists.newPlaylist.toggle() } label: {
+                Label(open ? MusicMoreStrings.cancel : MusicMoreStrings.newPlaylist,
+                      systemImage: open ? "xmark" : "plus")
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.brandInk)
+            .font(.subheadline.weight(.semibold))
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.brandInk)
-        .font(.subheadline.weight(.semibold))
     }
 }
 
-/// The new-playlist form: the web's `PlaylistForm` (name, description, cover
-/// color, emoji, and a preview of the badge), and `create`.
+/// The new-playlist form: the web's `PlaylistForm` (name, description,
+/// emoji, and a preview of the badge; no cover color, as on Android), and
+/// `create`.
 struct MusicNewPlaylistForm: View {
 
     @Bindable var form: MusicNewPlaylistModel
@@ -121,12 +129,6 @@ struct MusicNewPlaylistForm: View {
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel(MusicMoreStrings.descriptionPlaceholder)
             HStack(spacing: 12) {
-                ColorPicker(MusicMoreStrings.colorLabel, selection: colorBinding, supportsOpacity: false)
-                    .font(.subheadline)
-                    .fixedSize()
-                if form.color != nil {
-                    HomeLink(MusicMoreStrings.noColor) { form.color = nil }
-                }
                 TextField(MusicMoreStrings.emojiPlaceholder, text: $form.emoji)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 72)
@@ -136,9 +138,9 @@ struct MusicNewPlaylistForm: View {
                         if clamped != now { form.emoji = clamped }
                     }
                     .accessibilityLabel(MusicMoreStrings.emojiPlaceholder)
-                // What the playlist will look like: the color (none until
-                // one is picked) behind the emoji.
+                // What the playlist will look like.
                 MusicPlaylistBadge(playlist: form.preview)
+                Spacer(minLength: 0)
             }
             if let trouble = form.error {
                 Text(trouble)
@@ -155,23 +157,6 @@ struct MusicNewPlaylistForm: View {
         }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    /// The picker's color: the one picked, or clear while none is (the
-    /// badge beside it shows no color then, and nothing is sent).
-    private var colorBinding: Binding<Color> {
-        Binding(
-            get: { form.color.flatMap { MusicPlaylistBadge.colour($0) } ?? .clear },
-            set: { form.color = Self.hex($0) }
-        )
-    }
-
-    /// `#rrggbb`, what the web's color input sends.
-    static func hex(_ color: Color) -> String {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
-        func byte(_ v: CGFloat) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
-        return String(format: "#%02x%02x%02x", byte(r), byte(g), byte(b))
     }
 }
 

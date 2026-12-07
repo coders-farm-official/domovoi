@@ -39,19 +39,18 @@ public enum MusicMoreStrings {
     // MARK: - a new playlist from the tab (core-0218, the web's PlaylistsTab form)
 
     public static let newPlaylist = "new playlist"
-    public static let colorLabel = "cover color"
-    public static let noColor = "no color"
+    /// The toolbar's count beside the button: "3 playlists", "1 playlist".
+    public static func playlistsCount(_ n: Int) -> String { n == 1 ? "1 playlist" : "\(n) playlists" }
+    /// The action a failure names: "Creating the playlist failed (offline?)".
+    public static let creatingPlaylist = "Creating the playlist"
     /// The web's `onCreatePlaylist` toast for an empty name.
     public static let playlistNeedsName = "a playlist needs a name"
     /// The web's toast after a create.
     public static func createdPlaylist(_ name: String) -> String { "created \(name)" }
     /// A 409: the name is taken (names are unique, case ignored).
     public static func playlistNameTaken(_ name: String) -> String {
-        "There's already a playlist called \"\(name)\". Pick another name."
+        "There’s already a playlist called “\(name)”. Pick another name."
     }
-    /// No answer from the house: nothing was made.
-    public static let newPlaylistOffline =
-        "Couldn't make the playlist: the house didn't answer. Check this phone is on your home network and try again."
 
     /// A row's second line — `PlaylistsTab.kt:114`'s three-way `when`, in its
     /// order: the description if there is one, then the virtual playlist's
