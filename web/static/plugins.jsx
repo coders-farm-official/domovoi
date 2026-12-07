@@ -117,7 +117,9 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
   // A plugin with device-tier GETs and no by-URL marker (SDK 1.27) keeps the
   // older rule: the dashboard's read-only media cookie, which a browser holds
   // to show the house's pictures, also opens every such read (R7F-WEB-3).
-  const olderPictureRule = deviceEndpoints.some((e) => String(e.method || '').split(',').includes('GET'))
+  // A method the source walk could not read (api_route without literal
+  // methods, which FastAPI serves as GET; add_api_route) may be a GET.
+  const olderPictureRule = deviceEndpoints.some((e) => !e.method || String(e.method).split(',').includes('GET'))
     && !deviceEndpoints.some((e) => e.by_url === true);
   // "POST /api/plugins/radio/play  · domovoi_plugin_radio.web.play_station"
   const endpointLine = (e) => (
