@@ -711,10 +711,23 @@ def my_status(house: dr.Settings, f: FriendInfo) -> dw.Status:
         flags = (flags & ~dw.F_ON_FOR_FRIEND) | dw.F_NOT_AVAILABLE
     router = {"upnp": dw.Router.UPNP, "igd2": dw.Router.IGD2, "natpmp": dw.Router.NATPMP,
               "none": dw.Router.NONE}.get(str(p.get("router")), dw.Router.UNKNOWN)
-    nat = {"open": dw.Nat.OPEN, "keeps_port": dw.Nat.KEEPS_PORT, "one_mapping": dw.Nat.ONE_MAPPING,
-           "changes_port": dw.Nat.CHANGES_PORT,
-           "udp_blocked": dw.Nat.UDP_BLOCKED}.get(str(p.get("nat")), dw.Nat.UNKNOWN)
-    return dw.Status(flags, router, nat, dr.HELPER_VERSION)
+    return dw.Status(flags, router, nat_code(p.get("nat")), dr.HELPER_VERSION)
+
+
+def nat_code(label: Any) -> dw.Nat:
+    """A NAT report's label (the helper's ``nat``) as STATUS carries it."""
+    return {"open": dw.Nat.OPEN, "keeps_port": dw.Nat.KEEPS_PORT, "one_mapping": dw.Nat.ONE_MAPPING,
+            "changes_port": dw.Nat.CHANGES_PORT,
+            "udp_blocked": dw.Nat.UDP_BLOCKED}.get(str(label), dw.Nat.UNKNOWN)
+
+
+def give_up_reason(peer_status: dw.Status | None, report: dict[str, Any]) -> dw.Reason:
+    """Why a Test failed when no step connected: both_strict when the
+    friend's STATUS and this house's own NAT report both say "changes
+    port", else no_packets. The NAT lab calls this too."""
+    strict = (peer_status is not None and peer_status.nat is dw.Nat.CHANGES_PORT
+              and str(report.get("nat")) == "changes_port")
+    return dw.Reason.BOTH_STRICT if strict else dw.Reason.NO_PACKETS
 
 
 class _Signal:
@@ -1319,9 +1332,7 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
             await live.signal.send(dw.result(a.attempt_id, dw.Result(False, None, why, 0, 0)))
         if a.phase is not dr.Phase.CONNECTED:
             a.move("give_up")
-            strict = (f.peer_status is not None and f.peer_status.nat is dw.Nat.CHANGES_PORT
-                      and str(report.get("nat")) == "changes_port")
-            a.fail(dw.Reason.BOTH_STRICT if strict else dw.Reason.NO_PACKETS)
+            a.fail(give_up_reason(f.peer_status, report))
             raise _Stop()
         tested = await h.call("test-transfer", timeout=TEST_TRANSFER_SEC, attempt=a.attempt_id.hex(),
                               bytes=dr.TEST_BYTES)
