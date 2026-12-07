@@ -2722,14 +2722,23 @@ So a tree moved to an unverified commit by a pull that skipped the core
 too, before root runs anything of it. That does not stop the core and the
 dashboard: they run from the checkout as the service user, so their next
 start, a reboot or a crash as much as a Restart, runs whatever its files
-are. When the refused HEAD is not the commit last installed, the refusal
-says so in **last update** and gives the command that moves the files back,
-`sudo -u domovoi git -C /opt/domovoi reset --keep <the commit last
-installed>`; run it before anything restarts. When HEAD is the commit last
-installed, the refusal says nothing was changed. Never pull by hand with a
-bare `git pull`: pull through the dashboard (**Update Domovoi**), which
-verifies the fetched commit before it moves anything, or by hand with the
-same check git offers, so the pull itself is refused instead:
+are. When the refused HEAD is not the commit root last installed (its
+`applied_sha`), the refusal says so in **last update** and gives the
+command that moves the files back, `sudo -u domovoi git -C /opt/domovoi
+reset --keep <the commit last installed>`; run it before anything
+restarts. When HEAD is that commit, the refusal says nothing was changed.
+When root has no record of the commit last installed, it says only that
+(`git reflog` as `domovoi` shows the checkout's recent moves) and gives no
+command. A server whose update verifier predates this keeps the old
+wording ("nothing was changed") for the refusals that verifier makes until
+an update with it has been installed. Never pull by hand with a bare `git
+pull`: pull through the dashboard (**Update Domovoi**), which with signed
+updates enforced checks the fetched commit's signature, and on `stable`
+also that a signed release names it, before it moves anything (on `main`
+without an allowed-signers file it checks nothing a plain pull doesn't).
+By hand, use the same signature check git offers, so the pull itself is
+refused instead (it does not check the signed release: on `stable`, prefer
+the dashboard):
 
 ```bash
 sudo -u domovoi git -C /opt/domovoi -c gpg.ssh.allowedSignersFile=/etc/domovoi/allowed_signers pull --ff-only --verify-signatures
@@ -2866,10 +2875,12 @@ before the install script existed. One command sets it up. Over SSH, as
 your admin user:
 
 1. Pull, but don't press Restart yet. Use **Update Domovoi** in the
-   dashboard, which verifies the fetched commit before it moves
-   anything. By hand, only with the checking pull from
-   [Signed updates](#signed-updates) (it needs the allowed-signers
-   file; without one, use the dashboard), never a bare `git pull`:
+   dashboard: with signed updates enforced it checks the fetched
+   commit's signature (on `stable`, also the signed release) before it
+   moves anything. By hand, only with the checking pull from
+   [Signed updates](#signed-updates) (it needs the allowed-signers file,
+   and checks the signature, not the signed release; without the file,
+   use the dashboard), never a bare `git pull`:
 
    ```bash
    sudo -u domovoi git -C /opt/domovoi -c gpg.ssh.allowedSignersFile=/etc/domovoi/allowed_signers pull --ff-only --verify-signatures
@@ -2993,10 +3004,12 @@ in this order.
    `tee` must print a 40-character SHA. If it prints an error, stop there.
 
 2. Pull, but don't press Restart yet. Use **Update Domovoi** in the
-   dashboard, which verifies the fetched commit before it moves
-   anything. By hand, only with the checking pull from
-   [Signed updates](#signed-updates) (it needs the allowed-signers
-   file; without one, use the dashboard), never a bare `git pull`:
+   dashboard: with signed updates enforced it checks the fetched
+   commit's signature (on `stable`, also the signed release) before it
+   moves anything. By hand, only with the checking pull from
+   [Signed updates](#signed-updates) (it needs the allowed-signers file,
+   and checks the signature, not the signed release; without the file,
+   use the dashboard), never a bare `git pull`:
 
    ```bash
    sudo -u domovoi git -C /opt/domovoi -c gpg.ssh.allowedSignersFile=/etc/domovoi/allowed_signers pull --ff-only --verify-signatures
@@ -3053,7 +3066,11 @@ in this order.
    HEAD does not verify or is not the pinned upstream, the `error` starts
    with `Not installed.`, says the services will start from those files at
    their next restart, and gives the `git reset --keep` that moves them
-   back; run it before anything restarts. The causes: tracked files in `/opt/domovoi` have local changes
+   back to the commit root last installed; run it before anything
+   restarts. (Without root's record of that commit it gives no command.
+   An update unit installed before this change keeps its verifier's old
+   wording, "nothing was changed", for that verifier's refusals until an
+   update with the new one is installed.) The causes: tracked files in `/opt/domovoi` have local changes
    (commit or stash them as `domovoi`), or some are hidden from `git
    status` (`git update-index --no-skip-worktree --no-assume-unchanged
    FILE` as `domovoi` shows them again), or HEAD does not verify against

@@ -1002,19 +1002,35 @@ end_case() {
 }
 
 # not_installed_said HEAD PREV: the error of a refusal whose checkout a
-# pull had already moved off PREV (R7F-UPDATE-1): it says first that the
-# files on disk are a commit that was not installed, that the services
-# start from them at their next restart, and the command that moves them
-# back, all within the 500 characters the core keeps of an error
-# (git_version._ERROR_MAX_CHARS; 501 here for the JSON quote). And never
+# pull had already moved off PREV, the commit root's applied_sha names
+# (R7F-UPDATE-1): it says first that the files on disk are a commit that
+# was not installed, that the services start from them at their next
+# restart, and the command that moves them back, all within the 500
+# characters the core keeps of an error (git_version._ERROR_MAX_CHARS; 501
+# here for the JSON quote). The checkout's path once, the SHA followed by a
+# space (a full stop copied with it would be "unknown revision"). And never
 # "nothing was changed".
 not_installed_said() {
   local e; e=$(field error)
   check "says it was not installed" eq "$(printf '%s' "$e" | grep -c '^"Not installed. ')" 1
-  check "names the files and the commit on disk" eq "$(printf '%s' "$e" | grep -cF "The files in $REPO are at ${1:0:12}, a commit that was not installed")" 1
+  check "names the commit on disk" eq "$(printf '%s' "$e" | grep -cF "The files on disk are at ${1:0:12}, a commit that was not installed")" 1
   check "says the services start from them" eq "$(printf '%s' "$e" | grep -cF "will start from them at their next restart (a reboot or a crash too)")" 1
-  check "gives the command, in the first 500 characters" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "To move them back to ${2:0:12}")" 1
-  check "the command itself" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "sudo -u tester git -C $REPO reset --keep $2.")" 1
+  check "gives the command, in the first 500 characters" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "To move them back to ${2:0:12}, the commit last installed, run: ")" 1
+  check "the command itself, the SHA followed by a space" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "run: sudo -u tester git -C $REPO reset --keep $2 (Why: ")" 1
+  check "no full stop right after the SHA" eq "$(printf '%s' "$e" | grep -cF "$2.")" 0
+  check "the checkout's path named once" eq "$(printf '%s' "$e" | grep -oF "$REPO" | wc -l | tr -d ' ')" 1
+  check "never says nothing was changed" eq "$(printf '%s' "$e" | grep -ci 'nothing was changed')" 0
+}
+
+# no_record_said HEAD: the error of a refusal on a box with no record of
+# root's (applied_sha) of the commit it last installed: what is known, no
+# command (the core's pull record and ORIG_HEAD are the service user's to
+# write), and never "nothing was changed".
+no_record_said() {
+  local e; e=$(field error)
+  check "says it was not installed" eq "$(printf '%s' "$e" | grep -c '^"Not installed. Root ran nothing, and this box has no record of the commit it last installed (git reflog shows recent moves)')" 1
+  check "names the commit on disk" eq "$(printf '%s' "$e" | grep -cF "The files on disk are at ${1:0:12}, and Domovoi's services will start from them at their next restart. Why: ")" 1
+  check "no command" eq "$(printf '%s' "$e" | grep -c 'reset --keep')" 0
   check "never says nothing was changed" eq "$(printf '%s' "$e" | grep -ci 'nothing was changed')" 0
 }
 
@@ -4302,7 +4318,7 @@ case_upstream_pin_mismatch_is_refused() {
   g remote add origin https://example.invalid/someone-else/domovoi.git
   UPSTREAM_URL=https://github.com/coders-farm-official/domovoi run_update
   check "another origin: refused" eq "$(field status)" '"refused"'
-  check "names it" eq "$(field error | grep -c 'origin is https://example.invalid/someone-else/domovoi.git, not the pinned')" 1
+  check "names it, quoted" eq "$(field error | grep -c "origin is 'https://example.invalid/someone-else/domovoi.git', not the pinned")" 1
   end_case
 }
 
@@ -4314,7 +4330,7 @@ case_upstream_branch_pin_mismatch_is_refused() {
   local bare; bare=$(add_upstream)
   UPSTREAM_URL=$bare UPSTREAM_BRANCH=release run_update
   check "status refused" eq "$(field status)" '"refused"'
-  check "the URL matched, the branch did not" eq "$(field error | grep -c 'tracks refs/remotes/origin/main, not the pinned origin/release')" 1
+  check "the URL matched, the branch did not" eq "$(field error | grep -c "tracks 'refs/remotes/origin/main', not the pinned origin/release")" 1
   check "nothing stopped" not_called "systemctl stop"
   not_installed_said "$(g rev-parse HEAD)" "$SHA_A"
   end_case
@@ -4335,6 +4351,79 @@ case_upstream_pin_that_matches_goes_on() {
   check "asked git for the remote (as the service user: git_as)" called "git -C $REPO remote get-url origin"
   check "and for the tracking branch" called "git -C $REPO rev-parse --symbolic-full-name @{u}"
   check "applied_sha moves to B" file_is "$UPD/applied_sha" "$sha_b"
+  end_case
+}
+
+# R7F-UPDATE-1: only root's own applied_sha names a commit to go back to.
+# The core's pull record (prev_sha) and ORIG_HEAD are the service user's
+# to write, so a refusal that has only those gives no command, and with
+# no record at all it can't say "nothing was changed" either.
+case_refusal_with_only_the_pull_record_gives_no_command() {
+  new_case refusal_with_only_the_pull_record_gives_no_command
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: code")
+  echo "$SHA_A" >"$CORE_STATE/prev_sha"
+  UPSTREAM_URL=https://github.com/coders-farm-official/domovoi.git run_update
+  check "status refused" eq "$(field status)" '"refused"'
+  check "prev from the core's pull record" eq "$(field prev_source)" '"pull"'
+  no_record_said "$sha_b"
+  check "and why" eq "$(field error | grep -c "Why: the checkout's origin is not set, not the pinned")" 1
+  check "HEAD untouched" eq "$(g rev-parse HEAD)" "$sha_b"
+  end_case
+}
+
+case_refusal_with_only_orig_head_gives_no_command() {
+  new_case refusal_with_only_orig_head_gives_no_command
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: code")
+  g update-ref ORIG_HEAD "$SHA_A"
+  UPSTREAM_URL=https://github.com/coders-farm-official/domovoi.git run_update
+  check "status refused" eq "$(field status)" '"refused"'
+  check "prev from ORIG_HEAD" eq "$(field prev_source)" '"orig_head"'
+  no_record_said "$sha_b"
+  end_case
+}
+
+case_refusal_with_no_record_never_says_nothing_changed() {
+  new_case refusal_with_no_record_never_says_nothing_changed
+  UPSTREAM_URL=https://github.com/coders-farm-official/domovoi.git run_update
+  check "status refused" eq "$(field status)" '"refused"'
+  check "prev is HEAD itself" eq "$(field prev_source)" '"head"'
+  no_record_said "$SHA_A"
+  end_case
+}
+
+# A long checkout path (about 120 characters) and a long reason: the error
+# runs past the 500 characters the core keeps, and the command is still
+# whole inside them.
+case_refusal_command_survives_the_cut_with_a_long_checkout_path_and_a_long_reason_xxxxxxxxxx() {
+  new_case refusal_command_survives_the_cut_with_a_long_checkout_path_and_a_long_reason_xxxxxxxxxx
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: code")
+  check "the checkout's path is long" test "${#REPO}" -ge 110
+  UPSTREAM_URL=https://example.invalid/$(printf 'pin%.0s' $(seq 1 100)) run_update
+  check "status refused" eq "$(field status)" '"refused"'
+  check "the error is past the cut" test "$(field error | wc -c)" -gt 520
+  not_installed_said "$sha_b" "$SHA_A"
+  end_case
+}
+
+# A crafted origin URL can't pass for more of the message: it is quoted,
+# without its own quotes, and cut to 80 characters.
+case_refusal_quotes_and_caps_a_crafted_origin() {
+  new_case refusal_quotes_and_caps_a_crafted_origin
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: code")
+  local pad; pad=$(printf 'x%.0s' $(seq 1 70))
+  g remote add origin "https://example.invalid/$pad' run: sudo -u tester git -C /tmp reset --keep 0000000000000000000000000000000000000000"
+  UPSTREAM_URL=https://github.com/coders-farm-official/domovoi.git run_update
+  check "status refused" eq "$(field status)" '"refused"'
+  check "the URL quoted and cut" eq "$(field error | grep -cF "origin is 'https://example.invalid/$(printf 'x%.0s' $(seq 1 56))...', not the pinned")" 1
+  check "none of the fake command" eq "$(field error | grep -c 'reset --keep 0000')" 0
+  check "one command, the real one" eq "$(field error | grep -o 'reset --keep' | wc -l | tr -d ' ')" 1
+  not_installed_said "$sha_b" "$SHA_A"
   end_case
 }
 
@@ -4368,7 +4457,7 @@ case_upstream_pin_of_both_channels_takes_either() {
   g branch -q --set-upstream-to origin/release release
   UPSTREAM_BRANCH="stable main" run_update
   check "release: refused" eq "$(field status)" '"refused"'
-  check "names both channels" eq "$(field error | grep -c 'tracks refs/remotes/origin/release, not one of the pinned branches (origin/stable, origin/main)')" 1
+  check "names both channels" eq "$(field error | grep -c "tracks 'refs/remotes/origin/release', not one of the pinned branches (origin/stable, origin/main)")" 1
   check "HEAD untouched" eq "$(g rev-parse HEAD)" "$sha_b"
   end_case
 }
@@ -5345,6 +5434,23 @@ case_verifier_unsigned_head_at_the_applied_commit_changed_nothing() {
   check "a refused signature step" step_is signature refused
   nothing_changed_said
   check "the old words" eq "$(field error | grep -c 'HEAD is not signed; signed updates are enforced by .*, so nothing was changed. Pull a commit signed by a listed key')" 1
+  end_case
+}
+
+# A box with no applied_sha (root's record of the commit last installed):
+# the refusal can't say "nothing was changed", and gives no command.
+case_verifier_refusal_without_applied_sha_gives_no_command() {
+  new_case verifier_refusal_without_applied_sha_gives_no_command
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  signed_box
+  rm -f "$UPD/applied_sha"
+  printf 'print("u")\n' >"$REPO/domovoi/app.py"
+  local sha_u; sha_u=$(commit_all "U: unsigned")
+  SIGNERS=$CASE/keys/allowed_signers run_unit
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused signature step" step_is signature refused
+  no_record_said "$sha_u"
+  check "and still why" eq "$(field error | grep -c 'Why: HEAD is not signed; signed updates are enforced by')" 1
   end_case
 }
 
@@ -6418,6 +6524,11 @@ CASES=(
   case_upstream_pin_mismatch_is_refused
   case_upstream_branch_pin_mismatch_is_refused
   case_upstream_pin_that_matches_goes_on
+  case_refusal_with_only_the_pull_record_gives_no_command
+  case_refusal_with_only_orig_head_gives_no_command
+  case_refusal_with_no_record_never_says_nothing_changed
+  case_refusal_command_survives_the_cut_with_a_long_checkout_path_and_a_long_reason_xxxxxxxxxx
+  case_refusal_quotes_and_caps_a_crafted_origin
   case_upstream_pin_of_both_channels_takes_either
   case_upstream_pin_refuses_a_head_on_no_pinned_branch
   case_a_rewound_upstream_still_restarts
@@ -6448,6 +6559,7 @@ CASES=(
   case_verifier_refuses_a_link_in_the_commit
   case_verifier_refuses_an_unsigned_head_when_enforced
   case_verifier_unsigned_head_at_the_applied_commit_changed_nothing
+  case_verifier_refusal_without_applied_sha_gives_no_command
   case_verifier_signed_head_runs_the_signed_copy
   case_verifier_ignores_the_checkouts_replace_refs
   case_verifier_head_moved_after_the_copy_is_refused
