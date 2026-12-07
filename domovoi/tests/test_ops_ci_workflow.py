@@ -179,6 +179,27 @@ def test_the_test_tools_and_the_fuzzer_are_hash_pinned_and_installed() -> None:
     assert "python" in jobs["ci-ok"]["needs"], "the deterministic property tests do gate it"
 
 
+def test_the_nat_lab_runs_as_root_from_hash_pinned_core_imports() -> None:
+    """TRANSPORT.md 13 (P1): the simulated-NAT matrix runs in CI, gates
+    `ci passed`, and its one Python install (SQLAlchemy, for the core import)
+    is requirements.lock's own versions, hash-checked."""
+    pins = _pins("ci-natlab-requirements.txt")
+    assert set(pins) == {"sqlalchemy", "greenlet", "typing-extensions"}
+    lock = (REPO_ROOT / "requirements.lock").read_text(encoding="utf-8")
+    for name, version in pins.items():
+        assert re.search(rf"^{re.escape(name)}=={re.escape(version)} ", lock, re.M | re.I), name
+    doc = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    jobs = doc["jobs"]
+    job = jobs["fh-natlab"]
+    assert job["if"] == "needs.changes.outputs.natlab == 'true'"
+    assert "natlab" in jobs["changes"]["outputs"]
+    runs = "\n".join(str(s.get("run", "")) for s in job["steps"])
+    assert "--require-hashes -r .github/ci-natlab-requirements.txt" in runs
+    assert "npm ci --ignore-scripts" in runs
+    assert re.search(r"sudo .*python.* -I \\\n\s*scripts/dev/fh_direct_natlab/natlab\.py", runs)
+    assert "fh-natlab" in jobs["ci-ok"]["needs"]
+
+
 def test_scorecard_sees_the_fuzzer() -> None:
     """OpenSSF Scorecard's Fuzzing check finds Python fuzzing by a *.py file
     with a line matching ``import atheris`` (checks/raw/fuzzing.go)."""
