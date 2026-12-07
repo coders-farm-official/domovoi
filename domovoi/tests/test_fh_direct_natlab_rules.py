@@ -66,3 +66,21 @@ def test_the_give_up_reason_is_cores() -> None:
     assert ds.nat_code("nonsense") is dw.Nat.UNKNOWN and ds.nat_code(None) is dw.Nat.UNKNOWN
     src = LAB.read_text(encoding="utf-8")
     assert "ds.give_up_reason(" in src and '== "changes_port" and' not in src   # not re-derived in the lab
+
+
+def test_every_bridge_has_a_fixed_mac_and_labels_say_why() -> None:
+    # CI run 47931251355: a bridge without its own MAC follows its ports',
+    # so routers built earlier sent STUN to a MAC the gateway had dropped.
+    lab = _lab()
+    cmds: list[tuple[str, ...]] = []
+    rec = lab.Lab(log=lambda line: None)
+    rec.sh = lambda *args, check=True: cmds.append(args)
+    rec.bridge("nlab-inet")
+    (add,) = [c for c in cmds if "add" in c]
+    mac = add[add.index("address") + 1]
+    assert mac == lab.bridge_mac("nlab-inet") and int(mac.split(":")[0], 16) & 0b11 == 0b10  # local, unicast
+    assert lab.bridge_mac("nlab-3a-r") != mac
+    why = lab.stun_why({"stun": [{"name": "s1", "ok": True, "sent": True, "ms": 12},
+                                 {"name": "s2", "ok": False, "sent": True, "ms": 8000},
+                                 {"name": "s3", "ok": False, "sent": False, "ms": 0}]})
+    assert why == "s1 answered in 12 ms; s2: no answer within 8000 ms; s3: no lookup sent"

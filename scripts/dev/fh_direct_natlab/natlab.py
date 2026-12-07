@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -114,7 +115,15 @@ class Lab:
         return name
 
     def bridge(self, name: str) -> None:
-        self.sh("ip", "-n", name, "link", "add", "br0", "type", "bridge")
+        # A fixed MAC: a Linux bridge without one takes the lowest MAC of
+        # its ports and changes it as ports join. On the fake internet the
+        # rows' routers join one after another, so a router that learned
+        # the gateway's MAC (its ping at build time) kept sending to a MAC
+        # the bridge no longer had; the bridge passed those frames up as
+        # "for another host" and IP dropped them. Every STUN request (sent
+        # via the gateway) was lost, while router-to-router traffic (same
+        # subnet, no gateway) got through: CI run 47931251355.
+        self.sh("ip", "-n", name, "link", "add", "br0", "address", bridge_mac(name), "type", "bridge")
         self.sh("ip", "-n", name, "link", "set", "br0", "up")
 
     def plug(self, parent: str, child: str, child_if: str) -> None:
@@ -149,6 +158,26 @@ class Lab:
             self.sh("ip", "netns", "del", name, check=False)
             shutil.rmtree(Path("/etc/netns") / name, ignore_errors=True)
         self.namespaces.clear()
+
+
+def bridge_mac(namespace: str) -> str:
+    """A fixed, locally administered unicast MAC for a namespace's bridge."""
+    digest = hashlib.sha256(namespace.encode()).digest()
+    return ":".join(f"{b:02x}" for b in (bytes([0x02]) + digest[:5]))
+
+
+def stun_why(report: dict[str, Any]) -> str:
+    """Where a NAT label came from, per STUN server: "answered in N ms", "no
+    answer within N ms" or "no lookup sent"."""
+    parts = []
+    for x in report.get("stun") or []:
+        if x.get("ok"):
+            parts.append(f"{x.get('name')} answered in {x.get('ms')} ms")
+        elif x.get("sent"):
+            parts.append(f"{x.get('name')}: no answer within {x.get('ms')} ms")
+        else:
+            parts.append(f"{x.get('name')}: no lookup sent")
+    return "; ".join(parts) or "no servers asked"
 
 
 class LabError(Exception):
@@ -596,6 +625,8 @@ async def run_row(row: Row, a: House, b: House, node: str, log) -> dict[str, Any
                                                      pq_r))).msg
         log(f"  ANSWER from b: {[c.as_dict() for c in ans.candidates]}")
         got["nat_a"], got["nat_b"] = rep_a.get("nat"), rep_b.get("nat")
+        got["labels"] = (f"a {rep_a.get('nat')} ({stun_why(rep_a)}), "
+                         f"b {rep_b.get('nat')} ({stun_why(rep_b)})")
         got["offer_kinds"], got["answer_kinds"] = sorted(kinds(offer.candidates)), sorted(kinds(ans.candidates))
         psk = dw.direct_pq_psk(attempt, pq_i, pq_r).hex()  # both pq_halfs known: core sends psk
 
@@ -792,7 +823,8 @@ async def main_async(args) -> int:
                     dump_rules(labs[row.id], logs[row.id].append)
                 got["seconds"] = round(time.monotonic() - t0, 1)
                 results[row.id] = (got, bad, logs[row.id])
-                say(f"{'ok      ' if not bad else 'MISMATCH'} {row.id} ({got['seconds']} s): {describe_got(got)}")
+                say(f"{'ok      ' if not bad else 'MISMATCH'} {row.id} ({got['seconds']} s): {describe_got(got)}"
+                    + (f"; NAT labels: {got['labels']}" if got.get("labels") else ""))
 
         await asyncio.gather(*(one(r) for r in rows if r.id in houses))
         stun_reader.cancel()
@@ -851,7 +883,8 @@ async def main_async(args) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--node", default=shutil.which("node") or "node", help="the Node.js to run the helper with")
-    p.add_argument("--parallel", type=int, default=6, help="rows at once (default 6)")
+    p.add_argument("--parallel", type=int, default=3, help="rows at once (default 3: each row is two Node "
+                   "helpers and its punch windows are timed, so a 4-CPU runner isn't packed)")
     p.add_argument("--only", default="", help="comma-separated row ids")
     args = p.parse_args()
     if sys.platform != "linux" or os.geteuid() != 0:
