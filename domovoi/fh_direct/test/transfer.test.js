@@ -179,3 +179,83 @@ test('the Test payload is the same on both houses', async () => {
   assert.ok(a.equals(b))
   assert.equal(a.length, 4 * 32)
 })
+
+// ─── shares: several files over one link (FRIEND-SHARES 5.3) ─────────────
+
+function tmpFiles (sizes) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fhshare-'))
+  return sizes.map((n, i) => {
+    const p = path.join(dir, `item-${i}`)
+    fs.writeFileSync(p, crypto.randomBytes(n))
+    return p
+  })
+}
+
+async function shareOnce (files, { skip = new Set(), haveFor, expected, tamperIndex, mutate } = {}) {
+  const { a, b } = pair()
+  const sid = crypto.randomBytes(16)
+  const items = files.map(p => ({ source: tr.fileSource(p, fs.statSync(p).size) }))
+  const sender = new tr.ShareSender(a.mux, a.t, sid, items, { chunkSize: SMALL })
+  // What the offer carries: the index's SHA-256, computed the same way core does.
+  const index = Buffer.concat(files.map(p => {
+    const e = Buffer.alloc(40)
+    const data = fs.readFileSync(p)
+    e.writeBigUInt64BE(BigInt(data.length), 0)
+    const hs = []
+    for (let o = 0; o < Math.max(1, data.length); o += SMALL) hs.push(tr.sha256(data.subarray(o, o + SMALL)))
+    tr.sha256(Buffer.concat(hs)).copy(e, 8)
+    return e
+  }))
+  const sinks = new Map()
+  const landed = []
+  const chunks = []
+  const receiver = new tr.ShareReceiver(b.mux, b.t, sid, expected || tr.sha256(index), files.length, {
+    skip,
+    sinkFor: i => { const s = memSink(); sinks.set(i, s); return s },
+    haveFor: haveFor || (() => []),
+    onChunk: (i, c) => chunks.push([i, c]),
+    onItem: async (i, entry) => landed.push([i, entry.size])
+  })
+  a.mux.add(sid, sender)
+  b.mux.add(sid, receiver)
+  const offered = await sender.start()
+  assert.deepEqual(offered, tr.sha256(index))
+  if (mutate) mutate()
+  const [s, r] = await Promise.allSettled([sender.done, receiver.done])
+  return { s, r, sinks, landed, chunks }
+}
+
+test('a share of several files arrives item by item, skipping what is held', async () => {
+  const files = tmpFiles([200 * 1024, 5, 0])
+  const { s, r, sinks, landed } = await shareOnce(files, { skip: new Set([1]) })
+  assert.equal(r.status, 'fulfilled')
+  assert.equal(s.status, 'fulfilled')
+  assert.deepEqual(landed.map(x => x[0]), [0, 2])
+  assert.deepEqual(sinks.get(0).joined(), fs.readFileSync(files[0]))
+  assert.ok(!sinks.has(1))
+})
+
+test('a share resumes from a have-list: only the missing chunks move', async () => {
+  const files = tmpFiles([4 * SMALL])
+  const { r, chunks } = await shareOnce(files, { haveFor: () => [0, 1, 2] })
+  assert.equal(r.status, 'fulfilled')
+  assert.deepEqual(chunks, [[0, 3]])
+})
+
+test('an index that is not the one offered is refused before anything moves', async () => {
+  const files = tmpFiles([1000])
+  const { r, landed } = await shareOnce(files, { expected: crypto.randomBytes(32) })
+  assert.equal(r.status, 'rejected')
+  assert.equal(r.reason.code, 'damaged')
+  assert.equal(landed.length, 0)
+})
+
+test('a file changed while it is sent fails, never a mixed file', async () => {
+  const files = tmpFiles([3 * SMALL])
+  const { r, landed } = await shareOnce(files, {
+    // After the index is made: the content changes in place.
+    mutate: () => fs.writeFileSync(files[0], crypto.randomBytes(3 * SMALL))
+  })
+  assert.equal(r.status, 'rejected')
+  assert.equal(landed.length, 0)
+})

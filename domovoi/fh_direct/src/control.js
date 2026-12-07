@@ -8,7 +8,13 @@ const net = require('node:net')
 const nat = require('./nat')
 
 const LINE_MAX = 64 * 1024
-const OPS = new Set(['hello', 'probe-nat', 'upnp-unmap', 'prepare', 'attempt', 'test-transfer', 'cancel', 'stop'])
+const OPS = new Set(['hello', 'probe-nat', 'upnp-unmap', 'prepare', 'attempt', 'test-transfer', 'send-share',
+  'receive-share', 'cancel', 'stop'])
+// A prepared item in the outbox: <share hex>-<index>.<jpg|png> (P3 adds files).
+const STAGED = /^([0-9a-f]{32})-([0-9]{1,3})\.(jpg|png)$/
+const SHARE_ITEMS_MAX = 500
+const RECEIVE_SHARES_MAX = 8
+const ITEM_BYTES_MAX = 50 * 1024 ** 3
 const STEPS = new Set(['dial', 'dial_back', 'punch'])
 const KINDS = new Set(['lan', 'ipv6', 'upnp', 'forward', 'stun', 'guess', 'cached'])
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i
@@ -92,6 +98,37 @@ function parse (line, opts = {}) {
       out.attempt = hex(o.attempt, 16, 'attempt')
       out.bytes = int(o.bytes, 1, 16 * 1024 * 1024, 'bytes')
       break
+    case 'send-share': {
+      out.attempt = hex(o.attempt, 16, 'attempt')
+      out.share = hex(o.share, 16, 'share')
+      if (!Array.isArray(o.files) || !o.files.length || o.files.length > SHARE_ITEMS_MAX) throw new BadOrder('files')
+      const want = out.share.toString('hex')
+      out.files = o.files.map((f, i) => {
+        const m = f && typeof f.name === 'string' ? STAGED.exec(f.name) : null
+        // Only this share's own staged files, by their index, in order: no
+        // path ever comes from an order.
+        if (!m || m[1] !== want || Number(m[2]) !== i) throw new BadOrder('file name')
+        return { name: f.name, size: int(f.size, 0, ITEM_BYTES_MAX, 'file size') }
+      })
+      break
+    }
+    case 'receive-share':
+      out.attempt = hex(o.attempt, 16, 'attempt')
+      if (!Array.isArray(o.shares) || !o.shares.length || o.shares.length > RECEIVE_SHARES_MAX) throw new BadOrder('shares')
+      out.maxItemBytes = int(o.max_item_bytes, 1, ITEM_BYTES_MAX, 'max item bytes')
+      out.shares = o.shares.map(sh => {
+        if (!sh || typeof sh !== 'object') throw new BadOrder('share')
+        const count = int(sh.count, 1, SHARE_ITEMS_MAX, 'count')
+        const skip = Array.isArray(sh.skip) ? sh.skip.map(i => int(i, 0, count - 1, 'skip')) : []
+        const have = {}
+        for (const [k, v] of Object.entries(sh.have || {})) {
+          const i = int(Number(k), 0, count - 1, 'have index')
+          if (typeof v !== 'string' || v.length > 20000 || !/^[A-Za-z0-9+/=]*$/.test(v)) throw new BadOrder('have')
+          have[i] = Buffer.from(v, 'base64')
+        }
+        return { share: hex(sh.share, 16, 'share'), hashlist: hex(sh.hashlist, 32, 'hashlist'), count, skip: new Set(skip), have }
+      })
+      break
   }
   return out
 }
@@ -112,4 +149,4 @@ function redact (text) {
     .replace(IPV4, '[address]').replace(IPV6, '[address]')
 }
 
-module.exports = { parse, candidates, stunList, redact, BadOrder, LINE_MAX }
+module.exports = { parse, candidates, stunList, redact, BadOrder, LINE_MAX, STAGED }

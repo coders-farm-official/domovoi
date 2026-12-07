@@ -9,6 +9,7 @@
 // staging folder and writes only the inbox staging folder.
 
 const crypto = require('node:crypto')
+const path = require('node:path')
 const readline = require('node:readline')
 const SecretStream = require('@hyperswarm/secret-stream')
 
@@ -20,11 +21,17 @@ const { Router } = require('./upnp')
 
 const VERSION = 1
 const DEFAULT_PORT = 6372
+// The two staging folders (direct_runtime.py mounts them; the outbox
+// read-only).
+const OUTBOX = '/var/lib/fh-direct/out'
+const INBOX = '/var/lib/fh-direct/in'
 const ATTEMPT_TTL_MS = 5 * 60 * 1000
 
 class Helper {
-  constructor ({ port = DEFAULT_PORT, write, log, router, endpoint, loopbackOk = false, localAddresses } = {}) {
+  constructor ({ port = DEFAULT_PORT, write, log, router, endpoint, loopbackOk = false, localAddresses, outbox = OUTBOX, inbox = INBOX } = {}) {
     this.port = port
+    this.outbox = outbox
+    this.inbox = inbox
     this.write = write || (o => process.stdout.write(JSON.stringify(o) + '\n'))
     this.log = log || (m => process.stderr.write(control.redact(m) + '\n'))
     this.router = router || new Router()
@@ -198,6 +205,49 @@ class Helper {
     }
   }
 
+  // A share's photos (or files) out, from the outbox: core names this
+  // share's own staged files by index; the receiver pulls them one by one.
+  async _send_share (o) {
+    const live = this._linked(o)
+    const items = o.files.map(f => ({ source: transfer.fileSource(path.join(this.outbox, f.name), f.size) }))
+    const sender = new transfer.ShareSender(live.mux, { send: b => live.stream.write(b) }, o.share, items)
+    live.mux.add(o.share, sender)
+    const hashlist = await sender.start()
+    const r = await sender.done
+    return { ev: 'shared', share: o.share.toString('hex'), hashlist: hashlist.toString('hex'), bytes: r.bytes }
+  }
+
+  // Shares in, into the inbox as .part files. Core lists the shares it has
+  // accepted from this friend (the sender moves one per link); events say
+  // each verified chunk (the have-list) and each finished item (core then
+  // re-hashes it and lands it).
+  async _receive_share (o) {
+    const live = this._linked(o)
+    const t = { send: b => live.stream.write(b) }
+    const dones = o.shares.map(sh => {
+      const sid = sh.share.toString('hex')
+      const r = new transfer.ShareReceiver(live.mux, t, sh.share, sh.hashlist, sh.count, {
+        skip: sh.skip,
+        maxItemBytes: o.maxItemBytes,
+        sinkFor: i => transfer.fileSink(path.join(this.inbox, `${sid}-${i}.part`)),
+        haveFor: i => transfer.bitsOf(sh.have[i]),
+        onIndex: entries => this.write({ ev: 'share-index', share: sid, index: entries.map(e => ({ size: e.size, digest: e.digest.toString('hex') })) }),
+        onChunk: (i, chunk) => this.write({ ev: 'share-chunk', share: sid, item: i, chunk }),
+        onItem: async (i, entry) => this.write({ ev: 'share-item', share: sid, item: i, size: entry.size })
+      })
+      live.mux.add(sh.share, r)
+      return r.done.then(res => ({ share: sid, bytes: res.bytes, items: res.items }))
+    })
+    const got = await Promise.race(dones)
+    return { ev: 'received', ...got }
+  }
+
+  _linked (o) {
+    const live = this.live.get(o.attempt.toString('hex'))
+    if (!live || !live.stream) throw Object.assign(new Error('not connected'), { code: 'no_packets' })
+    return live
+  }
+
   async _cancel (o) {
     this._end(o.attempt.toString('hex'))
     return { ev: 'cancelled' }
@@ -208,6 +258,11 @@ class Helper {
     if (live) {
       this.live.delete(k)
       live.attempt.cancel()
+      // A share on this link stops with it (its order answers "cancelled";
+      // the have-list keeps what arrived).
+      if (live.mux) {
+        for (const ep of live.mux.shares.values()) ep.fail(new transfer.TransferError('cancelled', 'the link ended'))
+      }
     }
     this.prepared.delete(k)
   }
