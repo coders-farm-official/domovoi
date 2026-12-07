@@ -1007,7 +1007,8 @@ end_case() {
 # was not installed, that the services start from them at their next
 # restart, and the command that moves them back, all within the 500
 # characters the core keeps of an error (git_version._ERROR_MAX_CHARS; 501
-# here for the JSON quote). The checkout's path once, the SHA followed by a
+# here for the JSON quote). The checkout's path once, single-quoted (a
+# path with a space pastes whole), the SHA followed by a
 # space (a full stop copied with it would be "unknown revision"). And never
 # "nothing was changed".
 not_installed_said() {
@@ -1016,7 +1017,7 @@ not_installed_said() {
   check "names the commit on disk" eq "$(printf '%s' "$e" | grep -cF "The files on disk are at ${1:0:12}, a commit that was not installed")" 1
   check "says the services start from them" eq "$(printf '%s' "$e" | grep -cF "will start from them at their next restart (a reboot or a crash too)")" 1
   check "gives the command, in the first 500 characters" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "To move them back to ${2:0:12}, the commit last installed, run: ")" 1
-  check "the command itself, the SHA followed by a space" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "run: sudo -u tester git -C $REPO reset --keep $2 (Why: ")" 1
+  check "the command itself, the SHA followed by a space" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "run: sudo -u tester git -C '$REPO' reset --keep $2 (Why: ")" 1
   check "no full stop right after the SHA" eq "$(printf '%s' "$e" | grep -cF "$2.")" 0
   check "the checkout's path named once" eq "$(printf '%s' "$e" | grep -oF "$REPO" | wc -l | tr -d ' ')" 1
   check "never says nothing was changed" eq "$(printf '%s' "$e" | grep -ci 'nothing was changed')" 0
@@ -4427,6 +4428,23 @@ case_refusal_quotes_and_caps_a_crafted_origin() {
   end_case
 }
 
+# Nor can a right-to-left override (U+202E) or other non-ASCII in it
+# reorder the quoted text on screen: only printable ASCII is kept.
+case_refusal_shows_only_printable_ascii_of_the_origin() {
+  new_case refusal_shows_only_printable_ascii_of_the_origin
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  local sha_b; sha_b=$(commit_all "B: code")
+  g remote add origin "https://example.invalid/a$(printf '\342\200\256')live.git"
+  UPSTREAM_URL=https://github.com/coders-farm-official/domovoi.git run_update
+  check "status refused" eq "$(field status)" '"refused"'
+  check "the URL without the override" eq "$(field error | grep -cF "origin is 'https://example.invalid/alive.git', not the pinned")" 1
+  check "no U+202E anywhere in the result" eq "$(grep -c "$(printf '\342\200\256')" "$RESULT")" 0
+  check "nothing but ASCII in the error" eq "$(field error | LC_ALL=C grep -c '[^ -~]')" 0
+  not_installed_said "$sha_b" "$SHA_A"
+  end_case
+}
+
 # The pin provision.sh writes names both release channels ("stable main"):
 # the dashboard's channel switch moves between them and the unit follows,
 # any other branch is refused (and so is a comma-separated pin's).
@@ -6529,6 +6547,7 @@ CASES=(
   case_refusal_with_no_record_never_says_nothing_changed
   case_refusal_command_survives_the_cut_with_a_long_checkout_path_and_a_long_reason_xxxxxxxxxx
   case_refusal_quotes_and_caps_a_crafted_origin
+  case_refusal_shows_only_printable_ascii_of_the_origin
   case_upstream_pin_of_both_channels_takes_either
   case_upstream_pin_refuses_a_head_on_no_pinned_branch
   case_a_rewound_upstream_still_restarts

@@ -623,8 +623,8 @@ use_dir() {
 #     as before ("nothing was changed");
 #   - HEAD is another: the files are a commit that was never installed, and
 #     the error says so first, with the command that moves them back (the
-#     checkout's path named once, the SHA followed by a space, never a full
-#     stop), so the core's cut of the error to 500 characters
+#     checkout's path named once, single-quoted, the SHA followed by a
+#     space, never a full stop), so the core's cut of the error to 500 characters
 #     (git_version.py, _ERROR_MAX_CHARS) keeps it, then WHY and TAIL;
 #   - no applied_sha: no command and no "nothing was changed", only what is
 #     known, then WHY and TAIL.
@@ -632,7 +632,7 @@ refusal() {
   local why=$1 suffix=$2 tail=$3 as_is=${4-} applied
   applied=$(read_sha "$UPDATE_DIR/applied_sha")
   if [ -n "$applied" ] && [ -n "$VX_SHA" ] && [ "$applied" != "$VX_SHA" ]; then
-    printf "Not installed. The files on disk are at %s, a commit that was not installed, and Domovoi's services will start from them at their next restart (a reboot or a crash too). To move them back to %s, the commit last installed, run: sudo -u %s git -C %s reset --keep %s (Why: %s%s)" \
+    printf "Not installed. The files on disk are at %s, a commit that was not installed, and Domovoi's services will start from them at their next restart (a reboot or a crash too). To move them back to %s, the commit last installed, run: sudo -u %s git -C '%s' reset --keep %s (Why: %s%s)" \
       "${VX_SHA:0:12}" "${applied:0:12}" "$SVC_USER" "$REPO" "$applied" "$why" "$tail"
   elif [ -z "$applied" ]; then
     printf "Not installed. Root ran nothing, and this box has no record of the commit it last installed (git reflog shows recent moves). The files on disk are at %s, and Domovoi's services will start from them at their next restart. Why: %s%s" "${VX_SHA:0:12}" "$why" "$tail"

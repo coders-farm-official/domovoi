@@ -1447,8 +1447,8 @@ signature_state() {
 #   - HEAD is that commit: "so nothing was changed", as before;
 #   - HEAD is another: the files are a commit that was never installed, and
 #     the error says so first, with the command that moves them back (the
-#     checkout's path named once, the SHA followed by a space, never a full
-#     stop), so the core's cut of the error to 500 characters
+#     checkout's path named once, single-quoted, the SHA followed by a
+#     space, never a full stop), so the core's cut of the error to 500 characters
 #     (git_version.py, _ERROR_MAX_CHARS) keeps it;
 #   - no record of root's (the core's pull record or ORIG_HEAD, both the
 #     service user's to write, or nothing): no command and no "nothing was
@@ -1459,7 +1459,7 @@ refusal() {
   if [ "$PREV_SOURCE" = applied ] && [ -n "$HEAD_SHA" ] && [ "$HEAD_SHA" = "$PREV_SHA" ]; then
     printf '%s, so nothing was changed%s' "$why" "$tail"
   elif [ "$PREV_SOURCE" = applied ] && [ -n "$HEAD_SHA" ]; then
-    printf "Not installed. The files on disk are at %s, a commit that was not installed, and Domovoi's services will start from them at their next restart (a reboot or a crash too). To move them back to %s, the commit last installed, run: sudo -u %s git -C %s reset --keep %s (Why: %s%s)" \
+    printf "Not installed. The files on disk are at %s, a commit that was not installed, and Domovoi's services will start from them at their next restart (a reboot or a crash too). To move them back to %s, the commit last installed, run: sudo -u %s git -C '%s' reset --keep %s (Why: %s%s)" \
       "${HEAD_SHA:0:12}" "${PREV_SHA:0:12}" "$SERVICE_USER" "$REPO_DIR" "$PREV_SHA" "$why" "$tail"
   else
     printf "Not installed. Root ran nothing, and this box has no record of the commit it last installed (git reflog shows recent moves). The files on disk are at %s, and Domovoi's services will start from them at their next restart. Why: %s%s" "${HEAD_SHA:0:12}" "$why" "$tail"
@@ -1467,12 +1467,13 @@ refusal() {
 }
 
 # shown TEXT: TEXT as an error quotes it when the service user's config
-# chose it (an origin URL, a branch name): control characters and quotes
-# dropped, at most 80 characters, in single quotes, so it can't pass for
-# more of the message (a second command).
+# chose it (an origin URL, a branch name): printable ASCII only, quotes
+# dropped (no control character, and nothing like a right-to-left override
+# that would reorder it on screen), at most 80 characters, in single
+# quotes, so it can't pass for more of the message (a second command).
 shown() {
   local s
-  s=$(printf '%s' "$1" | tr -d "\000-\037\177'")
+  s=$(printf '%s' "$1" | LC_ALL=C tr -cd ' !#-&(-~')
   if [ "${#s}" -gt 80 ]; then s="${s:0:80}..."; fi
   printf "'%s'" "$s"
 }
@@ -1523,8 +1524,8 @@ check_upstream() {
   if [ -n "$UPSTREAM_URL" ]; then
     url=$(git_as remote get-url origin 2>/dev/null) || url=""
     if [ "$(norm_url "$url")" != "$(norm_url "$UPSTREAM_URL")" ]; then
-      add_step upstream refused "$t0" "origin is ${url:-not set}; the pin is $UPSTREAM_URL"
       if [ -n "$url" ]; then url=$(shown "$url"); else url="not set"; fi
+      add_step upstream refused "$t0" "origin is $url; the pin is $UPSTREAM_URL"
       finish refused "$(refusal "the checkout's origin is $url, not the pinned $UPSTREAM_URL (DOMOVOI_UPSTREAM_URL in /etc/default/domovoi-update)")"
       return 1
     fi
@@ -1538,9 +1539,9 @@ check_upstream() {
     done
     if [ "$ok" = 0 ]; then
       want=$(printf 'origin/%s, ' ${branches[@]+"${branches[@]}"} | sed 's/, $//')
-      add_step upstream refused "$t0" "HEAD tracks ${up:-no upstream branch}; the pin is $want"
-      if [ "${#branches[@]}" -gt 1 ]; then want="one of the pinned branches ($want)"; else want="the pinned $want"; fi
       if [ -n "$up" ]; then up=$(shown "$up"); else up="no upstream branch"; fi
+      add_step upstream refused "$t0" "HEAD tracks $up; the pin is $want"
+      if [ "${#branches[@]}" -gt 1 ]; then want="one of the pinned branches ($want)"; else want="the pinned $want"; fi
       finish refused "$(refusal "the checkout tracks $up, not $want (DOMOVOI_UPSTREAM_BRANCH in /etc/default/domovoi-update)")"
       return 1
     fi
