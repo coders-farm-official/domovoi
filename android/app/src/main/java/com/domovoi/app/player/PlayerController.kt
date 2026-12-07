@@ -1278,6 +1278,11 @@ class PlayerController(
     /** [sessionPlayer], once something asked for it. */
     private var session: CastAwarePlayer? = null
 
+    /** [sessionPlayer] if the media service has made it, without making it
+     *  (and the ExoPlayer under it): the Now Playing widget reads it, and
+     *  with none nothing has played in this process. Main thread. */
+    val sessionPlayerOrNull: CastAwarePlayer? get() = session
+
     val sessionPlayer: CastAwarePlayer by lazy {
         CastAwarePlayer(exoPlayer, this).also { p ->
             session = p

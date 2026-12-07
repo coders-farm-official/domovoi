@@ -287,6 +287,22 @@
             </intent-filter>
         </service>
 
+        <!-- The Now Playing home-screen widget (widget/NowPlayingWidget.kt):
+             the media session's item and its buttons. Not exported: the
+             launcher's updates come from the system, and its buttons are
+             the app's own PendingIntents, so no other app can press them. -->
+        <receiver
+            android:name=".widget.NowPlayingWidget"
+            android:exported="false"
+            android:label="@string/now_playing_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/now_playing_widget_info" />
+        </receiver>
+
         <!-- Hands a phone chat's saved draft (Chat documents) or a draft
              being shared to the app the person picks, one file at a time,
              read-only (documents plan D4). Not exported: only a grant in

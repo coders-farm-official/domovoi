@@ -144,6 +144,12 @@ class MainActivity : ComponentActivity() {
     private fun routeFrom(intent: Intent?) {
         val route = intent?.getStringExtra(EXTRA_ROUTE) ?: return
         val container = (application as DomovoiApplication).container
+        if (route == com.domovoi.app.widget.PLAYER_ROUTE) {
+            // The Now Playing widget's tap: the full player (DockedPlayer).
+            container.pendingPlayer.value = true
+            intent.removeExtra(EXTRA_ROUTE)
+            return
+        }
         if (route == CHAT_ROUTE) {
             // Help steps: their home-server thread, when the phone is still
             // on the server that sent them; Chat's list otherwise.

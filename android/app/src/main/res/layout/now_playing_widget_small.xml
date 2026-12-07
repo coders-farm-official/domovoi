@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Now Playing widget, small (widget/NowPlayingWidgets.kt): the art and
+     play/pause. The words show only when there is no item ("Nothing
+     playing", room mode). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/now_playing_widget_bg"
+    android:clipToOutline="true">
+
+    <ImageView
+        android:id="@+id/now_playing_art"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/now_playing_widget_art_bg"
+        android:contentDescription="@string/now_playing_artwork"
+        android:scaleType="centerCrop"
+        android:src="@drawable/now_playing_widget_art" />
+
+    <TextView
+        android:id="@+id/now_playing_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="6dp"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:text="@string/now_playing_nothing"
+        android:textColor="@color/now_playing_widget_fg"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/now_playing_main"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="6dp"
+        android:background="@drawable/now_playing_widget_main_bg"
+        android:padding="6dp"
+        android:src="@drawable/now_playing_widget_play"
+        android:visibility="gone" />
+</FrameLayout>

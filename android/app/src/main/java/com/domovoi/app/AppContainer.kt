@@ -177,6 +177,11 @@ class AppContainer(context: Context) {
      *  navigates there and clears it. */
     val pendingRoute = MutableStateFlow<String?>(null)
 
+    /** The full player asked for from outside the UI (the Now Playing
+     *  widget's tap, widget/NowPlayingWidgets.kt): DockedPlayer opens its
+     *  sheet when there is something in it, and clears this. */
+    val pendingPlayer = MutableStateFlow(false)
+
     /** Help steps sent by voice to this phone's owner: one notification
      *  each (alerts/HelpAlerts.kt). Started by DomovoiApplication. */
     val helpAlerts = HelpAlerts(context, api, bus, prefs)

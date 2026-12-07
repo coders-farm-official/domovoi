@@ -101,6 +101,17 @@ fun DockedPlayer() {
     // Listening along (1.5.0): its bar takes the mini player's place; the
     // phone's own queue waits underneath, paused.
     val listen by LocalApp.current.listenAlong.state.collectAsState()
+    // The Now Playing widget's tap (MainActivity): the sheet, when the mini
+    // player has something to open (the phone's queue, or a room being
+    // cast to); otherwise just the app, as it is.
+    val app = LocalApp.current
+    val askedForPlayer by app.pendingPlayer.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(askedForPlayer) {
+        if (!askedForPlayer) return@LaunchedEffect
+        app.pendingPlayer.value = false
+        val something = app.player.current != null || app.player.target.value is PlayTarget.Room
+        if (listen == com.domovoi.app.listenalong.ListenState.Off && something) showSheet = true
+    }
     if (listen != com.domovoi.app.listenalong.ListenState.Off) {
         ListenAlongBar(listen)
         return

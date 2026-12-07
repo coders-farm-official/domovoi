@@ -64,6 +64,10 @@ class DomovoiApplication : Application(), ImageLoaderFactory {
             container.friendHouses.start()
             container.claimWaiting.start()
         }
+        // The Now Playing widgets show this process's state (nothing played
+        // yet, or room mode) and follow room mode from here on; the media
+        // session keeps them in step once something plays.
+        com.domovoi.app.widget.NowPlayingWidgets.start(this)
         // Earlier crashes and Android's exit history, read off the main thread.
         Diagnostics.onLaunch(this)
     }
