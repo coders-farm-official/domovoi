@@ -414,8 +414,9 @@ class LEDController:
         """Whether a state set here really lights the room: LEDs enabled,
         a driver that started (not the no-op one a missing SPI device or
         ``xvf_host`` leaves), and a brightness above zero. The hello's
-        ``listen_light`` (1.6.0): a kids' room can be listened to only
-        through a satellite whose light the child can see."""
+        ``listen_light`` (1.6.0): a kids' room listen-in shows the steady
+        call light only when it is true; the core lets a room without a
+        light be listened to too, and the room's card says so."""
         if not self._cfg.enabled or isinstance(self._driver, _NoOpDriver):
             return False
         if self._thread is None or not self._thread.is_alive():

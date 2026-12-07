@@ -3499,6 +3499,12 @@ def _room_media_snapshot() -> dict[str, Any]:
     return room_media.snapshot()
 
 
+def _listen_signs() -> dict[str, str]:
+    from domovoi.kids_listen import listen_sign
+
+    return {room: listen_sign(sess) for room, sess in app.state.active_sessions.items()}
+
+
 @app.get("/v1/admin/snapshot", dependencies=[Depends(require_device_read)])
 async def admin_snapshot() -> dict[str, Any]:
     """Process-state snapshot for the web UI's poll loop.
@@ -3665,6 +3671,11 @@ async def admin_snapshot() -> dict[str, Any]:
             sid for sid, sess in (getattr(app.state, "active_satellites", None) or {}).items()
             if "mic_dsp" in satellite_abilities.session_abilities(sess).names
         ),
+        # How each connected room device shows a kids' room listen-in
+        # (1.6.0, domovoi/kids_listen.py listen_sign): "light", "screen",
+        # "tray" or "none", by room (the device a listen-in reaches). Read
+        # by the kids' room card, which says plainly what the room will see.
+        "satellite_listen_sign": _listen_signs(),
         # Per-room active TTS voice (what each Pi reported via voice_status),
         # so the web UI can show which voice a device is actually speaking in.
         # None for a room means it's on the registry default.
@@ -11586,11 +11597,16 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
 
     session = KidsListenSession(ws, phone_id=phone_id, room=room, listener=who)
 
-    async def _still() -> bool:
+    async def _still() -> bool | str:
         if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
             session.end_reason = "not_allowed"
             return False
-        return await session.still_allowed()
+        if await session.still_allowed():
+            return True
+        # The listener lost the right to this room (a parent taken off it,
+        # the room unmarked): the phone heard `listen_stopped` with the
+        # code and words; the close reason is the same code.
+        return session.stopped_code or False
 
     await admin_auth_mod.run_while_admitted(
         ws, verdict, session.run(), what=f"kids listen-in {phone_id}->{room_id}", still=_still)

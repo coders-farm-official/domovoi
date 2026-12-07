@@ -2565,12 +2565,17 @@ credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 
 ### 3.13b Phone backup (1.6.0)
 
-`web/backend/api/phone_backup.py`, V101. A paired phone copies the folders
-it chose to the house, **one way only**: phone → house. Files land in the
-Pictures library under `Phone backups/<person>/<phone>/<folder>/<path on
-the phone>`, so the household sees them in Files (Pictures › Phone backups)
-and photos and videos appear in Photos with the rest of Pictures. Deleting
-on the phone never deletes on the house.
+`web/backend/api/phone_backup.py`, V101, V109. A paired phone copies the
+folders it chose to the house, **one way only**: phone → house. **Videos
+land in the Videos library, everything else (photos and any other file) in
+Pictures**, both under `Phone backups/<person>/<phone>/<folder>/<path on
+the phone>`. A file is a video when the media catalogue would call it one:
+its extension is in `domovoi/media_understanding/catalog.py`
+`VIDEO_EXTENSIONS` (`.mp4 .m4v .mov .mkv .webm .avi .mpg .mpeg .3gp .wmv
+.ts .mts .m2ts`, any case). The household sees them in Files (Pictures ›
+Phone backups, Videos › Phone backups); photos appear in Photos and videos
+on the Videos page, each once. Deleting on the phone never deletes on the
+house. The limit, the reserve and dedupe work across both folders.
 
 **Who may call.** Every phone route needs all of:
 
@@ -2616,13 +2621,16 @@ starts:
   "person": {"id": 3, "name": "Sam"},
   "device_name": "Pixel 8",
   "house_path": "Pictures › Phone backups › Sam › Pixel 8",
+  "videos_house_path": "Videos › Phone backups › Sam › Pixel 8",
   "limit_bytes": 53687091200, "limit_set_by": "default",
   "used_bytes": 1234, "left_bytes": 53687089966,
   "limit_reached": false, "limit_message": null,
   "house_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
+  "videos_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
   "last_backup_at": "2026-12-02T20:15:00+00:00",
   "folders": [{"id": 7, "key": "camera", "label": "Camera",
                "house_path": "Pictures › Phone backups › Sam › Pixel 8 › Camera",
+               "videos_house_path": "Videos › Phone backups › Sam › Pixel 8 › Camera",
                "files": 812, "bytes": 2900000000, "last_backup_at": "…"}],
   "rules": {"chunk_max_bytes": 16777216, "max_file_bytes": 21474836480,
             "max_check_files": 500, "max_folders": 50, "max_open_uploads": 4}
@@ -2632,7 +2640,11 @@ starts:
 `house_disk.available_bytes` is what the house can still take (free space
 minus the reserve it always keeps: 5 GB, or 5% of the disk if more). Show
 it beside the phone's own free space. `limit_message` is set once
-`used_bytes >= limit_bytes`.
+`used_bytes >= limit_bytes`. `house_disk` is the Pictures folder's disk,
+`videos_disk` the Videos folder's (often the same disk). `videos_house_path`
+and `videos_disk` are null when the house has no Videos folder now: videos
+are then refused with `no_videos_folder` (never put in Pictures instead).
+`POST /folders` answers `videos_house_path` too.
 
 **`POST /api/phone-backup/folders`** `{"key", "label"}` — add a folder (the
 same `key` again answers the same folder). `key` (1-200 characters) is the
@@ -2658,7 +2670,10 @@ needs. Answers `{"files": [{"path", "status", "code"?, "detail"?}],
   this path itself (a hard link, no extra space). Nothing to upload;
 * `upload` — upload it (below);
 * `refused` with `code` `bad_name` (the path breaks a rule; `detail` says
-  which), `bad_hash` or `too_big` (over 20 GB). Skip it and show `detail`.
+  which), `bad_hash`, `too_big` (over 20 GB) or `no_videos_folder` (a video,
+  and the house has no Videos folder now: "The house has no Videos folder
+  right now, so it can't take backups of videos. An admin can set one in
+  Settings → Household → Media folders."). Skip it and show `detail`.
 
 A folder id that isn't this phone's (for this person) is `404 no_folder`.
 Only the person's own backups are looked at for `linked`; whether anyone
@@ -2677,6 +2692,7 @@ Refusals:
 | 403 | `limit_reached` | the person's backups plus their open uploads plus this file would pass the limit. `detail`: "You've reached your 50 GB phone backup limit. An admin can change it in Settings → Household → People." Also `limit_bytes`, `used_bytes`, `changed_by: "admin"`. Bytes the person already backed up don't count again. |
 | 507 | `house_full` | the file would eat into the house's reserve; `available_bytes` |
 | 429 | `too_many_uploads` | the phone already has 4 unfinished uploads (finish or cancel one) |
+| 503 | `no_videos_folder` / `no_pictures_folder` | the folder this file goes to isn't there now (as in `/check`) |
 
 An upload nobody touched for 7 days is dropped with its bytes.
 
@@ -2693,8 +2709,10 @@ cancelled or dropped: start the file again).
 
 **`POST /api/phone-backup/uploads/{upload_id}/finish`** — once `received ==
 size`: the house checks the whole file's SHA-256 and puts it in place.
-Answers `{"status": "saved", "stored", "house_path", "kept_earlier",
-"used_bytes", "limit_bytes"}` (`stored` is the path inside Pictures). `409
+Answers `{"status": "saved", "stored", "library", "house_path",
+"kept_earlier", "used_bytes", "limit_bytes"}` (`stored` is the path inside
+`library`'s folder: `pictures` or `videos`; `house_path` starts with
+"Pictures" or "Videos"). `409
 not_complete` with `received`; `422 hash_mismatch` (the bytes don't match:
 the upload is deleted, start the file again). Finishing twice is harmless.
 
@@ -2732,12 +2750,14 @@ lets the app run."
 * `GET /api/phone-backup/people` (device-tier read: any paired phone or
   browser, or an admin) — every person: `{"person_id", "name",
   "used_bytes", "limit_bytes", "limit_set_by", "limit_stored", "phones":
-  [{"name", "last_backup_at", "house_path", "files_path", "folders":
-  [{"label", "files", "bytes", "house_path"}]}]}`, plus `can_change_limits`
-  (the caller is an admin), `house_disk`, `files_library` (`core:pictures`)
-  and `files_path` (`Phone backups`). The dashboard draws it on each
-  person's Profile tab (Settings → Household → People); `#files/phone-backups`
-  opens Pictures › Phone backups in Files.
+  [{"name", "last_backup_at", "house_path", "videos_house_path",
+  "files_path", "folders": [{"label", "files", "bytes", "house_path"}]}]}`,
+  plus `can_change_limits` (the caller is an admin), `house_disk`,
+  `files_library` (`core:pictures`), `videos_files_library` (`core:videos`)
+  and `files_path` (`Phone backups`, the same in both). The dashboard draws
+  it on each person's Profile tab (Settings → Household → People);
+  `#files/phone-backups` opens Pictures › Phone backups in Files and
+  `#files/phone-backups/videos` opens Videos › Phone backups.
 * `PUT /api/phone-backup/people/{person_id}/limit` `{"limit_bytes": n |
   null}` — admin only. `null` puts the default back, computed now. Lowering
   a limit below what is used deletes nothing; new files wait.
@@ -2791,7 +2811,6 @@ first-run setup. Refusals are one `{"type":"error","code":…}` frame and a
 | `not_allowed` | not a parent of this room and not an admin (a child, another adult, an unclaimed phone) | "Only this room's parents and admins can listen in." |
 | `parent_device_unconfirmed` | a parent's phone linked after the admin picked them, not approved | "Ask an admin to allow this phone (Settings › Household › Rooms › the room › Settings › Kids' room)." |
 | `target_offline`, `target_no_aec`, `target_busy`, `initiator_busy`, `disabled` | as for `/v1/dropin` | as for drop-in |
-| `target_no_light` | the room's satellite didn't declare `listen_light` (an older satellite, LEDs off, or a laptop or phone in room mode) | "This room's speaker needs an update before you can listen in (Upgrade satellite)." |
 | `log_unavailable`, `unavailable` | the house couldn't write the log or run the check | "Try again in a moment." |
 
 A refusal from a phone with a valid device key is written to the listen log
@@ -2807,6 +2826,7 @@ A refusal from a phone with a valid device key is written to the listen log
 | `{"type":"listen_renewed","expires_at":…,"limit_sec":1800}` | renewed: 30 minutes from now (never added on top) |
 | `{"type":"listen_renew_refused","code":…}` | not renewed; with `not_allowed` / `parent_device_unconfirmed` the session ends next |
 | `{"type":"listen_time_up"}` | 30 minutes passed without a renew; `dropin_end` follows |
+| `{"type":"listen_stopped","code":…,"detail":…}` | the 30-second recheck found the listener may no longer listen here; the socket closes next with code `1008` and the reason `code`. `code` is a refusal code from the table above: `not_allowed` (taken off the room's parents, or marked a child: "You're no longer a parent for the Nursery, so listening stopped."), `not_kids_room` (the room was unmarked), `parent_device_unconfirmed`, `shared_screen`, `device_key_missing`. Show `detail` as written |
 | `{"type":"dropin_end","reason":…}` | over (either side, the time limit, or the listener lost the right to listen) |
 
 Binary frames both ways: 16 kHz mono int16 PCM, as `/v1/dropin` (the
@@ -2819,15 +2839,42 @@ the phone's talk-back).
 
 Every 30 s while it runs, the household credential (or admin session) and
 the listener's right to this room are read again; either failing ends it.
-It never rings, whatever `DROPIN_ACCEPT_MODE` says. The room's satellite
-gets `dropin_start` with `"listen_in": true` and holds its solid red call
-light for the whole session; the room hears the connected and disconnected
-chimes unless an admin turned the chime off for that room.
+A lost right sends `listen_stopped` and closes `1008` with its code as the
+reason; a lost credential (a rotated household token, an admin signed
+out) closes `1008` with "household device token or admin session
+required", as every live-microphone socket does.
+It never rings, whatever `DROPIN_ACCEPT_MODE` says. A room whose device
+has no light is NOT refused (since 2026-12-07; a pre-release core sent
+`target_no_light`, which no core sends now): the room shows the listen-in
+with whatever it has, and the room hears the connected and disconnected
+chimes unless an admin turned the chime off for that room. The room's
+device gets
+
+```json
+{"type":"dropin_start","peer_room":"phone-…","peer_label":"Sam","audio_sample_rate":16000,
+ "full_duplex":true,"listen_in":true,"listener":"Sam"}
+```
+
+`listener` is the listener's person name (at most 80 characters), or null
+for an admin with no person; `peer_label` is the same name, or `"a phone"`,
+so an app that doesn't know `listen_in` still shows "Drop-in with Sam".
+What each device does with it:
+
+| Device (`listen_sign`) | What the room sees |
+|---|---|
+| `light`: a satellite that declared `listen_light` (its LEDs run) | the solid red call light, held for the whole session |
+| `screen`: a phone or tablet in room mode (`room_display`) | the app draws **Sam is listening** (or **Someone is listening** when `listener` is null) over everything else on the room screen, from `dropin_start` with `listen_in: true` until `dropin_end` or the socket drops; it is not dismissable and no reply, media or display frame hides it |
+| `tray`: a `linux_pc` / `windows_pc` satellite | its tray icon's red microphone (the microphone is live), while the tray app runs |
+| `none`: anything else (a Pi with its LEDs off or no LED driver) | only the chime, when it is on |
 
 `/v1/dropin/{room_id}` to a kids' room is refused with `kids_room`, as are
-the voice "drop in on the …" (spoken: "The nursery is a kids' room. Only
-its parents or an admin can listen in, from the phone app.") and
-`POST /v1/admin/dropin/start` with a kids' room on either side (`409 kids_room`).
+the voice "drop in on the …" (spoken with the room's name from Settings:
+"The Nursery is a kids' room. Only its parents or an admin can listen in,
+from the phone app.") and `POST /v1/admin/dropin/start` with a kids' room
+on either side (`409 kids_room`). The dashboard's drop-in picker leaves
+kids' rooms out, a kids' room's own drawer says drop-in can't start there,
+and a `kids_room` refusal is shown in those words. Phone apps should do the
+same for `kids_room` (Android and iPhone show the raw code today).
 
 #### Routes (web :6369)
 
@@ -2836,7 +2883,7 @@ its parents or an admin can listen in, from the phone app.") and
 | `GET /api/kids-rooms/mine` | household device (`X-Device-Token`) + `X-Domovoi-Device-Key` | `{"rooms":[{"room_id","name","chime","allowed","code"}],"reason","limit_sec"}`: the kids' rooms THIS phone may listen to (`allowed: true`), and ones it would once an admin allows it (`code: "parent_device_unconfirmed"`). `reason` is `device_key_missing` or `shared_screen` when the list is empty for that reason. The phone shows a **Listen in** entry only for these rooms. |
 | `GET /api/kids-rooms/log?limit=&before_id=` | an admin, or a household member not marked as a child (a keyed, non-shared device claimed by a person); else `403 not_a_household_adult` | `{"entries":[…],"can_clear"}`, newest first. Entry: `id`, `kind` (`listen`, `refused`, `cleared`), `room_id`, `room_name`, `person_name`, `device_name`, `as_admin`, `chime`, `started_at`, `expires_at`, `ended_at`, `end_reason` (`ended`, `time_limit`, `not_allowed`, `room_ended`, `did_not_start`, `failed`; for `refused` the refusal code), `renewals`, `cleared_count` (a `cleared` line), `live` (a session still running). |
 | `DELETE /api/kids-rooms/log` | admin (Bearer) | `{"cleared": n}`: every finished `listen` and `refused` line goes; a running session stays; a `cleared` line records who and how many, and is never cleared. |
-| `GET /api/kids-rooms` | admin (Bearer or the dashboard cookie) | `{"rooms":[{"room_id","name","chime","parents":[{"person_id","name","added_at","devices_confirmed_at","devices":[{"device_id","name","platform","can_listen","why_not"}]}]}],"people":[{"id","name","is_child"}],"limit_minutes"}`. `why_not`: `no_device_key`, `shared_screen`, `parent_device_unconfirmed`. |
+| `GET /api/kids-rooms` | admin (Bearer or the dashboard cookie) | `{"rooms":[{"room_id","name","chime","listen_sign","parents":[{"person_id","name","added_at","devices_confirmed_at","devices":[{"device_id","name","platform","can_listen","why_not"}]}]}],"people":[{"id","name","is_child"}],"limit_minutes"}`. `why_not`: `no_device_key`, `shared_screen`, `parent_device_unconfirmed`. `listen_sign`: how the room's connected device shows a listen-in (`light`, `screen`, `tray`, `none`, as above), null while it is offline; the card says it in words. |
 | `PUT /api/kids-rooms/{room_id}` | admin (Bearer) | Body `{"enabled", "chime", "parents": [person ids]}`. `enabled: false` unmarks the room (and drops its parents). `404 room_not_found` / `person_not_found`; `409 child_as_parent`. Returns the settings. |
 | `POST /api/kids-rooms/{room_id}/parents/{person_id}/allow-devices` | admin (Bearer) | Every phone linked to that parent up to now may listen. `404 not_a_parent`. |
 | `PUT /api/kids-rooms/people/{person_id}/child` | admin (Bearer) | Body `{"is_child"}`. Marking a child takes them off every kids' room's parents and out of the log's readers. |

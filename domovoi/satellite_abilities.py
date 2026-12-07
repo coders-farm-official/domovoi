@@ -78,7 +78,7 @@ ABILITIES: dict[str, str] = {
     "support_shell": "the `support_open` / `support_input` / `support_resize` / `support_close` frames (an admin's support session: a shell as the satellite's service account, 1.5.0, domovoi/support_sessions.py); sent only by a Pi on a prepared card whose account is not in sudo",
     "wake_claim": "1.5.0: the device claims each wake in a room whose `claim` is true (`wake_claim`), and takes `wake_grant`, `capture_keep` and the `claim` form of `end_capture` (one turn per wake word, domovoi/wake_claims.py)",
     "room_display": "the `room_display` frame (this room's music, timers and alarms, and one going off, for a screen in the room) and the `room_control` frame back (pause, resume, skip, previous, stop ringing); a paired room only (domovoi/room_display.py)",
-    "listen_light": "1.6.0: the device's LEDs really run (enabled, a working driver, brightness above zero), so a kids' room listen-in's `dropin_start` with `listen_in: true` shows the steady call light for the whole session; a kids' room whose satellite doesn't say so can't be listened to (domovoi/kids_listen.py)",
+    "listen_light": "1.6.0: the device's LEDs really run (enabled, a working driver, brightness above zero), so a kids' room listen-in's `dropin_start` with `listen_in: true` shows the steady call light for the whole session; a device without it can still be listened to, and shows it another way where it can (a room-mode screen) (domovoi/kids_listen.py listen_sign)",
 }
 
 #: The boolean hello keys from before ``supports``, and the ability each is.

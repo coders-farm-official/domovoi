@@ -4,8 +4,9 @@
  * The phones do the backing up (the Domovoi app, from the main tabs or the
  * Files tab); this card is the house's side: how much each person's
  * backups take against their limit, which phones and folders, when each
- * last backed up, and the link to the files themselves in Files
- * (Pictures › Phone backups, #files/phone-backups). Backups are the
+ * last backed up, and the links to the files themselves in Files
+ * (photos and other files in Pictures › Phone backups, #files/phone-backups;
+ * videos in Videos › Phone backups, #files/phone-backups/videos). Backups are the
  * household's to see; only an admin changes a limit (the server enforces
  * it: PUT /api/phone-backup/people/{id}/limit is admin tier). */
 
@@ -87,7 +88,10 @@ const PersonPhoneBackup = ({ person, fire }) => {
                 </div>
               </div>
             ))}
-            <a href="#files/phone-backups" style={{ fontSize: 12 }}>See the backups in Files (Pictures › Phone backups)</a>
+            <div style={{ fontSize: 12, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+              <a href="#files/phone-backups">Photos and other files (Pictures › Phone backups)</a>
+              <a href="#files/phone-backups/videos">Videos (Videos › Phone backups)</a>
+            </div>
           </div>
         )}
         {admin ? (

@@ -10,11 +10,15 @@ speaker (talk-back). What differs, all decided here or in
   opens, again on every renew, and every 30 s while it runs (the recheck
   ``main.py`` passes to ``run_while_admitted``);
 * never rings, whatever ``dropin_accept_mode`` says: the room hears the
-  chime (unless an admin turned it off for this room) and sees the light;
-* the light: the room's satellite must have declared ``listen_light`` (its
-  LEDs really run), or the listen-in is refused (``target_no_light``). The
-  room's ``dropin_start`` carries ``listen_in: true``; the satellite keeps
-  the call's solid red for the whole session;
+  chime (unless an admin turned it off for this room) and sees whatever
+  sign its device can show (:func:`listen_sign`);
+* the sign: the room's ``dropin_start`` carries ``listen_in: true`` and
+  ``listener`` (who is listening). A satellite whose LEDs really run
+  (``listen_light``) keeps the call's solid red for the whole session; a
+  phone or tablet in room mode (``room_display``) shows it on its screen;
+  a laptop's tray shows its microphone live. A device with no light is NOT
+  refused (owner, 2026-12-07: a room may be a phone in room mode): the
+  chime and the log are the rules that always hold;
 * 30 minutes, then it ends (``time_limit``) unless the phone renews it
   (``listen_renew``), which is checked like a start; the phone hears
   ``listen_expiring`` a minute before;
@@ -40,23 +44,54 @@ from domovoi.phone_dropin import PhoneDropinSession, phone_dropin_feasibility
 
 log = logging.getLogger(__name__)
 
-#: The satellite ability a kids' room's satellite must declare.
+#: The satellite ability that says its LEDs really run (the solid red).
 LISTEN_LIGHT = "listen_light"
+#: The ability of a screen in the room (a phone or tablet in room mode).
+ROOM_DISPLAY = "room_display"
+#: Boards whose satellite engine has a tray icon that turns red while the
+#: microphone is live (satellite/tray.py, satellite/win_tray.py).
+TRAY_BOARDS = frozenset({"linux_pc", "windows_pc"})
+
+#: What :func:`listen_sign` may answer.
+LISTEN_SIGNS = kids_room.LISTEN_SIGNS
+
+
+def listen_sign(session: Any) -> str:
+    """How a connected room device shows that someone is listening:
+    ``light`` (its LEDs run: the solid red), ``screen`` (a room-mode phone
+    or tablet draws it from ``dropin_start``'s ``listen_in``), ``tray`` (a
+    laptop: its tray icon shows the microphone live, when the tray runs),
+    or ``none``. Never a reason to refuse: the chime and the log hold
+    whatever the device can show."""
+    abilities = getattr(session, "abilities", None)
+    allows = getattr(abilities, "allows", None)
+    if allows is not None and allows(LISTEN_LIGHT) is True:
+        return "light"
+    if allows is not None and allows(ROOM_DISPLAY) is True:
+        return "screen"
+    if getattr(session, "board", None) in TRAY_BOARDS:
+        return "tray"
+    return "none"
 
 
 def listen_feasibility(app: Any, phone_id: str, target_room: str) -> str:
-    """Can a listen-in open on ``target_room`` right now? The phone drop-in
-    checks, then the light: a satellite that never said its LEDs run is
-    refused, so a listen-in never happens without the light."""
-    code = phone_dropin_feasibility(app, phone_id, target_room)
-    if code != OK:
-        return code
-    target = app.state.active_sessions.get(target_room)
-    abilities = getattr(target, "abilities", None)
-    allows = getattr(abilities, "allows", None)
-    if allows is None or allows(LISTEN_LIGHT) is not True:
-        return "target_no_light"
-    return OK
+    """Can a listen-in open on ``target_room`` right now? The phone
+    drop-in's checks (online, echo cancellation, not busy). A device with
+    no light is not refused (:func:`listen_sign`)."""
+    return phone_dropin_feasibility(app, phone_id, target_room)
+
+
+def stopped_words(code: str, room_name: str) -> str:
+    """What the phone shows when the recheck ends a listen-in
+    (``listen_stopped``): plain words for the kids' room code."""
+    return {
+        "not_allowed": f"You're no longer a parent for the {room_name}, so listening stopped.",
+        "not_kids_room": f"The {room_name} isn't a kids' room any more, so listening stopped.",
+        "parent_device_unconfirmed": ("This phone isn't allowed to listen any more. Ask an admin to allow it "
+                                      "(Settings › Household › Rooms › the room › Settings › Kids' room)."),
+        "shared_screen": "This device is a shared screen now, so listening stopped.",
+        "device_key_missing": "This phone isn't registered with the house any more, so listening stopped.",
+    }.get(code, "You can't listen in here any more, so listening stopped.")
 
 
 def _iso(when: datetime) -> str:
@@ -82,6 +117,9 @@ class KidsListenSession(PhoneDropinSession):
         self._deadline = 0.0
         #: Why it ended, for the log (None until something ends it).
         self.end_reason: str | None = None
+        #: The kids' room code the 30-second recheck stopped it with
+        #: (``not_allowed`` …), also the socket's close reason.
+        self.stopped_code: str | None = None
 
     # ── who, read fresh ────────────────────────────────────────────────
 
@@ -100,6 +138,9 @@ class KidsListenSession(PhoneDropinSession):
         if code is not None:
             log.info("kids' listen-in %s->%s: no longer allowed (%s)", self.room_id, self.room.room_id, code)
             self.end_reason = "not_allowed"
+            self.stopped_code = code
+            await self._safe_send_text({"type": "listen_stopped", "code": code,
+                                        "detail": stopped_words(code, self.room.name)})
             return False
         return True
 

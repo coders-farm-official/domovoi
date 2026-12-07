@@ -32,6 +32,7 @@ from domovoi import kids_room
 from domovoi.admin_auth import require_admin_mutation, require_admin_read, require_device_read
 from domovoi.room_devices import require_id_paths
 from web.backend.db import session_scope
+from web.backend.domovoi_client import get_cached_snapshot
 
 router = APIRouter(prefix="/api/kids-rooms", tags=["kids-rooms"], dependencies=[Depends(require_id_paths)])
 
@@ -64,7 +65,15 @@ async def read_settings() -> dict[str, Any]:
     """Every kids' room with its parents (and each parent's devices: which
     may listen and why not), every person with their child marker."""
     async with session_scope() as s:
-        return await kids_room.read_settings(s)
+        out = await kids_room.read_settings(s)
+    # How each room's device shows a listen-in (the core's word, live):
+    # "light", "screen", "tray", "none"; null while it is offline. The card
+    # says plainly what the room will see (no light is not a refusal).
+    signs = (get_cached_snapshot() or {}).get("satellite_listen_sign") or {}
+    for room in out.get("rooms") or []:
+        sign = signs.get(room.get("room_id")) if isinstance(signs, dict) else None
+        room["listen_sign"] = sign if sign in kids_room.LISTEN_SIGNS else None
+    return out
 
 
 @router.put("/{room_id}", dependencies=ADMIN)

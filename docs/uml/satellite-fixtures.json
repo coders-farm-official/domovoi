@@ -132,7 +132,7 @@
       "hello_key": "support_shell"
     },
     "listen_light": {
-      "unlocks": "a kids' room listen-in (1.6.0): the device's LEDs really run, so the `dropin_start` marked `listen_in: true` shows the steady call light for the whole session; never assumed, and a kids' room whose satellite doesn't declare it can't be listened to",
+      "unlocks": "a kids' room listen-in (1.6.0): the device's LEDs really run, so the `dropin_start` marked `listen_in: true` shows the steady call light for the whole session; never assumed; a device without it can still be listened to (a room-mode phone shows it on its screen instead)",
       "assumed_without_supports": false,
       "hello_key": "listen_light"
     },

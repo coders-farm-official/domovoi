@@ -48,6 +48,10 @@ log = logging.getLogger(__name__)
 LISTEN_LIMIT_SEC = 30 * 60
 #: The phone hears ``listen_expiring`` this long before the end.
 EXPIRY_WARNING_SEC = 60
+#: How a room's device shows a listen-in (domovoi/kids_listen.py
+#: listen_sign): its light, its screen, a laptop's tray icon, or nothing
+#: but the chime. Never a refusal (owner, 2026-12-07).
+LISTEN_SIGNS = ("light", "screen", "tray", "none")
 #: At most one ``refused`` log line per (device, room) this often.
 REFUSAL_LOG_EVERY_SEC = 60.0
 
@@ -129,6 +133,24 @@ async def is_kids_room(room_id: str | None) -> bool:
         log.warning("kids' room check for %r failed (%s); treating it as a kids' room", room_id,
                     type(e).__name__)
         return True
+
+
+async def kids_room_name(room_id: str | None) -> str | None:
+    """The kids' room's display name (Settings' name for it), or None when
+    ``room_id`` isn't a kids' room. Fails closed like :func:`is_kids_room`:
+    a database that can't answer gives the room id with spaces."""
+    if not room_id:
+        return None
+    from domovoi.db.session import session_scope
+
+    try:
+        async with session_scope() as s:
+            room = await get_kids_room(s, room_id)
+    except Exception as e:  # noqa: BLE001 — fail closed
+        log.warning("kids' room check for %r failed (%s); treating it as a kids' room", room_id,
+                    type(e).__name__)
+        return room_id.replace("_", " ").replace("-", " ")
+    return room.name if room is not None else None
 
 
 # ─── Who is asking ──────────────────────────────────────────────────────

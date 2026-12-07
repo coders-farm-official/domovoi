@@ -148,14 +148,55 @@ _VIDEO_SORT_KEYS: dict[str, Any] = {
 }
 
 
-def _library_snapshot(lib: MediaLibrary, force: bool) -> listing_cache.Snapshot:
+#: The two core folders whose videos the page lists, and which can hold
+#: each other (an admin may set Videos inside Pictures, or both to one
+#: folder): the media catalogue's rule, catalog.core_libraries.
+_NESTABLE_CORE = ("core:pictures", "core:videos")
+
+
+def _core_nesting(libs: list[MediaLibrary]) -> tuple[dict[str, tuple[str, ...]], set[str]]:
+    """``(inner, same)``: for Pictures and Videos, the other one's root
+    when it lies strictly inside this one, as a path relative to this root
+    (its videos are listed under the inner library, not twice); and the
+    ids of a library whose root IS the other's (listed once, under the
+    first). A phone's backed-up videos are in Videos (phone_backup.py), so
+    with Videos inside Pictures they would otherwise show twice."""
+    core = [lib for lib in libs if lib.id in _NESTABLE_CORE]
+    inner: dict[str, tuple[str, ...]] = {}
+    same: set[str] = set()
+    for i, outer in enumerate(core):
+        for other in core:
+            if other is outer:
+                continue
+            if other.root_path == outer.root_path:
+                if core.index(other) < i:
+                    same.add(outer.id)
+                continue
+            try:
+                rel = other.root_path.relative_to(outer.root_path).as_posix()
+            except ValueError:
+                continue
+            inner[outer.id] = (*inner.get(outer.id, ()), rel)
+    return inner, same
+
+
+def _under(rel: str, skip: tuple[str, ...]) -> bool:
+    low = rel.casefold()
+    return any(low == s.casefold() or low.startswith(s.casefold() + "/") for s in skip)
+
+
+def _library_snapshot(lib: MediaLibrary, force: bool, skip: tuple[str, ...] = ()) -> listing_cache.Snapshot:
     """This library's cached walk (listing_cache: re-walked only when a
     folder it read changed, it aged out, or a write invalidated it; kept on
-    disk across restarts). Each row carries ``v``, its poster's cache key."""
+    disk across restarts). Each row carries ``v``, its poster's cache key.
+    ``skip``: folders inside it that are another library's root (their
+    videos are listed there)."""
 
     def build() -> listing_cache.Snapshot:
         meta: dict[str, Any] = {}
         rows = walk_library_files(lib, VIDEO_EXTENSIONS, None, meta)
+        if skip:
+            rows = [r for r in rows if not _under(r["rel"], skip)]
         # The key path the poster route computes for the same file
         # (media_thumbs.canonical_rel: NFC, casefolded where the disk
         # ignores case — probed once per library, not per file).
@@ -169,7 +210,7 @@ def _library_snapshot(lib: MediaLibrary, force: bool) -> listing_cache.Snapshot:
             truncated=bool(meta.get("truncated")), stopped=meta.get("stopped"),
         )
 
-    key = (lib.id, str(lib.root_path), "videos")
+    key = (lib.id, str(lib.root_path), "videos", "\n".join(skip))
     return listing_cache.get(key, build, force=force, persist=True)
 
 
@@ -298,11 +339,15 @@ async def list_videos(
     a drvfs drive pays a Windows round trip per stat; media_walk's gate
     keeps it to one walk per process as well)."""
     libs = await build_libraries()
+    # Pictures and Videos set inside each other: each video once.
+    inner, same = _core_nesting(libs)
+    libs = [lib for lib in libs if lib.id not in same]
     parts: list[tuple[MediaLibrary, listing_cache.Snapshot]] = []
     failed = False
     for lib in libs:
         try:
-            parts.append((lib, await anyio.to_thread.run_sync(_library_snapshot, lib, refresh)))
+            parts.append((lib, await anyio.to_thread.run_sync(
+                _library_snapshot, lib, refresh, inner.get(lib.id, ()))))
         except Exception as e:  # noqa: BLE001 — one unreadable drive never hides the rest
             log.warning("videos: walk failed for %s: %s", lib.id, e)
             failed = True

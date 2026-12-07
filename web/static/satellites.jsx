@@ -1386,10 +1386,32 @@ const RoomVoicePicker = ({ s, fire, refresh }) => {
   );
 };
 
+// The kids' rooms (1.6.0) by id → name, for the drop-in picker: a call
+// can't reach one (the server refuses with `kids_room`), so the picker
+// leaves them out and the refusal is said in words. Admin read; without
+// it the map is empty and the server's refusal is still put in words.
+const useKidsRoomNames = () => {
+  const admin = useAdminSignedIn();
+  const { data } = useApiObject(admin ? '/api/kids-rooms' : null, { quiet: true });
+  return React.useMemo(() => {
+    const out = {};
+    for (const r of (data && data.rooms) || []) out[r.room_id] = r.name || r.room_id;
+    return out;
+  }, [data]);
+};
+
+// The server's `kids_room` refusal of a drop-in, in words.
+const kidsRoomRefusal = (names, ids) => {
+  const hit = ids.find((id) => names[id]);
+  const who = hit ? names[hit] : ids.length > 1 ? 'One of these rooms' : ids[0];
+  return `${hit || ids.length === 1 ? `The ${who}` : who} is a kids’ room. Only its parents or an admin can listen in, from the phone app.`;
+};
+
 const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   const waiting = s.status === 'waiting';
   const [msg, setMsg] = React.useState('');
   const [peer, setPeer] = React.useState('');
+  const kidsNames = useKidsRoomNames();
   const np = s.now_playing;
   // Offline: nothing reaches the room, so no song is shown as playing in it
   // (S2-14). Paused stays: the queue is where it was.
@@ -1432,8 +1454,11 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
   // (full_duplex), and not already in a call. The server re-checks all
   // of this and refuses with a clear reason, but pre-filtering keeps the
   // dropdown honest.
+  // A kids' room is never offered: only its parents or an admin reach it,
+  // by listening in from the phone app.
   const peers = (sats || []).filter(
     p => p.room_id !== s.room_id && p.status === 'online' && p.full_duplex && !p.in_call_with
+      && !kidsNames[p.room_id]
   );
   const startDropIn = async () => {
     if (!peer) { fire('pick a room to drop in on'); return; }
@@ -1443,6 +1468,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
       fire(`dropping in: ${satSaid(s)} → ${peer}`);
       setPeer('');
     } catch (e) {
+      if (e && e.detail && e.detail.detail === 'kids_room') {
+        fire(kidsRoomRefusal(kidsNames, [peer, s.room_id]), { tone: 'warn' });
+        return;
+      }
       reportMutationFailure(fire, 'drop-in', e);
     }
   };
@@ -1557,6 +1586,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         ) : !s.full_duplex ? (
           <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)' }}>
             this room's mic can't do drop-in — it needs an echo-cancelling array (XVF3800)
+          </div>
+        ) : kidsNames[s.room_id] ? (
+          <div className="kids-no-dropin" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+            This is a kids’ room, so drop-in calls can’t start here. Its parents or an admin can listen in, from the phone app.
           </div>
         ) : (
           <div style={{ display: 'flex', gap: 8 }}>
@@ -2314,6 +2347,19 @@ const KIDS_REFUSED = {
   shared_screen: 'a shared screen', device_key_missing: 'unregistered phone',
 };
 const kidsWhen = (iso) => (iso ? new Date(iso).toLocaleString() : '');
+// What the room sees while someone listens, from the core's live word on
+// its device (`listen_sign`, domovoi/kids_listen.py). A device with no
+// light can still be listened to (owner, 2026-12-07); the screen and tray
+// parts are said only for a device that has them.
+const kidsSignText = (sign, chime) => {
+  const chimeOn = chime ? ', and the chime still plays' : '';
+  const chimeLone = chime ? ' The chime still plays.' : ' The chime is off, so nothing in the room shows it.';
+  if (sign === 'light') return 'The satellite’s light stays on while someone listens.';
+  if (sign === 'screen') return `This room’s device has no light. Listening shows on its screen${chimeOn}.`;
+  if (sign === 'tray') return `This room’s device has no light. Its tray icon shows the microphone is live while the tray app runs${chimeOn}.`;
+  if (sign === 'none') return `This room’s device has no light and no screen to show listening.${chimeLone}`;
+  return 'This room’s device is offline, so nobody can listen now. Once it’s back, this card says how listening shows there.';
+};
 const kidsWho = (e) => {
   const who = e.person_name || (e.as_admin ? 'An admin' : 'Someone');
   const on = e.device_name ? ` on ${e.device_name}` : '';
@@ -2456,8 +2502,11 @@ const KidsRoomSettings = ({ room, admin, fire }) => {
                                          e.target.checked ? 'The room will hear a chime' : 'No chime in this room')}/>
             Play a chime in the room when someone starts or stops listening
           </label>
+          <div className="kids-listen-sign" style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 6, lineHeight: 1.5 }}>
+            {kidsSignText(cfg.listen_sign, cfg.chime)}
+          </div>
           <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)', marginTop: 6, lineHeight: 1.5 }}>
-            The satellite’s light stays on while someone listens. Listening ends after {data.limit_minutes || 30} minutes unless it’s renewed. Nothing is recorded. It works on the home network only. Ordinary drop-in calls can’t reach this room.
+            Listening ends after {data.limit_minutes || 30} minutes unless it’s renewed. Nothing is recorded. It works on the home network only. Ordinary drop-in calls can’t reach this room.
           </div>
           <div style={{ ...kidsLabelStyle, marginTop: 12 }}>children</div>
           <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 4 }}>

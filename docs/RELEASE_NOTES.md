@@ -50,7 +50,8 @@ lands.
   archive with the database, settings, voices, plugins and, by default,
   media; optional password; checked before any restore. No schedule.
 * **Phone backup (server side):** a paired phone at home copies chosen
-  folders to Pictures › Phone backups, visible to the household, never
+  folders to the house (photos to Pictures › Phone backups, videos to
+  Videos › Phone backups), visible to the household, never
   deleted by the phone, with a per-person limit an admin can change. The
   phone apps follow.
 * **Kids' room listen-in:** an admin marks a kids' room and picks its

@@ -260,8 +260,10 @@ class DropInHandler(Handler):
         if getattr(response, "dropin_action", None) == "request" and target:
             from domovoi import kids_room
 
-            if await kids_room.is_kids_room(target):
-                return self._say(self._refusal_text("kids_room", pretty_room(target)), ctx)
+            # Said with the room's own name ("the Nursery"), not its id.
+            name = await kids_room.kids_room_name(target)
+            if name is not None:
+                return self._say(self._refusal_text("kids_room", name), ctx)
         return response
 
     def _end(self, ctx: Context) -> Response:

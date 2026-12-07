@@ -377,7 +377,10 @@ room, then **Settings** → **This is a kids' room**, and pick its parents. A pa
 an admin, can then listen in from the phone app and talk back ("go back to bed"). The
 room hears a chime when listening starts (an admin can turn it off for that room), the
 satellite's light stays on the whole time, and listening ends after 30 minutes unless
-you renew it. Nothing is recorded. Every adult in the household can see who listened
+you renew it. A room whose device has no light (a phone in room mode, a laptop) can
+still be listened to: a room phone shows who is listening on its screen, a laptop's
+tray icon shows its microphone is live, and the chime still plays. The room's card
+says which. Nothing is recorded. Every adult in the household can see who listened
 and when; only an admin can clear that list, and clearing it is noted too. It works on
 the home network only, and ordinary drop-ins can't reach a kids' room.
 
@@ -1410,6 +1413,13 @@ Podcasts, Audiobooks, and plugged-in drives.
   from Chat.
 - **App:** **Chat documents** holds drafts saved in a phone chat. Files
   shows it once it holds one.
+- **App:** **Phone backup** copies the folders you pick to the house, at
+  home only, and never deletes on the house. Photos (and any other files)
+  land in Pictures › Phone backups › *person* › *phone*, videos in Videos ›
+  Phone backups › *person* › *phone*. Everyone at home can see them; the
+  photos show in Photos and the videos in Videos. Each person has a limit
+  for photos and videos together; an admin changes it in
+  [Settings → Household → People](#settings/people) → the person → **Profile**.
 - **Dashboard:** [Photos](#photos) shows every photo, newest first, and
   finds them by what is in them and when: "dog at the beach",
   "christmas 2023", "snow last winter". Videos, the clips a phone saves

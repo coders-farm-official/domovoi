@@ -1496,14 +1496,17 @@ const FilesPage = () => {
   React.useEffect(() => { loadLibraries(); }, [loadLibraries]);
 
   // #files/phone-backups (the phone backup card on a person's People page)
-  // opens Pictures › Phone backups, where every phone's backup is.
+  // opens Pictures › Phone backups, where every phone's photos and other
+  // files are; #files/phone-backups/videos opens Videos › Phone backups,
+  // where their videos are.
   React.useEffect(() => {
     const go = () => {
       const parts = routeParts(currentRoute());
       if (parts[0] !== 'files' || parts[1] !== 'phone-backups') return;
-      if (!libraries.some((l) => l.id === 'core:pictures')) return;
-      setActiveId('core:pictures');
-      setLoc({ libId: 'core:pictures', path: 'Phone backups' });
+      const libId = parts[2] === 'videos' ? 'core:videos' : 'core:pictures';
+      if (!libraries.some((l) => l.id === libId)) return;
+      setActiveId(libId);
+      setLoc({ libId, path: 'Phone backups' });
     };
     go();
     window.addEventListener('hashchange', go);
