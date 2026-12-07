@@ -376,6 +376,18 @@ async def _assign_received(s: Any, face_id: int, emb: np.ndarray, groups: list[G
     return gid
 
 
+async def items_showing_children(s: Any, item_ids: list[int]) -> list[int]:
+    """Of these photos, the ones showing someone marked as a child (a face
+    named or suggested as them): a friend share waits for an adult's OK on
+    them (owner question 2)."""
+    if not item_ids:
+        return []
+    return [int(r[0]) for r in await s.execute(text(
+        "SELECT DISTINCT mf.item_id FROM media_faces mf LEFT JOIN face_groups g ON g.id = mf.group_id "
+        "JOIN people p ON p.id = coalesce(mf.person_id, g.person_id) "
+        "WHERE mf.item_id = ANY(CAST(:ids AS bigint[])) AND p.is_child"), {"ids": item_ids})]
+
+
 async def forget_received(s: Any, house: bytes) -> int:
     """A friendship ended (owner question 17, guardrail d): the face data
     of the photos received from that house goes; the photos stay."""

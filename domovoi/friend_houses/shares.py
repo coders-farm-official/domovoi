@@ -320,13 +320,10 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
         if int(item_id) not in out:
             out.append(int(item_id))
     children: list[int] = []
-    from domovoi.media_understanding import switches
+    from domovoi.media_understanding import faces, switches
 
     if out and (await switches.read(s))["faces"]:
-        children = [int(r[0]) for r in await s.execute(text(
-            "SELECT DISTINCT mf.item_id FROM media_faces mf LEFT JOIN face_groups g ON g.id = mf.group_id "
-            "JOIN people p ON p.id = coalesce(mf.person_id, g.person_id) "
-            "WHERE mf.item_id = ANY(CAST(:ids AS bigint[])) AND p.is_child"), {"ids": out})]
+        children = await faces.items_showing_children(s, out)
     return Picked(out, received, heic, children)
 
 
@@ -1439,7 +1436,7 @@ async def stop_for_gone_friends() -> int:
         gone = [bytes(r[0]) for r in await s.execute(text(
             "SELECT DISTINCT fp.house_key FROM friend_shared_photos fp WHERE fp.direction = 'in' "
             "AND NOT EXISTS (SELECT 1 FROM friend_houses_friends f WHERE f.house_key = fp.house_key "
-            "AND f.state = 'active') AND EXISTS (SELECT 1 FROM face_groups g WHERE g.from_house = fp.house_key)"))]
+            "AND f.state = 'active')"))]
         for house in gone:
             await faces.forget_received(s, house)
         await s.execute(text(
