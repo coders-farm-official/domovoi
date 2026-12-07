@@ -9611,10 +9611,18 @@ class StreamSession:
                 ),
             }
             if getattr(far, "kids_listen", False) is True:
-                # A kids' room listen-in (1.6.0): the satellite keeps its
-                # steady call light for the whole session, whatever else
-                # happens in the room (domovoi/kids_listen.py).
+                # A kids' room listen-in (1.6.0): the room shows it for the
+                # whole session with whatever it has (domovoi/kids_listen.py
+                # listen_sign): a satellite keeps its steady call light; a
+                # phone or tablet in room mode draws "<listener> is
+                # listening" on its screen. `peer_label` names the listener
+                # too, so an app that doesn't know `listen_in` still shows
+                # "Drop-in with <listener>" rather than a phone id.
+                who = getattr(getattr(far, "listener", None), "person_name", None)
+                who = who.strip()[:80] if isinstance(who, str) and who.strip() else None
                 frame["listen_in"] = True
+                frame["listener"] = who
+                frame["peer_label"] = who or "a phone"
             if _awaits_dropin_ready(near):
                 # It finishes the reply still playing there ("Dropping in on
                 # the kitchen.") before it opens the call, then says

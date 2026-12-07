@@ -2791,7 +2791,6 @@ first-run setup. Refusals are one `{"type":"error","code":…}` frame and a
 | `not_allowed` | not a parent of this room and not an admin (a child, another adult, an unclaimed phone) | "Only this room's parents and admins can listen in." |
 | `parent_device_unconfirmed` | a parent's phone linked after the admin picked them, not approved | "Ask an admin to allow this phone (Settings › Household › Rooms › the room › Settings › Kids' room)." |
 | `target_offline`, `target_no_aec`, `target_busy`, `initiator_busy`, `disabled` | as for `/v1/dropin` | as for drop-in |
-| `target_no_light` | the room's satellite didn't declare `listen_light` (an older satellite, LEDs off, or a laptop or phone in room mode) | "This room's speaker needs an update before you can listen in (Upgrade satellite)." |
 | `log_unavailable`, `unavailable` | the house couldn't write the log or run the check | "Try again in a moment." |
 
 A refusal from a phone with a valid device key is written to the listen log
@@ -2819,10 +2818,29 @@ the phone's talk-back).
 
 Every 30 s while it runs, the household credential (or admin session) and
 the listener's right to this room are read again; either failing ends it.
-It never rings, whatever `DROPIN_ACCEPT_MODE` says. The room's satellite
-gets `dropin_start` with `"listen_in": true` and holds its solid red call
-light for the whole session; the room hears the connected and disconnected
-chimes unless an admin turned the chime off for that room.
+It never rings, whatever `DROPIN_ACCEPT_MODE` says. A room whose device
+has no light is NOT refused (since 2026-12-07; a pre-release core sent
+`target_no_light`, which no core sends now): the room shows the listen-in
+with whatever it has, and the room hears the connected and disconnected
+chimes unless an admin turned the chime off for that room. The room's
+device gets
+
+```json
+{"type":"dropin_start","peer_room":"phone-…","peer_label":"Sam","audio_sample_rate":16000,
+ "full_duplex":true,"listen_in":true,"listener":"Sam"}
+```
+
+`listener` is the listener's person name (at most 80 characters), or null
+for an admin with no person; `peer_label` is the same name, or `"a phone"`,
+so an app that doesn't know `listen_in` still shows "Drop-in with Sam".
+What each device does with it:
+
+| Device (`listen_sign`) | What the room sees |
+|---|---|
+| `light`: a satellite that declared `listen_light` (its LEDs run) | the solid red call light, held for the whole session |
+| `screen`: a phone or tablet in room mode (`room_display`) | the app draws **Sam is listening** (or **Someone is listening** when `listener` is null) over everything else on the room screen, from `dropin_start` with `listen_in: true` until `dropin_end` or the socket drops; it is not dismissable and no reply, media or display frame hides it |
+| `tray`: a `linux_pc` / `windows_pc` satellite | its tray icon's red microphone (the microphone is live), while the tray app runs |
+| `none`: anything else (a Pi with its LEDs off or no LED driver) | only the chime, when it is on |
 
 `/v1/dropin/{room_id}` to a kids' room is refused with `kids_room`, as are
 the voice "drop in on the …" (spoken: "The nursery is a kids' room. Only
@@ -2836,7 +2854,7 @@ its parents or an admin can listen in, from the phone app.") and
 | `GET /api/kids-rooms/mine` | household device (`X-Device-Token`) + `X-Domovoi-Device-Key` | `{"rooms":[{"room_id","name","chime","allowed","code"}],"reason","limit_sec"}`: the kids' rooms THIS phone may listen to (`allowed: true`), and ones it would once an admin allows it (`code: "parent_device_unconfirmed"`). `reason` is `device_key_missing` or `shared_screen` when the list is empty for that reason. The phone shows a **Listen in** entry only for these rooms. |
 | `GET /api/kids-rooms/log?limit=&before_id=` | an admin, or a household member not marked as a child (a keyed, non-shared device claimed by a person); else `403 not_a_household_adult` | `{"entries":[…],"can_clear"}`, newest first. Entry: `id`, `kind` (`listen`, `refused`, `cleared`), `room_id`, `room_name`, `person_name`, `device_name`, `as_admin`, `chime`, `started_at`, `expires_at`, `ended_at`, `end_reason` (`ended`, `time_limit`, `not_allowed`, `room_ended`, `did_not_start`, `failed`; for `refused` the refusal code), `renewals`, `cleared_count` (a `cleared` line), `live` (a session still running). |
 | `DELETE /api/kids-rooms/log` | admin (Bearer) | `{"cleared": n}`: every finished `listen` and `refused` line goes; a running session stays; a `cleared` line records who and how many, and is never cleared. |
-| `GET /api/kids-rooms` | admin (Bearer or the dashboard cookie) | `{"rooms":[{"room_id","name","chime","parents":[{"person_id","name","added_at","devices_confirmed_at","devices":[{"device_id","name","platform","can_listen","why_not"}]}]}],"people":[{"id","name","is_child"}],"limit_minutes"}`. `why_not`: `no_device_key`, `shared_screen`, `parent_device_unconfirmed`. |
+| `GET /api/kids-rooms` | admin (Bearer or the dashboard cookie) | `{"rooms":[{"room_id","name","chime","listen_sign","parents":[{"person_id","name","added_at","devices_confirmed_at","devices":[{"device_id","name","platform","can_listen","why_not"}]}]}],"people":[{"id","name","is_child"}],"limit_minutes"}`. `why_not`: `no_device_key`, `shared_screen`, `parent_device_unconfirmed`. `listen_sign`: how the room's connected device shows a listen-in (`light`, `screen`, `tray`, `none`, as above), null while it is offline; the card says it in words. |
 | `PUT /api/kids-rooms/{room_id}` | admin (Bearer) | Body `{"enabled", "chime", "parents": [person ids]}`. `enabled: false` unmarks the room (and drops its parents). `404 room_not_found` / `person_not_found`; `409 child_as_parent`. Returns the settings. |
 | `POST /api/kids-rooms/{room_id}/parents/{person_id}/allow-devices` | admin (Bearer) | Every phone linked to that parent up to now may listen. `404 not_a_parent`. |
 | `PUT /api/kids-rooms/people/{person_id}/child` | admin (Bearer) | Body `{"is_child"}`. Marking a child takes them off every kids' room's parents and out of the log's readers. |

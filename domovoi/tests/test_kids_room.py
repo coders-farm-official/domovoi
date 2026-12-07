@@ -26,7 +26,7 @@ from domovoi import admin_auth, kids_room, satellite_abilities
 from domovoi.config import settings
 from domovoi.db.session import session_scope
 from domovoi.dropin_chimes import END_CHIME_PCM, START_CHIME_PCM
-from domovoi.kids_listen import KidsListenSession, listen_feasibility
+from domovoi.kids_listen import KidsListenSession, listen_feasibility, listen_sign
 from domovoi.tests.auth_testkit import make_request
 from domovoi.tests.conftest import requires_db
 
@@ -297,27 +297,36 @@ def quiet(monkeypatch):
     monkeypatch.setattr(settings, "dropin_accept_mode", "ring", raising=False)   # ignored by a listen-in
 
 
-def _pi(app, *, light=True):
+def _pi(app, *, light=True, hello=None, board=None):
+    """The nursery's device: a Pi (with or without a working light), or
+    with ``hello`` any device (a phone in room mode), ``board`` its board."""
     from domovoi.streaming import StreamSession
 
     pi = StreamSession(FakeWS(app), "nursery")
-    hello = {"supports_full_duplex": True}
-    if light:
-        hello["listen_light"] = True
+    if hello is None:
+        hello = {"supports_full_duplex": True}
+        if light:
+            hello["listen_light"] = True
     pi.abilities = satellite_abilities.from_hello(hello, room_id="nursery")
+    if board is not None:
+        pi.board = board
     app.state.active_sessions["nursery"] = pi
     app.state.satellite_full_duplex["nursery"] = True
     return pi
 
 
-async def _start(db, *, device="sam-phone", chime=True):
+#: A phone in room mode: a screen, echo cancellation, no light.
+ROOM_PHONE_HELLO = {"supports": ["room_display", "full_duplex"], "supports_full_duplex": True}
+
+
+async def _start(db, *, device="sam-phone", chime=True, hello=None):
     async with session_scope() as s:
         if not chime:
             await s.execute(text("UPDATE kids_rooms SET chime = false"))
         room = await kids_room.get_kids_room(s, "nursery")
         who = await kids_room._listener_for_device(s, device, admin=False)
     app = _app()
-    pi = _pi(app)
+    pi = _pi(app, hello=hello)
     phone = KidsListenSession(FakeWS(app), phone_id="phone-sam", room=room, listener=who)
 
     async def resolve(s):
@@ -391,13 +400,84 @@ async def test_an_ordinary_phone_dropin_carries_no_listen_in(quiet):
     await pi._end_dropin(ended_by="test")
 
 
-async def test_no_light_no_listen_in(quiet):
+async def test_no_light_is_not_refused_and_the_sign_says_what_shows(quiet):
+    # Owner, 2026-12-07: a room may be a phone in room mode with no light.
+    # Nothing is refused for a missing light; the sign says what the room
+    # will see instead.
+    cases = (
+        ({"light": True}, "light"),
+        ({"light": False}, "none"),
+        ({"hello": ROOM_PHONE_HELLO}, "screen"),
+        ({"hello": {"supports": ["full_duplex"], "supports_full_duplex": True}, "board": "linux_pc"}, "tray"),
+        ({"hello": {"supports": ["full_duplex"], "supports_full_duplex": True}, "board": "windows_pc"}, "tray"),
+    )
+    for kwargs, sign in cases:
+        app = _app()
+        target = _pi(app, **kwargs)
+        assert listen_feasibility(app, "phone-sam", "nursery") == "ok", kwargs
+        assert listen_sign(target) == sign, kwargs
+        assert sign in kids_room.LISTEN_SIGNS
+    # The code is gone from the server (an app may still map it; harmless).
+    for rel in ("domovoi/kids_listen.py", "domovoi/kids_room.py", "domovoi/phone_dropin.py"):
+        assert "target_no_light" not in (ROOT / rel).read_text(encoding="utf-8"), rel
+
+
+async def test_a_room_mode_phone_is_listened_to_and_told_who(db_session, quiet):
+    await _house(db_session)
+    app, room, phone, task = await _start(db_session, hello=ROOM_PHONE_HELLO)
+    assert phone.dropin_peer is room
+    assert phone.ws.frames("listen_start")
+    # The room phone's dropin_start: listen_in and who listens, so its
+    # screen can say "Sam is listening"; peer_label too, for an app that
+    # doesn't know listen_in yet ("Drop-in with Sam", not a phone id).
+    start = [json.loads(t) for t in room.ws.sent_text if '"dropin_start"' in t][0]
+    assert start["listen_in"] is True
+    assert start["listener"] == "Sam" and start["peer_label"] == "Sam"
+    # The chime and the log are as on a satellite with a light.
+    assert START_CHIME_PCM in room.ws.sent_bytes
+    phone.ws.feed({"type": "listen_end"})
+    await asyncio.wait_for(task, timeout=3)
+    assert END_CHIME_PCM in room.ws.sent_bytes
+    rows = await _log_rows()
+    assert rows[0]["kind"] == "listen" and rows[0]["person_name"] == "Sam" and rows[0]["chime"] is True
+
+
+async def test_an_admin_with_no_person_is_a_phone_on_the_room_screen(quiet):
+    from domovoi.kids_listen import KidsListenSession as S
+
     app = _app()
-    _pi(app, light=False)
-    assert listen_feasibility(app, "phone-sam", "nursery") == "target_no_light"
-    app2 = _app()
-    _pi(app2)
-    assert listen_feasibility(app2, "phone-sam", "nursery") == "ok"
+    room = _pi(app, hello=ROOM_PHONE_HELLO)
+    who = kids_room.Listener(device_id="d", device_name="Admin phone", admin=True)
+    listen = S(FakeWS(app), phone_id="phone-admin",
+               room=kids_room.KidsRoom(room_id="nursery", name="Nursery", chime=True), listener=who)
+    await listen._begin_dropin(room)
+    start = [json.loads(t) for t in room.ws.sent_text if '"dropin_start"' in t][0]
+    assert start["listen_in"] is True and start["listener"] is None and start["peer_label"] == "a phone"
+    await room._end_dropin(ended_by="test")
+
+
+async def test_the_card_reads_each_rooms_sign(db_session, monkeypatch):
+    from web.backend.api import kids_rooms as api
+
+    await _house(db_session)
+    monkeypatch.setattr(api, "get_cached_snapshot", lambda: {"satellite_listen_sign": {"nursery": "screen"}})
+    out = await api.read_settings()
+    assert [(r["room_id"], r["listen_sign"]) for r in out["rooms"]] == [("nursery", "screen")]
+    # Offline (no word from the core), or a word the card doesn't know: null.
+    monkeypatch.setattr(api, "get_cached_snapshot", lambda: {"satellite_listen_sign": {"nursery": "laser"}})
+    assert (await api.read_settings())["rooms"][0]["listen_sign"] is None
+    monkeypatch.setattr(api, "get_cached_snapshot", lambda: None)
+    assert (await api.read_settings())["rooms"][0]["listen_sign"] is None
+
+
+def test_the_card_says_plainly_what_the_room_sees():
+    src = (ROOT / "web" / "static" / "satellites.jsx").read_text(encoding="utf-8")
+    fn = src[src.index("const kidsSignText"):src.index("const kidsWho")]
+    assert "This room’s device has no light. Listening shows on its screen" in fn
+    # The screen part only for a device that has one.
+    none_line = [ln for ln in fn.splitlines() if "sign === 'none'" in ln][0]
+    assert "screen to show listening" in none_line and "shows on its screen" not in none_line
+    assert "kidsSignText(cfg.listen_sign, cfg.chime)" in src
 
 
 async def test_it_ends_at_the_time_limit(db_session, quiet, monkeypatch):

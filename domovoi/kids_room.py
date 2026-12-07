@@ -48,6 +48,10 @@ log = logging.getLogger(__name__)
 LISTEN_LIMIT_SEC = 30 * 60
 #: The phone hears ``listen_expiring`` this long before the end.
 EXPIRY_WARNING_SEC = 60
+#: How a room's device shows a listen-in (domovoi/kids_listen.py
+#: listen_sign): its light, its screen, a laptop's tray icon, or nothing
+#: but the chime. Never a refusal (owner, 2026-12-07).
+LISTEN_SIGNS = ("light", "screen", "tray", "none")
 #: At most one ``refused`` log line per (device, room) this often.
 REFUSAL_LOG_EVERY_SEC = 60.0
 

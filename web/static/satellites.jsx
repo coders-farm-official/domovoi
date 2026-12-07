@@ -2314,6 +2314,19 @@ const KIDS_REFUSED = {
   shared_screen: 'a shared screen', device_key_missing: 'unregistered phone',
 };
 const kidsWhen = (iso) => (iso ? new Date(iso).toLocaleString() : '');
+// What the room sees while someone listens, from the core's live word on
+// its device (`listen_sign`, domovoi/kids_listen.py). A device with no
+// light can still be listened to (owner, 2026-12-07); the screen and tray
+// parts are said only for a device that has them.
+const kidsSignText = (sign, chime) => {
+  const chimeOn = chime ? ', and the chime still plays' : '';
+  const chimeLone = chime ? ' The chime still plays.' : ' The chime is off, so nothing in the room shows it.';
+  if (sign === 'light') return 'The satellite’s light stays on while someone listens.';
+  if (sign === 'screen') return `This room’s device has no light. Listening shows on its screen${chimeOn}.`;
+  if (sign === 'tray') return `This room’s device has no light. Its tray icon shows the microphone is live while the tray app runs${chimeOn}.`;
+  if (sign === 'none') return `This room’s device has no light and no screen to show listening.${chimeLone}`;
+  return 'This room’s device is offline, so nobody can listen now. Once it’s back, this card says how listening shows there.';
+};
 const kidsWho = (e) => {
   const who = e.person_name || (e.as_admin ? 'An admin' : 'Someone');
   const on = e.device_name ? ` on ${e.device_name}` : '';
@@ -2456,8 +2469,11 @@ const KidsRoomSettings = ({ room, admin, fire }) => {
                                          e.target.checked ? 'The room will hear a chime' : 'No chime in this room')}/>
             Play a chime in the room when someone starts or stops listening
           </label>
+          <div className="kids-listen-sign" style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 6, lineHeight: 1.5 }}>
+            {kidsSignText(cfg.listen_sign, cfg.chime)}
+          </div>
           <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)', marginTop: 6, lineHeight: 1.5 }}>
-            The satellite’s light stays on while someone listens. Listening ends after {data.limit_minutes || 30} minutes unless it’s renewed. Nothing is recorded. It works on the home network only. Ordinary drop-in calls can’t reach this room.
+            Listening ends after {data.limit_minutes || 30} minutes unless it’s renewed. Nothing is recorded. It works on the home network only. Ordinary drop-in calls can’t reach this room.
           </div>
           <div style={{ ...kidsLabelStyle, marginTop: 12 }}>children</div>
           <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginBottom: 4 }}>

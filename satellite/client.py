@@ -10349,9 +10349,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
             # account can't use sudo says so. An older core ignores it.
             "support_shell": bool(getattr(self, "_support", None) and self._support.declared),
             # Kids' room listen-in (1.6.0): this device's LEDs really run,
-            # so a listen-in's steady light shows. A core refuses a
-            # listen-in to a satellite that doesn't say so. An older core
-            # ignores the field.
+            # so a listen-in's steady light shows. The core tells the
+            # kids' room card whether the room has a light (no light is
+            # not a refusal). An older core ignores the field.
             "listen_light": bool(getattr(self, "_leds", None) is not None and self._leds.can_show()),
         }
         # The previous life's last-health record, carried until a

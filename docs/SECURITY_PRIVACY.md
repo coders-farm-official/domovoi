@@ -5093,12 +5093,16 @@ every 30 seconds while it runs:
   admin signed in on it; a **child** can't, and can't be made a parent;
   a **guest** never gets past the household token.
 
-**The room always knows.** The satellite's solid red call light stays on for
-the whole session, and it can't be turned off. A satellite that can't show a
-light (an older one before **Upgrade satellite**, one with its LEDs off, a
-laptop or a phone in room mode) can't be listened to at all. The room hears
-a chime when listening starts and stops, unless an admin turns the chime off
-for that room; the log records whether the chime was on.
+**The room is shown it, as its device can.** A satellite's solid red call
+light stays on for the whole session, and it can't be turned off. A phone or
+tablet in room mode has no light: it shows who is listening on its screen
+for the whole session instead. A laptop satellite's tray icon shows its
+microphone is live while the tray app runs. A device with no light is not
+refused (owner decision, 2026-12-07: a room may be a phone in room mode); a
+Pi with its LEDs off shows nothing, so there the chime is the only sign. The
+room hears a chime when listening starts and stops, unless an admin turns
+the chime off for that room; the log records whether the chime was on. The
+kids' room card says plainly which of these the room's device can do.
 
 **30 minutes at a time.** A session ends after 30 minutes unless the
 listener taps **Renew**, which is checked like a new start. The listener's
