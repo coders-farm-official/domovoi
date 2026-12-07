@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -67,9 +68,17 @@ CTX_ADDRESS_V2 = b"domovoi-fh-address-v2"
 CTX_RETIRE = b"domovoi-fh-retire-v1"
 CTX_FRIEND_FILE = b"domovoi-fh-friend-file-v1"
 CTX_MESSAGE = b"domovoi-fh-message-v1"
+# A share offer or its answer (1.6.0, FRIEND-SHARES 5.3): its own context,
+# so a share can never pass as a message.
+CTX_SHARE = b"domovoi-fh-share-v1"
+# Not signing contexts: derivation labels for friend shares. The photo id
+# key (a photo's id for one friend, FRIEND-SHARES 1.3, security F4) and the
+# sender handle key (a person's handle, the same for every friend).
+CTX_PHOTO_ID = b"domovoi-fh-photo-id-v1"
+CTX_SENDER_HANDLE = b"domovoi-fh-sender-handle-v1"
 # Not a signing context: the derivation label for invite secrets.
 CTX_INVITE_SECRET = b"domovoi-fh-invite-secret-v1"
-_CONTEXTS = frozenset({CTX_ADDRESS, CTX_ADDRESS_V2, CTX_RETIRE, CTX_FRIEND_FILE, CTX_MESSAGE})
+_CONTEXTS = frozenset({CTX_ADDRESS, CTX_ADDRESS_V2, CTX_RETIRE, CTX_FRIEND_FILE, CTX_MESSAGE, CTX_SHARE})
 
 
 def signed_bytes(context: bytes, body: bytes) -> bytes:
@@ -272,6 +281,24 @@ class HouseKeys:
         if len(invite_id) != 16:
             raise ValueError("an invite id is 16 bytes")
         return hmac.new(self.house_seed, CTX_INVITE_SECRET + invite_id, hashlib.sha256).digest()
+
+    def photo_id(self, friend_house: bytes, original_sha256: bytes, resized: bool) -> bytes:
+        """A photo's 16-byte id for one friend (FRIEND-SHARES 1.3): stable
+        for the same original and setting, so a photo in two albums or sent
+        twice is recognised; keyed with this house's secret and the friend
+        (security F4), so it never reveals the original's hash and two
+        friends can't compare ids to learn they got the same photo."""
+        if len(friend_house) != 32 or len(original_sha256) != 32:
+            raise ValueError("a house key and a SHA-256 are 32 bytes")
+        key = hmac.new(self.house_seed, CTX_PHOTO_ID, hashlib.sha256).digest()
+        msg = friend_house + original_sha256 + (b"\x01" if resized else b"\x00")
+        return hmac.new(key, msg, hashlib.sha256).digest()[:16]
+
+    def sender_handle(self, person_id: int) -> bytes:
+        """A person's 16-byte handle in share offers: stable across
+        renames, meaningless outside this house."""
+        key = hmac.new(self.house_seed, CTX_SENDER_HANDLE, hashlib.sha256).digest()
+        return hmac.new(key, b"person:%d" % int(person_id), hashlib.sha256).digest()[:16]
 
     @property
     def plugin_house_id_key(self) -> bytes:

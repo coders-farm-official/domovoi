@@ -1234,6 +1234,10 @@ def handle_event(event: dict) -> None:
         _event(friending.on_event(event), "friend-houses-event")
     elif kind == "message":
         _event(_store_and_answer(event), "friend-houses-message")
+    elif kind == "share":
+        # A share offer or answer (1.6.0, FRIEND-SHARES): its own handler,
+        # never stored as a person's message.
+        _event(_store_and_answer(event, share=True), "friend-houses-share")
     elif kind in ("away", "away_closed"):
         # Away chat (1.5.0): a phone's request, or its connection ended.
         # Its own lane and its own bounds (domovoi/away/bridge.py), never
@@ -1254,15 +1258,21 @@ def handle_event(event: dict) -> None:
             pass
 
 
-async def _store_and_answer(event: dict) -> None:
-    """Store a message, then tell the listener whether to acknowledge it.
-    The ack goes only after the row is committed: a crash in between means
-    the sender sends it again, and the copy is de-duplicated."""
+async def _store_and_answer(event: dict, *, share: bool = False) -> None:
+    """Store a message (or a share offer or answer), then tell the listener
+    whether to acknowledge it. The ack goes only after the row is
+    committed: a crash in between means the sender sends it again, and the
+    copy is de-duplicated."""
     from domovoi.friend_houses import messages
 
     stored = False
     try:
-        stored = await messages.on_message(event)
+        if share:
+            from domovoi.friend_houses import shares
+
+            stored = await shares.on_event(event)
+        else:
+            stored = await messages.on_message(event)
     except Exception:  # noqa: BLE001 — not acknowledged: the sender keeps it
         log.exception("Friend Houses: storing a message failed")
     msg_id = _msg_id_of(event)
