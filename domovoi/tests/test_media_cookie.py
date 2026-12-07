@@ -25,6 +25,7 @@ primitive this feature reads); the end-to-end ones are ``requires_db``.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -76,10 +77,15 @@ def material(monkeypatch) -> _Material:
 
 def _app() -> FastAPI:
     app = FastAPI()
-    read = [Depends(admin_auth.require_device_read)]
+    media = [Depends(admin_auth.require_device_media)]
 
-    @app.api_route("/read", methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"],
-                   dependencies=read)
+    @app.api_route("/media", methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"],
+                   dependencies=media)
+    async def _media() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.api_route("/read", methods=["GET", "HEAD", "POST"],
+                   dependencies=[Depends(admin_auth.require_device_read)])
     async def _read() -> dict[str, bool]:
         return {"ok": True}
 
@@ -116,11 +122,11 @@ async def _mint(now: float | None = None) -> str:
 async def test_a_get_with_a_good_media_cookie_and_no_token_reads(material) -> None:
     cookie = await _mint()
     async with _client(cookie) as c:
-        assert (await c.get("/read")).status_code == 200
-        assert (await c.head("/read")).status_code == 200
+        assert (await c.get("/media")).status_code == 200
+        assert (await c.head("/media")).status_code == 200
     # Port-qualified names count as well (two Domovoi servers on one host).
     async with _client(cookie, name=f"{NAME}_6370") as c:
-        assert (await c.get("/read")).status_code == 200
+        assert (await c.get("/media")).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -128,7 +134,7 @@ async def test_a_get_with_a_good_media_cookie_and_no_token_reads(material) -> No
 async def test_a_write_with_only_the_media_cookie_is_refused(material, method) -> None:
     cookie = await _mint()
     async with _client(cookie) as c:
-        r = await c.request(method, "/read")
+        r = await c.request(method, "/media")
     assert r.status_code == 401, r.text
 
 
@@ -148,9 +154,9 @@ async def test_no_other_gate_looks_at_the_media_cookie(material) -> None:
 async def test_the_media_cookie_dies_with_a_rotation(material) -> None:
     cookie = await _mint()
     async with _client(cookie) as c:
-        assert (await c.get("/read")).status_code == 200
+        assert (await c.get("/media")).status_code == 200
         material.rotate("sam-new-household-token")
-        assert (await c.get("/read")).status_code == 401
+        assert (await c.get("/media")).status_code == 401
 
 
 @pytest.mark.asyncio
@@ -171,29 +177,29 @@ async def test_expired_tampered_and_overlong_cookies_are_refused_uncharged(mater
     for value in bad:
         async with _client(value) as c:
             for _ in range(5):
-                r = await c.get("/read")
+                r = await c.get("/media")
                 assert r.status_code == 401, (value, r.status_code)
     # Not one of those was charged: a forged cookie is no token guess, and a
     # stale one is a household browser right after a rotation.
     assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("127.0.0.1") == 0
     async with _client(bad[0]) as c:
-        assert (await c.get("/read", headers={HEADER: DEVICE})).status_code == 200
+        assert (await c.get("/media", headers={HEADER: DEVICE})).status_code == 200
 
 
 @pytest.mark.asyncio
 async def test_a_throttled_source_presenting_a_token_stays_429_cookie_alone_reads(material) -> None:
     cookie = await _mint()
     async with _client(cookie) as c:
-        statuses = [(await c.get("/read", headers={HEADER: "wrong-guess"})).status_code
+        statuses = [(await c.get("/media", headers={HEADER: "wrong-guess"})).status_code
                     for _ in range(12)]
         assert 429 in statuses
         # A token presented again: the 429 stands, the cookie beside it
         # does not lift it.
-        assert (await c.get("/read", headers={HEADER: "wrong-guess"})).status_code == 429
+        assert (await c.get("/media", headers={HEADER: "wrong-guess"})).status_code == 429
         # The cookie alone from the same throttled source still reads
         # (accepted: a cookie is no token guess).
         assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("127.0.0.1") > 0
-        assert (await c.get("/read")).status_code == 200
+        assert (await c.get("/media")).status_code == 200
 
 
 # Shapes that used to crash the check into a 503: "²" passes str.isdigit()
@@ -229,7 +235,7 @@ async def test_bad_characters_on_the_wire_are_401_and_uncharged(material) -> Non
         raw = f"{NAME}={value}".encode("utf-8")
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
             for _ in range(4):
-                r = await c.get("/read", headers={"cookie": raw})
+                r = await c.get("/media", headers={"cookie": raw})
                 assert r.status_code == 401, (value, r.status_code, r.text)
     assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("127.0.0.1") == 0
 
@@ -240,7 +246,7 @@ async def test_a_good_cookie_behind_a_bad_one_still_reads(material) -> None:
     for bad in [*_bad_shapes(good), "garbage", f"{good.partition('.')[0]}.{'A' * 43}"]:
         raw = f"{NAME}={bad}; {NAME}_6370={good}".encode("utf-8")
         async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as c:
-            r = await c.get("/read", headers={"cookie": raw})
+            r = await c.get("/media", headers={"cookie": raw})
         assert r.status_code == 200, (bad, r.status_code)
 
 
@@ -261,13 +267,13 @@ async def test_key_and_token_hash_are_read_once_per_request(monkeypatch, materia
         [f"{NAME}_{6370 + i}={w}" for i, w in enumerate(wrong)] + [f"{NAME}_7000={good}"]
     )
     async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as c:
-        r = await c.get("/read", headers={"cookie": raw})
+        r = await c.get("/media", headers={"cookie": raw})
     assert r.status_code == 200
     assert len(calls) == 1
     # Nothing well-shaped and alive: the database is not asked at all.
     calls.clear()
     async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as c:
-        r = await c.get("/read", headers={"cookie": f"{NAME}=garbage"})
+        r = await c.get("/media", headers={"cookie": f"{NAME}=garbage"})
     assert r.status_code == 401
     assert calls == []
 
@@ -283,8 +289,8 @@ async def test_the_media_cookie_never_carries_the_token(material) -> None:
 @pytest.mark.asyncio
 async def test_the_query_token_still_reads(material) -> None:
     async with _client() as c:
-        assert (await c.get("/read", params={"device_token": DEVICE})).status_code == 200
-        assert (await c.get("/read", params={"device_token": "nope"})).status_code == 401
+        assert (await c.get("/media", params={"device_token": DEVICE})).status_code == 200
+        assert (await c.get("/media", params={"device_token": "nope"})).status_code == 401
         # (What keeps the query off writes is that write routes wear
         # require_device, which never reads it: pinned above.)
         assert (await c.post("/device", params={"device_token": DEVICE})).status_code == 401
@@ -314,7 +320,7 @@ async def test_the_middleware_mints_from_the_gates_own_database(monkeypatch, mat
     monkeypatch.setattr(admin_auth, "session_scope", recording_scope)
     app = MediaCookieMiddleware(_app())
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
-        r = await c.get("/read", headers={HEADER: DEVICE, "Host": "192.168.1.20:6370"})
+        r = await c.get("/media", headers={HEADER: DEVICE, "Host": "192.168.1.20:6370"})
         assert r.status_code == 200
         [header] = [h for h in r.headers.get_list("set-cookie") if h.startswith(NAME)]
         assert "gate-scope" in used
@@ -322,9 +328,40 @@ async def test_the_middleware_mints_from_the_gates_own_database(monkeypatch, mat
         name, value = header.split(";", 1)[0].split("=", 1)
         c.cookies.clear()
         c.cookies.set(name, value)
-        assert (await c.get("/read")).status_code == 200
+        assert (await c.get("/media")).status_code == 200
         c.cookies.clear()
+        assert (await c.get("/media")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_the_read_gate_no_longer_takes_the_media_cookie(material) -> None:
+    """R7F-WEB-2: only require_device_media reads the cookie. The household
+    read gate answers a cookie-only GET with 401, and still takes the
+    header and the query token."""
+    cookie = await _mint()
+    async with _client(cookie) as c:
         assert (await c.get("/read")).status_code == 401
+        assert (await c.head("/read")).status_code == 401
+        assert (await c.get("/media")).status_code == 200
+        assert (await c.get("/read", headers={HEADER: DEVICE})).status_code == 200
+        assert (await c.get("/read", params={"device_token": DEVICE})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_the_requests_own_port_cookie_is_tried_first(material) -> None:
+    """Eight junk domovoi_media_* cookies ahead of it cannot push the one
+    named for this request's own port past the cap."""
+    good = await _mint()
+    expiry = good.partition(".")[0]
+    junk = [f"{NAME}_{6000 + i}={expiry}.{chr(65 + i) * 43}" for i in range(10)]
+    raw = "; ".join([*junk, f"{NAME}_6370={good}"])
+    async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as c:
+        r = await c.get("/media", headers={"cookie": raw, "Host": "192.168.1.20:6370"})
+        assert r.status_code == 200
+        # Same jar, another port's request: its own name is absent and the
+        # good cookie sits past the cap of junk.
+        r = await c.get("/media", headers={"cookie": raw, "Host": "192.168.1.20:6390"})
+        assert r.status_code == 401
 
 
 def test_the_cookie_name_is_port_qualified() -> None:
@@ -352,6 +389,9 @@ def _cookie_value(header: str) -> tuple[str, str]:
 # A device-tier read on the web process that answers on its own (no core
 # hop): the file libraries list.
 READ_ROUTE = "/api/files/libraries"
+# A media-gate route that answers past the gate without any library set up:
+# a document that does not exist is a 404, the gate's refusal a 401.
+MEDIA_ROUTE = "/api/documents/raw/no-such-file-r7f.txt"
 HOST = {"Host": "192.168.1.20:6370"}
 
 
@@ -380,11 +420,13 @@ async def test_web_sets_the_media_cookie_on_a_validated_token(_db) -> None:
         assert admin_auth.normalize_device_token(token) not in value
         assert admin_auth._sha256(token) not in value
 
-        # The cookie alone reads media (GET), no token anywhere.
+        # The cookie alone passes the media gate (GET), no token anywhere,
+        # and not the household read gate.
         c.cookies.clear()
         c.cookies.set(name, value)
-        r = await c.get(READ_ROUTE, headers=HOST)
-        assert r.status_code == 200, r.text
+        r = await c.get(MEDIA_ROUTE, headers=HOST)
+        assert r.status_code == 404, r.text
+        assert (await c.get(READ_ROUTE, headers=HOST)).status_code == 401
         # A fresh cookie is not re-minted on the next validated call.
         r = await c.get(READ_ROUTE, headers={**HOST, HEADER: token})
         assert r.status_code == 200
@@ -413,7 +455,7 @@ async def test_a_rotation_ends_the_cookie_and_the_next_call_replaces_it(_db) -> 
 
         c.cookies.clear()
         c.cookies.set(name, value)
-        assert (await c.get(READ_ROUTE, headers=HOST)).status_code == 401
+        assert (await c.get(MEDIA_ROUTE, headers=HOST)).status_code == 401
         # The stale cookie was not charged: the new token reads at once, and
         # its answer carries a replacement cookie.
         r = await c.get(READ_ROUTE, headers={**HOST, HEADER: new_token})
@@ -423,7 +465,7 @@ async def test_a_rotation_ends_the_cookie_and_the_next_call_replaces_it(_db) -> 
         assert fresh != value
         c.cookies.clear()
         c.cookies.set(name, fresh)
-        assert (await c.get(READ_ROUTE, headers=HOST)).status_code == 200
+        assert (await c.get(MEDIA_ROUTE, headers=HOST)).status_code == 404
         # An admin Bearer is not what mints it (only a validated token is).
         c.cookies.clear()
         r = await c.get(READ_ROUTE, headers={**HOST, "Authorization": f"Bearer {admin}"})
@@ -491,8 +533,6 @@ PRIVATE_CACHE_FILES = (
 
 
 def test_gated_media_answers_are_cache_control_private() -> None:
-    import re
-
     for rel in PRIVATE_CACHE_FILES:
         src = (_REPO / rel).read_text(encoding="utf-8")
         assert not re.search(r"""["']public\b""", src), f"{rel}: a Cache-Control: public is back"
@@ -522,8 +562,6 @@ _STRONG = {
 EXPECTED_READ_GATE_WRITES = {
     ("web", "POST", "/api/documents/convert/docx"): False,
     ("web", "POST", "/api/files/download-ticket"): False,
-    ("web", "POST", "/api/videos/position"): True,
-    ("web", "DELETE", "/api/videos/position"): True,
 }
 
 
@@ -570,6 +608,114 @@ def test_the_non_get_routes_on_the_read_gate_are_a_closed_list() -> None:
     only_read = sorted(k for k, strong in found.items() if not strong)
     assert only_read == [("web", "POST", "/api/documents/convert/docx"),
                          ("web", "POST", "/api/files/download-ticket")]
+
+
+# ─── The media gate: a pinned set of by-URL routes (R7F-WEB-2) ────────────
+
+# Every route a dashboard page loads BY URL (an <img>/<video>/<audio>,
+# window.open or a download link) and only those: the routes behind the
+# withDeviceToken call sites in web/static, the useMediaThumb paths and the
+# room display's thumbnails. Adding one is a deliberate act: put it here.
+# (Plugin @device_endpoint GETs take the same gate through
+# domovoi.webkit.enforce_route_tier; they are not in the app's route table.)
+EXPECTED_MEDIA_ROUTES = {
+    ("web", "GET", "/api/audiobooks/{book_id}/download"),
+    ("web", "GET", "/api/chat/documents/{token}/file"),
+    ("web", "GET", "/api/chat/drafts/{draft_id}/export"),
+    ("web", "GET", "/api/chat/uploads/{token}"),
+    ("web", "GET", "/api/documents/export/doc/{rel_path:path}"),
+    ("web", "GET", "/api/documents/export/sheet/{rel_path:path}"),
+    ("web", "GET", "/api/documents/raw/{rel_path:path}"),
+    ("web", "GET", "/api/files/download"),
+    ("web", "GET", "/api/images/raw"),
+    ("web", "GET", "/api/images/thumb"),
+    ("web", "GET", "/api/videos/poster"),
+    ("web", "GET", "/api/videos/stream"),
+    ("web", "GET", "/api/wake-words/preview/{job}/{name}/audio"),
+    ("web", "GET", "/api/wake-words/{wake_word_id}/clips/{name}/audio"),
+}
+_MEDIA_GATE = f"{admin_auth.__name__}.require_device_media"
+# /api/files/download takes a one-use ticket OR the gate, so the gate is
+# called inside this dependency rather than declared (pinned below).
+_DOWNLOAD_GRANT = "web.backend.api.files._download_grant"
+
+
+def _media_gate_routes() -> set[tuple[str, str, str]]:
+    from domovoi.main import app as core_app
+    from domovoi.tests.route_walk import iter_route_contexts
+    from web.backend.main import app as web_app
+
+    found = set()
+    for service, app in (("web", web_app), ("core", core_app)):
+        for route in iter_route_contexts(app.routes):
+            dependant = getattr(route, "dependant", None)
+            if dependant is None:
+                continue
+            names = _gate_names(dependant)
+            if _MEDIA_GATE in names or _DOWNLOAD_GRANT in names:
+                for method in sorted(getattr(route, "methods", None) or ()):
+                    found.add((service, method, route.path))
+    return found
+
+
+def test_the_media_gate_routes_are_a_pinned_set() -> None:
+    import inspect
+
+    from web.backend.api import files
+
+    assert _media_gate_routes() == EXPECTED_MEDIA_ROUTES
+    src = inspect.getsource(files._download_grant)
+    assert "await require_device_media(request)" in src
+    assert "require_device_read" not in src
+
+
+def _concrete(path: str) -> str:
+    path = path.replace("{rel_path:path}", "no-such-file-r7f.txt")
+    return re.sub(r"\{[^}]+\}", "1", path)
+
+
+# JSON reads the dashboard fetches with its headers: the media cookie alone
+# is not enough for any of them.
+JSON_READS = (
+    "/api/chat/threads",
+    "/api/lists",
+    "/api/people",
+    "/api/calendar/events",
+    "/api/documents",
+    "/api/files/libraries",
+    "/api/videos/list",
+    "/api/rooms",
+)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_cookie_opens_the_media_routes_and_no_json_read(_db) -> None:
+    async with web_client() as c:
+        await claim_admin(c)
+        token = await db_device_token()
+        c.cookies.clear()
+        r = await c.get(READ_ROUTE, headers={**HOST, HEADER: token})
+        name, value = _cookie_value(_media_set_cookies(r)[0])
+
+        for path in JSON_READS:
+            c.cookies.clear()
+            assert (await c.get(path, headers=HOST)).status_code == 401, path
+            c.cookies.set(name, value)
+            r = await c.get(path, headers=HOST)
+            assert r.status_code == 401, (path, r.status_code)
+
+        for _, method, path in sorted(EXPECTED_MEDIA_ROUTES):
+            url = _concrete(path)
+            c.cookies.clear()
+            bare = await c.request(method, url, headers=HOST)
+            assert bare.status_code == 401, (url, bare.status_code)
+            c.cookies.set(name, value)
+            r = await c.request(method, url, headers=HOST)
+            # Past the gate: whatever the route says about a thing that does
+            # not exist (404, a 400/422 for missing parameters), never the
+            # gate's 401, never a 403/503.
+            assert r.status_code not in (401, 403, 429, 503), (url, r.status_code, r.text[:200])
 
 
 # ─── The dashboard: withDeviceToken ───────────────────────────────────────
@@ -635,6 +781,20 @@ SCENARIOS = {
           return { ok, calls: h.calls.length };
         """,
     },
+    "a_refused_token_is_not_sent_again": {
+        "storage": {"domovoi-device-token": "alex-household-token"},
+        "responses": [{"status": 401, "body": {"detail": "X-Device-Token or admin session required"}},
+                      {"status": 204, "body": ""}],
+        "script": r"""
+          const first = await h.w.MediaCookie.touch();
+          const again = await h.w.MediaCookie.touch();       // same refused token: not sent
+          const afterRefusal = h.calls.length;
+          h.Auth.pair('sam-new-household-token');
+          const fresh = await h.w.MediaCookie.touch();       // a new token goes out
+          return { first, again, afterRefusal, fresh,
+                   tokens: h.calls.map((x) => x.headers['X-Device-Token'] || null) };
+        """,
+    },
     "a_refused_renewal_says_so": {
         "storage": {"domovoi-device-token": "alex-household-token"},
         "responses": [{"status": 401, "body": {"detail": "X-Device-Token or admin session required"}}],
@@ -694,6 +854,21 @@ def test_no_renewal_without_a_token_or_for_another_server(js_outcomes) -> None:
     assert js_outcomes["recover_without_a_token_asks_nothing"] == {"ok": False, "calls": 0}
     assert js_outcomes["recover_for_another_server_asks_nothing"] == {"ok": False, "calls": 0}
     assert js_outcomes["a_refused_renewal_says_so"] == {"ok": False, "again": False, "calls": 1}
+
+
+def test_a_refused_token_is_not_presented_again_until_it_changes(js_outcomes) -> None:
+    o = js_outcomes["a_refused_token_is_not_sent_again"]
+    assert o["first"] is False and o["again"] is False
+    assert o["afterRefusal"] == 1
+    assert o["fresh"] is True
+    assert o["tokens"] == ["alex-household-token", "sam-new-household-token"]
+
+
+def test_the_early_timer_check_is_half_the_interval_on_a_monotonic_clock() -> None:
+    src = (Path(STATIC) / "data.js").read_text(encoding="utf-8")
+    assert "if (mono() < due - MEDIA_COOKIE_RENEW_MS / 2) return;" in src
+    assert "performance.now()" in src
+    assert "due - 1000" not in src
 
 
 def test_use_media_thumb_retries_once_after_a_renewal() -> None:

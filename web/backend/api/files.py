@@ -98,6 +98,7 @@ from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
     require_device,
+    require_device_media,
     require_device_read,
 )
 from web.backend.api.audio_serve import (
@@ -854,7 +855,9 @@ async def _download_grant(
                 detail="download link expired or already used — press Download again",
             )
         return grant
-    await require_device_read(request)
+    # A download is loaded BY URL (window.open, a link): the media gate,
+    # which also takes the read-only media cookie (R7F-WEB-2).
+    await require_device_media(request)
     return None
 
 
