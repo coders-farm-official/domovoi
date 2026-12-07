@@ -3121,6 +3121,9 @@ them apart: it removes both houses' unlabelled `domovoi-*` containers and
 volumes, as it always did. Upgrade both to 1.6.0 first, or uninstall
 carefully (`--dry-run` lists what it would remove). Friend Houses' network,
 `domovoi-fh`, is never removed: every house on the machine shares it.
+`--remove-everything` also removes the database's own compose network
+(`domovoi_default`), but only when no other house is labelled on this
+Docker; Docker itself refuses a network anything still uses.
 
 **A copy of a house on the same machine.** A house restored from another's
 backup next to it would start with the same identity. Each container a

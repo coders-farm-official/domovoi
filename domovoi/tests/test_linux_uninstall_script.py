@@ -41,6 +41,7 @@ printf 'docker %s\\n' "$*" >>"$STUB_LOG"
 case "$1 $2" in
   "ps -a") printf 'domovoi-postgres\\ndomovoi-mpd-kitchen\\nsomeone-else\\n' ;;
   "volume ls") printf 'domovoi_domovoi-pgdata\\nunrelated-volume\\n' ;;
+  "network ls") printf 'domovoi_default\\ndomovoi-fh\\n' ;;
 esac
 exit 0
 """
@@ -158,6 +159,7 @@ def test_keep_data_is_the_default_answer_and_keeps_the_identity(box: Box):
     assert "docker stop domovoi-mpd-kitchen" in calls
     assert "someone-else" not in calls.replace("ps -a", "")
     assert "volume rm" not in calls and "docker rm" not in calls
+    assert "network rm" not in calls
     # Says plainly what is kept, and where.
     out = proc.stdout
     assert f"the server's identity ({FP}): /home/domovoi/.domovoi/server-identity.json" in out
@@ -198,6 +200,10 @@ def test_remove_everything_from_the_menu(box: Box):
     assert "docker volume rm domovoi_domovoi-pgdata" in calls
     assert "unrelated-volume" not in calls.replace("volume ls", "")
     assert "docker rm -f domovoi-postgres" in calls
+    # The compose project's emptied network goes too; Friend Houses' shared
+    # domovoi-fh never does.
+    assert "docker network rm domovoi_default" in calls
+    assert "network rm domovoi-fh" not in calls
     # Warned before: the rooms must be set up again, and how to keep it instead.
     assert "must be set up again" in proc.stdout
     assert "House identity backup" in proc.stdout

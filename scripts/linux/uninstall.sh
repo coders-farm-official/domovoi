@@ -246,9 +246,12 @@ ours() {
 }
 
 # This house's containers and volumes (ours). Empty when Docker isn't there.
-# Networks are never removed: Friend Houses' domovoi-fh (bridge domovoi-fh0)
-# is shared by every house on this Docker, and another house's Tor may be
-# on it (docs/LINUX_HOST.md, "Friend Houses' firewall").
+# Networks: only the compose project's own (domovoi_default and the like,
+# labelled com.docker.compose.project=domovoi), only when removing
+# everything and no other house is labelled on this Docker (remove_networks).
+# Friend Houses' domovoi-fh (bridge domovoi-fh0) is never removed: it is
+# shared by every house on this Docker, and another house's Tor may be on it
+# (docs/LINUX_HOST.md, "Friend Houses' firewall").
 containers() {
   local n h p
   command -v docker >/dev/null 2>&1 || return 0
@@ -408,6 +411,25 @@ remove_volumes() {
   done
 }
 
+# The compose project's networks, emptied by stop_containers. Only while no
+# other house is labelled on this Docker (another house's compose project
+# may share the name), never domovoi-fh, and Docker itself refuses a network
+# something is still attached to.
+remove_networks() {
+  local n
+  command -v docker >/dev/null 2>&1 || return 0
+  [ "$OTHER_HOUSE" = 0 ] || return 0
+  for n in $(as_svc docker network ls --filter label=com.docker.compose.project=domovoi --format '{{.Name}}' 2>/dev/null); do
+    n=${n%$'\r'}
+    case $n in ''|domovoi-fh|domovoi-fh[-_]*) continue ;; esac
+    if as_svc docker network rm "$n" >/dev/null 2>&1; then
+      say "removed the Docker network $n"
+    else
+      warn "could not remove the Docker network $n (something may still use it)"
+    fi
+  done
+}
+
 remove_path() {
   local p=$1
   [ -e "$ROOT$p" ] || [ -L "$ROOT$p" ] || return 0
@@ -428,6 +450,7 @@ remove_integration() {
 remove_data() {
   local p
   remove_volumes
+  remove_networks
   if [ -n "$SVC_HOME" ]; then remove_path "$SVC_HOME/.domovoi"; fi
   # The program folder, only if it is one (a checkout with provision.sh).
   if [ -f "$ROOT$CHECKOUT/scripts/linux/provision.sh" ]; then
