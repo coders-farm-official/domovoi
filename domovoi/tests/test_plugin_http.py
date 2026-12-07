@@ -401,7 +401,7 @@ async def test_a_disable_during_the_tier_check_404s_the_request(monkeypatch) -> 
 
     parked, release = asyncio.Event(), asyncio.Event()
 
-    async def slow_tier_check(request) -> None:
+    async def slow_tier_check(request, slug=None) -> None:
         parked.set()
         await release.wait()
 

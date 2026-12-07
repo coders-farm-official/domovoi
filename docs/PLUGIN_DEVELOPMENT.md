@@ -2133,13 +2133,22 @@ aliases when it lists your routes, so it would refuse a route bound
 through a conditional expression as "not listed on the install preview". Only a GET (or
 HEAD) route may carry it: on any other method, on a websocket route, or
 set by hand without the device marker, the load refuses the plugin. The
-install preview lists a marked route on the device tier like any other,
-including through the feature-detect above. **Today every device-tier GET
-still takes the media cookie**, marked or not, so nothing breaks while
-plugins adopt the marker; a later core puts only the marked ones on the
-cookie and every other device-tier GET on the household read gate (the
-header, the dashboard cookie, `?device_token=`). Mark every GET a page
-loads by URL now, and nothing else.
+install preview lists a marked route on the device tier, flagged "loaded
+by URL" (the admin sees what the cookie opens), including through the
+feature-detect above; both processes hold the runtime marker to that list,
+so a marker set by hand on a `@device_endpoint` GET fails the load.
+
+**The rule is per plugin.** A plugin that marks at least one route
+`by_url=True` (in its core or its web module) opts in to the narrower
+rule: its marked GETs take the media cookie, and every other device-tier
+GET it serves takes only the household read gate (the header, the
+dashboard cookie, `?device_token=`), which the cookie does not open. A
+plugin that marks nothing keeps the older rule: every device-tier GET it
+serves also takes the media cookie, so a house that updates its core before
+its plugins loses nothing. Opt in by marking every GET a page loads by URL,
+and nothing else. A web route that calls one of your own core routes
+forwarding the caller's credential (a stream relay) passes the cookie on:
+mark that core route too, and know that the cookie then opens it.
 
 **Plugin websocket routes (SDK 1.11): the core process, the device tier
 only.** A live, two-way stream (a game, a remote control) gets a websocket

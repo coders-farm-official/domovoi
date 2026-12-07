@@ -2590,8 +2590,10 @@ DEVICE_TOKEN_QUERY = "device_token"
 # Scope (R7F-WEB-2): the cookie opens only the GET/HEAD routes behind
 # :func:`require_device_media` — the ones a page loads BY URL (pictures,
 # posters, streams, raw serves, exports, downloads; the set is pinned by
-# domovoi/tests/test_media_cookie.py) — plus plugin ``@device_endpoint``
-# GETs for now (domovoi/webkit.py explains why). It never opens a JSON
+# domovoi/tests/test_media_cookie.py) — plus a plugin's
+# ``@device_endpoint(by_url=True)`` GETs, and every device-tier GET of a
+# plugin that marks none (per plugin, SDK 1.27: domovoi/webkit.py
+# enforce_route_tier). It never opens a JSON
 # read the dashboard fetches with its headers (:func:`require_device_read`),
 # a write, or any other gate.
 #

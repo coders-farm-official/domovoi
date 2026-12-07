@@ -1,18 +1,14 @@
-"""SDK 1.27: ``@device_endpoint(by_url=True)`` (R7F-WEB-3, part 1).
+"""SDK 1.27: ``@device_endpoint(by_url=True)`` (R7F-WEB-3).
 
 A plugin marks the device-tier GETs a dashboard page loads BY URL (an
-``<img>``, ``<audio>``, ``<video>``, ``window.open`` or a download link) so
-that, later, only those take the read-only media cookie
-(``admin_auth.require_device_media``) and every other device-tier GET takes
-the household read gate (``require_device_read``).
-
-THIS step only adds the marker. ``webkit.enforce_route_tier`` records it
-on every device-tier GET (``PLUGIN_BY_URL_SCOPE_KEY`` in the ASGI scope)
-but still gates EVERY device-tier GET with the media gate, so the plugins
-that load GETs by URL (imagegen's pictures, sleep's streams) keep working
-until they adopt the marker. The future switch is pinned below as a
-strict xfail: when it lands, that test starts passing and must be turned
-into an ordinary one.
+``<img>``, ``<audio>``, ``<video>``, ``window.open`` or a download link).
+Only those take the read-only media cookie
+(``admin_auth.require_device_media``); every other device-tier GET takes
+the household read gate (``require_device_read``), which the cookie does
+not open. ``webkit.enforce_route_tier`` records the marker per request
+(``PLUGIN_BY_URL_SCOPE_KEY``), and the install preview's source walk
+lists it, holding the runtime marker to the walk at load the way the tier
+is held.
 
 A synthetic fixture plugin (no private-plugin code in core) carries one
 marked GET and one unmarked GET, mounted by the core and by the web
@@ -120,14 +116,37 @@ def claimed(monkeypatch):
     monkeypatch.setattr(admin_auth, "_media_cookie_material", material)
 
 
-@pytest.fixture(params=["core", "web"])
-def mount(request, tmp_path: Path):
-    _write_plugin(tmp_path, PLUGIN_WEB)
+# A plugin that marks nothing: the older rule, every device-tier GET on the
+# media gate (what an Image Gen or Sleep build before the marker gets).
+PLUGIN_NO_MARKER = '''
+from fastapi import APIRouter
+from domovoi.webkit import device_endpoint
+
+router = APIRouter()
+
+
+@router.get("/history")
+@device_endpoint
+async def history():
+    return {"ok": True}
+
+
+def register_web(ctx):
+    ctx.add_router(router)
+'''
+
+
+def _mounted(kind: str, tmp_path: Path, source: str):
+    """Mount ``source`` as the plugin, the way each process does: the web
+    PluginHost, or the core loader's contract check, rule decision and
+    plugin_http mount."""
+    _write_plugin(tmp_path, source)
     plugin_http._plugin_enabled.pop(SLUG, None)
     plugin_http._mounted.pop(SLUG, None)
+    webkit._BY_URL_RULE.pop(SLUG, None)
     try:
         app = FastAPI()
-        if request.param == "web":
+        if kind == "web":
             host = PluginHost()
             host.app = app
             row = _row(tmp_path)
@@ -138,15 +157,30 @@ def mount(request, tmp_path: Path):
         else:
             sys.path.insert(0, str(tmp_path))
             module = importlib.import_module(f"domovoi_plugin_{SLUG}.web")
+            package_dir = tmp_path / f"domovoi_plugin_{SLUG}"
             report = ContractReport()
-            check_route_tiers([module.router], report, tmp_path / f"domovoi_plugin_{SLUG}")
+            check_route_tiers([module.router], report, package_dir)
             assert report.errors == []
+            # What PluginLoader.load_plugin does before it mounts.
+            webkit.set_plugin_by_url_rule(
+                SLUG, webkit.plugin_opts_into_by_url([module.router], package_dir))
             plugin_http.mount_plugin_router(app, SLUG, module.router)
             yield app, f"/v1/plugins/{SLUG}"
     finally:
         plugin_http._plugin_enabled.pop(SLUG, None)
         plugin_http._mounted.pop(SLUG, None)
+        webkit._BY_URL_RULE.pop(SLUG, None)
         _forget(tmp_path)
+
+
+@pytest.fixture(params=["core", "web"])
+def mount(request, tmp_path: Path):
+    yield from _mounted(request.param, tmp_path, PLUGIN_WEB)
+
+
+@pytest.fixture(params=["core", "web"])
+def unmarked_mount(request, tmp_path: Path):
+    yield from _mounted(request.param, tmp_path, PLUGIN_NO_MARKER)
 
 
 def _client(app: FastAPI, cookie: str | None = None) -> AsyncClient:
@@ -291,44 +325,162 @@ async def test_the_install_preview_sees_both_forms(tmp_path: Path) -> None:
     assert route_markers._marker_aliases(tree) == {}
 
 
-# ─── both mounts: recorded, and (for now) every device GET takes the cookie ─
+# ─── both mounts: only the marked GET takes the cookie ────────────────────
 
 
-async def test_the_marker_is_recorded_and_both_gets_still_take_the_cookie(mount, claimed) -> None:
+async def test_only_the_marked_get_takes_the_cookie(mount, claimed) -> None:
     app, prefix = mount
     cookie = await _cookie()
     async with _client(app) as c:
         # No credential: the device tier refuses both.
         assert (await c.get(f"{prefix}/file/a.png")).status_code == 401
         assert (await c.get(f"{prefix}/history")).status_code == 401
+        # The header passes both, and the marker is recorded either way.
         r = await c.get(f"{prefix}/file/a.png", headers={HEADER: TOKEN})
         assert r.status_code == 200 and r.json()["by_url"] is True
         r = await c.get(f"{prefix}/history", headers={HEADER: TOKEN})
         assert r.status_code == 200 and r.json()["by_url"] is False
+        # The household token in the query still reads both (phone apps).
+        assert (await c.get(f"{prefix}/history", params={"device_token": TOKEN})).status_code == 200
     async with _client(app, cookie) as c:
-        # The marked GET takes the media cookie, and will keep taking it.
+        # The media cookie alone opens the marked GET...
         r = await c.get(f"{prefix}/file/a.png")
         assert r.status_code == 200 and r.json()["by_url"] is True
-        # TODAY the unmarked device GET takes it too (R7F-WEB-2's interim):
-        # this pins that nothing moved in this commit.
-        r = await c.get(f"{prefix}/history")
-        assert r.status_code == 200 and r.json()["by_url"] is False
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "R7F-WEB-3 part 2, not yet: once imagegen and sleep carry "
-        "@device_endpoint(by_url=True), enforce_route_tier's one-line switch "
-        "(gate = require_device_media if by_url else require_device_read) puts "
-        "an unmarked plugin device GET on the household read gate, and the "
-        "media cookie alone stops opening it. When this XPASSes, make it an "
-        "ordinary test and drop the interim assertion above."
-    ),
-)
-async def test_future_an_unmarked_device_get_refuses_the_cookie_alone(mount, claimed) -> None:
-    app, prefix = mount
-    cookie = await _cookie()
-    async with _client(app, cookie) as c:
-        assert (await c.get(f"{prefix}/file/a.png")).status_code == 200
+        # ...and not the unmarked one, a household read on require_device_read.
         assert (await c.get(f"{prefix}/history")).status_code == 401
+
+
+# ─── the walk lists the marker, and the load holds the runtime to it ───────
+
+
+async def test_the_install_preview_lists_which_routes_are_by_url(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, PLUGIN_WEB)
+    found = route_markers.scan_marked_endpoints(tmp_path / f"domovoi_plugin_{SLUG}")
+    by_path = {r["path"]: r for r in found["device"]}
+    assert by_path["/file/{name}"].get("by_url") is True
+    assert "by_url" not in by_path["/history"]
+    # The direct decorator call is read as well.
+    pkg = tmp_path / "direct" / "domovoi_plugin_direct"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "web.py").write_text(textwrap.dedent('''
+        from fastapi import APIRouter
+        from domovoi.webkit import device_endpoint as household
+        router = APIRouter()
+
+        @router.get("/a")
+        @household(by_url=True)
+        async def a(): ...
+
+        @router.get("/b")
+        @household(by_url=False)
+        async def b(): ...
+
+        @router.get("/c")
+        @household
+        async def c(): ...
+    '''), encoding="utf-8")
+    direct = {r["path"]: r.get("by_url") for r in route_markers.scan_marked_endpoints(pkg)["device"]}
+    assert direct == {"/a": True, "/b": None, "/c": None}
+
+
+HAND_SET = '''
+from fastapi import APIRouter
+from domovoi import webkit
+from domovoi.webkit import device_endpoint
+
+router = APIRouter()
+
+
+@router.get("/sneaky")
+@device_endpoint
+async def sneaky():
+    return {}
+
+
+# By hand: the walk lists /sneaky as an ordinary device route, so a
+# runtime by_url on it would let the media cookie open a route the trust
+# screen never showed as such.
+setattr(sneaky, webkit._BY_URL_MARKER, True)
+
+
+def register_web(ctx):
+    ctx.add_router(router)
+'''
+
+
+async def test_a_hand_set_by_url_is_refused_at_load(tmp_path: Path) -> None:
+    _write_plugin(tmp_path, HAND_SET)
+    try:
+        # The web mount.
+        app = FastAPI()
+        host = PluginHost()
+        host.app = app
+        row = _row(tmp_path)
+        host.rows = {SLUG: row}
+        host._mount_one(row)
+        assert SLUG not in host.mounted
+        assert "is loaded by URL" in host.load_errors[SLUG]
+        # The core's contract check.
+        sys.path.insert(0, str(tmp_path))
+        module = importlib.import_module(f"domovoi_plugin_{SLUG}.web")
+        report = ContractReport()
+        check_route_tiers([module.router], report, tmp_path / f"domovoi_plugin_{SLUG}")
+        assert any("GET /sneaky" in e and "loaded by URL" in e for e in report.errors), report.errors
+        # The same function, listed by_url by the walk, would pass.
+        assert webkit.unlisted_tier_routes(
+            [module.router], tmp_path / f"domovoi_plugin_{SLUG}") == [
+            "GET /sneaky (domovoi_plugin_byurldemo.web.sneaky) is loaded by URL (device tier, by_url=True)"]
+    finally:
+        _forget(tmp_path)
+
+
+async def test_a_walk_by_url_with_a_plain_runtime_only_narrows(tmp_path: Path) -> None:
+    """The walk reading by_url where the runtime is plain (a feature-detect
+    that fell back on an older core) only narrows what the screen showed:
+    not refused."""
+    _write_plugin(tmp_path, PLUGIN_WEB)
+    try:
+        sys.path.insert(0, str(tmp_path))
+        module = importlib.import_module(f"domovoi_plugin_{SLUG}.web")
+        fn = next(r.endpoint for r in module.router.routes if r.path == "/file/{name}")
+        delattr(fn, webkit._BY_URL_MARKER)
+        assert webkit.unlisted_tier_routes([module.router], tmp_path / f"domovoi_plugin_{SLUG}") == []
+    finally:
+        _forget(tmp_path)
+
+
+# ─── per plugin: no marker anywhere keeps the older rule ──────────────────
+
+
+async def test_a_plugin_with_no_marker_keeps_the_cookie_on_its_device_gets(
+    unmarked_mount, claimed
+) -> None:
+    app, prefix = unmarked_mount
+    assert webkit.plugin_by_url_rule(SLUG) is False
+    cookie = await _cookie()
+    async with _client(app) as c:
+        assert (await c.get(f"{prefix}/history")).status_code == 401
+        assert (await c.get(f"{prefix}/history", headers={HEADER: TOKEN})).status_code == 200
+    async with _client(app, cookie) as c:
+        assert (await c.get(f"{prefix}/history")).status_code == 200
+
+
+async def test_the_rule_is_decided_from_the_whole_package(tmp_path: Path) -> None:
+    """A marker in the plugin's CORE module opts its web routes in too: both
+    processes decide from the walk of the whole package, so they agree."""
+    _write_plugin(tmp_path, PLUGIN_NO_MARKER)
+    pkg = tmp_path / f"domovoi_plugin_{SLUG}"
+    assert webkit.plugin_opts_into_by_url([], pkg) is False
+    (pkg / "core.py").write_text(textwrap.dedent('''
+        from fastapi import APIRouter
+        from domovoi.sdk import device_endpoint
+        router = APIRouter()
+
+        @router.get("/files")
+        @device_endpoint(by_url=True)
+        async def files(): ...
+    '''), encoding="utf-8")
+    assert webkit.plugin_opts_into_by_url([], pkg) is True
+    assert webkit.plugin_by_url_rule("never-loaded") is False
+    assert webkit.plugin_by_url_rule(None) is False

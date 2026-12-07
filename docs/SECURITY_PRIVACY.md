@@ -422,13 +422,17 @@ server; only a URL on another Domovoi (the server switcher) still carries
 `?device_token=`, since a SameSite=Strict cookie does not ride a
 cross-site `<img>`. The phone apps still send `?device_token=` until their
 loaders move. No other gate reads the cookie: `require_device_read` and
-every write ignore it. **For now, plugin device-tier GETs take it too.**
-SDK 1.27 lets a plugin mark the GETs a page loads by URL
-(`@device_endpoint(by_url=True)`); the gate records the marker but keeps
-every plugin device-tier GET on the cookie until the plugins that need it
-(imagegen's pictures, sleep's streams) carry it. Then only marked GETs take
-the cookie, and the cookie stops opening plugins' other household reads. Like
-every cookie, it reaches every port of the host.
+every write ignore it. **Plugins, per plugin:** a plugin that marks the
+GETs its pages load by URL (`@device_endpoint(by_url=True)`, SDK 1.27) has
+only those take the cookie; its other device-tier GETs take the household
+read gate, which the cookie does not open. The install preview lists the
+marked routes ("loaded by URL"), and both processes refuse a plugin whose
+runtime marker is not on that list. A plugin that marks nothing keeps the
+older rule, every device-tier GET on the cookie, so an older plugin build
+keeps working. Image Gen marks its picture file; Sleep marks its two web
+streams and also its core sounds-files read, because its web relay calls
+that route forwarding the caller's credential, so the cookie opens that
+one JSON read too. Like every cookie, it reaches every port of the host.
 
 **Reading what the household said is for paired devices only.** Every turn
 anybody speaks to Domovoi is written down (`conversation_log`), and so is

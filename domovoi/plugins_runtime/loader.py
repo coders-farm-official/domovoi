@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from domovoi import ai_features, bootstrap
+from domovoi import ai_features, bootstrap, webkit
 from domovoi.config import settings
 from domovoi.handlers import register_handler, unregister_handler, HANDLERS
 from domovoi.handlers.base import Handler
@@ -700,6 +700,10 @@ class PluginLoader:
         # What it makes with a model ([ai]): read by the router for a
         # needs_ai handler's line and by the route gate (plugin_http).
         ai_features.set_plugin_ai(slug, manifest.ai)
+        # The per-plugin by-URL rule (SDK 1.27): decided from the whole
+        # package's walk, the same one the web mount reads, so they agree.
+        webkit.set_plugin_by_url_rule(slug, webkit.plugin_opts_into_by_url(
+            ctx.routers, install_dir / manifest.package_name))
         if self._app is not None:
             mount_plugin_routers(self._app, slug, ctx.routers)
         set_plugin_enabled(slug, True)

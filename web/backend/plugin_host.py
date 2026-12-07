@@ -530,7 +530,7 @@ class PluginHost:
                 raise HTTPException(
                     status_code=404, detail=f"plugin {slug!r} is not enabled"
                 )
-            await enforce_route_tier(request)
+            await enforce_route_tier(request, slug)
             self._refuse_if_ai_off(slug, request)
 
         return gate
@@ -582,6 +582,8 @@ class PluginHost:
             from domovoi.webkit import (
                 WEBSOCKET_UNSUPPORTED,
                 by_url_conflicts,
+                plugin_opts_into_by_url,
+                set_plugin_by_url_rule,
                 tier_conflicts,
                 ungated_routes,
                 unlisted_tier_routes,
@@ -635,6 +637,9 @@ class PluginHost:
                     "does not list — put @device_endpoint / @open_endpoint "
                     "directly on the route function: " + "; ".join(unlisted)
                 )
+            # The per-plugin by-URL rule (SDK 1.27): decided from the whole
+            # package's walk, so this mount and the core's agree.
+            set_plugin_by_url_rule(slug, plugin_opts_into_by_url(ctx.routers, package_dir))
             from fastapi import Depends
 
             for router in ctx.routers:

@@ -163,13 +163,69 @@ def _module_name(package_dir: Path, file: Path) -> str:
     return ".".join(parts)
 
 
+def _is_by_url_call(node: ast.expr, aliases: dict[str, str]) -> bool:
+    """``device_endpoint(by_url=True)`` (or through an alias of the device
+    marker): the SDK 1.27 by-URL marker, with a literal ``True``."""
+    if not isinstance(node, ast.Call):
+        return False
+    name = _name_of(node.func)
+    if (MARKERS.get(name or "") or aliases.get(name or "")) != "device":
+        return False
+    return any(
+        kw.arg == "by_url" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+        for kw in node.keywords
+    )
+
+
+def _binds_by_url(value: ast.expr, aliases: dict[str, str], by_url: set[str]) -> bool:
+    """Whether an assignment's value binds the by-URL marker: the call
+    itself, a name already bound to it, or a conditional with it on EITHER
+    branch (the feature-detect ``device_endpoint(by_url=True) if <flag> else
+    device_endpoint``). Either branch is the conservative reading: the trust
+    screen then shows the route as opened by the cookie whenever it might
+    be, and the load only refuses the other direction."""
+    if isinstance(value, ast.IfExp):
+        return _binds_by_url(value.body, aliases, by_url) or _binds_by_url(
+            value.orelse, aliases, by_url)
+    if _is_by_url_call(value, aliases):
+        return True
+    return isinstance(value, (ast.Name, ast.Attribute)) and _name_of(value) in by_url
+
+
+def _by_url_aliases(tree: ast.AST, aliases: dict[str, str]) -> set[str]:
+    """Local names this file binds to ``device_endpoint(by_url=True)``."""
+    assigns = [
+        (node.targets[0].id, node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ] + [
+        (node.target.id, node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+        and node.value is not None
+    ]
+    found: set[str] = set()
+    for _ in range(4):
+        before = len(found)
+        for target, value in assigns:
+            if aliases.get(target) == "device" and _binds_by_url(value, aliases, found):
+                found.add(target)
+        if len(found) == before:
+            break
+    return found
+
+
 def scan_marked_endpoints(package_dir: Path) -> dict[str, list[dict[str, Any]]]:
     """Walk every ``.py`` under ``package_dir`` (the plugin's
     ``domovoi_plugin_<slug>`` package) and return
     ``{"open": [...], "device": [...], "conflicts": [...]}`` — one record
     per route of every function decorated ``@open_endpoint``,
     ``@device_endpoint``, or (a conflict) both:
-    ``{method, path, module, function, process, line}``. ``process`` is
+    ``{method, path, module, function, process, line}``, plus
+    ``"by_url": True`` on a device-tier route marked
+    ``@device_endpoint(by_url=True)`` (SDK 1.27: a GET a page loads by URL,
+    which the dashboard's read-only media cookie opens). ``process`` is
     ``"web"`` for the package's ``web`` module (and modules under a
     ``web`` subpackage), else ``"core"`` — the two mount prefixes the
     trust screen renders. Raises ``SyntaxError`` (propagated) for a file
@@ -181,6 +237,7 @@ def scan_marked_endpoints(package_dir: Path) -> dict[str, list[dict[str, Any]]]:
             continue
         tree = ast.parse(file.read_text(encoding="utf-8", errors="replace"), str(file))
         aliases = _marker_aliases(tree)
+        by_url_names = _by_url_aliases(tree, aliases)
         module = _module_name(package_dir, file)
         tail = module.split(".", 1)[1] if "." in module else ""
         process = "web" if tail == "web" or tail.startswith("web.") else "core"
@@ -195,20 +252,25 @@ def scan_marked_endpoints(package_dir: Path) -> dict[str, list[dict[str, Any]]]:
             if not tiers:
                 continue
             bucket = "conflicts" if len(tiers) > 1 else tiers.pop()
+            by_url = bucket == "device" and any(
+                _is_by_url_call(dec, aliases) or _decorator_name(dec) in by_url_names
+                for dec in node.decorator_list
+            )
             routes = [r for r in (_route_decorator(d) for d in node.decorator_list) if r]
             if not routes:
                 routes = [(None, None)]
             for method, path in routes:
-                found[bucket].append(
-                    {
-                        "method": method,
-                        "path": path,
-                        "module": module,
-                        "function": node.name,
-                        "process": process,
-                        "line": node.lineno,
-                    }
-                )
+                record: dict[str, Any] = {
+                    "method": method,
+                    "path": path,
+                    "module": module,
+                    "function": node.name,
+                    "process": process,
+                    "line": node.lineno,
+                }
+                if by_url:
+                    record["by_url"] = True
+                found[bucket].append(record)
     return found
 
 

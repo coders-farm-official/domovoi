@@ -305,7 +305,12 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
                 <Icon name="smartphone" size={13}/> routes any paired household device can call (no admin sign-in)
               </div>
               {deviceEndpoints.map((e, i) => (
-                <div key={i} className="mono">{endpointLine(e)}</div>
+                <div key={i} className="mono">
+                  {endpointLine(e)}
+                  {/* SDK 1.27 by_url: a page loads it by URL, so the
+                    * dashboard's media cookie opens it too. */}
+                  {e.by_url === true && <span className="dim">  · loaded by URL (opens with the dashboard's media cookie)</span>}
+                </div>
               ))}
             </div>
           )}

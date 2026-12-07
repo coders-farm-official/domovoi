@@ -192,7 +192,7 @@ def _make_gate(slug: str, mount: list[Any] | None = None):
         _refuse_if_gone()
         # Default-DENY for mutations: the admin tier unless the route
         # function carries a tier marker (shared body with the web gate).
-        await enforce_route_tier(conn)  # type: ignore[arg-type] — an http scope is a Request
+        await enforce_route_tier(conn, slug)  # type: ignore[arg-type] — an http scope is a Request
         # A route the plugin says makes something with a model ([ai]
         # routes), while the household's AI switch is off.
         _refuse_if_ai_off(slug, conn)
