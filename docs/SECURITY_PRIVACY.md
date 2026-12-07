@@ -5277,7 +5277,12 @@ into a new database and swapped in by rename; the replaced one is kept as
 `<db>_before_restore_<time>` (the newest one only) until an admin drops it.
 Each replaced file in `~/.domovoi` is copied to
 `~/.domovoi-before-restore-<time>/` first. Media files are copied only
-where nothing is: a file already there is never overwritten. Only regular
+where nothing is: a file already there is never overwritten, and media
+files on the house but not in the backup are kept (a restore never deletes
+files). The database's stored full file paths under the backed-up house's
+media folders and `~/.domovoi` are pointed at this house's folders before
+the swap, so the first scan doesn't list them twice; a path under none of
+them is left as it was and listed in the result. Only regular
 files are restored, each path checked to stay inside its own place (no
 `..`, absolute paths, links or devices). Restoring runs whatever the
 backup holds, including its plugins: restore only a backup you made.
