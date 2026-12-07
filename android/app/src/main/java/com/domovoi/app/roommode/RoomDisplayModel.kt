@@ -84,7 +84,8 @@ object RoomDisplayModel {
         val id: Long,
         val said: String,
         val tiles: List<MediaTile>,
-        /** "and more on the Photos page"; null when all are shown. */
+        /** "and more on the Photos page" (the Videos page for videos, both
+         *  pages for both: [mediaMore]); null when all are shown. */
         val more: String?,
     )
 
@@ -93,10 +94,10 @@ object RoomDisplayModel {
         val video: Boolean,
         /** "0:42": a video's best moment, on its tile; null: none. */
         val at: String?,
-        /** "Might show: …", plain text; null: no caption. */
-        val caption: String?,
         /** "Jul 14, 2025", the phone's own way; null: unknown. */
         val date: String?,
+        /** What a screen reader says: photo or video (and its moment) and
+         *  the date. Never the caption. */
         val description: String,
     )
 
@@ -202,12 +203,32 @@ object RoomDisplayModel {
         )
     }
 
-    /** "and more on the Photos page" (the results not sent are there). */
+    /** Where the results not sent are (the server's media_understanding/
+     *  ask.py WHERE_PAGE, WHERE_VIDEOS, WHERE_BOTH): the Photos page lists
+     *  photos only and the Videos page the videos (owner, 2026-12-06). */
     const val MEDIA_MORE = "and more on the Photos page"
+    const val MEDIA_MORE_VIDEOS = "and more on the Videos page"
+    const val MEDIA_MORE_BOTH = "and more on the Photos and Videos pages"
 
-    /** A caption as every screen draws it: a guess, plain text. */
-    fun mightShow(caption: String): String = "Might show: $caption"
+    /** The "and more" line for results of these [kinds] (the server's
+     *  `_where` over the items it sent): videos only, the Videos page;
+     *  both, both pages; else the Photos page. */
+    fun mediaMore(kinds: Collection<MediaKind>): String {
+        val video = MediaKind.VIDEO in kinds
+        val photo = kinds.any { it != MediaKind.VIDEO }
+        return when {
+            video && photo -> MEDIA_MORE_BOTH
+            video -> MEDIA_MORE_VIDEOS
+            else -> MEDIA_MORE
+        }
+    }
 
+    /**
+     * A result tile is the picture and its date, nothing more (owner,
+     * 2026-12-06: no "Might show" caption on a room's screen, as on the
+     * Photos grid). The feed's caption is not shown or read out; a chat's
+     * video cards keep theirs (ChatVideo.kt).
+     */
     private fun media(m: FeedMedia, locale: Locale): Media = Media(
         id = m.id,
         said = m.said,
@@ -220,15 +241,14 @@ object RoomDisplayModel {
                 thumb = it.thumb,
                 video = video,
                 at = at,
-                caption = it.caption?.let(::mightShow),
                 date = date,
                 description = listOfNotNull(
                     if (video) "video" + (at?.let { a -> " at $a" } ?: "") else "photo",
-                    it.caption?.let(::mightShow), date,
+                    date,
                 ).joinToString(", "),
             )
         },
-        more = MEDIA_MORE.takeIf { m.more || m.count > m.items.size },
+        more = mediaMore(m.items.map { it.kind }).takeIf { m.more || m.count > m.items.size },
     )
 
     /** `2025-07-14` → "Jul 14, 2025" (the phone's medium date); null for

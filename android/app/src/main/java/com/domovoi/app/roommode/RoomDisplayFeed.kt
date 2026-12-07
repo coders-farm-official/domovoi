@@ -101,8 +101,9 @@ data class FeedMediaItem(
     /** Its thumbnail on the room's server (`/v1/room-media/{token}`, good
      *  for 10 minutes, no credential); null: none, a blank tile. */
     val thumb: String?,
-    /** What it MIGHT show (a picture model's guess, untrusted): drawn as
-     *  plain text, "Might show: …"; null: none. */
+    /** What it MIGHT show (a picture model's guess, untrusted); null:
+     *  none. Read but not shown: a room's screen shows the picture and its
+     *  date only (owner, 2026-12-06; RoomDisplayModel). */
     val caption: String?,
     /** When it was taken, `YYYY-MM-DD`; null: unknown. */
     val date: String?,
@@ -169,7 +170,7 @@ sealed class RoomControl {
  * `media` ([FeedMedia]): the results of "show me photos of the beach" said
  * here, at most six, for `expires_in_ms`; null otherwise, and gone with the
  * next frame sent for any other reason. A caption is a picture model's
- * guess: plain text, "Might show: …". `thumb` is fetched from the room's own
+ * guess and is not shown on a room's screen. `thumb` is fetched from the room's own
  * server with no credential ([isMediaThumbPath]). Read leniently: a `media`
  * this app cannot use is none, and the rest of the frame still applies.
  *
