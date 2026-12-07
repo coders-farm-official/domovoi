@@ -1,0 +1,28 @@
+# Friend photos' decode-only container (1.6.0, design note
+# 1.6.0/FRIEND-SHARES.md section 1.4): a photo that arrived from a friend
+# house is decoded ONLY here, never in the core. One photo per container:
+# the bytes go in on stdin, the raw pixels come out on stdout. The core
+# checks the buffer is exactly width x height x channels bytes and encodes
+# the stored file itself (domovoi/friend_houses/photo_prep.py encode_pixels).
+#
+# The core builds this image itself (domovoi/friend_houses/photo_decoder.py)
+# from this file, the core's image helper (isolated_helper.py) and its
+# image_safety.py. Pillow comes from Debian. Same pinned base as the other
+# Friend Houses images. The container runs with no network, a read-only
+# root, no capabilities, no new privileges, a memory cap, a time limit and
+# an unprivileged user (photo_decoder.run_args).
+FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends python3 python3-pil \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY app/ /opt/fh-photos/
+RUN chmod -R a+rX,go-w /opt/fh-photos
+
+LABEL org.domovoi.role="friend-photos-decoder"
+
+USER 65534:65534
+WORKDIR /opt/fh-photos
+ENTRYPOINT ["python3", "-I", "-B", "/opt/fh-photos/runner.py"]

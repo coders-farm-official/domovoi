@@ -96,6 +96,7 @@ from web.backend.api import media_search as media_search_api
 from web.backend.api import media_understanding as media_understanding_api
 from web.backend.api import faces as faces_api
 from web.backend.api import photos_organize as photos_organize_api
+from web.backend.api import friend_shares as friend_shares_api
 from web.backend.api import music_mix as music_mix_api
 from web.backend.api import home_location as home_location_api
 from web.backend.api import videos as videos_api
@@ -606,6 +607,8 @@ app.include_router(house_backup_api.router)
 app.include_router(offline_kit_api.router)
 # Friend Houses: proxies to the core's /v1/admin/friend-houses (security tier at both hops).
 app.include_router(friend_houses_api.router)
+# Photos between friend houses (1.6.0, P2): shares, album sharing, send to a friend.
+app.include_router(friend_shares_api.router)
 # Away chat (1.5.0): the phone's setup on the home network, System's list
 # and switch, and the core's relay for requests from away.
 app.include_router(away_api.router)

@@ -174,3 +174,51 @@ test('log lines never carry addresses, keys or tokens', () => {
   assert.ok(!line.includes('2001:db8'))
   assert.ok(!line.includes('abab'))
 })
+
+// ─── share orders (FRIEND-SHARES 5.3) ─────────────────────────────────────
+
+test('send-share names only this share\'s own staged files, in order', () => {
+  const ctl = require('../src/control')
+  const share = 'ab'.repeat(16)
+  const attempt = 'cd'.repeat(16)
+  const ok = ctl.parse(JSON.stringify({ id: 1, op: 'send-share', attempt, share,
+    files: [{ name: `${share}-0.jpg`, size: 10 }, { name: `${share}-1.png`, size: 0 }] }))
+  assert.equal(ok.files.length, 2)
+  for (const files of [
+    [{ name: '../etc/passwd', size: 1 }],
+    [{ name: `${'ef'.repeat(16)}-0.jpg`, size: 1 }],          // another share's file
+    [{ name: `${share}-1.jpg`, size: 1 }],                    // out of order
+    [{ name: `${share}-0.exe`, size: 1 }],
+    [{ name: `${share}-0.jpg`, size: -1 }],
+    []
+  ]) {
+    assert.throws(() => ctl.parse(JSON.stringify({ id: 1, op: 'send-share', attempt, share, files })), ctl.BadOrder)
+  }
+})
+
+test('receive-share is bounded: shares, counts, skips and have-lists', () => {
+  const ctl = require('../src/control')
+  const attempt = 'cd'.repeat(16)
+  const sh = { share: 'ab'.repeat(16), hashlist: '01'.repeat(32), count: 3, skip: [1], have: { 0: Buffer.from([7]).toString('base64') } }
+  const ok = ctl.parse(JSON.stringify({ id: 2, op: 'receive-share', attempt, max_item_bytes: 1000, shares: [sh] }))
+  assert.ok(ok.shares[0].skip.has(1))
+  assert.deepEqual(require('../src/transfer').bitsOf(ok.shares[0].have[0]), [0, 1, 2])
+  for (const bad of [
+    { ...sh, count: 0 }, { ...sh, count: 501 }, { ...sh, skip: [3] }, { ...sh, have: { 9: '' } },
+    { ...sh, have: { 0: 'not base64!' } }, { ...sh, hashlist: '01' }
+  ]) {
+    assert.throws(() => ctl.parse(JSON.stringify({ id: 2, op: 'receive-share', attempt, max_item_bytes: 1000, shares: [bad] })), ctl.BadOrder)
+  }
+  assert.throws(() => ctl.parse(JSON.stringify({ id: 2, op: 'receive-share', attempt, max_item_bytes: 1000, shares: Array(9).fill(sh) })), ctl.BadOrder)
+})
+
+test('send-share takes an optional speed cap within bounds', () => {
+  const ctl = require('../src/control')
+  const share = 'ab'.repeat(16)
+  const base = { id: 1, op: 'send-share', attempt: 'cd'.repeat(16), share, files: [{ name: `${share}-0.jpg`, size: 1 }] }
+  assert.equal(ctl.parse(JSON.stringify(base)).mbit, null)
+  assert.equal(ctl.parse(JSON.stringify({ ...base, mbit: 20 })).mbit, 20)
+  for (const mbit of [0, -1, 100001, 1.5, '20']) {
+    assert.throws(() => ctl.parse(JSON.stringify({ ...base, mbit })), ctl.BadOrder)
+  }
+})

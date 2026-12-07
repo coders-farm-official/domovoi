@@ -213,7 +213,9 @@ def _offer(purpose=dw.Purpose.TEST, aid=b"\x09" * 16) -> dw.Frame:
     ("off", dw.Reason.OFF_HERE),
     ("no_consent", dw.Reason.NO_CONSENT),
     ("friend_off", dw.Reason.OFF_FOR_FRIEND),
-    ("photos", dw.Reason.VERSION),
+    # Photos (P2) are taken only while a share from this friend is
+    # accepted here: with none, the attempt is refused.
+    ("photos", dw.Reason.CANCELLED),
     ("daily", dw.Reason.DAILY_LIMIT),
     ("helper", dw.Reason.HELPER_DOWN),
 ])
@@ -446,3 +448,39 @@ async def test_test_this_house_says_why_when_it_cant(house) -> None:
     ds._STATE["helper"] = None
     out = await ds.self_test()
     assert out["checks"][0]["text"] == "The fast-transfer part of Domovoi isn't running."
+
+
+async def test_a_share_connects_through_the_same_steps_then_runs_its_work(house) -> None:
+    """P2: run_initiator shares Test's connection steps (_connect_out), then
+    runs the share's own work instead of the 4 MB test."""
+    await _turn_on()
+    FakeSignal.on_send = _answering()
+    ran = []
+
+    async def work(h, live):
+        ran.append(live.attempt.purpose)
+        return {"in": 0, "out": 12345}
+
+    f = await ds.friend(friend_id="fthem")
+    out = await ds.run_initiator(f, dw.Purpose.PHOTOS, 12345, work)
+    assert out == {"ok": True} and ran == [dw.Purpose.PHOTOS]
+    (offer,) = _sent(dw.Type.OFFER)
+    assert offer.msg.purpose is dw.Purpose.PHOTOS and offer.msg.size == 12345
+    assert "test-transfer" not in house.helper.ops() and house.helper.ops()[-1] == "upnp-unmap"
+    assert (await ds.usage_today("fthem"))["friend_out"] == 12345
+
+
+async def test_a_share_that_stops_says_why_and_releases_the_router(house) -> None:
+    await _turn_on()
+    FakeSignal.on_send = _answering()
+
+    async def work(h, live):
+        raise ds.ShareStopped(dw.Reason.DAMAGED)
+
+    f = await ds.friend(friend_id="fthem")
+    out = await ds.run_initiator(f, dw.Purpose.PHOTOS, 10, work)
+    assert out == {"ok": False, "reason": "damaged"}
+    assert house.helper.ops()[-1] == "upnp-unmap"
+    FakeSignal.on_send = _answering(accept=False, reason=dw.Reason.DAILY_LIMIT)
+    out = await ds.run_initiator(f, dw.Purpose.PHOTOS, 10, work)
+    assert out == {"ok": False, "reason": "daily_limit"}

@@ -111,9 +111,15 @@ async def viewer(request: Request, s: Any) -> org.Viewer:
     who = device_person(device, request) if device is not None else None
     person = who.person_id if who is not None and who.state == "linked" else None
     sw = await switches.read(s)
+    child = False
+    if person is not None:
+        from sqlalchemy import text
+
+        child = bool((await s.execute(text("SELECT is_child FROM people WHERE id = :p"),
+                                      {"p": person})).scalar())
     return org.Viewer(person_id=person, shared=shared, admin=await devices_api.caller_is_admin(request),
                       faces_on=bool(sw["faces"]), places_on=bool(sw["places"]),
-                      understanding=bool(sw["enabled"]))
+                      understanding=bool(sw["enabled"]), child=child)
 
 
 def _bad_cursor(e: org.BadCursor) -> HTTPException:
@@ -234,6 +240,20 @@ def _public(a: dict[str, Any]) -> dict[str, Any]:
     return {k: val for k, val in a.items() if not k.startswith("_")}
 
 
+async def _received(s: Any, v: org.Viewer, item_id: int) -> dict[str, Any] | None:
+    """A photo received from a friend house (1.6.0, FRIEND-SHARES 1.7): who
+    it came from, and whether this phone or browser may "Make my own copy"
+    (a linked person). None for this house's own photos."""
+    from sqlalchemy import text
+
+    row = (await s.execute(text(
+        "SELECT friend_name FROM friend_shared_photos WHERE item_id = :i AND direction = 'in' LIMIT 1"),
+        {"i": item_id})).first()
+    if row is None:
+        return None
+    return {"friend_name": row[0], "can_copy": v.person_id is not None and not v.shared}
+
+
 @router.get("/items/{item_id}/albums", dependencies=READ)
 async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
     async with session_scope() as s:
@@ -246,7 +266,8 @@ async def item_albums(item_id: int, request: Request) -> dict[str, Any]:
         photo = kind == "image"
         out = {"id": item_id, "albums": await org.item_albums(s, v, item_id) if photo else [],
                "favorite": photo and await org.is_favorite(s, v.person_id, item_id),
-               "can_like": photo and v.person_id is not None and not v.shared}
+               "can_like": photo and v.person_id is not None and not v.shared,
+               "received": await _received(s, v, item_id) if photo else None}
         if not v.shared:
             out["liked_by"] = await org.liked_by(s, item_id) if photo else []
         return out
@@ -277,6 +298,13 @@ async def create_album(request: Request, body: dict[str, Any] = Body(...)) -> di
             raise HTTPException(status_code=403, detail=PRIVATE_NEEDS_PERSON)
         album_id = await org.create_album(s, v, name, private)
         return _public(await org.album(s, v, album_id) or {})
+
+
+def _not_following(a: dict[str, Any]) -> None:
+    """An album that follows a friend's: its photos come from them (409)."""
+    if a.get("follows"):
+        raise HTTPException(status_code=409, detail=(
+            f"This album follows {a['follows']['friend_name']}'s album. Photos come from them."))
 
 
 async def _visible(s: Any, v: org.Viewer, album_id: int) -> dict[str, Any]:
@@ -376,6 +404,7 @@ async def add_to_album(album_id: int, request: Request, body: dict[str, Any] = B
     async with session_scope() as s:
         v = await viewer(request, s)
         a = await _visible(s, v, album_id)
+        _not_following(a)
         if not a["can_change_items"]:
             raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
         if await org.video_ids(s, ids):
@@ -394,6 +423,7 @@ async def remove_from_album(album_id: int, request: Request, body: dict[str, Any
     async with session_scope() as s:
         v = await viewer(request, s)
         a = await _visible(s, v, album_id)
+        _not_following(a)
         if not a["can_change_items"]:
             raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
         try:

@@ -46,7 +46,16 @@ from dataclasses import dataclass, field
 from domovoi.friend_houses import envelope as fe
 
 KIND_LIST = 1
-OPS = {"share": 1, "add": 2, "text": 3, "done": 4, "remove": 5, "leave": 6}
+# A shared album (1.6.0, FRIEND-SHARES 1.1): kept in step ONE way. The item
+# uid is the photo's per-friend id; ``add`` carries its date taken (unix
+# seconds, or empty), ``title`` the sharing house's name for it.
+KIND_ALBUM = 2
+KINDS = frozenset({KIND_LIST, KIND_ALBUM})
+OPS = {"share": 1, "add": 2, "text": 3, "done": 4, "remove": 5, "leave": 6, "title": 7}
+#: The ops each kind takes; anything else in a batch is skipped.
+KIND_OPS = {KIND_LIST: frozenset({"share", "add", "text", "done", "remove", "leave"}),
+            KIND_ALBUM: frozenset({"share", "add", "remove", "title", "leave"})}
+ALBUM_TITLE_MAX = 80
 OP_NAMES = {v: k for k, v in OPS.items()}
 MAX_OPS_PER_BATCH = 200
 MAX_VALUE_BYTES = 800          # 200 characters of UTF-8 at worst
@@ -101,7 +110,7 @@ def parse_batch(body: bytes) -> tuple[Batch, int]:
     if len(body) < _HEAD.size:
         raise BadBatch("short")
     space_id, kind, count = _HEAD.unpack(body[: _HEAD.size])
-    if kind != KIND_LIST or not 1 <= count <= MAX_OPS_PER_BATCH:
+    if kind not in KINDS or not 1 <= count <= MAX_OPS_PER_BATCH:
         raise BadBatch("kind or count")
     pos, ops, skipped = _HEAD.size, [], 0
     for _ in range(count):
@@ -118,7 +127,7 @@ def parse_batch(body: bytes) -> tuple[Batch, int]:
             value = raw.decode("utf-8")
         except UnicodeDecodeError:
             name = None
-        if name is None or lamport == 0 or not _shape_ok(name, uid, value):
+        if name is None or lamport == 0 or name not in KIND_OPS[kind] or not _shape_ok(name, uid, value, kind):
             skipped += 1
             continue
         ops.append(Op(name, lamport, uid, value, op_id))
@@ -127,10 +136,17 @@ def parse_batch(body: bytes) -> tuple[Batch, int]:
     return Batch(space_id, kind, tuple(ops)), skipped
 
 
-def _shape_ok(name: str, uid: bytes, value: str) -> bool:
+def _shape_ok(name: str, uid: bytes, value: str, kind: int = KIND_LIST) -> bool:
     item_op = name in ("add", "text", "done", "remove")
     if item_op == (uid == NO_ITEM):
         return False
+    if kind == KIND_ALBUM:
+        if name == "add":
+            return value == "" or (value.isascii() and value.isdigit() and len(value) <= 12)
+        if name in ("share", "title"):
+            return 0 < len(fe.clean_text(value)) <= ALBUM_TITLE_MAX and value == fe.clean_text(value) \
+                and not any(ch in value for ch in "\r\n\t")
+        return value == ""
     if name == "done":
         return value in ("true", "false")
     if name in ("add", "text", "share"):
@@ -212,3 +228,70 @@ def first_clock_allowed(seen: int) -> bool:
     """A space's first change (a friend's share) sets its clock, so it is
     held to the same jump as every later one: from zero (R6 FH-5)."""
     return clock_allowed(0, seen)
+
+
+# ─── shared albums: one way (FRIEND-SHARES 1.1, owner question 5) ─────────
+
+
+@dataclass
+class AlbumPhoto:
+    photo_id: bytes
+    taken: int
+    added_at: Stamp
+    removed_at: Stamp | None = None
+
+    @property
+    def removed(self) -> bool:
+        return self.removed_at is not None
+
+
+@dataclass
+class Album:
+    """The followed copy's shared state: its photos (by photo id) and the
+    sharing house's title. Only the origin house's changes apply."""
+
+    origin: bytes
+    title: str = ""
+    title_at: Stamp = (0, b"")
+    photos: dict[bytes, AlbumPhoto] = field(default_factory=dict)
+    left: bool = False
+
+
+class NotOrigin(Exception):
+    """A change to a shared album from a house that isn't its source: refused
+    (and logged by the caller)."""
+
+
+def album_merge(album: Album, op: Op, author: bytes) -> bool:
+    """Apply one album change. :class:`NotOrigin` for an ``add``,
+    ``remove``, ``title`` or ``share`` from anyone but the origin; a
+    ``leave`` from either side ends it. ``remove`` is final: a removed photo
+    never comes back by a late ``add``. True when anything changed."""
+    if op.op == "leave":
+        changed = not album.left
+        album.left = True
+        return changed
+    if author != album.origin:
+        raise NotOrigin(op.op)
+    if album.left:
+        return False
+    stamp: Stamp = (op.lamport, author)
+    if op.op in ("share", "title"):
+        if stamp > album.title_at:
+            album.title, album.title_at = op.value, stamp
+            return True
+        return False
+    photo = album.photos.get(op.item_uid)
+    if op.op == "add":
+        if photo is None:
+            album.photos[op.item_uid] = AlbumPhoto(op.item_uid, int(op.value or 0), stamp)
+            return True
+        return False
+    if op.op == "remove":
+        if photo is None:
+            album.photos[op.item_uid] = AlbumPhoto(op.item_uid, 0, (0, b""), stamp)
+            return True
+        if photo.removed_at is None or stamp > photo.removed_at:
+            photo.removed_at = stamp
+            return True
+    return False

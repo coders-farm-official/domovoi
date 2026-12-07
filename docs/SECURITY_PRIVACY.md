@@ -4332,6 +4332,70 @@ both keep their copy.
 - Encryption is **between houses**, not end to end between people: the
   admins and the software of both houses can read what's stored there.
 
+### Photos between friend houses (1.6.0)
+
+A household album, or a few selected photos, can be shared with a friend
+house over fast transfer. What protects each side:
+
+* **Only pixels and a date leave.** The sending house rebuilds each photo
+  from its pixels (orientation applied, colour converted, the ICC profile
+  dropped) and writes exactly one detail into the new file: the date taken,
+  to the minute. GPS and every location field, camera make, model and
+  serial numbers, maker notes, the embedded thumbnail (which can show the
+  uncropped original), XMP (face names, edit history), IPTC, text chunks,
+  comments and the file name never travel. Tests feed photos carrying each
+  of these and read the output with our own parser.
+* **Photo ids** are `HMAC(house secret, friend's house key, SHA-256 of the
+  original, resize flag)`, cut to 16 bytes: stable for one friend (so a
+  photo isn't sent twice), different for every friend (two friends can't
+  compare ids), and never the original's hash.
+* **The offer** is a small signed envelope over Tor, under its own signing
+  context (`domovoi-fh-share-v1`), charged to fast transfer's signalling
+  budget, never people's messages'. It names the sender as their house
+  names them ("<person> at <friend>"): the house signs it, not the person.
+  The photos move only over fast transfer, never over Tor.
+* **Who:** a linked adult or an admin shares and sends; children, shared
+  screens and unlinked browsers never. With face recognition on, a photo
+  showing someone marked as a child waits for an admin's OK. A private album
+  is shared only by its owner. The receiving house's admin allows each new
+  sender once; then linked adults accept. Children can't accept.
+* **Passing on:** a received photo, a "From <friend>" album or an album
+  that follows a friend's has no send control, and the server refuses a
+  request of only received photos (`409 received_item`) on every send
+  path; an album holding received photos sends only the house's own. This
+  is Domovoi not offering it, not a promise it can't happen: a person can
+  "Make my own copy", and anyone can photograph a screen. Each send sheet
+  says the friend can make their own copy of anything sent.
+* **Arriving:** core checks the share's index against the signed offer and
+  each finished file against the index, then decodes it only in a
+  decode-only container (no network, read-only, no capabilities, a memory
+  cap, a time limit per photo, the 40-megapixel cap checked from the header
+  before anything is decoded) in one of two fixed slots the container
+  guard expects, running only the image the core built and recorded. Only
+  raw pixels come out; core checks the
+  buffer is exactly width × height × channels bytes and encodes the stored
+  file itself, with the date from the signed offer when it is sane. Folder
+  names that come from the friend (their name, their album's title) are
+  cleaned like file names. Received photos' thumbnails and understanding
+  run on this house's rebuilt file.
+* **One way:** only the sharing house's album changes apply; a friend's add
+  or remove for an album it doesn't own is refused and logged. A photo
+  deleted here is never sent again, and the sender isn't told.
+* **Faces** of received photos are grouped only among themselves, never
+  named or suggested as one of this house's people (so they can't link to a
+  child's rules by accident), are never sent anywhere, and are deleted with
+  the photos or when the friendship ends.
+* **Logged:** each share (direction, friend, purpose, sending person or the
+  name the friend gave, counts, bytes, who accepted, declined or cancelled
+  it and when, the signed offer) and its items (date-based name, type,
+  size, final SHA-256, where it landed). Never internet addresses, keys,
+  tokens or contents. Kept like Friend Houses history.
+* **Speed:** the household's "use at most N Mbit/s" applies to the photos
+  this house sends.
+* **Staging:** prepared photos wait in the helper's outbox, which the
+  helper mounts read-only (a test pins the mount options); partial files in its inbox are deleted when a
+  share ends, expires (14 days without progress) or is cancelled.
+
 ### Faster direct connections between friend houses (1.6.0)
 
 "Fast transfer" lets two friend houses connect straight to each other over

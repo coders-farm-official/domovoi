@@ -244,6 +244,34 @@ Deleting a photo through Files takes it out of its albums and favorites.
 Excluding its folder doesn't: when you include the folder again, the
 photo is back in its albums with its hearts.
 
+## Photos with friend houses (1.6.0)
+
+With Friend Houses and fast transfer on, an album can be shared with a
+friend house, kept in step one way: photos added here go there, photos
+taken out leave their copy (they keep one that someone there liked or put
+in another album). "Send to a friend" sends a few selected photos. See
+[Friend Houses](SECURITY_PRIVACY.md#photos-between-friend-houses-160) for
+what travels and what never does.
+
+* **What goes:** each photo rebuilt from its pixels (turned upright,
+  converted to standard colour, about 2048 px unless "Make photos smaller"
+  is unticked) with exactly one detail written back: the date taken, to the
+  minute. File names don't travel; photos are named by their date.
+* **What arrives:** decoded only in a decode-only container, rebuilt again
+  by this house from the pixels, stored in Pictures → From <friend> →
+  <album>, and added to an album that "Follows <friend>'s album".
+* **Received photos** aren't offered for sending on, and an album holding
+  some sends only this house's own. **Make my own copy** on a received photo
+  saves a copy in your Pictures that is yours.
+* **Faces** in received photos follow the faces switch, are grouped only
+  with that friend's photos, show in People under "From <friend>", are
+  never named or linked to this house's people automatically, and are
+  deleted with the photos or when the friendship ends.
+* **HEIC:** the phones upload a HEIC photo with a JPEG copy of the same
+  name. Photos pairs them (`IMG_1.HEIC` with `IMG_1.jpg` in one folder),
+  shows one picture, and uses the JPEG for thumbnails, understanding and
+  friend shares. A HEIC with no JPEG copy isn't sent, and the sheet says so.
+
 ## What turning each switch off deletes
 
 | Switch | What it deletes |

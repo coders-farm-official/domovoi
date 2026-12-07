@@ -71,6 +71,7 @@ from domovoi.container_guard.expected import (
     tor_expectation,
     listener_expectation,
     direct_expectation,
+    photos_decoder_expectations,
     decoder_expectations,
     plugin_expectations,
 )
@@ -85,6 +86,8 @@ TOR_BASELINE_KEY = "friend_houses_tor_image_id"
 LISTENER_BASELINE_KEY = "friend_houses_listener_image_id"
 # ...and the fast-transfer helper's (note_direct_image).
 DIRECT_BASELINE_KEY = "friend_houses_direct_image_id"
+# ...and friend photos' decode-only image (note_photos_image, 1.6.0).
+PHOTOS_BASELINE_KEY = "friend_houses_photos_image_id"
 # ...and each plugin's decode-only image (note_decoder_image), by slug.
 DECODER_BASELINE_PREFIX = "plugin_decoder_image_id:"
 # The baseline before the current one, kept when a rebuild Domovoi vouched
@@ -961,6 +964,11 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
         tor_baseline = await store.get_baseline(s, TOR_BASELINE_KEY)
         listener_baseline = await store.get_baseline(s, LISTENER_BASELINE_KEY)
         direct_baseline = await store.get_baseline(s, DIRECT_BASELINE_KEY)
+        photos_baseline = await store.get_baseline(s, PHOTOS_BASELINE_KEY)
+    exp.add(photos_decoder_expectations(
+        image_id=(photos_baseline or {}).get("value") or None,
+        hold=holds.held(fh_service.GUARD_HOLD),
+    ))
     exp.add([
         tor_expectation(
             running=fh_service.tor_wanted(),
@@ -1153,6 +1161,22 @@ async def direct_image_record() -> str | None:
     guard = get_guard()
     async with guard.session_factory() as s:
         b = await store.get_baseline(s, DIRECT_BASELINE_KEY)
+    return (b or {}).get("value") or None
+
+
+async def note_photos_image(image_id: str) -> None:
+    """Record the friend photos decoder image the core just built
+    (domovoi/friend_houses/photo_decoder.py), like :func:`note_direct_image`."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        await store.set_baseline(s, PHOTOS_BASELINE_KEY, image_id, "core-build")
+
+
+async def photos_image_record() -> str | None:
+    """The friend photos decoder image ID on record (:func:`note_photos_image`)."""
+    guard = get_guard()
+    async with guard.session_factory() as s:
+        b = await store.get_baseline(s, PHOTOS_BASELINE_KEY)
     return (b or {}).get("value") or None
 
 

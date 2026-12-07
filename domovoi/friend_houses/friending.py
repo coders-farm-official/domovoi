@@ -669,7 +669,7 @@ async def recent_changes(days: int = 7) -> list[dict[str, Any]]:
             "WHERE apps_on AND state = 'active' AND apps_on_at > now() - make_interval(days => :d) "
             "UNION ALL SELECT 'shared_list', f.local_name, sp.title, sp.created_at "
             "FROM friend_houses_spaces sp JOIN friend_houses_friends f ON f.id = sp.friend_id "
-            "WHERE sp.origin = 'us' AND sp.state = 'active' "
+            "WHERE sp.origin = 'us' AND sp.state = 'active' AND sp.kind = 'list' "
             "AND sp.created_at > now() - make_interval(days => :d) "
             "ORDER BY 4 DESC LIMIT 20"), {"d": days})).all()
     return [{"kind": r[0], "friend": r[1], "list": r[2], "at": r[3].isoformat()} for r in rows]

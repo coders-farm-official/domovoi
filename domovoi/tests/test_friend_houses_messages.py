@@ -462,14 +462,15 @@ async def test_the_friends_route_says_whether_quiet_hours_are_on(house, monkeypa
 
 @requires_db
 async def test_the_unread_route_is_a_count_only(house) -> None:
+    # Counts only: messages, and (1.6.0) shares waiting or just arrived.
     from domovoi import main
 
-    assert await main.admin_friend_houses_unread() == {"unread": 0}
+    assert await main.admin_friend_houses_unread() == {"unread": 0, "shares": 0}
     _, event = _incoming(house)
     await fm.on_message(event)
-    assert await main.admin_friend_houses_unread() == {"unread": 1}
+    assert await main.admin_friend_houses_unread() == {"unread": 1, "shares": 0}
     await fm.mark_read(house.them.house_key)
-    assert await main.admin_friend_houses_unread() == {"unread": 0}
+    assert await main.admin_friend_houses_unread() == {"unread": 0, "shares": 0}
 
 
 GAP = 1.5  # the per-friend alert gap, shortened for the tests (room for a slow CI runner)

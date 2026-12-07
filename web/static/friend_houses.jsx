@@ -1237,6 +1237,8 @@ const FhConversation = ({ conv, fire, admin, onChanged, onClose }) => {
         {loaded && !error && !msgs.length && <div style={fhMuted}>no messages yet</div>}
         {msgs.map((m) => <FhMessage key={m.id} m={m}/>)}
       </div>
+      {/* Photos this friend offers, or that are on their way (friend_shares.jsx). */}
+      {typeof FhShareOffersFor === 'function' && conv.friend_id && <FhShareOffersFor friendId={conv.friend_id}/>}
       {!former && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <textarea className="cal-inp" rows={3} value={text} disabled={busy} maxLength={FH_MESSAGE_MAX}
@@ -1635,14 +1637,20 @@ const FriendHousesPanel = ({ marks = [] }) => {
   // The unread total: the inbox's own count, else the status's.
   const unreadRaw = convs.data && convs.data.unread != null ? convs.data.unread : (status && status.unread);
   const unread = Number(unreadRaw) || 0;
+  // Photos between friend houses (1.6.0): offers waiting here and arrivals
+  // nobody has looked at, as their own pill.
+  const sharesUnread = Number(status && status.shares_unread && status.shares_unread.total) || 0;
   // The section's subtitle already says what Friend Houses is: the head
   // holds only the unread count.
-  const head = unread > 0 ? (
+  const head = unread > 0 || sharesUnread > 0 ? (
     <div style={{ ...fhRow, justifyContent: 'flex-end' }}>
+      {sharesUnread > 0 && <Pill tone="live">{`${sharesUnread} ${sharesUnread === 1 ? 'share' : 'shares'} to look at`}</Pill>}
+      {unread > 0 && (
       <button type="button" className="home-link" aria-label={`${unread} unread messages`}
               onClick={() => { setOpen(null); toInbox(); }}>
         <Pill tone="live">{`${unread} unread`}</Pill>
       </button>
+      )}
     </div>
   ) : null;
 
@@ -1686,6 +1694,8 @@ const FriendHousesPanel = ({ marks = [] }) => {
                            admin={live}
                            onChanged={() => { shared.refresh(); lists.refresh(); }}/>
       </div>
+      {/* Photos between friend houses (friend_shares.jsx, 1.6.0). */}
+      {typeof FhSharesCard === 'function' && <FhSharesCard/>}
       <FhAdminZone open={zone} onOpen={() => setZoneOpen(true)} onClose={() => setZoneOpen(false)}>
         {typeof FhAppsNoticesCard === 'function' && <FhAppsNoticesCard fire={fire} onChanged={() => { fr.refresh(); }}/>}
         <FhRequestsCard requests={req.data} fire={fire} onChanged={() => { req.refresh(); fr.refresh(); st.refresh(); }}/>

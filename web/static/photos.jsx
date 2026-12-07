@@ -788,15 +788,29 @@ const FacesOverview = ({ admin, go }) => {
         {groups.length === 0
           ? <div className="photos-muted">{more ? 'no unnamed groups' : 'no unnamed groups yet'}</div>
           : (
-            <div className="faces-cards">
-              {groups.map((g) => (
-                <a key={g.group_id} className="faces-card" href={peopleHref({ at: 'group', id: g.group_id })}
-                   onClick={(e) => { e.preventDefault(); go({ at: 'group', id: g.group_id }); }}>
-                  <FacesPersonThumb groupId={g.group_id}/>
-                  <span className="photos-muted">{photosCount(g.faces)} faces</span>
-                </a>
-              ))}
-            </div>
+            <>
+              {/* Faces in photos from a friend house (1.6.0, owner question
+                  17): under their own "From <friend>" heading, never mixed
+                  with this house's people until someone names them. */}
+              {[null, ...Array.from(new Set(groups.map((g) => g.from_friend).filter(Boolean)))].map((from) => {
+                const these = groups.filter((g) => (g.from_friend || null) === from);
+                if (!these.length) return null;
+                return (
+                  <React.Fragment key={from || 'own'}>
+                    {from && <div className="label">From {from}</div>}
+                    <div className="faces-cards">
+                      {these.map((g) => (
+                        <a key={g.group_id} className="faces-card" href={peopleHref({ at: 'group', id: g.group_id })}
+                           onClick={(e) => { e.preventDefault(); go({ at: 'group', id: g.group_id }); }}>
+                          <FacesPersonThumb groupId={g.group_id}/>
+                          <span className="photos-muted">{photosCount(g.faces)} faces</span>
+                        </a>
+                      ))}
+                    </div>
+                  </React.Fragment>
+                );
+              })}
+            </>
           )}
         <div className="faces-row">
           <Button icon={more ? 'chevron-up' : 'chevron-down'} onClick={() => setMore(!more)}>

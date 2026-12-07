@@ -102,6 +102,11 @@ RESERVED_CONTAINER_NAMES = frozenset({
     # the fast-transfer helper (domovoi/friend_houses/direct_runtime.py).
     "domovoi-tor", "domovoi-fh-listener", "domovoi-fh-direct",
 })
+# Friend photos' decode-only containers (domovoi/friend_houses/photo_decoder.py,
+# 1.6.0): one photo per container, at most PHOTOS_DECODER_SLOTS at once,
+# named ``<prefix><slot>`` (with the house's suffix).
+PHOTOS_DECODER_PREFIX = "domovoi-fh-photos-"
+PHOTOS_DECODER_SLOTS = 2
 # A plugin's decode-only containers (domovoi/plugins_runtime/isolated.py):
 # the core builds the image and runs one container per friend, at most
 # DECODER_SLOTS at once, named ``<prefix><slug>-<slot>``. Any other running
@@ -111,7 +116,8 @@ DECODER_SLOTS = 4
 # The Friend Houses containers carry the house's suffix since 1.6.0
 # (domovoi/docker_names.py): every <name>-<suffix> is reserved too.
 RESERVED_CONTAINER_PREFIXES = ("domovoi-mpd-", DECODER_CONTAINER_PREFIX,
-                               "domovoi-tor-", "domovoi-fh-listener-", "domovoi-fh-direct-")
+                               "domovoi-tor-", "domovoi-fh-listener-", "domovoi-fh-direct-",
+                               PHOTOS_DECODER_PREFIX)
 # A Docker container name.
 CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\Z")
 
@@ -184,7 +190,7 @@ class Expected:
 
     name: str
     owner: str                     # "core" or "plugin:<slug>"
-    role: str                      # postgres | flyway | searxng | letta | mpd | tor | fh-listener | fh-direct | plugin-decoder | plugin | compose
+    role: str                      # postgres | flyway | searxng | letta | mpd | tor | fh-listener | fh-direct | fh-photos | plugin-decoder | plugin | compose
     label: str                     # plain words: "the database", "the music player for kitchen"
     state: str                     # one of STATES
     required: bool = True

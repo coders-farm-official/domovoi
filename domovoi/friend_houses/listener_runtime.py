@@ -82,6 +82,7 @@ SOURCES = (
     "friend_houses/plugin_wire.py",
     "friend_houses/pq.py",
     "friend_houses/session.py",
+    "friend_houses/share_wire.py",
 )
 
 # Paths inside the container.

@@ -297,6 +297,36 @@ def direct_expectation(*, image_id: str | None, hold: str | None = None) -> Expe
     )
 
 
+PHOTOS_IMAGE_TAG = "domovoi-fh-photos:latest"
+
+
+def photos_decoder_expectations(*, image_id: str | None, hold: str | None = None) -> list[Expected]:
+    """Friend photos' decode-only containers (1.6.0,
+    domovoi/friend_houses/photo_decoder.py): a photo that arrived from a
+    friend house is decoded only there, one photo per short-lived
+    container in a fixed slot. Like the plugins' decoders, there is no
+    running rule: STOPPED, meaning whenever one runs it must run the image
+    the core built (:func:`domovoi.container_guard.engine.note_photos_image`),
+    and nothing else may wear the names."""
+    from domovoi.container_guard.model import PHOTOS_DECODER_PREFIX, PHOTOS_DECODER_SLOTS
+
+    return [
+        Expected(
+            name=docker_names.docker_name(f"{PHOTOS_DECODER_PREFIX}{slot}"),
+            owner="core",
+            role="fh-photos",
+            label="the friend photos decoder",
+            state=STOPPED,
+            required=False,
+            image_ref=PHOTOS_IMAGE_TAG,
+            image_id=image_id,
+            recorded_only=True,
+            hold=hold,
+        )
+        for slot in range(PHOTOS_DECODER_SLOTS)
+    ]
+
+
 # ─── plugins' decode-only containers ──────────────────────────────────────
 
 def decoder_expectations(rows: Iterable[Any], baselines: dict[str, str | None],

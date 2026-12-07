@@ -46,6 +46,8 @@ STATUS_EVERY_SEC = 60.0
 STATUS_REFRESH_SEC = 3 * 3600
 ATTEMPT_KEEP_DAYS = 90
 INBOX_FRAMES = 16
+#: The helper's events that are not answers to an order (P2 shares).
+SHARE_EVENTS = frozenset({"share-index", "share-chunk", "share-item", "share-sent"})
 
 _STATE: dict[str, Any] = {
     "helper": None,      # HelperProc
@@ -345,6 +347,13 @@ class HelperProc:
                     self.bound = msg.get("bound") is True
                     if not self.ready.done():
                         self.ready.set_result(True)
+                    continue
+                if msg.get("ev") in SHARE_EVENTS and "id" not in msg:
+                    # A share's progress (1.6.0, P2): the have-list, a
+                    # finished item. share_transfer checks and lands it.
+                    from domovoi.friend_houses import share_transfer
+
+                    share_transfer.on_helper_event(msg)
                     continue
                 fut = self._waiting.pop(msg.get("id"), None) if isinstance(msg.get("id"), int) else None
                 if fut is not None and not fut.done():
@@ -1011,9 +1020,16 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
     house = await load_settings()
     reason = await _local_gate(f, house)
     retry = 0
-    if reason is None and offer.purpose is not dw.Purpose.TEST:
-        reason = dw.Reason.VERSION  # photos, files and calls come with P2-P4
-    if reason is None:
+    photos = offer.purpose is dw.Purpose.PHOTOS
+    if reason is None and photos:
+        # Photos (P2): only while a share from this friend is accepted here
+        # and within today's limits (share_transfer.expects).
+        from domovoi.friend_houses import share_transfer
+
+        reason = await share_transfer.expects(f.id)
+    elif reason is None and offer.purpose is not dw.Purpose.TEST:
+        reason = dw.Reason.VERSION  # files and calls come with P3-P4
+    if reason is None and not photos:
         used = await usage_today(f.id)
         reason = dr.daily_reason(size=dr.TEST_BYTES, friend_in_today=used["friend_in"],
                                  house_in_today=used["house_in"], house=house) or \
@@ -1078,6 +1094,13 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
                 a.move("step_ok")
                 a.steps.append((step, "ok"))
                 result.update(step=step, kind=str(out.get("remote_kind") or "")[:16] or None)
+                if photos:
+                    from domovoi.friend_houses import share_transfer
+
+                    got = await share_transfer.receive(h, live)
+                    result.update(outcome="connected", **{"in": int(got.get("bytes") or 0), "out": 0})
+                    a.move("finish")
+                    continue
                 tested = await h.call("test-transfer", timeout=TEST_TRANSFER_SEC, attempt=a.attempt_id.hex(),
                                       bytes=dr.TEST_BYTES)
                 if tested.get("ev") == "tested":
@@ -1233,6 +1256,82 @@ def _host_kind() -> str:
         return "linux"
 
 
+async def _connect_out(f: FriendInfo, house: dr.Settings, a: dr.Attempt, live: _Live, purpose: dw.Purpose,
+                       size: int, report: dict[str, Any], result: dict[str, Any],
+                       steps_report: list[dict[str, Any]] | None) -> Any:
+    """The initiator's side of an attempt, shared by Test with a friend
+    and a share's transfer (P2): prepare, probe (``report`` is filled in
+    place, so the router mapping is released whatever happens), OFFER,
+    the ANSWER, then every step in order until one connects. Returns the
+    helper; raises :class:`_Stop` (with ``a`` failed) when nothing
+    connected or the friend said no. ``steps_report`` (Test) gets each
+    step's sentence."""
+    name = f.name
+    h = helper()
+    if h is None:
+        raise HelperDown()
+    prep = await h.call("prepare", attempt=a.attempt_id.hex())
+    report.update(await probe(house, map_router=True))
+    mine = candidates(report, house)
+    live.signal = _Signal(f)
+    await live.signal.open()
+    steps = (dw.STEPS_PUNCH if house.punch else 0) | dw.STEPS_DIAL
+    live.pq_half_initiator = secrets.token_bytes(dw.PQ_HALF_SIZE)  # PQ-HYBRID 4
+    live.pq_offer_dfh2 = bool(getattr(live.signal.sess, "hybrid", False))
+    await live.signal.send(dw.offer(a.attempt_id, dw.Offer(
+        purpose, max(0, int(size)), bytes.fromhex(prep["public_key"]), bytes.fromhex(prep["token"]),
+        steps, tuple(mine), live.pq_half_initiator)))
+    a.move("send_offer")
+    got = await live.next(ANSWER_WAIT_SEC, dw.Type.ANSWER)
+    if got.type is dw.Type.CANCEL:
+        assert isinstance(got.msg, dw.Cancel)
+        a.fail(got.msg.reason)
+        raise _Stop()
+    ans = got.msg
+    assert isinstance(ans, dw.Answer)
+    if not ans.accept:
+        a.move("recv_answer_no")
+        a.fail(ans.reason or dw.Reason.DECLINED)
+        raise _Stop()
+    a.move("recv_answer_ok")
+    rtt = await live.signal.rtt()
+    result["tor_rtt"] = rtt  # Test shows it beside the speed
+    order = dr.step_order(mine={dw.Kind(c.kind).name.lower() for c in mine},
+                          theirs={dw.Kind(c.kind).name.lower() for c in ans.candidates},
+                          punch_here=house.punch, punch_there=bool(ans.steps & dw.STEPS_PUNCH))
+    for step in order:
+        a.move("send_go")
+        await live.signal.send(dw.go(a.attempt_id, dw.Go(_STEP_CODES[step], 0)))
+        delay = int(min(rtt / 2, 5.0) * 1000) if step == "punch" else 0
+        out = await h.call("attempt", timeout=STEP_SEC, attempt=a.attempt_id.hex(), initiator=True,
+                           remote_key=ans.key.hex(), remote_token=ans.token.hex(),
+                           remote=_cand_dicts(ans.candidates), step=step, delay_ms=delay,
+                           **attempt_pq_fields(live))
+        if out.get("ok"):
+            _mark_pq(live, out)
+            kind = str(out.get("remote_kind") or "")[:16]
+            a.move("step_ok")
+            a.steps.append((step, "ok"))
+            if steps_report is not None:
+                steps_report.append({"step": step, "ok": True,
+                                     "text": dr.connected_sentence(step, kind, friend=name)})
+            await live.signal.send(dw.result(a.attempt_id, dw.Result(True, _STEP_CODES[step], None, 0,
+                                                                     int(_kind_code(kind)))))
+            result.update(step=step, kind=kind or None)
+            break
+        why = dw.reason_from_code(str(out.get("reason"))) or dw.Reason.NO_PACKETS
+        a.move("step_failed")
+        a.steps.append((step, dw.REASON_CODES[why]))
+        if steps_report is not None:
+            steps_report.append({"step": step, "ok": False, "text": _step_failed(step, why, name)})
+        await live.signal.send(dw.result(a.attempt_id, dw.Result(False, None, why, 0, 0)))
+    if a.phase is not dr.Phase.CONNECTED:
+        a.move("give_up")
+        a.fail(give_up_reason(f.peer_status, report))
+        raise _Stop()
+    return h
+
+
 async def friend_test(friend_id: str) -> dict[str, Any]:
     """Test with a friend (TRANSPORT.md 9, 7-9): a full attempt with
     purpose ``test``, every step in order until one works, then 4 MB each
@@ -1275,65 +1374,8 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
     steps_report: list[dict[str, Any]] = []
     speed: dict[str, Any] | None = None
     try:
-        h = helper()
-        if h is None:
-            raise HelperDown()
-        prep = await h.call("prepare", attempt=a.attempt_id.hex())
-        report = await probe(house, map_router=True)
-        mine = candidates(report, house)
-        live.signal = _Signal(f)
-        await live.signal.open()
-        steps = (dw.STEPS_PUNCH if house.punch else 0) | dw.STEPS_DIAL
-        live.pq_half_initiator = secrets.token_bytes(dw.PQ_HALF_SIZE)  # PQ-HYBRID 4
-        live.pq_offer_dfh2 = bool(getattr(live.signal.sess, "hybrid", False))
-        await live.signal.send(dw.offer(a.attempt_id, dw.Offer(
-            dw.Purpose.TEST, dr.TEST_BYTES, bytes.fromhex(prep["public_key"]), bytes.fromhex(prep["token"]),
-            steps, tuple(mine), live.pq_half_initiator)))
-        a.move("send_offer")
-        got = await live.next(ANSWER_WAIT_SEC, dw.Type.ANSWER)
-        if got.type is dw.Type.CANCEL:
-            assert isinstance(got.msg, dw.Cancel)
-            a.fail(got.msg.reason)
-            raise _Stop()
-        ans = got.msg
-        assert isinstance(ans, dw.Answer)
-        if not ans.accept:
-            a.move("recv_answer_no")
-            a.fail(ans.reason or dw.Reason.DECLINED)
-            raise _Stop()
-        a.move("recv_answer_ok")
-        rtt = await live.signal.rtt()
-        order = dr.step_order(mine={dw.Kind(c.kind).name.lower() for c in mine},
-                              theirs={dw.Kind(c.kind).name.lower() for c in ans.candidates},
-                              punch_here=house.punch, punch_there=bool(ans.steps & dw.STEPS_PUNCH))
-        for step in order:
-            a.move("send_go")
-            await live.signal.send(dw.go(a.attempt_id, dw.Go(_STEP_CODES[step], 0)))
-            delay = int(min(rtt / 2, 5.0) * 1000) if step == "punch" else 0
-            out = await h.call("attempt", timeout=STEP_SEC, attempt=a.attempt_id.hex(), initiator=True,
-                               remote_key=ans.key.hex(), remote_token=ans.token.hex(),
-                               remote=_cand_dicts(ans.candidates), step=step, delay_ms=delay,
-                               **attempt_pq_fields(live))
-            if out.get("ok"):
-                _mark_pq(live, out)
-                kind = str(out.get("remote_kind") or "")[:16]
-                a.move("step_ok")
-                a.steps.append((step, "ok"))
-                steps_report.append({"step": step, "ok": True,
-                                     "text": dr.connected_sentence(step, kind, friend=name)})
-                await live.signal.send(dw.result(a.attempt_id, dw.Result(True, _STEP_CODES[step], None, 0,
-                                                                         int(_kind_code(kind)))))
-                result.update(step=step, kind=kind or None)
-                break
-            why = dw.reason_from_code(str(out.get("reason"))) or dw.Reason.NO_PACKETS
-            a.move("step_failed")
-            a.steps.append((step, dw.REASON_CODES[why]))
-            steps_report.append({"step": step, "ok": False, "text": _step_failed(step, why, name)})
-            await live.signal.send(dw.result(a.attempt_id, dw.Result(False, None, why, 0, 0)))
-        if a.phase is not dr.Phase.CONNECTED:
-            a.move("give_up")
-            a.fail(give_up_reason(f.peer_status, report))
-            raise _Stop()
+        h = await _connect_out(f, house, a, live, dw.Purpose.TEST, dr.TEST_BYTES, report, result,
+                               steps_report)
         tested = await h.call("test-transfer", timeout=TEST_TRANSFER_SEC, attempt=a.attempt_id.hex(),
                               bytes=dr.TEST_BYTES)
         if tested.get("ev") != "tested":
@@ -1342,7 +1384,7 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
         ms = max(1, int(tested.get("ms") or 1))
         speed = {"bytes_each_way": dr.TEST_BYTES, "ms": ms,
                  "mbit": round(2 * dr.TEST_BYTES * 8 / ms / 1000, 1),
-                 "rtt_ms": tested.get("rtt_ms"), "tor_rtt_ms": int(rtt * 1000)}
+                 "rtt_ms": tested.get("rtt_ms"), "tor_rtt_ms": int(float(result.get("tor_rtt") or 0) * 1000)}
         result.update(outcome="connected", **{"in": dr.TEST_BYTES, "out": dr.TEST_BYTES})
         a.move("finish")
     except _Stop:
@@ -1377,6 +1419,70 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
 
 class _Stop(Exception):
     pass
+
+
+async def run_initiator(f: FriendInfo, purpose: dw.Purpose, size: int, work) -> dict[str, Any]:
+    """An attempt this house starts for a share (P2): every step in order
+    until one connects (as Test with a friend), then ``work(h, live)``,
+    which returns ``{"in": bytes, "out": bytes}``. Returns ``{"ok": True}``
+    or ``{"ok": False, "reason": code}``; never raises for the network."""
+    house = await load_settings()
+    reason = await _local_gate(f, house) or dr.peer_gate(f.peer_proto, f.peer_status)
+    if reason is not None:
+        return {"ok": False, "reason": dw.REASON_CODES[reason]}
+    a = dr.Attempt(secrets.token_bytes(16), f.id, initiator=True, purpose=purpose)
+    reason = RATES.start(f.id, a.attempt_id)
+    if reason is not None:
+        return {"ok": False, "reason": dw.REASON_CODES[reason]}
+    live = _Live(a, f)
+    _LIVE[a.attempt_id] = live
+    await _record_start(a, f)
+    report: dict[str, Any] = {}
+    result = {"outcome": "failed", "step": None, "reason": None, "kind": None, "in": 0, "out": 0}
+    try:
+        h = await _connect_out(f, house, a, live, purpose, size, report, result, None)
+        moved = await work(h, live)
+        result.update(outcome="connected", **{"in": int(moved.get("in") or 0), "out": int(moved.get("out") or 0)})
+        a.move("finish")
+    except _Stop:
+        pass
+    except (HelperDown, KeyError, ValueError):
+        a.fail(dw.Reason.HELPER_DOWN)
+    except asyncio.TimeoutError:
+        a.fail(dw.Reason.NO_PACKETS)
+    except dr.BadTransition:
+        a.fail(dw.Reason.CANCELLED)
+    except ShareStopped as e:
+        a.fail(e.reason)
+    except Exception as e:  # noqa: BLE001 — the share waits and tries again
+        log.info("fast transfer: a share's attempt failed (%s)", type(e).__name__)
+        a.fail(dw.Reason.NO_PACKETS)
+    finally:
+        if live.signal is not None and result["outcome"] != "connected":
+            try:
+                await live.signal.send(dw.cancel(a.attempt_id, dw.Cancel(a.reason or dw.Reason.CANCELLED, 0)))
+            except Exception:  # noqa: BLE001
+                pass
+        await _end(live, report, result)
+    if result["outcome"] == "connected":
+        return {"ok": True}
+    return {"ok": False, "reason": dw.REASON_CODES[a.reason or dw.Reason.NO_PACKETS]}
+
+
+class ShareStopped(Exception):
+    """A share's transfer stopped for a reason a person is told."""
+
+    def __init__(self, reason: dw.Reason) -> None:
+        super().__init__(reason.name)
+        self.reason = reason
+
+
+def live_for_friend(friend_id: str) -> Any:
+    """The live attempt with a friend, if any (a share's cancel ends it)."""
+    for live in _LIVE.values():
+        if live.friend.id == friend_id:
+            return live
+    return None
 
 
 def _kind_code(kind: str) -> int:

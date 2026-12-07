@@ -106,12 +106,33 @@ async function hashList (source, chunkSize = CHUNK_SIZE) {
   return out
 }
 
+// The speed cap ("use at most N Mbit/s"): a token bucket of one second's
+// worth, so a share never goes faster than the household asked. Null: no
+// cap. `now` and `sleep` are for tests.
+function pacer (mbit, { now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  if (!mbit) return null
+  const rate = mbit * 1000 * 1000 / 8 / 1000 // bytes per millisecond
+  let tokens = rate * 1000
+  let last = now()
+  return async function take (n) {
+    for (;;) {
+      const t = now()
+      tokens = Math.min(rate * 1000, tokens + (t - last) * rate)
+      last = t
+      if (tokens >= n || tokens >= rate * 1000) { tokens -= n; return }
+      await sleep(Math.ceil((n - tokens) / rate))
+    }
+  }
+}
+
 class Sender {
-  constructor (transport, shareId, source, { chunkSize = CHUNK_SIZE } = {}) {
+  constructor (transport, shareId, source, { chunkSize = CHUNK_SIZE, pace = null, onSent = null } = {}) {
     this.t = transport
     this.shareId = shareId
     this.source = source
     this.chunkSize = chunkSize
+    this.pace = pace
+    this.onSent = onSent
     this.count = chunkCount(source.total, chunkSize)
     this.sent = 0
     this.bytes = 0
@@ -149,7 +170,9 @@ class Sender {
       c[21] = flags
       c.writeUInt32BE(len, 22)
       data.copy(c, 26)
+      if (this.pace) await this.pace(c.length)
       this.t.send(c)
+      if (this.onSent) this.onSent(len)
       this.sent++
       this.bytes += c.length
     }
@@ -326,8 +349,177 @@ function nullSink () {
   return { write: async () => {}, finish: async () => {} }
 }
 
+// ─── shares: several files over one link (FRIEND-SHARES 5.3) ─────────────
+//
+// A share's photos or files each move as their own transfer above, on a
+// sub-id of their own: SHA-256(share_id || index u32)[:16]. On the share's
+// id itself:
+//   0x15 INDEX  count u32, then per item: size u64, digest[32] (the SHA-256
+//               of that item's chunk-hash list). Its SHA-256 is the
+//               hashlist the signed offer carried: the receiver checks it
+//               before it asks for anything.
+//   0x16 OPEN   index u32: the receiver asks for one item (one at a time,
+//               so it controls the pace and its disk).
+//   0x13 DONE   the receiver has every item it wanted.
+//   0x14 ABORT  reason u8.
+const S = Object.freeze({ INDEX: 0x15, OPEN: 0x16 })
+const INDEX_ENTRY = 40
+const SHARE_ITEMS_MAX = 500
+
+function itemId (shareId, index) {
+  const b = Buffer.alloc(20)
+  shareId.copy(b, 0)
+  b.writeUInt32BE(index, 16)
+  return sha256(b).subarray(0, 16)
+}
+
+// A file in the outbox staging folder (mounted read-only), read at
+// offsets. Its size is the one core gave: a file that shrinks while it is
+// sent fails here, one changed in place fails its hashes at the receiver.
+function fileSource (filePath, size) {
+  const fsp = require('node:fs/promises')
+  let fh = null
+  return {
+    total: size,
+    read: async (offset, length) => {
+      if (!fh) fh = await fsp.open(filePath, 'r')
+      const buf = Buffer.alloc(length)
+      const { bytesRead } = await fh.read(buf, 0, length, offset)
+      if (bytesRead !== length) throw new TransferError('changed', 'the file changed while it was being sent')
+      return buf
+    },
+    close: async () => { if (fh) { const h = fh; fh = null; await h.close() } }
+  }
+}
+
+class ShareSender {
+  // items: [{ source }], in index order. mbit: the speed cap, or null.
+  constructor (mux, transport, shareId, items, { chunkSize = CHUNK_SIZE, mbit = null, onSent = null } = {}) {
+    if (!items.length || items.length > SHARE_ITEMS_MAX) throw new TransferError('damaged', 'items')
+    Object.assign(this, { mux, t: transport, shareId, items, chunkSize, pace: pacer(mbit), onSent })
+    this.opened = new Map()
+    this.bytes = 0
+    this.done = new Promise((resolve, reject) => { this._resolve = resolve; this._reject = reject })
+    this.done.catch(() => {})
+  }
+
+  async start () {
+    const index = Buffer.alloc(this.items.length * INDEX_ENTRY)
+    for (let i = 0; i < this.items.length; i++) {
+      const src = this.items[i].source
+      const digest = sha256(await hashList(src, this.chunkSize))
+      index.writeBigUInt64BE(BigInt(src.total), i * INDEX_ENTRY)
+      digest.copy(index, i * INDEX_ENTRY + 8)
+    }
+    const m = head(S.INDEX, this.shareId, 4 + index.length)
+    m.writeUInt32BE(this.items.length, 17)
+    index.copy(m, 21)
+    this.t.send(m)
+    return sha256(index)
+  }
+
+  async onMessage (type, body) {
+    if (type === T.DONE) {
+      await this._close()
+      return this._resolve({ bytes: this.bytes, items: this.opened.size })
+    }
+    if (type === T.ABORT) return this.fail(new TransferError(ABORT_NAMES[body[0]] || 'damaged', 'the other house stopped'))
+    if (type !== S.OPEN || body.length !== 4) throw new TransferError('damaged', 'unexpected message')
+    const index = body.readUInt32BE(0)
+    if (index >= this.items.length || this.opened.has(index)) throw new TransferError('damaged', 'bad open')
+    const sender = new Sender(this.t, itemId(this.shareId, index), this.items[index].source,
+      { chunkSize: this.chunkSize, pace: this.pace, onSent: this.onSent })
+    this.opened.set(index, sender)
+    this.mux.add(sender.shareId, sender)
+    sender.done.then(r => { this.bytes += r.bytes }, err => this.fail(err))
+    await sender.start()
+  }
+
+  async _close () {
+    for (const it of this.items) { if (it.source.close) await it.source.close().catch(() => {}) }
+  }
+
+  fail (err) {
+    this._close().finally(() => this._reject(err))
+  }
+}
+
+class ShareReceiver {
+  // expected: the offer's hashlist (32 bytes); count: its item count.
+  // opts: sinkFor(i), haveFor(i) -> chunk indexes, skip (Set of indexes
+  // already held here), maxItemBytes, onIndex(entries), onChunk(i, chunk),
+  // onItem(i, entry) -> Promise (core checks and lands it).
+  constructor (mux, transport, shareId, expected, count, opts) {
+    Object.assign(this, { mux, t: transport, shareId, expected, count })
+    this.o = Object.assign({ skip: new Set(), haveFor: () => [], onIndex: () => {}, onChunk: () => {}, onItem: async () => {} }, opts)
+    this.done_ = new Set()
+    this.bytes = 0
+    this.done = new Promise((resolve, reject) => { this._resolve = resolve; this._reject = reject })
+    this.done.catch(() => {})
+  }
+
+  async onMessage (type, body) {
+    if (type === T.ABORT) return this._reject(new TransferError(ABORT_NAMES[body[0]] || 'damaged', 'the other house stopped'))
+    if (type !== S.INDEX || this.entries) throw new TransferError('damaged', 'unexpected message')
+    if (body.length !== 4 + this.count * INDEX_ENTRY || body.readUInt32BE(0) !== this.count) return this._abort(ABORT.PROTOCOL, 'damaged')
+    const index = body.subarray(4)
+    if (!crypto.timingSafeEqual(sha256(index), this.expected)) return this._abort(ABORT.DAMAGED, 'damaged')
+    this.entries = []
+    for (let i = 0; i < this.count; i++) {
+      const size = Number(index.readBigUInt64BE(i * INDEX_ENTRY))
+      if (!Number.isSafeInteger(size)) return this._abort(ABORT.PROTOCOL, 'damaged')
+      this.entries.push({ size, digest: Buffer.from(index.subarray(i * INDEX_ENTRY + 8, i * INDEX_ENTRY + 40)) })
+    }
+    if (this.o.maxItemBytes !== undefined && this.entries.some(e => e.size > this.o.maxItemBytes)) return this._abort(ABORT.TOO_BIG, 'too_big')
+    this.o.onIndex(this.entries)
+    return this._next()
+  }
+
+  _next () {
+    let i = 0
+    while (i < this.count && (this.o.skip.has(i) || this.done_.has(i))) i++
+    if (i >= this.count) {
+      this.t.send(head(T.DONE, this.shareId, 0))
+      return this._resolve({ bytes: this.bytes, items: this.done_.size })
+    }
+    const entry = this.entries[i]
+    const r = new Receiver(this.t, itemId(this.shareId, i), entry.digest, this.o.sinkFor(i), {
+      maxBytes: entry.size, have: this.o.haveFor(i), onProgress: p => this.o.onChunk(i, p.index)
+    })
+    this.mux.add(r.shareId, r)
+    r.done.then(async res => {
+      this.bytes += res.bytes
+      await this.o.onItem(i, entry)
+      this.done_.add(i)
+      return this._next()
+    }).catch(err => this._reject(err instanceof TransferError ? err : new TransferError('damaged', err.message)))
+    const o = head(S.OPEN, this.shareId, 4)
+    o.writeUInt32BE(i, 17)
+    this.t.send(o)
+  }
+
+  _abort (code, name) {
+    const a = head(T.ABORT, this.shareId, 1)
+    a[17] = code
+    this.t.send(a)
+    this._reject(new TransferError(name))
+  }
+
+  fail (err) { this._reject(err) }
+}
+
+// The chunk indexes set in a have-list bitmap (bit i of byte i >> 3, low
+// bit first).
+function bitsOf (buf) {
+  const out = []
+  if (!buf) return out
+  for (let i = 0; i < buf.length * 8; i++) if (buf[i >> 3] & (1 << (i & 7))) out.push(i)
+  return out
+}
+
 module.exports = {
-  CHUNK_SIZE, WINDOW, BAD_PER_CHUNK, BAD_PER_SHARE, T, ABORT, TransferError,
+  bitsOf,
+  CHUNK_SIZE, WINDOW, BAD_PER_CHUNK, BAD_PER_SHARE, T, S, ABORT, TransferError,
   Sender, Receiver, Mux, pack, unpack, hashList, bufferSource, testSource, fileSink, nullSink,
-  chunkCount, chunkLength, sha256
+  fileSource, itemId, ShareSender, ShareReceiver, pacer, chunkCount, chunkLength, sha256
 }

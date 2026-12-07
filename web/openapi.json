@@ -26245,6 +26245,785 @@
         }
       }
     },
+    "/api/friend-houses/shares": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares List",
+        "description": "Shares in and out, newest first, each with its plain sentence. Guests 401.",
+        "operationId": "shares_list_api_friend_houses_shares_get",
+        "parameters": [
+          {
+            "name": "dir",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dir"
+            }
+          },
+          {
+            "name": "friend_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Friend Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/available": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Available",
+        "description": "Whether this phone or browser may share (else the controls are hidden).",
+        "operationId": "shares_available_api_friend_houses_shares_available_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/events": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Events",
+        "description": "``share_offer`` / ``share_arrived`` events and the share unread counts.",
+        "operationId": "shares_events_api_friend_houses_shares_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/seen": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Seen",
+        "description": "``{ids?}``: arrivals someone here has seen.",
+        "operationId": "shares_seen_api_friend_houses_shares_seen_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/settings": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Settings",
+        "operationId": "shares_settings_api_friend_houses_shares_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Settings Put",
+        "description": "Who may share (people or admins), \"make photos smaller\" by default,\nremove locations from pictures sent as files (P3).",
+        "operationId": "shares_settings_put_api_friend_houses_shares_settings_put",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/senders": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Senders",
+        "operationId": "shares_senders_api_friend_houses_shares_senders_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/senders/{friend_id}/{handle}": {
+      "delete": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Sender Delete",
+        "operationId": "shares_sender_delete_api_friend_houses_shares_senders__friend_id___handle__delete",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          },
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Handle"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share One",
+        "operationId": "share_one_api_friend_houses_shares__share_id__get",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/accept": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Accept",
+        "description": "``{album_name?, private?, allow_sender?}``: ``allow_sender`` needs an\nadmin; ``private`` a linked person; children never.",
+        "operationId": "share_accept_api_friend_houses_shares__share_id__accept_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/decline": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Decline",
+        "operationId": "share_decline_api_friend_houses_shares__share_id__decline_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/later": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Later",
+        "operationId": "share_later_api_friend_houses_shares__share_id__later_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/cancel": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Cancel",
+        "operationId": "share_cancel_api_friend_houses_shares__share_id__cancel_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/retry": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Retry",
+        "operationId": "share_retry_api_friend_houses_shares__share_id__retry_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/{share_id}/approve": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Share Approve",
+        "description": "An admin checked the photos of children (owner question 2).",
+        "operationId": "share_approve_api_friend_houses_shares__share_id__approve_post",
+        "parameters": [
+          {
+            "name": "share_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Share Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/direct/friends/{friend_id}/sharing": {
+      "put": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Sharing",
+        "description": "``{auto_accept_gb, ask_each_batch}`` for one friend.",
+        "operationId": "friend_sharing_api_friend_houses_direct_friends__friend_id__sharing_put",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/share-preview": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Share Preview",
+        "description": "The share sheet's facts: ``{album_id}`` or ``{item_ids}``, and the friend.",
+        "operationId": "photos_share_preview_api_photos_share_preview_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}/share": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Album Share",
+        "description": "``{friend_id, resize, accept_notice?}``: the album's creator or an\nadmin, and allowed to share; a private album only by its owner.",
+        "operationId": "photos_album_share_api_photos_albums__album_id__share_post",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}/share/{friend_id}": {
+      "delete": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Album Unshare",
+        "operationId": "photos_album_unshare_api_photos_albums__album_id__share__friend_id__delete",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          },
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/albums/{album_id}/stop-following": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Stop Following",
+        "operationId": "photos_stop_following_api_photos_albums__album_id__stop_following_post",
+        "parameters": [
+          {
+            "name": "album_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Album Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/send-to-friend": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Send To Friend",
+        "description": "``{friend_id, item_ids (\u2264500), resize, accept_notice?}``. Received\nphotos are left out and counted (409 ``received_item`` when only\nreceived photos were picked).",
+        "operationId": "photos_send_to_friend_api_photos_send_to_friend_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/photos/items/{item_id}/make-own-copy": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Photos Make Own Copy",
+        "description": "\"Make my own copy\" of a received photo (a linked person).",
+        "operationId": "photos_make_own_copy_api_photos_items__item_id__make_own_copy_post",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/away/enroll": {
       "post": {
         "tags": [

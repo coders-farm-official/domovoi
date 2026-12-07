@@ -212,7 +212,10 @@ async def flush(house_key: bytes) -> int:
         from domovoi.friend_houses import shared_lists
 
         changes = await shared_lists.queued_envelopes(house_key)
-        if friend is None or friend.state != "active" or not (queued or changes):
+        from domovoi.friend_houses import shares
+
+        share_envs = await shares.queued_envelopes(house_key)
+        if friend is None or friend.state != "active" or not (queued or changes or share_envs):
             return 0
         keys = fid.load()
         hello = await _service().my_hello()
@@ -249,6 +252,15 @@ async def flush(house_key: bytes) -> int:
                     if kind is not fs.Kind.MESSAGE_ACK:
                         break
                     await shared_lists.mark_sent(msg_id)
+                else:
+                    # Share offers and answers (1.6.0) last: small, signed,
+                    # and never the photos themselves.
+                    for msg_id, env in share_envs:
+                        await sess.send(fs.Kind.MESSAGE, env)
+                        kind, _ = await _await_ack(sess, msg_id)
+                        if kind is not fs.Kind.MESSAGE_ACK:
+                            break
+                        await shares.mark_sent(msg_id)
         except fs.SessionRefused as e:
             await _note_failure([r[0] for r in queued[sent:]], str(e))
         finally:
@@ -319,7 +331,8 @@ async def flush_all() -> None:
             "SELECT house_key FROM friend_houses_messages WHERE direction = 'out' AND state = 'queued' "
             "UNION SELECT sp.house_key FROM friend_houses_space_ops o "
             "JOIN friend_houses_spaces sp ON sp.id = o.space_id "
-            "WHERE o.direction = 'out' AND o.state = 'queued'"))]
+            "WHERE o.direction = 'out' AND o.state = 'queued' "
+            "UNION SELECT house_key FROM friend_share_envelopes WHERE state = 'queued'"))]
     # Friends at once (a few at a time), each with a deadline: one that
     # never acks and keeps the session alive can't hold up the rest (audit
     # R6 FH-15).

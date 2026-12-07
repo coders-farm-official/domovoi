@@ -152,6 +152,9 @@ const PhotosOrgSelectBar = ({ sel, album = null, onChanged }) => {
     <div className="photos-org-row" role="toolbar" aria-label="selected photos">
       <span>{ids.length.toLocaleString()} selected</span>
       <Button variant="primary" icon="folder-plus" disabled={!ids.length || busy} onClick={() => setAdding(true)}>Add to album</Button>
+      {typeof FhShareSendButton === 'function' && !(album && album.follows) && (
+        <FhShareSendButton ids={ids} onDone={(m) => { setMsg(m); sel.stop(); }}/>
+      )}
       {album && album.can_change_items && (
         <Button icon="minus" disabled={!ids.length || busy} onClick={remove}>Remove from album</Button>
       )}
@@ -339,6 +342,8 @@ const PhotosOrgAlbum = ({ id }) => {
         </div>
       )}
       {msg && <div className="photos-muted" role="status">{msg}</div>}
+      {/* Friend houses (1.6.0, friend_shares.jsx): share, follow, stop. */}
+      {typeof FhShareAlbumBar === 'function' && <FhShareAlbumBar album={album} onChanged={reread}/>}
       <PhotosOrgSelectBar sel={sel} album={album} onChanged={reread}/>
       {!list.loading && !list.error && list.items.length === 0 && (
         <Empty title="nothing in this album yet"
@@ -603,6 +608,7 @@ const PhotosOrgDetailsExtras = ({ item, d, onClose }) => {
           ))}
         </div>
       )}
+      {typeof FhShareOwnCopy === 'function' && <FhShareOwnCopy id={id}/>}
       {msg && <div className="photos-muted" role="status">{msg}</div>}
       {adding && <PhotosOrgAddToAlbum ids={[id]} onClose={(done) => { setAdding(false); if (done) { setMsg(done); reread(); } }}/>}
     </section>

@@ -72,7 +72,11 @@ KIND_TEXT = 1
 KIND_SPACE = 2
 # Plugin mail (1.5.0): the body layout is in the module docstring.
 KIND_PLUGIN = 3
-KINDS = frozenset({KIND_TEXT, KIND_SPACE, KIND_PLUGIN})
+# A share offer or its answer (1.6.0, FRIEND-SHARES 5.3): the body is
+# domovoi/friend_houses/share_wire.py's, signed under CTX_SHARE. Its own
+# budget (DIRECT signalling's), never people's messages'.
+KIND_SHARE = 4
+KINDS = frozenset({KIND_TEXT, KIND_SPACE, KIND_PLUGIN, KIND_SHARE})
 #: The kinds that are people's messages and lists (the 60-an-hour budget).
 PEOPLE_KINDS = frozenset({KIND_TEXT, KIND_SPACE})
 TEXT_MAX_CHARS = 2000            # Limits p4
@@ -100,6 +104,20 @@ PLUGIN_ENVELOPE_MAX = _HEADER.size + PLUGIN_BODY_MAX + SIGNATURE
 
 class BadEnvelope(ValueError):
     """Refused. Never says more than that to the sender."""
+
+
+def context(kind: int) -> bytes:
+    """The signing context of a kind: shares have their own."""
+    return fid.CTX_SHARE if kind == KIND_SHARE else fid.CTX_MESSAGE
+
+
+def _check_share(body: bytes) -> None:
+    from domovoi.friend_houses import share_wire
+
+    try:
+        share_wire.parse_body(body)
+    except share_wire.BadShare as exc:
+        raise BadEnvelope("share body") from exc
 
 
 @dataclass(frozen=True)
@@ -299,13 +317,15 @@ def signed(keys: fid.HouseKeys, *, kind: int, to: bytes, body: bytes, epoch: byt
         raise ValueError("body too large")
     if kind == KIND_PLUGIN:
         parse_plugin_body(body)
+    if kind == KIND_SHARE:
+        _check_share(body)
     if msg_id is not None and len(msg_id) != 16:
         raise ValueError("msg_id is 16 bytes")
     draft = Envelope(kind, keys.house_key, to, msg_id or secrets.token_bytes(16), epoch, seq,
                      sent_at, body)
     return Envelope(draft.kind, draft.sender, draft.recipient, draft.msg_id, draft.epoch,
                     draft.seq, draft.sent_at, draft.body,
-                    keys.sign(fid.CTX_MESSAGE, draft.signed_part()))
+                    keys.sign(context(kind), draft.signed_part()))
 
 
 def parse(data: bytes, *, sender: bytes, recipient: bytes) -> Envelope:
@@ -325,7 +345,7 @@ def parse(data: bytes, *, sender: bytes, recipient: bytes) -> Envelope:
     if not (secrets.compare_digest(frm, sender) and secrets.compare_digest(to, recipient)):
         raise BadEnvelope("not from this sender to this house")
     signed_part, signature = bytes(data[: -SIGNATURE]), bytes(data[-SIGNATURE:])
-    if not fid.verify(frm, fid.CTX_MESSAGE, signed_part, signature):
+    if not fid.verify(frm, context(kind), signed_part, signature):
         raise BadEnvelope("signature")
     body = signed_part[_HEADER.size:]
     if kind == KIND_TEXT:
@@ -337,6 +357,8 @@ def parse(data: bytes, *, sender: bytes, recipient: bytes) -> Envelope:
             raise BadEnvelope("text length")
     elif kind == KIND_PLUGIN:
         parse_plugin_body(body)  # kind-specific bounds (review D12)
+    elif kind == KIND_SHARE:
+        _check_share(body)
     return Envelope(kind, frm, to, msg_id, epoch, seq, sent_at, body, signature)
 
 
