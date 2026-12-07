@@ -91,7 +91,7 @@ CATALOGUE_DEADLINE_SEC = 240.0
 #: ``?refresh=true`` rebuilds the catalogue at most this often.
 REFRESH_MIN_SEC = 600.0
 HTTP_TIMEOUT_SEC = 30.0
-FILE_CACHE_CONTROL = "public, max-age=86400"
+FILE_CACHE_CONTROL = "private, max-age=86400"
 NOTIFY_CHANNEL = "fonts_changed"
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")

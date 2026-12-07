@@ -18,7 +18,6 @@ outermost wrapper. So the last one registered sees a request first.
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any, Awaitable, Callable
 
 from starlette.requests import Request
@@ -308,6 +307,9 @@ class MediaCookieMiddleware:
     site can't make the browser present it), path ``/``. No ``secure``: v1
     runs over LAN HTTP. Never fatal: a failure here costs a picture, not
     the answer it rides on.
+
+    The name says media, but the cookie opens every GET/HEAD behind
+    ``require_device_read`` (the household read half), never a write.
     """
 
     def __init__(self, app: Any) -> None:
@@ -338,11 +340,7 @@ async def _media_cookie_header(scope: Scope) -> bytes | None:
     current = request.cookies.get(name)
     try:
         async with session_scope() as s:
-            if current:
-                expiry = await admin_auth.media_cookie_expiry(s, current)
-                if expiry is not None and expiry - time.time() > admin_auth.MEDIA_COOKIE_REFRESH_SEC:
-                    return None
-            minted = await admin_auth.issue_media_cookie(s)
+            minted = await admin_auth.refresh_media_cookie(s, current)
     except Exception as e:  # noqa: BLE001 — never fail the answer for it
         log.warning("media cookie not issued: %s", e)
         return None

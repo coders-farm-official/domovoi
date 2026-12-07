@@ -181,13 +181,95 @@ async def test_expired_tampered_and_overlong_cookies_are_refused_uncharged(mater
 
 
 @pytest.mark.asyncio
-async def test_a_throttled_source_is_not_let_through_on_the_cookie(material) -> None:
+async def test_a_throttled_source_presenting_a_token_stays_429_cookie_alone_reads(material) -> None:
     cookie = await _mint()
     async with _client(cookie) as c:
         statuses = [(await c.get("/read", headers={HEADER: "wrong-guess"})).status_code
                     for _ in range(12)]
         assert 429 in statuses
+        # A token presented again: the 429 stands, the cookie beside it
+        # does not lift it.
         assert (await c.get("/read", headers={HEADER: "wrong-guess"})).status_code == 429
+        # The cookie alone from the same throttled source still reads
+        # (accepted: a cookie is no token guess).
+        assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("127.0.0.1") > 0
+        assert (await c.get("/read")).status_code == 200
+
+
+# Shapes that used to crash the check into a 503: "²" passes str.isdigit()
+# and then int() raises; a non-ASCII MAC makes hmac.compare_digest raise.
+def _bad_shapes(good: str) -> list[str]:
+    expiry, _, mac = good.partition(".")
+    return [
+        f"{expiry[:-1]}².{mac}",
+        f"³{expiry[1:]}.{mac}",
+        f"{expiry}.{mac[:-1]}é",
+        f"{expiry}.{mac}é",
+        f"{expiry}.{mac[:-1]}",          # 42 characters
+        f"{expiry}.{mac}A",              # 44 characters
+        f"{expiry}.{mac[:-1]}=",         # padding is not our alphabet
+        f" {expiry}.{mac[:-1]}+",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bad_characters_are_refused_never_raise(material) -> None:
+    good = await _mint()
+    for value in _bad_shapes(good):
+        assert await admin_auth.media_cookie_expiry(None, value) is None, value
+        assert await admin_auth.refresh_media_cookie(None, value) is not None, value
+    assert await admin_auth.media_cookie_expiry(None, good) is not None
+
+
+@pytest.mark.asyncio
+async def test_bad_characters_on_the_wire_are_401_and_uncharged(material) -> None:
+    good = await _mint()
+    app = _app()
+    for value in _bad_shapes(good):
+        raw = f"{NAME}={value}".encode("utf-8")
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            for _ in range(4):
+                r = await c.get("/read", headers={"cookie": raw})
+                assert r.status_code == 401, (value, r.status_code, r.text)
+    assert admin_auth.DEVICE_TOKEN_BACKOFF.retry_after("127.0.0.1") == 0
+
+
+@pytest.mark.asyncio
+async def test_a_good_cookie_behind_a_bad_one_still_reads(material) -> None:
+    good = await _mint()
+    for bad in [*_bad_shapes(good), "garbage", f"{good.partition('.')[0]}.{'A' * 43}"]:
+        raw = f"{NAME}={bad}; {NAME}_6370={good}".encode("utf-8")
+        async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as c:
+            r = await c.get("/read", headers={"cookie": raw})
+        assert r.status_code == 200, (bad, r.status_code)
+
+
+@pytest.mark.asyncio
+async def test_key_and_token_hash_are_read_once_per_request(monkeypatch, material) -> None:
+    good = await _mint()
+    calls: list[int] = []
+    real = admin_auth._media_cookie_material
+
+    async def counting(s, *, mint_key: bool = False):
+        calls.append(1)
+        return await real(s, mint_key=mint_key)
+
+    monkeypatch.setattr(admin_auth, "_media_cookie_material", counting)
+    expiry = good.partition(".")[0]
+    wrong = [f"{expiry}.{c * 43}" for c in "ABC"]
+    raw = "; ".join(
+        [f"{NAME}_{6370 + i}={w}" for i, w in enumerate(wrong)] + [f"{NAME}_7000={good}"]
+    )
+    async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as c:
+        r = await c.get("/read", headers={"cookie": raw})
+    assert r.status_code == 200
+    assert len(calls) == 1
+    # Nothing well-shaped and alive: the database is not asked at all.
+    calls.clear()
+    async with AsyncClient(transport=ASGITransport(app=_app()), base_url="http://test") as c:
+        r = await c.get("/read", headers={"cookie": f"{NAME}=garbage"})
+    assert r.status_code == 401
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -323,6 +405,123 @@ async def test_one_key_is_shared_and_kept(_db) -> None:
     assert len(first[0]) >= 32
 
 
+@requires_db
+@pytest.mark.asyncio
+async def test_a_bad_cookie_under_the_right_name_is_replaced(_db) -> None:
+    async with web_client() as c:
+        await claim_admin(c)
+        token = await db_device_token()
+        c.cookies.clear()
+        for bad in ("garbage", "17².x", "1.éé"):
+            raw = f"{NAME}_6370={bad}".encode("utf-8")
+            r = await c.get(READ_ROUTE, headers={**HOST, HEADER: token, "cookie": raw})
+            assert r.status_code == 200, (bad, r.text)
+            [header] = _media_set_cookies(r)
+            name, value = _cookie_value(header)
+            assert name == f"{NAME}_6370"
+            assert value != bad
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_renew_endpoint_mints_on_a_token_only(_db) -> None:
+    async with web_client() as c:
+        await claim_admin(c)
+        token = await db_device_token()
+        c.cookies.clear()
+        r = await c.get("/api/auth/media-cookie", headers={**HOST, HEADER: token})
+        assert r.status_code == 204, r.text
+        assert r.headers["cache-control"] == "no-store"
+        [header] = _media_set_cookies(r)
+        name, value = _cookie_value(header)
+        # The cookie alone is not enough for the renew call (device tier,
+        # not the read half): it cannot keep itself alive.
+        c.cookies.set(name, value)
+        r = await c.get("/api/auth/media-cookie", headers=HOST)
+        assert r.status_code == 401
+        assert _media_set_cookies(r) == []
+
+
+# ─── Gated media is never cached by a shared cache ───────────────────────
+
+_REPO = Path(__file__).resolve().parents[2]
+PRIVATE_CACHE_FILES = (
+    "web/backend/api/audio_serve.py",
+    "web/backend/api/images.py",
+    "web/backend/api/music.py",
+    "web/backend/api/fonts.py",
+)
+
+
+def test_gated_media_answers_are_cache_control_private() -> None:
+    import re
+
+    for rel in PRIVATE_CACHE_FILES:
+        src = (_REPO / rel).read_text(encoding="utf-8")
+        assert not re.search(r"""["']public\b""", src), f"{rel}: a Cache-Control: public is back"
+    from web.backend.api import audio_serve, fonts, music
+
+    assert music._COVER_CACHE_CONTROL.startswith("private,")
+    assert music._COVER_MISS_CACHE_CONTROL.startswith("private,")
+    assert fonts.FILE_CACHE_CONTROL.startswith("private,")
+    assert '"Cache-Control": "private, max-age=86400"' in (
+        _REPO / "web/backend/api/images.py").read_text(encoding="utf-8")
+    assert '"Cache-Control": "private, max-age=86400"' in (
+        _REPO / "web/backend/api/audio_serve.py").read_text(encoding="utf-8")
+    assert audio_serve  # imported: the module still loads
+
+
+# ─── Writes on the read gate: a closed list ───────────────────────────────
+
+# Every non-GET route whose dependency tree holds require_device_read, and
+# whether it ALSO wears a gate that never reads the media cookie or the
+# query token (require_device / an admin gate). The ones with only the read
+# gate are the two writes a read-tier caller may make; a new one must be
+# looked at (and added here) on purpose.
+_STRONG = {
+    "require_device", "require_device_after_setup", "require_admin_mutation",
+    "require_admin_security", "require_admin_read", "require_admin_security_read",
+}
+EXPECTED_READ_GATE_WRITES = {
+    ("web", "POST", "/api/documents/convert/docx"): False,
+    ("web", "POST", "/api/files/download-ticket"): False,
+    ("web", "POST", "/api/videos/position"): True,
+    ("web", "DELETE", "/api/videos/position"): True,
+}
+
+
+def _calls(dependant) -> list:
+    out = []
+    for d in dependant.dependencies:
+        out.append(d.call)
+        out.extend(_calls(d))
+    return out
+
+
+def test_the_non_get_routes_on_the_read_gate_are_a_closed_list() -> None:
+    from fastapi.routing import APIRoute
+
+    from domovoi.main import app as core_app
+    from web.backend.main import app as web_app
+
+    found = {}
+    for service, app in (("web", web_app), ("core", core_app)):
+        for route in app.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            calls = _calls(route.dependant)
+            if admin_auth.require_device_read not in calls:
+                continue
+            strong = any(getattr(c, "__name__", "") in _STRONG
+                         and getattr(c, "__module__", "") == admin_auth.__name__ for c in calls)
+            for method in sorted(set(route.methods) - {"GET", "HEAD"}):
+                found[(service, method, route.path)] = strong
+    assert found == EXPECTED_READ_GATE_WRITES
+    only_read = sorted(k for k, strong in found.items() if not strong)
+    assert only_read == [("web", "POST", "/api/documents/convert/docx"),
+                         ("web", "POST", "/api/files/download-ticket")]
+
+
 # ─── The dashboard: withDeviceToken ───────────────────────────────────────
 
 _LOCATION = "location: { host: 'domovoi.lan:6369', hostname: 'domovoi.lan', protocol: 'http:', "
@@ -357,6 +556,42 @@ SCENARIOS = {
             other: h.w.withDeviceToken('{OTHER}/api/images/thumb?path=a.jpg'),
             otherBare: h.w.withDeviceToken('{OTHER}/api/chat/uploads/abc'),
           }};
+        """,
+    },
+    "recover_renews_once": {
+        "storage": {"domovoi-device-token": "alex-household-token"},
+        "responses": [{"status": 204, "body": ""}],
+        "script": r"""
+          const atLoad = h.calls.length;
+          const [a, b] = await Promise.all([h.w.MediaCookie.recover(), h.w.MediaCookie.recover()]);
+          const c = await h.w.MediaCookie.recover();      // inside the 30 s gap
+          return { atLoad, a, b, c, calls: h.calls.map((x) => ({ url: x.url, method: x.method,
+                   token: x.headers['X-Device-Token'] || null })) };
+        """,
+    },
+    "recover_without_a_token_asks_nothing": {
+        "storage": {},
+        "responses": [OK],
+        "script": r"""
+          const ok = await h.w.MediaCookie.recover();
+          return { ok, calls: h.calls.length };
+        """,
+    },
+    "recover_for_another_server_asks_nothing": {
+        "storage": {"domovoi-server": OTHER, f"domovoi-device-token@{OTHER}": "sam-other-token"},
+        "responses": [OK],
+        "script": r"""
+          const ok = await h.w.MediaCookie.recover();
+          return { ok, calls: h.calls.length };
+        """,
+    },
+    "a_refused_renewal_says_so": {
+        "storage": {"domovoi-device-token": "alex-household-token"},
+        "responses": [{"status": 401, "body": {"detail": "X-Device-Token or admin session required"}}],
+        "script": r"""
+          const ok = await h.w.MediaCookie.recover();
+          const again = await h.w.MediaCookie.recover();
+          return { ok, again, calls: h.calls.length };
         """,
     },
 }
@@ -395,6 +630,28 @@ def test_with_device_token_keeps_the_query_for_another_server(js_outcomes) -> No
     o = js_outcomes["other_server"]
     assert o["other"] == f"{OTHER}/api/images/thumb?path=a.jpg&device_token=sam-other-token"
     assert o["otherBare"] == f"{OTHER}/api/chat/uploads/abc?device_token=sam-other-token"
+
+
+def test_a_failed_picture_renews_the_cookie_once_with_the_token(js_outcomes) -> None:
+    o = js_outcomes["recover_renews_once"]
+    assert o["atLoad"] == 0                  # no call at load: the page's own calls renew
+    assert o["a"] is True and o["b"] is True and o["c"] is True
+    assert o["calls"] == [{"url": "/api/auth/media-cookie", "method": "GET",
+                           "token": "alex-household-token"}]
+
+
+def test_no_renewal_without_a_token_or_for_another_server(js_outcomes) -> None:
+    assert js_outcomes["recover_without_a_token_asks_nothing"] == {"ok": False, "calls": 0}
+    assert js_outcomes["recover_for_another_server_asks_nothing"] == {"ok": False, "calls": 0}
+    assert js_outcomes["a_refused_renewal_says_so"] == {"ok": False, "again": False, "calls": 1}
+
+
+def test_use_media_thumb_retries_once_after_a_renewal() -> None:
+    src = (Path(STATIC) / "data.js").read_text(encoding="utf-8")
+    start = src.index("const useMediaThumb = (url) => {")
+    body = src[start:src.index("\n};\n", start)]
+    assert "MediaCookie.recover().then((renewed) =>" in body
+    assert "if (recovered.current) { setWaiting(true); return; }" in body
 
 
 def test_the_dashboard_source_says_so() -> None:

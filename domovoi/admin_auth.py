@@ -56,8 +56,10 @@ Three gates, from weakest to strongest:
   (:func:`normalize_device_token`), so typing a phrase back stays
   forgiving about case, spaces and underscores.
   :func:`require_device_read` is its read-only half for media the browser
-  fetches by URL: it also takes the dashboard cookie, the read-only
-  **media cookie** (:func:`issue_media_cookie`, GET/HEAD only) and a
+  fetches by URL and the rest of the household's GETs: it also takes the
+  dashboard cookie, the read-only **media cookie**
+  (:func:`issue_media_cookie`, GET/HEAD only, every read on this gate,
+  not only media) and a
   ``?device_token=`` query, none of which may authorize a change.
 * :func:`require_admin_mutation` / :func:`require_admin_read` — the
   **admin tier**: Bearer (or cookie for reads). Keeps the pre-setup grace.
@@ -2585,6 +2587,13 @@ DEVICE_TOKEN_QUERY = "device_token"
 # link a person copied. The dashboard's own media reads now ride this cookie
 # instead, and the token stays in headers.
 #
+# Scope, plainly: the name says "media", but the cookie opens EVERY GET/HEAD
+# behind :func:`require_device_read` — the whole household READ half, not
+# only pictures and video: chat threads, documents, lists, calendar,
+# people, plugin device-tier GETs. That is the same reach the dashboard
+# cookie and ``?device_token=`` already had on this gate; what the media
+# cookie never opens is a write or any other gate.
+#
 # Value: ``<expiry unix seconds>.<base64url HMAC-SHA256>`` over a label, the
 # CURRENT ``household_device_tokens.token_hash`` and the expiry, keyed by a
 # random 256-bit server secret kept in ``household_settings``
@@ -2612,6 +2621,9 @@ DEVICE_TOKEN_QUERY = "device_token"
 # at once); charging those would throttle the same browser's next, correct
 # X-Device-Token. A bad cookie is simply not a credential: the request
 # falls through to the query token and, without one, the usual 401.
+# A source already throttled for wrong TOKENS is refused (429) only when it
+# presents a token again; a cookie-only request from it still reads on a
+# good cookie — accepted, since the cookie is no guess.
 #
 # Who sets it: the web process, on the response to any request whose
 # presented household token (``X-Device-Token`` in practice; the query or
@@ -2637,6 +2649,9 @@ _MEDIA_COOKIE_LABEL = b"domovoi-media-read-v1"
 # At most this many media cookies are tried per request (one per Domovoi a
 # browser talks to on this host; see :func:`media_cookie_name`).
 _MEDIA_COOKIE_MAX_TRIED = 8
+# The only shape a minted cookie has: up to 12 ASCII digits, a dot, and the
+# 43-character unpadded base64url of a SHA-256 MAC (:func:`_media_mac`).
+_MEDIA_COOKIE_SHAPE = re.compile(r"[0-9]{1,12}\.[A-Za-z0-9_-]{43}", re.ASCII)
 DEVICE_TOKEN_OK_SCOPE_KEY = "domovoi.device_token_ok"
 
 
@@ -2746,26 +2761,72 @@ async def issue_media_cookie(
     return f"{expiry}.{_media_mac(key, token_hash, expiry)}", MEDIA_COOKIE_MAX_AGE_SEC
 
 
+def _media_cookie_live_expiry(value: str | None, now: float | None = None) -> int | None:
+    """The expiry a media cookie CLAIMS, when its shape is right and that
+    expiry is still ahead (and no further ahead than a fresh cookie could
+    be); else None. No database and no MAC: the cheap filter in front of
+    both, so a cookie of the wrong shape never reaches ``int()`` or
+    ``hmac.compare_digest`` (``"²"`` passes ``str.isdigit`` and then makes
+    ``int`` raise; a non-ASCII MAC makes ``compare_digest`` raise
+    ``TypeError``: either used to surface as a 503)."""
+    raw = (value or "").strip()
+    if not _MEDIA_COOKIE_SHAPE.fullmatch(raw):
+        return None
+    expiry = int(raw.partition(".")[0])
+    t = int(now if now is not None else time.time())
+    if expiry <= t or expiry > t + MEDIA_COOKIE_MAX_AGE_SEC + _MEDIA_COOKIE_SKEW_SEC:
+        return None
+    return expiry
+
+
+def _media_cookie_checks(
+    material: tuple[bytes, str], value: str, now: float | None = None
+) -> int | None:
+    """:func:`media_cookie_expiry` with the key and token hash already
+    read, so one request reads them once however many cookies it tries."""
+    expiry = _media_cookie_live_expiry(value, now)
+    if expiry is None:
+        return None
+    key, token_hash = material
+    mac = value.strip().partition(".")[2]
+    if not hmac.compare_digest(_media_mac(key, token_hash, expiry), mac):
+        return None
+    return expiry
+
+
 async def media_cookie_expiry(
     session: AsyncSession, value: str | None, *, now: float | None = None
 ) -> int | None:
-    """The expiry of a GOOD media cookie (right MAC for the current token,
-    not expired, not claiming more life than a fresh one), else None."""
-    raw = (value or "").strip()
-    expiry_text, dot, mac = raw.partition(".")
-    if not dot or not expiry_text.isdigit() or len(expiry_text) > 12 or not mac:
-        return None
-    expiry = int(expiry_text)
-    t = int(now if now is not None else time.time())
-    if expiry <= t or expiry > t + MEDIA_COOKIE_MAX_AGE_SEC + _MEDIA_COOKIE_SKEW_SEC:
+    """The expiry of a GOOD media cookie (right shape, right MAC for the
+    current token, not expired, not claiming more life than a fresh one),
+    else None. Never raises on what the browser sent."""
+    if _media_cookie_live_expiry(value, now) is None:
         return None
     material = await _media_cookie_material(session)
     if material is None:
         return None
-    key, token_hash = material
-    if not hmac.compare_digest(_media_mac(key, token_hash, expiry), mac):
+    return _media_cookie_checks(material, value or "", now)
+
+
+async def refresh_media_cookie(
+    session: AsyncSession, current: str | None, *, now: float | None = None
+) -> tuple[str, int] | None:
+    """For the web middleware, on a request whose household token just
+    validated: a fresh cookie ``(value, max_age)`` when ``current`` is
+    missing, bad, stale (the token rotated) or has less than
+    :data:`MEDIA_COOKIE_REFRESH_SEC` left — else None. Reads the key and
+    the token hash ONCE for both the check and the mint."""
+    material = await _media_cookie_material(session, mint_key=True)
+    if material is None:
         return None
-    return expiry
+    t = now if now is not None else time.time()
+    if current:
+        expiry = _media_cookie_checks(material, current, t)
+        if expiry is not None and expiry - t > MEDIA_COOKIE_REFRESH_SEC:
+            return None
+    key, token_hash = material
+    expiry = int(t) + MEDIA_COOKIE_MAX_AGE_SEC
+    return f"{expiry}.{_media_mac(key, token_hash, expiry)}", MEDIA_COOKIE_MAX_AGE_SEC
 
 
 def presented_media_cookies(conn: Any) -> list[str]:
@@ -2785,26 +2846,30 @@ def presented_media_cookies(conn: Any) -> list[str]:
 async def media_cookie_passes(request: Request) -> bool:
     """Whether ``request`` carries a good media cookie. Says nothing about
     the method: :func:`require_device_read` checks that first, and no other
-    gate calls this. A database that does not answer is 503, as for every
-    other credential check — never a silent 401."""
-    values = presented_media_cookies(request)
+    gate calls this. Cookies of the wrong shape or already expired are
+    dropped before the database is asked; the rest share ONE read of the
+    key and token hash. A database that does not answer is 503, as for
+    every other credential check — never a silent 401."""
+    values = [v for v in presented_media_cookies(request) if _media_cookie_live_expiry(v)]
     if not values:
         return False
     try:
         async with session_scope() as s:
-            for value in values:
-                if await media_cookie_expiry(s, value) is not None:
-                    return True
+            material = await _media_cookie_material(s)
     except Exception as e:  # DB down ⇒ fail closed, as "try again"
         log.warning("media cookie check failed: %s", e)
         raise AuthCheckUnavailable() from e
-    return False
+    if material is None:
+        return False
+    return any(_media_cookie_checks(material, v) is not None for v in values)
 
 
 async def require_device_read(request: Request) -> None:
-    """Dependency for DEVICE-TIER READS — the media serves the dashboard
-    points at rather than fetches: thumbnails, posters, video streams,
-    image/document raw serves, file downloads.
+    """Dependency for DEVICE-TIER READS — the household's read half: the
+    media serves the dashboard points at rather than fetches (thumbnails,
+    posters, video streams, image/document raw serves, file downloads) and
+    the GETs of chat threads, documents, lists, calendar, people and plugin
+    device-tier routes.
 
     Accepts everything :func:`require_device` does, plus two credentials a
     read may safely take and a mutation may not:
@@ -2816,7 +2881,8 @@ async def require_device_read(request: Request) -> None:
     * the **media cookie** (:func:`issue_media_cookie`), GET/HEAD only —
       what the web dashboard's own ``<img>``/``<video>``/``window.open``
       requests carry now, instead of the token in the URL (R7F-WEB-1). It
-      is not the token and cannot be turned back into it;
+      opens every GET/HEAD on this gate, not only media. It is not the
+      token and cannot be turned back into it;
     * ``?device_token=`` — an ``<img>``/``<video>``/``window.open`` request
       cannot carry a header at all, so the household token may ride in the
       query for these reads. It is the same secret either way; putting it
@@ -2832,8 +2898,10 @@ async def require_device_read(request: Request) -> None:
     if result in ("ok", "admin", "pre-setup", "cookie-only"):
         return
     # The media cookie: GET/HEAD only, checked right here and nowhere else
-    # (require_device and every admin gate never look at it). A throttled
-    # source is not let through on it either: its answer stays the 429.
+    # (require_device and every admin gate never look at it). "throttled"
+    # only arises when this request ALSO presented a token: then the answer
+    # stays the 429. A cookie-only request from a throttled source is not
+    # "throttled" here and reads on a good cookie (accepted: no guess).
     if (
         result != "throttled"
         and request.method in MEDIA_COOKIE_METHODS
