@@ -244,7 +244,7 @@ async def _page(s: Any, v: Viewer, *, joins: str = "", where: list[str] | None =
     month jump's list), so "showing 69 of 1,204" is true on every page."""
     limit = max(1, min(int(limit), PAGE_MAX))
     p: dict[str, Any] = dict(params or {})
-    # A HEIC with its JPEG copy shows once: as the JPEG (V111).
+    # A HEIC with its JPEG copy shows once: as the JPEG (V112).
     w = ["m.missing_since IS NULL", "m.kind = 'image'", "m.paired_jpeg_id IS NULL", *(where or [])]
     tw = list(w)
     tp = dict(p)

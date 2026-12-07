@@ -1,4 +1,4 @@
--- V109 — Shared albums between friend houses, kept in step one way (1.6.0,
+-- V110 — Shared albums between friend houses, kept in step one way (1.6.0,
 -- P2; design note 1.6.0/FRIEND-SHARES.md sections 1.1 and 5.1).
 --
 -- A household or private album here can be shared with one friend house.
