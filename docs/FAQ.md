@@ -400,9 +400,10 @@ house has.
 - It works **only at home**, on your home network, and only on a phone
   that belongs to someone (Settings → Household → Phones & browsers, "This
   phone belongs to"). Shared screens and guests can't back up.
-- The backups are **the household's**: they're in Files under Pictures ›
-  Phone backups › *person* › *phone*, where everyone at home can see them,
-  and the photos and videos appear in Photos.
+- The backups are **the household's**: photos (and any other files) are
+  in Files under Pictures › Phone backups › *person* › *phone*, videos
+  under Videos › Phone backups › *person* › *phone*, where everyone at
+  home can see them. The photos appear in Photos and the videos on Videos.
 - Each person has a limit: the smaller of 50 GB and a tenth of the free
   space on the house when it's first set. When it's full the app says
   "You've reached your 50 GB phone backup limit. An admin can change it in

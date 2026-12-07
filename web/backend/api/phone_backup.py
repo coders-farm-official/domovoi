@@ -1,16 +1,20 @@
 """Phone backup (1.6.0, plan item 10): a paired phone copies the folders
 it chose to the house, one way only. ``/api/phone-backup``.
 
-**Where files land.** In the Pictures folder, under
-``Phone backups/<person>/<phone>/<folder>/…`` (:data:`BACKUP_DIR`). That
-is one of the Files tab's libraries, so the whole household sees the
-backups there, and the Photos catalogue already walks Pictures, so
-backed-up photos and videos show up in Photos with no extra setting. On a
-Windows or Mac house Pictures is the host's own Pictures folder, so the
-backups sit on the host disk, not inside the house's private Linux disk.
-The folder names are chosen once (V101 ``phone_backup_devices`` /
-``phone_backup_folders``), so renaming a person or a phone later doesn't
-split a backup in two.
+**Where files land** (owner, 2026-12-07). Videos in the Videos folder,
+everything else (photos, and any other file a phone backs up) in the
+Pictures folder, both under ``Phone backups/<person>/<phone>/<folder>/…``
+(:data:`BACKUP_DIR`). A file is a video when the media catalogue would
+file it as one (:func:`library_for`: ``catalog.VIDEO_EXTENSIONS``, by the
+name's extension). Both are Files libraries, so the whole household sees
+the backups there; Photos lists the photos (its catalogue walks Pictures)
+and the Videos page lists the videos once, from the Videos folder (V108
+``library`` says which folder each manifest row is relative to). On a
+Windows or Mac house they are the host's own Pictures and Videos folders,
+so the backups sit on the host disk, not inside the house's private
+Linux disk. The folder names are chosen once (V101
+``phone_backup_devices`` / ``phone_backup_folders``) and are the same in
+both, so renaming a person or a phone later doesn't split a backup in two.
 
 **Who may back up** (:func:`backup_caller`): a paired phone, and only at
 home. The household token (``require_device_after_setup``: no pre-setup
@@ -46,8 +50,9 @@ learns nothing about another person's files it couldn't see in Files).
 
 **Limits.** Each person has one (:func:`ensure_limit`): by default the
 smaller of 50 GB and a tenth of the free space when it is first needed,
-stored so it never changes silently; an admin changes it. The house
-always keeps :func:`reserve_bytes` free. One file is at most
+stored so it never changes silently; an admin changes it. It counts the
+person's photos and videos together, wherever each landed. The house
+always keeps :func:`reserve_bytes` free on the disk a file goes to. One file is at most
 :data:`MAX_FILE_BYTES`; a phone has at most :data:`MAX_OPEN_UPLOADS`
 uploads open and makes at most :data:`RATE_PER_MINUTE` requests a minute.
 
@@ -77,6 +82,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import chat_access
+from domovoi.media_understanding.catalog import VIDEO_EXTENSIONS as CATALOG_VIDEO_EXTENSIONS
 from domovoi.admin_auth import (
     check_admin_request,
     require_admin_mutation,
@@ -95,12 +101,20 @@ router = APIRouter(prefix="/api/phone-backup", tags=["phone-backup"])
 GiB = 1024 ** 3
 MiB = 1024 ** 2
 
-#: The folder inside Pictures that holds every phone's backup.
+#: The folder inside Pictures (and inside Videos) that holds every phone's backup.
 BACKUP_DIR = "Phone backups"
 #: Where uploads wait until they are finished (hidden: a leading dot, and
-#: the Files listing's part-file prefix).
+#: the Files listing's part-file prefix). One in each folder, so a
+#: finished file is moved, never copied, to its place.
 STAGING_DIR = ".domovoi-upload-staging"
 PICTURES_LIBRARY = "core:pictures"
+VIDEOS_LIBRARY = "core:videos"
+#: The two places a backed-up file can go (V108 ``library``), their Files
+#: library and the name people read.
+PICTURES = "pictures"
+VIDEOS = "videos"
+LIBRARIES: dict[str, str] = {PICTURES: PICTURES_LIBRARY, VIDEOS: VIDEOS_LIBRARY}
+LIBRARY_LABELS: dict[str, str] = {PICTURES: "Pictures", VIDEOS: "Videos"}
 
 #: The largest chunk one PUT may carry (web/backend/middleware.py and
 #: domovoi/transport_guard.py allow this plus a little on the route).
@@ -253,13 +267,50 @@ PHONE_WRITE = [Depends(require_device_after_setup), Depends(require_requested_wi
 # ─── Where it goes, and how much room there is ───────────────────────────
 
 
+def library_for(rel: str) -> str:
+    """Where a backed-up file goes: :data:`VIDEOS` for a video, decided as
+    the media catalogue decides it (``catalog.VIDEO_EXTENSIONS``, the
+    name's extension), :data:`PICTURES` for everything else."""
+    ext = os.path.splitext(PurePosixPath(rel).name)[1].lower()
+    return VIDEOS if ext in CATALOG_VIDEO_EXTENSIONS else PICTURES
+
+
+def _no_folder(lib: str) -> BackupRefused:
+    if lib == VIDEOS:
+        return BackupRefused(503, "no_videos_folder",
+                             "The house has no Videos folder right now, so it can't take backups of "
+                             "videos. An admin can set one in Settings → Household → Media folders.")
+    return BackupRefused(503, "no_pictures_folder",
+                         "The house has no Pictures folder right now, so it can't take backups. "
+                         "An admin can set one in Settings → Household → Media folders.")
+
+
+def library_root(lib: str) -> Path:
+    """The folder ``lib`` is relative to, or a plain refusal."""
+    found = core_library(LIBRARIES[lib])
+    if found is None:
+        raise _no_folder(lib)
+    return found.root_path
+
+
 def pictures_root() -> Path:
-    lib = core_library(PICTURES_LIBRARY)
-    if lib is None:
-        raise BackupRefused(503, "no_pictures_folder",
-                            "The house has no Pictures folder right now, so it can't take backups. "
-                            "An admin can set one in Settings → Household → Media folders.")
-    return lib.root_path
+    return library_root(PICTURES)
+
+
+def present_roots() -> dict[str, Path]:
+    """Each backup folder that is there now (a missing one is left out)."""
+    out: dict[str, Path] = {}
+    for lib in LIBRARIES:
+        try:
+            out[lib] = library_root(lib)
+        except BackupRefused:
+            continue
+    return out
+
+
+def _invalidate(*libs: str) -> None:
+    for lib in set(libs):
+        listing_cache.invalidate(LIBRARIES[lib])
 
 
 def reserve_bytes(total: int) -> int:
@@ -352,18 +403,22 @@ def stamp_of(p: Path) -> str | None:
     return f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
 
 
-def _stored_path(pictures: Path, stored_rel: str) -> Path | None:
+def _stored_path(root: Path, stored_rel: str) -> Path | None:
     try:
-        p = (pictures / stored_rel).resolve(strict=False)
-        p.relative_to(pictures)
+        p = (root / stored_rel).resolve(strict=False)
+        p.relative_to(root)
     except (ValueError, OSError):
         return None
     return p
 
 
-def _intact(pictures: Path, stored_rel: str, stamp: str) -> Path | None:
-    """The stored file, when it is still exactly the one written."""
-    p = _stored_path(pictures, stored_rel)
+def _intact(root: Path | None, stored_rel: str, stamp: str) -> Path | None:
+    """The stored file (``stored_rel`` inside ``root``, its backup folder),
+    when it is still exactly the one written. None when the folder isn't
+    there."""
+    if root is None:
+        return None
+    p = _stored_path(root, stored_rel)
     if p is None or stamp_of(p) != stamp:
         return None
     return p
@@ -440,19 +495,20 @@ async def reconcile(person_id: int, *, force: bool = False) -> int:
     if not force and now - _RECONCILED.get(person_id, -RECONCILE_EVERY_SEC) < RECONCILE_EVERY_SEC:
         return 0
     _RECONCILED[person_id] = now
-    try:
-        pictures = pictures_root()
-    except BackupRefused:
+    roots = present_roots()
+    if not roots:
         return 0
     async with session_scope() as s:
         rows = (await s.execute(text(
-            "SELECT f.id, f.stored_rel, f.stored_stamp FROM phone_backup_files f "
+            "SELECT f.id, f.stored_rel, f.stored_stamp, f.library FROM phone_backup_files f "
             "JOIN phone_backup_folders fo ON fo.id = f.folder_id "
             "JOIN phone_backup_devices d ON d.id = fo.backup_device_id WHERE d.person_id = :p"),
             {"p": person_id})).all()
 
     def _gone() -> list[int]:
-        return [int(r[0]) for r in rows if _intact(pictures, r[1], r[2]) is None]
+        # A row whose folder isn't there now (a drive not mounted yet) is
+        # kept: the folder may come back.
+        return [int(r[0]) for r in rows if r[3] in roots and _intact(roots[r[3]], r[1], r[2]) is None]
 
     gone = await anyio.to_thread.run_sync(_gone)
     if gone:
@@ -520,22 +576,23 @@ async def folder_for(s: Any, caller: Caller, folder_id: int) -> Folder:
     return Folder(int(row[0]), str(row[1]), str(row[2]), (BACKUP_DIR, str(row[4]), str(row[5]), str(row[3])))
 
 
-def house_path(parts: tuple[str, ...] | list[str]) -> str:
-    return " › ".join(["Pictures", *parts])
+def house_path(parts: tuple[str, ...] | list[str], lib: str = PICTURES) -> str:
+    return " › ".join([LIBRARY_LABELS[lib], *parts])
 
 
 # ─── Placing a file (sync: a worker thread) ──────────────────────────────
 
 
-def _make_dirs(pictures: Path, parts: list[str]) -> Path:
+def _make_dirs(root: Path, parts: list[str]) -> Path:
     from web.backend.api.files import make_upload_parents
 
-    safe_join(pictures, "/".join(parts))        # containment, private folders
-    return make_upload_parents(pictures, pictures, parts)
+    safe_join(root, "/".join(parts))        # containment, private folders
+    return make_upload_parents(root, root, parts)
 
 
-def staging_dir(pictures: Path) -> Path:
-    d = _make_dirs(pictures, [BACKUP_DIR]) / STAGING_DIR
+def staging_dir(root: Path) -> Path:
+    """The staging folder in ``root`` (Pictures or Videos), made if needed."""
+    d = _make_dirs(root, [BACKUP_DIR]) / STAGING_DIR
     d.mkdir(exist_ok=True)
     return d
 
@@ -554,14 +611,14 @@ class Placed:
     earlier_stamp: str | None = None
 
 
-def place(pictures: Path, folder: Folder, segs: list[str], *, part: Path | None = None,
+def place(root: Path, folder: Folder, segs: list[str], *, part: Path | None = None,
           link_from: Path | None = None, mtime: float | None = None) -> Placed:
     """Put ``part`` (moved) or a hard link to ``link_from`` at the file's
-    place. A file already there is never overwritten: it is kept beside as
+    place in ``root`` (the file's backup folder). A file already there is never overwritten: it is kept beside as
     "<name> (earlier).<ext>"; a folder or a link in the way makes the file
     land beside it as "<name> (1).<ext>". Raises OSError when a link can't
     be made (the caller falls back)."""
-    dest_dir = _make_dirs(pictures, [*folder.parts, *segs[:-1]])
+    dest_dir = _make_dirs(root, [*folder.parts, *segs[:-1]])
     dest = dest_dir / segs[-1]
     earlier: Path | None = None
     if dest.is_symlink() or (dest.exists() and not dest.is_file()):
@@ -572,7 +629,7 @@ def place(pictures: Path, folder: Folder, segs: list[str], *, part: Path | None 
         os.replace(dest, earlier)
     try:
         if link_from is not None:
-            tmp = staging_dir(pictures) / f".link-{secrets.token_hex(8)}"
+            tmp = staging_dir(root) / f".link-{secrets.token_hex(8)}"
             os.link(link_from, tmp)
             os.replace(tmp, dest)
         else:
@@ -593,41 +650,44 @@ def place(pictures: Path, folder: Folder, segs: list[str], *, part: Path | None 
     stamp = stamp_of(dest)
     if stamp is None:
         raise OSError("the file was not stored as a regular file")
-    out = Placed(dest.relative_to(pictures).as_posix(), stamp)
+    out = Placed(dest.relative_to(root).as_posix(), stamp)
     if earlier is not None:
-        out.earlier_rel = earlier.relative_to(pictures).as_posix()
+        out.earlier_rel = earlier.relative_to(root).as_posix()
         out.earlier_stamp = stamp_of(earlier)
     return out
 
 
 async def record(s: Any, folder: Folder, rel: str, sha: str, size: int, mtime_ms: int | None,
-                 placed: Placed, previous: Any = None) -> None:
-    """The manifest row for ``rel``. The row of its earlier version (other
-    bytes) is kept under a '/'-prefixed key, pointing where that file now
-    is: it still counts toward the limit, and the reconcile drops it once
-    the file is gone. Its stamp is the one it was written with, so a file
-    that is not that version is never taken for it."""
+                 placed: Placed, previous: Any = None, *, lib: str = PICTURES) -> None:
+    """The manifest row for ``rel``, stored in ``lib``'s folder. The row of
+    its earlier version (other bytes) is kept under a '/'-prefixed key,
+    pointing where that file now is: it still counts toward the limit, and
+    the reconcile drops it once the file is gone. Its stamp is the one it
+    was written with, so a file that is not that version is never taken
+    for it."""
     if previous is not None and previous.sha256 != sha:
         if placed.earlier_rel and placed.earlier_stamp == previous.stored_stamp:
-            where = placed.earlier_rel          # it was in the way, and moved aside
+            where, where_lib = placed.earlier_rel, lib      # it was in the way, and moved aside
         else:
-            where = previous.stored_rel
-        if where != placed.stored_rel:
+            where, where_lib = previous.stored_rel, previous.library
+        if (where, where_lib) != (placed.stored_rel, lib):
             await s.execute(text(
                 "INSERT INTO phone_backup_files (folder_id, rel_path, sha256, size_bytes, phone_mtime, "
-                "stored_rel, stored_stamp, backed_up_at) VALUES (:f, :r, :h, :n, :m, :sr, :st, :at)"),
+                "stored_rel, stored_stamp, backed_up_at, library) "
+                "VALUES (:f, :r, :h, :n, :m, :sr, :st, :at, :lib)"),
                 {"f": folder.id, "r": "/earlier/" + secrets.token_hex(8), "h": previous.sha256,
                  "n": previous.size_bytes, "m": previous.phone_mtime, "sr": where,
-                 "st": previous.stored_stamp, "at": previous.backed_up_at})
+                 "st": previous.stored_stamp, "at": previous.backed_up_at, "lib": where_lib})
     await s.execute(text(
         "INSERT INTO phone_backup_files (folder_id, rel_path, sha256, size_bytes, phone_mtime, stored_rel, "
-        "stored_stamp) VALUES (:f, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) IS NULL THEN NULL "
-        "ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, :sr, :st) "
+        "stored_stamp, library) VALUES (:f, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) IS NULL THEN NULL "
+        "ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, :sr, :st, :lib) "
         "ON CONFLICT (folder_id, rel_path) DO UPDATE SET sha256 = EXCLUDED.sha256, "
         "size_bytes = EXCLUDED.size_bytes, phone_mtime = EXCLUDED.phone_mtime, "
-        "stored_rel = EXCLUDED.stored_rel, stored_stamp = EXCLUDED.stored_stamp, backed_up_at = now()"),
+        "stored_rel = EXCLUDED.stored_rel, stored_stamp = EXCLUDED.stored_stamp, "
+        "library = EXCLUDED.library, backed_up_at = now()"),
         {"f": folder.id, "r": rel, "h": sha, "n": size, "m": mtime_ms, "sr": placed.stored_rel,
-         "st": placed.stamp})
+         "st": placed.stamp, "lib": lib})
     await s.execute(text(
         "UPDATE phone_backup_devices SET last_backup_at = now() WHERE id = "
         "(SELECT backup_device_id FROM phone_backup_folders WHERE id = :f)"), {"f": folder.id})
@@ -635,7 +695,7 @@ async def record(s: Any, folder: Folder, rel: str, sha: str, size: int, mtime_ms
 
 async def _manifest_row(s: Any, folder_id: int, rel: str) -> Any:
     return (await s.execute(text(
-        "SELECT sha256, size_bytes, phone_mtime, stored_rel, stored_stamp, backed_up_at "
+        "SELECT sha256, size_bytes, phone_mtime, stored_rel, stored_stamp, backed_up_at, library "
         "FROM phone_backup_files WHERE folder_id = :f AND rel_path = :r"), {"f": folder_id, "r": rel})).first()
 
 
@@ -660,11 +720,19 @@ async def status(request: Request) -> dict[str, Any]:
         last = (await s.execute(text("SELECT last_backup_at FROM phone_backup_devices WHERE id = :b"),
                                 {"b": bid})).scalar_one_or_none()
     d = disk(pictures)
+    videos = present_roots().get(VIDEOS)
+
+    def vpath(parts: list[str]) -> str | None:
+        return house_path(parts, VIDEOS) if videos is not None else None
+
     return {
         "allowed": True,
         "person": {"id": caller.person_id, "name": caller.person_name},
         "device_name": caller.device_name,
+        # Photos and every other file; videos (null: no Videos folder now,
+        # so videos are refused with no_videos_folder).
         "house_path": house_path([BACKUP_DIR, person_dir, device_dir]),
+        "videos_house_path": vpath([BACKUP_DIR, person_dir, device_dir]),
         "limit_bytes": limit,
         "limit_set_by": set_by,
         "used_bytes": used,
@@ -672,9 +740,11 @@ async def status(request: Request) -> dict[str, Any]:
         "limit_reached": used >= limit,
         "limit_message": limit_message(limit) if used >= limit else None,
         "house_disk": d,
+        "videos_disk": disk(videos) if videos is not None else None,
         "last_backup_at": last.isoformat() if last else None,
         "folders": [{"id": int(r[0]), "key": r[1], "label": r[2],
                      "house_path": house_path([BACKUP_DIR, person_dir, device_dir, r[3]]),
+                     "videos_house_path": vpath([BACKUP_DIR, person_dir, device_dir, r[3]]),
                      "files": int(r[4]), "bytes": int(r[5]),
                      "last_backup_at": r[6].isoformat() if r[6] else None} for r in folders],
         "rules": {"chunk_max_bytes": CHUNK_MAX, "max_file_bytes": MAX_FILE_BYTES,
@@ -723,8 +793,10 @@ async def add_folder(request: Request, body: FolderIn) -> dict[str, Any]:
             created = False
     parts = [BACKUP_DIR, person_dir, device_dir, str(row[2])]
     await anyio.to_thread.run_sync(_make_dirs, pictures, parts)
-    listing_cache.invalidate(PICTURES_LIBRARY)
+    _invalidate(PICTURES)
+    # The folder's Videos side is made when its first video lands.
     return {"id": int(row[0]), "key": body.key, "label": row[1], "house_path": house_path(parts),
+            "videos_house_path": house_path(parts, VIDEOS) if VIDEOS in present_roots() else None,
             "created": created}
 
 
@@ -760,15 +832,17 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
     copied on the house from this person's own backup of the same bytes."""
     caller = await paced_caller(request)
     pictures = pictures_root()
+    roots = present_roots()
     await reconcile(caller.person_id)
     results: list[dict[str, Any]] = []
-    linked_any = False
+    linked: set[str] = set()
     async with session_scope() as s:
         folder = await folder_for(s, caller, body.folder_id)
         for f in body.files:
             sha = f.sha256.lower()
             out: dict[str, Any] = {"path": f.path}
             problem = rel_problem(f.path)
+            lib = library_for(f.path)
             if not _SHA.match(sha):
                 out.update(status="refused", code="bad_hash", detail="sha256 must be 64 hex characters.")
             elif problem:
@@ -776,57 +850,62 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
             elif f.size > MAX_FILE_BYTES:
                 out.update(status="refused", code="too_big",
                            detail=f"Files over {fmt_size(MAX_FILE_BYTES)} aren't backed up.")
+            elif lib not in roots:
+                missing = _no_folder(lib)
+                out.update(status="refused", code=missing.code, detail=str(missing.detail))
             else:
                 mine = await _manifest_row(s, folder.id, f.path)
-                if (mine is not None and mine.sha256 == sha
-                        and await anyio.to_thread.run_sync(_intact, pictures, mine.stored_rel, mine.stored_stamp)):
+                if (mine is not None and mine.sha256 == sha and await anyio.to_thread.run_sync(
+                        _intact, roots.get(mine.library), mine.stored_rel, mine.stored_stamp)):
                     out["status"] = "have"
                 else:
-                    source = await _person_copy(s, caller.person_id, sha, f.size, pictures)
+                    source = await _person_copy(s, caller.person_id, sha, f.size, roots)
                     placed = None
                     if source is not None:
                         try:
                             placed = await anyio.to_thread.run_sync(functools.partial(
-                                place, pictures, folder, check_rel_path(f.path), link_from=source))
+                                place, roots[lib], folder, check_rel_path(f.path), link_from=source))
                         except OSError:
-                            placed = None
+                            placed = None       # another disk, say: the phone uploads it
                     if placed is not None:
-                        await record(s, folder, f.path, sha, f.size, f.mtime_ms, placed, previous=mine)
+                        await record(s, folder, f.path, sha, f.size, f.mtime_ms, placed, previous=mine, lib=lib)
                         out["status"] = "linked"
-                        linked_any = True
+                        linked.add(lib)
                     else:
                         out["status"] = "upload"
             results.append(out)
         limit, _ = await ensure_limit(s, caller.person_id, pictures)
         used = await used_bytes(s, caller.person_id)
-    if linked_any:
-        listing_cache.invalidate(PICTURES_LIBRARY)
+    if linked:
+        _invalidate(*linked)
     return {"files": results, "used_bytes": used, "limit_bytes": limit, "house_disk": disk(pictures)}
 
 
-async def _person_copy(s: Any, person_id: int, sha: str, size: int, pictures: Path) -> Path | None:
-    rows = (await s.execute(text(
-        "SELECT f.stored_rel, f.stored_stamp FROM phone_backup_files f "
+async def _copy_of(s: Any, sql: str, params: dict[str, Any], roots: dict[str, Path]) -> Path | None:
+    """The first of the rows ``sql`` names (stored_rel, stored_stamp,
+    library) still intact on the house, in Pictures or Videos."""
+    rows = (await s.execute(text(sql), params)).all()
+    for r in rows:
+        p = await anyio.to_thread.run_sync(_intact, roots.get(r[2]), r[0], r[1])
+        if p is not None:
+            return p
+    return None
+
+
+async def _person_copy(s: Any, person_id: int, sha: str, size: int, roots: dict[str, Path]) -> Path | None:
+    return await _copy_of(s, (
+        "SELECT f.stored_rel, f.stored_stamp, f.library FROM phone_backup_files f "
         "JOIN phone_backup_folders fo ON fo.id = f.folder_id "
         "JOIN phone_backup_devices d ON d.id = fo.backup_device_id "
         "WHERE d.person_id = :p AND f.sha256 = :h AND f.size_bytes = :n LIMIT 5"),
-        {"p": person_id, "h": sha, "n": size})).all()
-    for r in rows:
-        p = await anyio.to_thread.run_sync(_intact, pictures, r[0], r[1])
-        if p is not None:
-            return p
-    return None
+        {"p": person_id, "h": sha, "n": size}, roots)
 
 
-async def _household_copy(s: Any, sha: str, size: int, pictures: Path) -> Path | None:
-    rows = (await s.execute(text(
-        "SELECT stored_rel, stored_stamp FROM phone_backup_files WHERE sha256 = :h AND size_bytes = :n LIMIT 5"),
-        {"h": sha, "n": size})).all()
-    for r in rows:
-        p = await anyio.to_thread.run_sync(_intact, pictures, r[0], r[1])
-        if p is not None:
-            return p
-    return None
+async def _household_copy(s: Any, sha: str, size: int, roots: dict[str, Path]) -> Path | None:
+    return await _copy_of(s, (
+        "SELECT stored_rel, stored_stamp, library FROM phone_backup_files "
+        "WHERE sha256 = :h AND size_bytes = :n LIMIT 5"),
+        {"h": sha, "n": size}, roots)
 
 
 # ─── Routes: uploads ─────────────────────────────────────────────────────
@@ -857,13 +936,23 @@ def _upload_json(row: Any) -> dict[str, Any]:
             "chunk_max_bytes": CHUNK_MAX}
 
 
-async def _drop_stale(s: Any, device_id: str, staging: Path) -> None:
+def _staging_if_there(root: Path | None) -> Path | None:
+    """A backup folder's staging folder when it exists (never made here)."""
+    if root is None:
+        return None
+    d = root / BACKUP_DIR / STAGING_DIR
+    return d if d.is_dir() else None
+
+
+async def _drop_stale(s: Any, device_id: str, roots: dict[str, Path]) -> None:
     stale = (await s.execute(text(
         "DELETE FROM phone_backup_uploads WHERE device_id = :d AND updated_at < now() - make_interval(secs => :w) "
-        "RETURNING id, part_name"), {"d": device_id, "w": STALE_UPLOAD_SEC})).all()
+        "RETURNING id, part_name, library"), {"d": device_id, "w": STALE_UPLOAD_SEC})).all()
     for r in stale:
         _HASHERS.pop(str(r[0]), None)
-        (staging / str(r[1])).unlink(missing_ok=True)
+        staging = _staging_if_there(roots.get(str(r[2])))
+        if staging is not None:
+            (staging / str(r[1])).unlink(missing_ok=True)
     # Bytes whose upload row went another way (its person was forgotten,
     # a crash between the two): at most once an hour, anything older than
     # the stale age that no upload names.
@@ -876,12 +965,13 @@ async def _drop_stale(s: Any, device_id: str, staging: Path) -> None:
 
     def _sweep() -> None:
         cutoff = time.time() - STALE_UPLOAD_SEC
-        for p in staging.iterdir():
-            try:
-                if p.name not in named and p.is_file() and p.stat().st_mtime < cutoff:
-                    p.unlink()
-            except OSError:
-                continue
+        for staging in {d for d in map(_staging_if_there, roots.values()) if d is not None}:
+            for p in staging.iterdir():
+                try:
+                    if p.name not in named and p.is_file() and p.stat().st_mtime < cutoff:
+                        p.unlink()
+                except OSError:
+                    continue
 
     await anyio.to_thread.run_sync(_sweep)
 
@@ -900,14 +990,26 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
         raise BackupRefused(413, "too_big", f"Files over {fmt_size(MAX_FILE_BYTES)} aren't backed up.",
                             max_file_bytes=MAX_FILE_BYTES)
     pictures = pictures_root()
-    staging = await anyio.to_thread.run_sync(staging_dir, pictures)
+    # Videos to the Videos folder, everything else to Pictures; the bytes
+    # wait in that folder's own staging, so finishing is a move.
+    lib = library_for(body.path)
+    root = library_root(lib)
+    staging = await anyio.to_thread.run_sync(staging_dir, root)
     async with session_scope() as s:
         folder = await folder_for(s, caller, body.folder_id)
-        await _drop_stale(s, caller.device_id, staging)
+        await _drop_stale(s, caller.device_id, present_roots())
         row = (await s.execute(text(
-            "SELECT id, received, size_bytes, part_name FROM phone_backup_uploads "
+            "SELECT id, received, size_bytes, part_name, library FROM phone_backup_uploads "
             "WHERE folder_id = :f AND rel_path = :r AND sha256 = :h"),
             {"f": folder.id, "r": body.path, "h": sha})).first()
+        if row is not None and row.library != lib:
+            # Staged for the other folder (an older house's choice): start again here.
+            other = _staging_if_there(present_roots().get(row.library))
+            await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})
+            _HASHERS.pop(row.id, None)
+            if other is not None:
+                (other / row.part_name).unlink(missing_ok=True)
+            row = None
         if row is not None and int(row.size_bytes) == body.size and row.part_name:
             part = staging / row.part_name
             if not part.is_file():
@@ -934,16 +1036,16 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
             if used + pending + body.size > limit:
                 raise BackupRefused(403, "limit_reached", limit_message(limit), limit_bytes=limit,
                                     used_bytes=used, changed_by="admin")
-        _assert_room(pictures, body.size)
+        _assert_room(root, body.size)
         upload_id = secrets.token_urlsafe(18)
         part_name = f"{upload_id}.part"
         await anyio.to_thread.run_sync(lambda: open(staging / part_name, "xb").close())
         await s.execute(text(
             "INSERT INTO phone_backup_uploads (id, folder_id, device_id, rel_path, sha256, size_bytes, "
-            "phone_mtime, part_name) VALUES (:i, :f, :d, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) IS NULL "
-            "THEN NULL ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, :p)"),
+            "phone_mtime, part_name, library) VALUES (:i, :f, :d, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) "
+            "IS NULL THEN NULL ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, :p, :lib)"),
             {"i": upload_id, "f": folder.id, "d": caller.device_id, "r": body.path, "h": sha,
-             "n": body.size, "m": body.mtime_ms, "p": part_name})
+             "n": body.size, "m": body.mtime_ms, "p": part_name, "lib": lib})
     _HASHERS[upload_id] = (hashlib.sha256(), 0)
     return {"upload_id": upload_id, "received": 0, "size": body.size, "chunk_max_bytes": CHUNK_MAX,
             "resumed": False}
@@ -951,7 +1053,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
 
 async def _own_upload(s: Any, caller: Caller, upload_id: str) -> Any:
     row = (await s.execute(text(
-        "SELECT id, folder_id, rel_path, sha256, size_bytes, received, part_name, "
+        "SELECT id, folder_id, rel_path, sha256, size_bytes, received, part_name, library, "
         "CAST(EXTRACT(EPOCH FROM phone_mtime) * 1000 AS BIGINT) AS mtime_ms "
         "FROM phone_backup_uploads WHERE id = :i AND device_id = :d"),
         {"i": upload_id[:64], "d": caller.device_id})).first()
@@ -974,7 +1076,6 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
     """One chunk; the body is the bytes. ``offset`` must be what the house
     has (``received``), else 409 with ``received``."""
     caller = await backup_caller(request)
-    pictures = pictures_root()
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > CHUNK_MAX:
         raise BackupRefused(413, "chunk_too_big", f"A chunk can be at most {CHUNK_MAX} bytes.",
@@ -995,8 +1096,9 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
                                                           "bigger than a chunk may be.", received=received)
         if not data:
             return {"received": received, "size": size}
-        _assert_room(pictures, len(data))
-        part = staging_dir(pictures) / row.part_name
+        root = library_root(row.library)
+        _assert_room(root, len(data))
+        part = staging_dir(root) / row.part_name
 
         def _write() -> None:
             with open(part, "r+b") as f:
@@ -1038,11 +1140,14 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
     """Check the whole file against its sha256 and put it in place."""
     caller = await paced_caller(request)
     pictures = pictures_root()
-    staging = await anyio.to_thread.run_sync(staging_dir, pictures)
     async with _lock(upload_id):
         async with session_scope() as s:
             row = await _own_upload(s, caller, upload_id)
             folder = await folder_for(s, caller, int(row.folder_id))
+        lib = str(row.library)
+        root = library_root(lib)
+        roots = {**present_roots(), lib: root}
+        staging = await anyio.to_thread.run_sync(staging_dir, root)
         size, received = int(row.size_bytes), int(row.received)
         if received != size:
             raise BackupRefused(409, "not_complete", "Not all of this file has arrived yet.", received=received)
@@ -1066,23 +1171,23 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
         async with session_scope() as s:
             previous = await _manifest_row(s, folder.id, row.rel_path)
             if previous is not None and previous.sha256 == row.sha256 and await anyio.to_thread.run_sync(
-                    _intact, pictures, previous.stored_rel, previous.stored_stamp):
+                    _intact, roots.get(previous.library), previous.stored_rel, previous.stored_stamp):
                 placed = None                      # already there (a retried finish)
             else:
                 # The same bytes anywhere in the household's backups: a hard
                 # link instead of a second copy. Never told to the phone.
-                source = await _household_copy(s, row.sha256, size, pictures)
+                source = await _household_copy(s, row.sha256, size, roots)
                 placed = None
                 if source is not None:
                     try:
                         placed = await anyio.to_thread.run_sync(
-                            lambda: place(pictures, folder, segs, link_from=source))
+                            lambda: place(root, folder, segs, link_from=source))
                     except OSError:
                         placed = None
                 if placed is None:
                     try:
                         placed = await anyio.to_thread.run_sync(
-                            lambda: place(pictures, folder, segs, part=part, mtime=mtime))
+                            lambda: place(root, folder, segs, part=part, mtime=mtime))
                     except HTTPException:
                         raise
                     except OSError as e:
@@ -1091,27 +1196,31 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
                                                                    "wasn't backed up.")
                         raise BackupRefused(500, "write_failed", "The house couldn't store this file.")
                 await record(s, folder, row.rel_path, row.sha256, size,
-                             int(row.mtime_ms) if row.mtime_ms is not None else None, placed, previous=previous)
+                             int(row.mtime_ms) if row.mtime_ms is not None else None, placed, previous=previous,
+                             lib=lib)
             await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
-            stored = placed.stored_rel if placed else previous.stored_rel
+            stored, stored_lib = (placed.stored_rel, lib) if placed else (previous.stored_rel, previous.library)
             limit, _ = await ensure_limit(s, caller.person_id, pictures)
             used = await used_bytes(s, caller.person_id)
         part.unlink(missing_ok=True)
-    listing_cache.invalidate(PICTURES_LIBRARY)
-    return {"status": "saved", "stored": stored, "house_path": house_path(stored.split("/")),
+    _invalidate(stored_lib)
+    # ``stored`` is relative to ``library``'s folder (Pictures or Videos).
+    return {"status": "saved", "stored": stored, "library": stored_lib,
+            "house_path": house_path(stored.split("/"), stored_lib),
             "kept_earlier": bool(placed and placed.earlier_rel), "used_bytes": used, "limit_bytes": limit}
 
 
 @router.delete("/uploads/{upload_id}", dependencies=PHONE_WRITE)
 async def cancel_upload(request: Request, upload_id: str) -> dict[str, Any]:
     caller = await paced_caller(request)
-    pictures = pictures_root()
     async with _lock(upload_id):
         async with session_scope() as s:
             row = await _own_upload(s, caller, upload_id)
             await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
         _HASHERS.pop(upload_id, None)
-        (staging_dir(pictures) / row.part_name).unlink(missing_ok=True)
+        staging = _staging_if_there(present_roots().get(str(row.library)))
+        if staging is not None:
+            (staging / row.part_name).unlink(missing_ok=True)
     return {"cancelled": True}
 
 
@@ -1152,6 +1261,7 @@ async def people(request: Request) -> dict[str, Any]:
                 phones.append({
                     "name": d[4], "last_backup_at": d[3].isoformat() if d[3] else None,
                     "house_path": house_path([BACKUP_DIR, d[2], d[1]]),
+                    "videos_house_path": house_path([BACKUP_DIR, d[2], d[1]], VIDEOS),
                     "files_path": "/".join([BACKUP_DIR, d[2], d[1]]),
                     "folders": [{"label": f[0], "files": int(f[2]), "bytes": int(f[3]),
                                  "house_path": house_path([BACKUP_DIR, d[2], d[1], f[1]])} for f in folders],
@@ -1162,6 +1272,7 @@ async def people(request: Request) -> dict[str, Any]:
                         "limit_stored": p[2] is not None, "phones": phones})
     return {"people": out, "can_change_limits": admin, "house_disk": disk(pictures) if pictures else None,
             "files_library": PICTURES_LIBRARY, "files_path": BACKUP_DIR,
+            "videos_files_library": VIDEOS_LIBRARY,
             "default_rule": "the smaller of 50 GB and a tenth of the house's free space when it's first set"}
 
 

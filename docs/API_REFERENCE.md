@@ -2565,12 +2565,17 @@ credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 
 ### 3.13b Phone backup (1.6.0)
 
-`web/backend/api/phone_backup.py`, V101. A paired phone copies the folders
-it chose to the house, **one way only**: phone → house. Files land in the
-Pictures library under `Phone backups/<person>/<phone>/<folder>/<path on
-the phone>`, so the household sees them in Files (Pictures › Phone backups)
-and photos and videos appear in Photos with the rest of Pictures. Deleting
-on the phone never deletes on the house.
+`web/backend/api/phone_backup.py`, V101, V108. A paired phone copies the
+folders it chose to the house, **one way only**: phone → house. **Videos
+land in the Videos library, everything else (photos and any other file) in
+Pictures**, both under `Phone backups/<person>/<phone>/<folder>/<path on
+the phone>`. A file is a video when the media catalogue would call it one:
+its extension is in `domovoi/media_understanding/catalog.py`
+`VIDEO_EXTENSIONS` (`.mp4 .m4v .mov .mkv .webm .avi .mpg .mpeg .3gp .wmv
+.ts .mts .m2ts`, any case). The household sees them in Files (Pictures ›
+Phone backups, Videos › Phone backups); photos appear in Photos and videos
+on the Videos page, each once. Deleting on the phone never deletes on the
+house. The limit, the reserve and dedupe work across both folders.
 
 **Who may call.** Every phone route needs all of:
 
@@ -2616,13 +2621,16 @@ starts:
   "person": {"id": 3, "name": "Sam"},
   "device_name": "Pixel 8",
   "house_path": "Pictures › Phone backups › Sam › Pixel 8",
+  "videos_house_path": "Videos › Phone backups › Sam › Pixel 8",
   "limit_bytes": 53687091200, "limit_set_by": "default",
   "used_bytes": 1234, "left_bytes": 53687089966,
   "limit_reached": false, "limit_message": null,
   "house_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
+  "videos_disk": {"total_bytes": 0, "free_bytes": 0, "reserve_bytes": 0, "available_bytes": 0},
   "last_backup_at": "2026-12-02T20:15:00+00:00",
   "folders": [{"id": 7, "key": "camera", "label": "Camera",
                "house_path": "Pictures › Phone backups › Sam › Pixel 8 › Camera",
+               "videos_house_path": "Videos › Phone backups › Sam › Pixel 8 › Camera",
                "files": 812, "bytes": 2900000000, "last_backup_at": "…"}],
   "rules": {"chunk_max_bytes": 16777216, "max_file_bytes": 21474836480,
             "max_check_files": 500, "max_folders": 50, "max_open_uploads": 4}
@@ -2632,7 +2640,11 @@ starts:
 `house_disk.available_bytes` is what the house can still take (free space
 minus the reserve it always keeps: 5 GB, or 5% of the disk if more). Show
 it beside the phone's own free space. `limit_message` is set once
-`used_bytes >= limit_bytes`.
+`used_bytes >= limit_bytes`. `house_disk` is the Pictures folder's disk,
+`videos_disk` the Videos folder's (often the same disk). `videos_house_path`
+and `videos_disk` are null when the house has no Videos folder now: videos
+are then refused with `no_videos_folder` (never put in Pictures instead).
+`POST /folders` answers `videos_house_path` too.
 
 **`POST /api/phone-backup/folders`** `{"key", "label"}` — add a folder (the
 same `key` again answers the same folder). `key` (1-200 characters) is the
@@ -2658,7 +2670,10 @@ needs. Answers `{"files": [{"path", "status", "code"?, "detail"?}],
   this path itself (a hard link, no extra space). Nothing to upload;
 * `upload` — upload it (below);
 * `refused` with `code` `bad_name` (the path breaks a rule; `detail` says
-  which), `bad_hash` or `too_big` (over 20 GB). Skip it and show `detail`.
+  which), `bad_hash`, `too_big` (over 20 GB) or `no_videos_folder` (a video,
+  and the house has no Videos folder now: "The house has no Videos folder
+  right now, so it can't take backups of videos. An admin can set one in
+  Settings → Household → Media folders."). Skip it and show `detail`.
 
 A folder id that isn't this phone's (for this person) is `404 no_folder`.
 Only the person's own backups are looked at for `linked`; whether anyone
@@ -2677,6 +2692,7 @@ Refusals:
 | 403 | `limit_reached` | the person's backups plus their open uploads plus this file would pass the limit. `detail`: "You've reached your 50 GB phone backup limit. An admin can change it in Settings → Household → People." Also `limit_bytes`, `used_bytes`, `changed_by: "admin"`. Bytes the person already backed up don't count again. |
 | 507 | `house_full` | the file would eat into the house's reserve; `available_bytes` |
 | 429 | `too_many_uploads` | the phone already has 4 unfinished uploads (finish or cancel one) |
+| 503 | `no_videos_folder` / `no_pictures_folder` | the folder this file goes to isn't there now (as in `/check`) |
 
 An upload nobody touched for 7 days is dropped with its bytes.
 
@@ -2693,8 +2709,10 @@ cancelled or dropped: start the file again).
 
 **`POST /api/phone-backup/uploads/{upload_id}/finish`** — once `received ==
 size`: the house checks the whole file's SHA-256 and puts it in place.
-Answers `{"status": "saved", "stored", "house_path", "kept_earlier",
-"used_bytes", "limit_bytes"}` (`stored` is the path inside Pictures). `409
+Answers `{"status": "saved", "stored", "library", "house_path",
+"kept_earlier", "used_bytes", "limit_bytes"}` (`stored` is the path inside
+`library`'s folder: `pictures` or `videos`; `house_path` starts with
+"Pictures" or "Videos"). `409
 not_complete` with `received`; `422 hash_mismatch` (the bytes don't match:
 the upload is deleted, start the file again). Finishing twice is harmless.
 
@@ -2732,12 +2750,14 @@ lets the app run."
 * `GET /api/phone-backup/people` (device-tier read: any paired phone or
   browser, or an admin) — every person: `{"person_id", "name",
   "used_bytes", "limit_bytes", "limit_set_by", "limit_stored", "phones":
-  [{"name", "last_backup_at", "house_path", "files_path", "folders":
-  [{"label", "files", "bytes", "house_path"}]}]}`, plus `can_change_limits`
-  (the caller is an admin), `house_disk`, `files_library` (`core:pictures`)
-  and `files_path` (`Phone backups`). The dashboard draws it on each
-  person's Profile tab (Settings → Household → People); `#files/phone-backups`
-  opens Pictures › Phone backups in Files.
+  [{"name", "last_backup_at", "house_path", "videos_house_path",
+  "files_path", "folders": [{"label", "files", "bytes", "house_path"}]}]}`,
+  plus `can_change_limits` (the caller is an admin), `house_disk`,
+  `files_library` (`core:pictures`), `videos_files_library` (`core:videos`)
+  and `files_path` (`Phone backups`, the same in both). The dashboard draws
+  it on each person's Profile tab (Settings → Household → People);
+  `#files/phone-backups` opens Pictures › Phone backups in Files and
+  `#files/phone-backups/videos` opens Videos › Phone backups.
 * `PUT /api/phone-backup/people/{person_id}/limit` `{"limit_bytes": n |
   null}` — admin only. `null` puts the default back, computed now. Lowering
   a limit below what is used deletes nothing; new files wait.

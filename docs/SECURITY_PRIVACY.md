@@ -5139,14 +5139,14 @@ stops a listener's phone from being recorded by another device.
 ## Phone backup (1.6.0)
 
 A phone copies the folders its owner chose to the house, one way only
-(`web/backend/api/phone_backup.py`, V101; the contract is
+(`web/backend/api/phone_backup.py`, V101, V108; the contract is
 [API_REFERENCE.md §3.13b](API_REFERENCE.md#313b-phone-backup-160)).
 
 **Visible to the household, on purpose** (owner decision). Backups land in
-Pictures › Phone backups › *person* › *phone* › *folder*, which everyone
-who can open Files can browse and download, and photos and videos there
-show up in Photos (an admin can leave the folder out of Photos with
-**Excluded folders**). It is not a private vault: the app says so before
+Pictures › Phone backups › *person* › *phone* › *folder* (videos in Videos ›
+Phone backups › the same folders), which everyone who can open Files can
+browse and download; the photos show up in Photos and the videos on Videos
+(an admin can leave either folder out with **Excluded folders**). It is not a private vault: the app says so before
 the first backup. Deleting a backup is the Files delete, admin only.
 
 **Who can back up.** Only a paired phone, at home:
@@ -5197,7 +5197,8 @@ deleted.
 **Stored as sent.** Nothing is stripped (location data in a photo stays:
 these are the household's own files) and nothing is opened, run or
 converted by the backup. The upload waits in a hidden folder
-(`Phone backups/.domovoi-upload-staging`) until it is checked. Photos reads
+(`Phone backups/.domovoi-upload-staging`, in Pictures or in Videos, where
+the file is going) until it is checked. Photos reads
 the pictures as it reads any other.
 
 **What is kept.** V101 keeps each person's limit, the phones and folders

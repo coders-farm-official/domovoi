@@ -6,7 +6,9 @@ chunked upload and its resume; the sha256 check; dedupe (a person's own
 copy linked without an upload, the household's linked after one); the
 per-person limit (its stored default, the admin's change, the message);
 the disk reserve; path traversal in folder and file names; the size caps;
-an earlier version kept; a file deleted on the house is backed up again.
+an earlier version kept; a file deleted on the house is backed up again;
+videos to the Videos folder and everything else to Pictures (V108), each
+listed once on the Videos page and never as a photo.
 """
 
 from __future__ import annotations
@@ -83,16 +85,23 @@ def test_the_default_limit_is_the_smaller_of_50gb_and_a_tenth(monkeypatch, tmp_p
 
 @pytest.fixture
 def house(tmp_path_factory, monkeypatch):
-    """A Pictures folder of its own and a roomy fake disk."""
+    """A Pictures folder and a Videos folder of its own (side by side, as
+    on a house: :func:`videos_of`) and a roomy fake disk."""
     pics = tmp_path_factory.mktemp("house") / "Pictures"
     pics.mkdir()
+    (pics.parent / "Videos").mkdir()
     monkeypatch.setattr(core_settings, "pictures_dir", str(pics))
+    monkeypatch.setattr(core_settings, "videos_dir", str(pics.parent / "Videos"))
     disk = {"free": 1000 * GiB, "total": 2000 * GiB}
     monkeypatch.setattr(pb, "_disk_usage", lambda p: Usage(disk["total"], 0, disk["free"]))
     pb._RATE.clear()
     pb._RECONCILED.clear()
     pb._HASHERS.clear()
     return pics.resolve(), disk
+
+
+def videos_of(pics):
+    return pics.parent / "Videos"
 
 
 async def _claimed(c):
@@ -266,7 +275,9 @@ async def test_an_upload_resumes_where_it_stopped(_db, db_session, house) -> Non
         await c.put(f"/api/phone-backup/uploads/{uid}", params={"offset": 20}, content=data[20:], headers=phone["h"])
         r = await c.post(f"/api/phone-backup/uploads/{uid}/finish", headers=phone["h"])
         assert r.status_code == 200, r.text
-        assert (pics / r.json()["stored"]).read_bytes() == data
+        assert r.json()["library"] == "videos"
+        assert (videos_of(pics) / r.json()["stored"]).read_bytes() == data
+        assert list((videos_of(pics) / "Phone backups" / pb.STAGING_DIR).iterdir()) == []
         # A chunk past the end of the file.
         uid2 = (await c.post("/api/phone-backup/uploads", json={**spec, "path": "b.bin"},
                              headers=phone["h"])).json()["upload_id"]
@@ -485,3 +496,166 @@ async def test_a_file_deleted_on_the_house_is_backed_up_again(_db, db_session, h
         r = await c.post("/api/phone-backup/check", json={"folder_id": folder, "files": [
             {"path": "a.jpg", "size": 3, "sha256": sha(b"abc")}]}, headers=phone["h"])
         assert r.json()["files"][0]["status"] == "upload"
+
+
+# ═══ Videos to Videos, everything else to Pictures (owner, 2026-12-07) ═════
+
+
+def test_a_video_is_what_the_media_catalogue_calls_one() -> None:
+    from domovoi.media_understanding import catalog
+
+    for ext in catalog.VIDEO_EXTENSIONS:
+        assert pb.library_for(f"2024/clip{ext}") == "videos", ext
+        assert pb.library_for(f"CLIP{ext.upper()}") == "videos", ext
+    for name in ("IMG_1.jpg", "IMG_2.HEIC", "shot.png", "notes.txt", "voice.m4a", "noext", "a.mp4/b.jpg"):
+        assert pb.library_for(name) == "pictures", name
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_videos_go_to_videos_and_photos_to_pictures(_db, db_session, house) -> None:
+    pics, _ = house
+    vids = videos_of(pics)
+    photo, video, note = b"a photo" * 5, os.urandom(70), b"a note"
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        st = (await c.get("/api/phone-backup/status", headers=phone["h"])).json()
+        assert st["house_path"] == "Pictures › Phone backups › Sam › Pixel 8"
+        assert st["videos_house_path"] == "Videos › Phone backups › Sam › Pixel 8"
+        folder = await _folder(c, phone)
+        r = await c.post("/api/phone-backup/check", json={"folder_id": folder, "files": [
+            {"path": "IMG_1.jpg", "size": len(photo), "sha256": sha(photo)},
+            {"path": "VID_1.mp4", "size": len(video), "sha256": sha(video)}]}, headers=phone["h"])
+        assert [f["status"] for f in r.json()["files"]] == ["upload", "upload"]
+        p = await _upload(c, phone, folder, "IMG_1.jpg", photo)
+        v = await _upload(c, phone, folder, "2024/VID_1.mp4", video)
+        n = await _upload(c, phone, folder, "notes.txt", note)
+        assert (p["library"], p["stored"]) == ("pictures", "Phone backups/Sam/Pixel 8/Camera/IMG_1.jpg")
+        assert (v["library"], v["stored"]) == ("videos", "Phone backups/Sam/Pixel 8/Camera/2024/VID_1.mp4")
+        assert v["house_path"] == "Videos › Phone backups › Sam › Pixel 8 › Camera › 2024 › VID_1.mp4"
+        assert n["library"] == "pictures"
+        assert (pics / p["stored"]).read_bytes() == photo and (vids / v["stored"]).read_bytes() == video
+        assert not (pics / v["stored"]).exists() and not (vids / p["stored"]).exists()
+        # The limit counts both folders together.
+        assert n["used_bytes"] == len(photo) + len(video) + len(note)
+        r = await c.post("/api/phone-backup/check", json={"folder_id": folder, "files": [
+            {"path": "2024/VID_1.mp4", "size": len(video), "sha256": sha(video)}]}, headers=phone["h"])
+        assert r.json()["files"][0]["status"] == "have"
+        # Nothing left staged in either.
+        for root in (pics, vids):
+            assert list((root / "Phone backups" / pb.STAGING_DIR).iterdir()) == []
+        # The same video in another of Sam's folders: linked in Videos, no upload.
+        wa = await _folder(c, phone, key="whatsapp", label="WhatsApp Video")
+        r = await c.post("/api/phone-backup/check", json={"folder_id": wa, "files": [
+            {"path": "VID-2024.mp4", "size": len(video), "sha256": sha(video)}]}, headers=phone["h"])
+        assert r.json()["files"][0]["status"] == "linked"
+        linked = vids / "Phone backups/Sam/Pixel 8/WhatsApp Video/VID-2024.mp4"
+        assert linked.stat().st_ino == (vids / v["stored"]).stat().st_ino
+        assert r.json()["used_bytes"] == len(photo) + len(video) + len(note)     # counted once
+        # Another person's same video: uploaded, stored once on disk (a hard link).
+        alex = await _phone(c, base, person="Alex", name="Moto")
+        theirs = await _upload(c, alex, await _folder(c, alex), "same.mov", video)
+        assert theirs["library"] == "videos"
+        assert (vids / theirs["stored"]).stat().st_ino == (vids / v["stored"]).stat().st_ino
+        # A changed video keeps its earlier version, beside it in Videos.
+        again = await _upload(c, phone, folder, "2024/VID_1.mp4", video + b"!")
+        assert again["kept_earlier"] is True
+        place = vids / "Phone backups/Sam/Pixel 8/Camera/2024"
+        assert (place / "VID_1 (earlier).mp4").read_bytes() == video
+        assert again["used_bytes"] == len(photo) + 2 * len(video) + 1 + len(note)
+        # A video deleted on the house is backed up again.
+        (vids / theirs["stored"]).unlink()
+        await pb.reconcile(alex["person_id"], force=True)
+        r = await c.post("/api/phone-backup/check", json={"folder_id": await _folder(c, alex), "files": [
+            {"path": "same.mov", "size": len(video), "sha256": sha(video)}]}, headers=alex["h"])
+        assert r.json()["files"][0]["status"] == "upload"
+        # The household view names both places.
+        people = (await c.get("/api/phone-backup/people", headers=base)).json()
+        sam = next(x for x in people["people"] if x["name"] == "Sam")
+        assert sam["phones"][0]["videos_house_path"] == "Videos › Phone backups › Sam › Pixel 8"
+        assert people["videos_files_library"] == "core:videos"
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_no_videos_folder_refuses_videos_plainly(_db, db_session, house, monkeypatch) -> None:
+    pics, _ = house
+    monkeypatch.setattr(core_settings, "videos_dir", str(pics.parent / "nowhere"))
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        assert (await c.get("/api/phone-backup/status", headers=phone["h"])).json()["videos_house_path"] is None
+        folder = await _folder(c, phone)
+        r = await c.post("/api/phone-backup/check", json={"folder_id": folder, "files": [
+            {"path": "a.jpg", "size": 1, "sha256": sha(b"a")},
+            {"path": "b.mp4", "size": 1, "sha256": sha(b"b")}]}, headers=phone["h"])
+        got = r.json()["files"]
+        assert got[0]["status"] == "upload"
+        assert got[1]["status"] == "refused" and got[1]["code"] == "no_videos_folder"
+        assert "no Videos folder" in got[1]["detail"]
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "b.mp4", "size": 1, "sha256": sha(b"b")}, headers=phone["h"])
+        assert r.status_code == 503 and r.json()["code"] == "no_videos_folder"
+        # Never put in Pictures instead.
+        assert not list(pics.rglob("b.mp4"))
+
+
+async def _videos_page(c, headers, monkeypatch, tmp_dir):
+    """GET /api/videos/list over the REAL core libraries (no plugins, no
+    drives), the rows by (library, rel)."""
+    import web.backend.api.videos as videos_api
+    from web.backend.api import files_security as fs
+
+    for attr in ("music_dir", "audiobooks_dir", "podcasts_dir", "documents_dir"):
+        monkeypatch.setattr(fs.core_settings, attr, str(tmp_dir / "elsewhere" / attr))
+    monkeypatch.setattr(videos_api.core_settings, "video_posters_dir", str(tmp_dir / "posters"))
+
+    async def _core():
+        return fs.build_core_libraries(fs._allowed_under_config())
+    monkeypatch.setattr(videos_api, "build_libraries", _core)
+    r = await c.get("/api/videos/list", params={"refresh": "true"}, headers=headers)
+    assert r.status_code == 200, r.text
+    return [(v["library_id"], v["rel"]) for v in r.json()["videos"]]
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["side_by_side", "videos_inside_pictures", "one_folder"])
+async def test_a_backed_up_video_shows_once_and_never_as_a_photo(_db, db_session, house, monkeypatch,
+                                                                 layout) -> None:
+    from domovoi.media_understanding import catalog
+
+    pics, _ = house
+    if layout == "videos_inside_pictures":
+        vids = pics / "Videos"
+        vids.mkdir()
+    elif layout == "one_folder":
+        vids = pics
+    else:
+        vids = videos_of(pics)
+    monkeypatch.setattr(core_settings, "videos_dir", str(vids))
+    video, photo = os.urandom(40), b"a photo" * 3
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        v = await _upload(c, phone, folder, "VID_1.mp4", video)
+        await _upload(c, phone, folder, "IMG_1.jpg", photo)
+        assert (vids / v["stored"]).read_bytes() == video
+        rows = await _videos_page(c, base, monkeypatch, pics.parent)
+    # The Videos page: the video once, from the Videos folder (one folder
+    # for both: once, under the first of them).
+    mine = [r for r in rows if r[1].endswith("VID_1.mp4")]
+    want = "core:pictures" if layout == "one_folder" else "core:videos"
+    assert mine == [(want, v["stored"])], rows
+    assert not [r for r in rows if r[1].endswith("IMG_1.jpg")]
+    # The media catalogue (Photos lists only its images): the video is a
+    # video in exactly one library, the photo an image in Pictures.
+    libs = catalog.core_libraries(core_settings)
+    clip = str((vids / v["stored"]).resolve())
+    where = [(lib.id, lib.kind_of("VID_1.mp4")) for lib in libs if clip.startswith(str(lib.root) + os.sep)]
+    assert len(where) == 1 and where[0][1] == "video", where
+    shot = (pics / "Phone backups/Sam/Pixel 8/Camera/IMG_1.jpg").resolve()
+    owners = [lib for lib in libs if str(shot).startswith(str(lib.root) + os.sep)]
+    assert [lib.id for lib in owners] == ["core:pictures"] and owners[0].kind_of(shot.name) == "image"
