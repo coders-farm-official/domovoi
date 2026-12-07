@@ -38,7 +38,10 @@ const CHOOSE_AFTER_MS = 250
 const STREAM_DEADLINE_MS = 10000
 const KEEPALIVE_MS = 15000
 const IDLE_MS = 120000
-const STUN_TIMEOUT_MS = 2500
+// A STUN lookup: resent on this schedule (RFC 5389's doubling, from 0.5 s),
+// an answer to any send accepted for STUN_WAIT_MS from the first.
+const STUN_RESEND_MS = [500, 1500, 3500]
+const STUN_WAIT_MS = 8000
 const KIND_PRIORITY = ['lan', 'ipv6', 'upnp', 'forward', 'stun', 'cached', 'guess', 'reflexive']
 const DIAL_KINDS = new Set(['lan', 'ipv6', 'upnp', 'forward', 'cached'])
 
@@ -150,36 +153,53 @@ class Endpoint extends EventEmitter {
   // `stats.sent` counts the lookups whose request actually went out (the
   // name resolved and send() took it), so "nobody answered" can be told
   // from "no DNS" or "nothing was sent".
-  async lookup (server, { resolve = dns.lookup, stats = null } = {}) {
+  // The request is sent again at STUN_RESEND_MS, one transaction id
+  // throughout, and an answer to any of the sends counts until
+  // `waitMs` after the first: a slow path or a loaded machine only delays
+  // the answer, it never turns it into "no answer".
+  // `info`, when given, gets { sent, ms }: whether a request went out, and
+  // how long the lookup took (for the NAT report's "why").
+  async lookup (server, { resolve = dns.lookup, stats = null, info = null, waitMs = STUN_WAIT_MS } = {}) {
+    const t0 = Date.now()
+    const done = (v, sent) => {
+      if (info) Object.assign(info, { sent, ms: Date.now() - t0 })
+      return v
+    }
     let host
     try {
       host = (await resolve(server.name, { family: 4 })).address
     } catch {
-      return null
+      return done(null, false)
     }
-    if (!nat.usable(host, { loopbackOk: this.loopbackOk })) return null
+    if (!nat.usable(host, { loopbackOk: this.loopbackOk })) return done(null, false)
     const { txid, packet } = stun.request()
     const key = txid.toString('hex')
     const release = this.allow(host, server.port)
-    let counted = false
+    let sent = false
+    const timers = []
     try {
-      for (let i = 0; i < 2; i++) {
-        const got = new Promise(resolve => {
-          this.stunWaits.set(key, { resolve, host, port: server.port })
-          setTimeout(() => resolve(null), STUN_TIMEOUT_MS)
+      const answer = await new Promise(resolve => {
+        this.stunWaits.set(key, {
+          host,
+          port: server.port,
+          resolve: buf => {
+            const parsed = stun.parseResponse(buf, txid)
+            if (parsed) resolve(parsed) // anything else: keep waiting
+          }
         })
-        if (this.send(4, packet, server.port, host) && stats && !counted) {
-          counted = true
-          stats.sent = (stats.sent || 0) + 1
+        const fire = () => {
+          if (this.send(4, packet, server.port, host) && !sent) {
+            sent = true
+            if (stats) stats.sent = (stats.sent || 0) + 1
+          }
         }
-        const buf = await got
-        if (buf) {
-          const parsed = stun.parseResponse(buf, txid)
-          if (parsed) return parsed
-        }
-      }
-      return null
+        fire()
+        for (const at of STUN_RESEND_MS) if (at < waitMs) timers.push(setTimeout(fire, at))
+        timers.push(setTimeout(() => resolve(null), waitMs))
+      })
+      return done(answer, sent)
     } finally {
+      for (const t of timers) clearTimeout(t)
       this.stunWaits.delete(key)
       release()
     }
@@ -429,4 +449,4 @@ class Attempt {
   }
 }
 
-module.exports = { Endpoint, Attempt, LinkError, streamIds, PROBE_WINDOW_MS, MAX_PROBES, KIND_PRIORITY }
+module.exports = { Endpoint, Attempt, LinkError, streamIds, PROBE_WINDOW_MS, MAX_PROBES, KIND_PRIORITY, STUN_WAIT_MS }

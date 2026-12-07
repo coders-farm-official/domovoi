@@ -93,12 +93,22 @@ class Helper {
     report.stun = []
     const answers = []
     const stats = { sent: 0 }
-    for (const s of o.stun.slice(0, 2)) {
-      const a = this.bound ? await this.ep.lookup(s, { stats }) : null
-      report.stun.push({ name: s.name, ok: !!a })
-      this.log(a ? `STUN ${s.name} answered` : `STUN ${s.name} did not answer`)
+    // Both servers at once, each with its own full wait (link.js lookup).
+    // Per server: whether a request went out and how long it waited, so a
+    // label says which it came from: "no answer within N ms" or "no lookup
+    // sent" (core keeps only name and ok).
+    const servers = o.stun.slice(0, 2)
+    const infos = servers.map(() => ({ sent: false, ms: 0 }))
+    const got = await Promise.all(servers.map((s, i) =>
+      this.bound ? this.ep.lookup(s, { stats, info: infos[i] }) : null))
+    servers.forEach((s, i) => {
+      const a = got[i]
+      report.stun.push({ name: s.name, ok: !!a, sent: infos[i].sent, ms: infos[i].ms })
+      this.log(a ? `STUN ${s.name} answered in ${infos[i].ms} ms`
+        : infos[i].sent ? `STUN ${s.name} did not answer within ${infos[i].ms} ms`
+          : `STUN ${s.name}: no lookup sent`)
       if (a) answers.push(a)
-    }
+    })
     report.mapped = answers[0] ? { address: answers[0].address, port: answers[0].port } : null
     // Two servers asked and neither answered: outgoing UDP is blocked here
     // (TRANSPORT.md 5, "This network doesn't allow direct connections"),
