@@ -110,6 +110,42 @@ test('dial back: the responder dials the initiator', { timeout: 30000 }, async (
   }
 })
 
+// Two houses whose helpers have the same LAN address (both 192.168.1.100,
+// say: common with home routers' default ranges). Each one's LAN candidate
+// is then this helper's own address and port. Probing it reached this
+// helper itself, its own probe passed the MAC (same tokens), and the
+// initiator picked "itself" as the best (LAN) pair, so every punch and dial
+// between such houses failed. Here: loopback with the helper's own port.
+test('a candidate that is this helper itself is never probed or chosen', { timeout: 30000 }, async () => {
+  const a = helper()
+  const b = helper()
+  const attempt = crypto.randomBytes(16).toString('hex')
+  const { pa, pb } = await prepared(a, b, attempt)
+  const lo = (port, kind) => ({ family: 4, kind, port, address: '127.0.0.1' })
+  try {
+    const [ra, rb] = await Promise.all([
+      a.call({ id: 2, op: 'attempt', attempt, initiator: true, remote_key: pb.public_key, remote_token: pb.token, remote: [lo(a.port, 'lan'), lo(b.port, 'stun')], step: 'punch', delay_ms: 0 }),
+      b.call({ id: 2, op: 'attempt', attempt, initiator: false, remote_key: pa.public_key, remote_token: pa.token, remote: [lo(b.port, 'lan'), lo(a.port, 'stun')], step: 'punch', delay_ms: 0 })
+    ])
+    assert.equal(ra.ok, true, JSON.stringify(ra))
+    assert.equal(rb.ok, true, JSON.stringify(rb))
+    assert.equal(ra.remote_kind, 'stun')
+  } finally {
+    await close(a, b)
+  }
+})
+
+test('this helper\'s own address and port count as itself', () => {
+  const { Endpoint } = require('../src/link')
+  const ep = new Endpoint({ port: 6372, ownAddresses: () => ['192.168.1.100', '2001:db8::5'] })
+  assert.equal(ep.isSelf('192.168.1.100', 6372), true)
+  assert.equal(ep.isSelf('2001:db8::5', 6372), true)
+  assert.equal(ep.isSelf('127.0.0.1', 6372), true)
+  assert.equal(ep.isSelf('::1', 6372), true)
+  assert.equal(ep.isSelf('192.168.1.100', 6373), false) // another house on this machine
+  assert.equal(ep.isSelf('192.168.1.101', 6372), false) // another house on this network
+})
+
 test('a key other than the one sent over Tor is refused', { timeout: 30000 }, async () => {
   const { a, b, ra } = await run('punch', { badKey: true })
   try {
@@ -164,6 +200,23 @@ test('a destination that is not allowed is refused and counted', async () => {
     assert.equal(a.ep.send(4, Buffer.from('x'), 9, '127.0.0.1'), false)
     assert.equal(a.ep.refused, 1)
   } finally {
+    await close(a)
+  }
+})
+
+test('a lookup counts as asked only when its request went out', { timeout: 15000 }, async () => {
+  const a = helper()
+  const silent = dgram.createSocket('udp4') // a server that never answers
+  await new Promise(resolve => silent.bind(0, '127.0.0.1', resolve))
+  try {
+    const stats = { sent: 0 }
+    const server = { name: 'stun.example.org', port: silent.address().port }
+    assert.equal(await a.ep.lookup(server, { stats, resolve: async () => { throw new Error('no DNS') } }), null)
+    assert.equal(stats.sent, 0)
+    assert.equal(await a.ep.lookup(server, { stats, resolve: async () => ({ address: '127.0.0.1' }) }), null)
+    assert.equal(stats.sent, 1)
+  } finally {
+    silent.close()
     await close(a)
   }
 })

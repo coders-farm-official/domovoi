@@ -29,6 +29,11 @@
 #            (domovoi/fh_direct/): its lockfile checked (permissive licences,
 #            no DHT or relay packages), its Node tests, and its image built
 #            from the core's own context and run (domovoi/Dockerfile.fh-direct).
+#   fh-natlab the helper, the lab or core's fast-transfer rules changed:
+#            two friend houses behind simulated NATs (Linux network
+#            namespaces and iptables, as root on the runner), one pair per
+#            network situation of TRANSPORT.md section 5, each connecting or
+#            failing with the right reason (scripts/dev/fh_direct_natlab/).
 #   fh-listener any change beyond docs: the Friend Houses listener's image
 #            built from the core's own context (domovoi/Dockerfile.fh-listener,
 #            the pinned hash-locked cryptography), its ML-KEM self-check run
@@ -125,6 +130,9 @@ jobs:
       mac: ${{ steps.filter.outputs.mac }}
       # For the native-tor job: native/, the shared vectors or a workflow changed.
       native: ${{ steps.filter.outputs.native }}
+      # For the fh-natlab job: the helper, the lab, core's fast-transfer rules
+      # and wire, or this workflow changed.
+      natlab: ${{ steps.filter.outputs.natlab }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,7 +145,7 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          all() { for k in code harness android android_apk windows ios mac native; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
+          all() { for k in code harness android android_apk windows ios mac native natlab; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
           if [ "$EVENT" != push ] && [ "$EVENT" != pull_request ]; then all "started by $EVENT"; exit 0; fi
           case "$BEFORE" in ''|0000000000000000000000000000000000000000) all "no previous commit to compare with"; exit 0 ;; esac
           if ! git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
@@ -170,6 +178,7 @@ jobs:
             echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
             echo "mac=$(has '^(mac/|\.github/workflows/)')"
             echo "native=$(has '^(native/|domovoi/tests/vectors/|\.github/workflows/)')"
+            echo "natlab=$(has '^(domovoi/fh_direct/|scripts/dev/fh_direct_natlab/|domovoi/friend_houses/direct(_service|_wire)?\.py$|\.github/ci-natlab-requirements\.txt$|\.github/workflows/ci\.yml$)')"
           } >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
@@ -580,6 +589,47 @@ jobs:
           docker run --rm --network none --memory 1g --memory-swap 1g \
             -v "$PWD/domovoi/fh_direct/test:/opt/fh-direct/test:ro" --entrypoint node domovoi-fh-direct:ci \
             --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js /opt/fh-direct/test/pq.test.js
+
+  # TRANSPORT.md 13 (P1): two houses behind two simulated NATs connect, or
+  # fail with the right reason, in every row of section 5 that can be
+  # simulated. Network namespaces need root: the runner's sudo, on a
+  # throwaway VM. The helper runs from the lockfile's node_modules on the
+  # runner's Node (the image's tests are the fh-direct job's); the driver
+  # imports core's own candidate list, step order and wire code.
+  fh-natlab:
+    name: fast-transfer helper behind simulated NATs
+    needs: changes
+    if: needs.changes.outputs.natlab == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20" # the Node.js Debian trixie ships in the image
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install the helper from the lockfile (integrity hashes checked, no install scripts)
+        working-directory: domovoi/fh_direct
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install SQLAlchemy for the core import (pinned, hash-checked)
+        run: python -m pip install --require-hashes -r .github/ci-natlab-requirements.txt
+      - name: The tools the lab uses
+        run: |
+          ip -V
+          sudo iptables --version
+          sudo ip6tables --version
+          node --version
+          python --version
+          uname -r
+      - name: The NAT matrix (namespaces and iptables, as root)
+        run: |
+          # sudo drops the environment: the job summary's path goes along by hand.
+          sudo env "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" "$(command -v python)" -I \
+            scripts/dev/fh_direct_natlab/natlab.py --node "$(command -v node)"
 
   native-tor:
     name: phones' Rust library (cargo test)
@@ -1164,7 +1214,7 @@ jobs:
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-listener, native-tor, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

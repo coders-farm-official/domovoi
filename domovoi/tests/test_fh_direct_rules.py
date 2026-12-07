@@ -280,6 +280,9 @@ def test_status_flags_follow_the_switches_and_never_an_address(monkeypatch) -> N
     monkeypatch.setattr(ds, "is_mac", lambda: True)
     mac = ds.my_status(ON, f)
     assert mac.has(dw.F_NOT_AVAILABLE) and not mac.has(dw.F_ON_FOR_FRIEND)
+    # the helper's "udp_blocked" (two outside servers asked, no answer) reaches the friend as such
+    monkeypatch.setitem(ds._STATE, "last_probe", {"nat": "udp_blocked"})
+    assert ds.my_status(ON, f).nat is dw.Nat.UDP_BLOCKED
 
 
 def test_the_stun_pick_respects_the_switch() -> None:

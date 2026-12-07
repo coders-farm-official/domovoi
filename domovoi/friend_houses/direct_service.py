@@ -680,7 +680,8 @@ def my_status(house: dr.Settings, f: FriendInfo) -> dw.Status:
     router = {"upnp": dw.Router.UPNP, "igd2": dw.Router.IGD2, "natpmp": dw.Router.NATPMP,
               "none": dw.Router.NONE}.get(str(p.get("router")), dw.Router.UNKNOWN)
     nat = {"open": dw.Nat.OPEN, "keeps_port": dw.Nat.KEEPS_PORT, "one_mapping": dw.Nat.ONE_MAPPING,
-           "changes_port": dw.Nat.CHANGES_PORT}.get(str(p.get("nat")), dw.Nat.UNKNOWN)
+           "changes_port": dw.Nat.CHANGES_PORT,
+           "udp_blocked": dw.Nat.UDP_BLOCKED}.get(str(p.get("nat")), dw.Nat.UNKNOWN)
     return dw.Status(flags, router, nat, dr.HELPER_VERSION)
 
 
