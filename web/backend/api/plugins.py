@@ -191,7 +191,9 @@ async def list_installed(request: Request) -> dict[str, Any]:
                 "bundled": r["bundled"],
                 "install_source": r["install_source"],
                 "source_ref": r["source_ref"] if details else None,
-                "status": r["status"],
+                # load_error as well when THIS process refused to mount the
+                # plugin's web module (the reason is web_load_error below).
+                "status": HOST.effective_status(slug),
                 "last_error": (
                     r["last_error"] if details
                     else (PLUGIN_ERROR_OPEN if r["last_error"] else None)
