@@ -109,15 +109,6 @@ const photosFromHit = (h) => ({
   at_s: typeof h.at_s === 'number' ? h.at_s : null,
 });
 
-// The small line on a tile Domovoi hasn't looked at (yet): the picture
-// and its date are there at once; what it shows fills in later.
-const photosTileState = (item) => {
-  if (item.analysed) return null;
-  if (item.state === 'failed') return 'couldn’t be read';
-  if (item.state === 'skipped') return 'skipped';
-  if (item.state === 'running') return 'being looked at now';
-  return 'not looked at yet';
-};
 const photosFromPersonItem = (it) => ({
   key: `i${it.item_id}`, id: it.item_id, library_id: it.library_id, path: it.rel_path,
   name: String(it.rel_path || '').split('/').pop(), kind: it.kind, taken_at: it.taken_at, date_from: null,
@@ -126,12 +117,13 @@ const photosFromPersonItem = (it) => ({
   confirmed: it.confirmed,
 });
 
-/* One tile of the grid. Every string from the server is a text child. A
- * video also gets an "Info" button over its corner (its details); a photo
- * opens its details by a tap on the tile itself. */
+/* One tile of the grid: the picture and its date, nothing more (owner,
+ * 2026-12-06: no "Might show" guess under the tiles; it is in the
+ * details). Its label is the file's name, never a caption. A video also
+ * gets an "Info" button over its corner (its details); a photo opens its
+ * details by a tap on the tile itself. */
 const PhotosTile = ({ item, onOpen, onInfo, selecting = false, selected = false }) => {
   const video = item.kind === 'video';
-  const state = photosTileState(item);
   // A picture not made yet (204) loads when the worker says it is saved.
   const thumb = useMediaThumb(video ? photosPosterUrl(item.library_id, item.path)
                                     : photosThumbUrl(item.library_id, item.path));
@@ -157,11 +149,7 @@ const PhotosTile = ({ item, onOpen, onInfo, selecting = false, selected = false 
           )}
         </span>
         <span className="photos-tile-text">
-          {item.might_show
-            ? <span className="photos-tile-cap">Might show: {item.might_show}</span>
-            : <span className="photos-tile-cap photos-muted">{item.name}</span>}
           <span className="photos-muted">{photosDay(item.taken_at)}</span>
-          {state && <span className="photos-muted photos-tile-state">{state}</span>}
         </span>
       </button>
       {video && onInfo && item.id != null && !selecting && (
@@ -605,9 +593,6 @@ const PhotosLibrary = ({ guest }) => {
           : <Empty title="no photos yet" sub="Put them in the Pictures library. Videos are on the Videos page." action={videos}/>
       )}
       <PhotosGrid list={list} sel={sel} noun="photos"/>
-      {list.items.some((it) => it.might_show) && (
-        <div className="photos-muted">Descriptions are a computer’s guess at what a picture shows, and are sometimes wrong.</div>
-      )}
     </>
   );
 };

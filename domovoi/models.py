@@ -207,6 +207,13 @@ class Context(BaseModel):
     # phone, the person spoke in. A "did you mean …?" asked there remembers
     # the garage, so the answer plays there too. None on every other turn.
     asked_from_room: str | None = None
+    # Set on the context of a play for several rooms at once ("shuffle
+    # jazz everywhere", "play jazz upstairs"): the place as words a
+    # read_place() reads again ("everywhere", "in upstairs"). A "did you
+    # mean …?" asked on the way remembers it, so the "yes" plays for that
+    # place too, not in the speaking room alone (INT-68, cycle 2). None on
+    # every other turn.
+    shared_place: str | None = None
     # The home-server chat a phone's chat-mic turn was said in
     # (domovoi/phone_voice.py), so "print it" there means that chat's draft
     # (handlers/printing.py, documents plan D4). None everywhere else.

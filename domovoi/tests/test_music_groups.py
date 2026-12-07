@@ -808,3 +808,127 @@ async def test_shuffle_x_in_a_group_from_outside_it(house) -> None:
     assert resp.text == "Playing Weezer in the north wing, shuffled."
     sh = music_groups.share_of("garage")
     assert sh is not None and set(sh.rooms) == {"garage", "jordan_office"}
+
+
+# INT-68, cycle 2: "shuffle test tomes everywhere" asked "Did you mean Test
+# Tones?" and the "yes" played it in the speaking room alone, the place
+# dropped. The question now remembers the place; the answer plays for it.
+
+def _did_you_mean(monkeypatch) -> list[dict]:
+    from domovoi.handlers import music_choice
+    from domovoi.handlers.shared import library_match
+    from domovoi.handlers.shared.library_match import Candidate, EntityRef, Resolution
+    from domovoi.tests.test_music_rooms import _fold
+
+    glass = EntityRef(type="artist", key="glassharbor", label="Glass Harbor")
+
+    async def _ask_resolve(session, query, *, kinds=None):
+        heard = query.get("any") or ""
+        if _fold(heard) == "glassharber":
+            return Resolution("ask", (Candidate(ref=glass, score=0.83, via="fuzzy",
+                                                speak="Glass Harbor", track_ids=(1,)),),
+                              heard=heard, reason="fuzzy")
+        return Resolution.none("below_ask", heard=heard)
+
+    monkeypatch.setattr(library_match, "resolve_request", _ask_resolve)
+    parked: list[dict] = []
+
+    async def _park(session, session_id, **kw):
+        parked.append(kw)
+
+    monkeypatch.setattr(music_choice, "request_confirmation", _park)
+    return parked
+
+
+@pytest.mark.parametrize("reply", ["choice", "confirmation"])
+async def test_a_did_you_mean_asked_for_everywhere_plays_the_yes_everywhere(
+    house, monkeypatch, reply,
+) -> None:
+    from uuid import uuid4
+
+    from domovoi.tests.test_music_rooms import _music
+
+    parked = _did_you_mean(monkeypatch)
+    ctx = _ctx(session_id=uuid4())
+    resp = await _say("shuffle glass harber everywhere", ctx, FakeDB())
+    assert resp.text == "Did you mean Glass Harbor? Say yes or no."
+    assert music_groups.share_of("dining_room") is None     # nothing yet
+    (park,) = parked
+    assert park["data"]["share_place"] == "everywhere"
+    assert "play_room" not in park["data"]
+    if reply == "choice":
+        answer = await _music().handle_choice_reply(park["kind"], park["data"], "yes", ctx, FakeDB())
+    else:
+        answer = await _music().handle_confirmation(park["kind"], park["data"], True, ctx, FakeDB())
+    assert answer.text == "Playing Glass Harbor everywhere, shuffled."
+    assert answer.music_action == "start"
+    sh = music_groups.share_of("dining_room")
+    assert sh is not None and sh.host == "dining_room" and sh.everywhere
+    assert {"garage", "jordan_office"} <= set(sh.members)
+
+
+async def test_a_did_you_mean_asked_for_a_group_plays_the_yes_in_the_group(house, monkeypatch) -> None:
+    from uuid import uuid4
+
+    from domovoi.tests.test_music_rooms import _music
+
+    _group(1, "Upstairs", ("dining_room", "garage", "jordan_office"))
+    parked = _did_you_mean(monkeypatch)
+    ctx = _ctx(session_id=uuid4())
+    resp = await _say("shuffle glass harber upstairs", ctx, FakeDB())
+    assert resp.text == "Did you mean Glass Harbor? Say yes or no."
+    (park,) = parked
+    answer = await _music().handle_choice_reply(park["kind"], park["data"], "yes", ctx, FakeDB())
+    assert answer.text == "Playing Glass Harbor upstairs, shuffled."
+    sh = music_groups.share_of("dining_room")
+    assert sh is not None and sh.group_id == 1
+    assert set(sh.members) == {"garage", "jordan_office"}
+
+
+async def test_a_did_you_mean_for_a_group_from_outside_it_plays_in_the_group(house, monkeypatch) -> None:
+    from uuid import uuid4
+
+    from domovoi.tests.test_music_rooms import _music
+
+    _group(1, "The north wing", ("garage", "jordan_office"))
+    parked = _did_you_mean(monkeypatch)
+    ctx = _ctx(session_id=uuid4())
+    resp = await _say("shuffle glass harber in the north wing", ctx, FakeDB())
+    assert resp.text == "Did you mean Glass Harbor? Say yes or no."
+    (park,) = parked
+    answer = await _music().handle_choice_reply(park["kind"], park["data"], "yes", ctx, FakeDB())
+    assert answer.text == "Playing Glass Harbor in the north wing, shuffled."
+    sh = music_groups.share_of("garage")
+    assert sh is not None and set(sh.rooms) == {"garage", "jordan_office"}
+    assert music_groups.share_of("dining_room") is None
+
+
+async def test_a_no_to_an_everywhere_did_you_mean_plays_nothing(house, monkeypatch) -> None:
+    from uuid import uuid4
+
+    from domovoi.tests.test_music_rooms import _music
+
+    parked = _did_you_mean(monkeypatch)
+    ctx = _ctx(session_id=uuid4())
+    await _say("shuffle glass harber everywhere", ctx, FakeDB())
+    (park,) = parked
+    answer = await _music().handle_choice_reply(park["kind"], park["data"], "no", ctx, FakeDB())
+    assert answer.music_action != "start"
+    assert music_groups.share_of("dining_room") is None
+    assert house.lib.played == []
+
+
+@pytest.mark.parametrize("said", ["what time is it", "play jazz"])
+async def test_a_turn_that_is_not_an_answer_goes_back_to_the_router(house, monkeypatch, said) -> None:
+    """A reply to an everywhere question that answers nothing is handed
+    back (None) for the router to route, never "I couldn't play that."."""
+    from uuid import uuid4
+
+    from domovoi.tests.test_music_rooms import _music
+
+    parked = _did_you_mean(monkeypatch)
+    ctx = _ctx(session_id=uuid4())
+    await _say("shuffle glass harber everywhere", ctx, FakeDB())
+    (park,) = parked
+    assert await _music().handle_choice_reply(park["kind"], park["data"], said, ctx, FakeDB()) is None
+    assert music_groups.share_of("dining_room") is None

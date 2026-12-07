@@ -234,11 +234,13 @@ def test_the_photos_page_lists_items_not_looked_at_yet(driven) -> None:
     o = driven["photos_first_use"]
     assert "/api/media/search?q=&kind=image" in o["hooks"]
     for name in ("cat.jpg", "dog.jpg", "broken.jpg"):
-        assert name in o["blob"], name
+        assert f"open {name}" in o["labels"], name
     # photos only (owner, 2026-12-06): the clip is on the Videos page
-    assert "party.mp4" not in o["blob"]
-    assert o["blob"].count("not looked at yet") == 1
-    assert "being looked at now" in o["blob"] and "couldn’t be read" in o["blob"]
+    assert "party.mp4" not in o["blob"] and not [x for x in o["labels"] if "party.mp4" in x]
+    # A tile is the picture and its date only (owner, 2026-12-06): no
+    # per-tile state; the line above the grid says how many are done.
+    assert "not looked at yet" not in o["blob"]
+    assert "being looked at now" not in o["blob"] and "couldn’t be read" not in o["blob"]
     # the photos' count, not the photos' and the videos'
     assert "None of 8 looked at so far." in o["blob"]
     assert "nothing looked at yet" not in o["blob"]
@@ -249,7 +251,7 @@ def test_the_photos_page_lists_items_not_looked_at_yet(driven) -> None:
 
 def test_understanding_off_still_lists_what_is_catalogued(driven) -> None:
     o = driven["photos_off_catalogued"]
-    assert "cat.jpg" in o["blob"] and "Understanding is off" in o["blob"]
+    assert "open cat.jpg" in o["labels"] and "Understanding is off" in o["blob"]
     assert "#settings/photos-and-videos" in o["hrefs"] and "An admin turns it on" not in o["blob"]
     # PHO-03: not the admin wording for the household.
     h = driven["photos_off_catalogued_household"]
@@ -269,7 +271,7 @@ def test_understanding_off_still_lists_what_is_catalogued(driven) -> None:
 def test_no_progress_line_once_everything_is_looked_at(driven) -> None:
     o = driven["photos_all_done"]
     assert "looked at so far" not in o["blob"] and "not looked at yet" not in o["blob"]
-    assert "cat.jpg" in o["blob"]
+    assert "open cat.jpg" in o["labels"]
 
 
 # ─── Media ▸ Videos: Info on the tiles and in the player ─────────────────

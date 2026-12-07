@@ -33,6 +33,8 @@ from fastapi import (  # noqa: E402
     UploadFile,
     WebSocket,
 )
+from fastapi.encoders import jsonable_encoder  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 from fastapi.responses import Response as FastAPIResponse  # noqa: E402
@@ -1342,6 +1344,17 @@ app.add_middleware(LanHostMiddleware)
 # CORE-7. Added last, so it wraps the host check: the cheapest possible
 # refusal for a body nobody is going to read anyway.
 app.add_middleware(BodyLimitMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_body(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's own 422, minus what the caller sent. Its default body
+    carries each error's ``input`` (and ``ctx``), so a friend file wrapped
+    in a list or an object came straight back in the refusal, and so would
+    any other secret posted in the wrong shape. Where and why stay."""
+    errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
 
 # Plugin management API (install/confirm/enable/disable/uninstall/upgrade)
 # — every mutation depends on domovoi.auth.require_admin (structurally
@@ -4967,7 +4980,8 @@ class _FhInviteBody(BaseModel):
 
 
 class _FhFileBody(BaseModel):
-    # Plain str: a validation error must never echo a friend file back.
+    # Plain str, and the app's 422 handler drops ``input``: a validation
+    # error must never echo a friend file back.
     file: str
     name: str | None = None
 

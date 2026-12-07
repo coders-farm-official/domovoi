@@ -68,3 +68,39 @@ def test_xvf_breath_dot_and_dropin() -> None:
     d.calls.clear()
     d.render_state("idle")                        # without a session: off, as before
     assert d.calls == [("led_effect", "0")]
+
+
+def test_thinking_with_no_pixels_does_not_divide_by_zero() -> None:
+    """Cycle 2: [leds] enabled with num_leds = 0 raised ZeroDivisionError
+    on every "thinking" state. The chase now just waits."""
+    import threading
+
+    c = leds.LEDController(leds.LEDConfig(enabled=False, num_leds=0))
+
+    class _Null:
+        shows = 0
+
+        def set_pixel(self, *a):
+            raise AssertionError("no pixel to set")
+
+        def show(self):
+            _Null.shows += 1
+
+    c._driver = _Null()
+    c.set_state("thinking")
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            c._tick_thinking()
+        except BaseException as e:  # noqa: BLE001 — the test reads it
+            errors.append(e)
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(timeout=0.5)
+    assert t.is_alive(), errors           # still chasing, not dead
+    c._stop.set()
+    c._changed.set()
+    t.join(timeout=2.0)
+    assert not t.is_alive() and not errors and _Null.shows >= 2
