@@ -28,7 +28,11 @@
 # upstream (DOMOVOI_UPSTREAM_URL / DOMOVOI_UPSTREAM_BRANCH, when set), and
 # HEAD must carry an SSH signature by a key in the root-owned
 # allowed-signers file while that file exists (check_signature; "Signed
-# updates" below). Without the file the run warns and goes on.
+# updates" below). Without the file the run warns and goes on. A refusal
+# touches nothing, the checkout included: when a pull already moved HEAD
+# off the previous SHA, its error says that the files on disk are a commit
+# that was not installed, that the services start from them at their next
+# restart, and the command that moves them back (refusal).
 #
 # On either path, before anything uses docker compose (after the real
 # update's pre-flight): a domovoi/.env without LETTA_TOKEN or SEARXNG_SECRET
@@ -1432,6 +1436,28 @@ signature_state() {
   return 1
 }
 
+# refusal WHY [TAIL]: the error of a run refused before it touched
+# anything (the upstream and signature checks, a HEAD that moved under the
+# verifier). Root changed nothing, but the checkout is the service user's
+# and a pull moves it before this run: when HEAD is not PREV_SHA (the
+# commit this box last applied, or the one before the pull), the files on
+# disk are a commit that was never installed, and core and web start from
+# them at their next restart (a reboot or a crash as much as a Restart).
+# Then the error says so first, with the command that moves them back, so
+# the core's cut of the error to 500 characters (git_version.py,
+# _ERROR_MAX_CHARS) keeps it. Otherwise "so nothing was changed", as
+# before. TAIL (". Pull a commit ...") follows either.
+refusal() {
+  local why=$1 tail=${2-} what
+  if [ -n "$HEAD_SHA" ] && [ -n "$PREV_SHA" ] && [ "$PREV_SOURCE" != head ] && [ "$HEAD_SHA" != "$PREV_SHA" ]; then
+    if [ "$PREV_SOURCE" = applied ]; then what="the commit last installed"; else what="the commit before the pull"; fi
+    printf "Not installed. The files in %s are at %s, a commit that was not installed, and Domovoi's services will start from them at their next restart (a reboot or a crash too). To move them back to %s, %s: sudo -u %s git -C %s reset --keep %s. Why: %s%s" \
+      "$REPO_DIR" "${HEAD_SHA:0:12}" "${PREV_SHA:0:12}" "$what" "$SERVICE_USER" "$REPO_DIR" "$PREV_SHA" "$why" "$tail"
+  else
+    printf '%s, so nothing was changed%s' "$why" "$tail"
+  fi
+}
+
 # The signature step, before anything is touched, on both paths. The
 # verdict goes into the result as a step and as `signature`. Under
 # enforcement a HEAD that does not verify refuses the run; without it the
@@ -1447,7 +1473,7 @@ check_signature() {
   fi
   if [ "$SIG_ENFORCED" = 1 ]; then
     add_step signature refused "$t0" "$SIG_DETAIL"
-    finish refused "$SIG_DETAIL; signed updates are enforced by $ALLOWED_SIGNERS, so nothing was changed. Pull a commit signed by a listed key, or remove that file to turn enforcement off (docs/LINUX_HOST.md, Signed updates)."
+    finish refused "$(refusal "$SIG_DETAIL; signed updates are enforced by $ALLOWED_SIGNERS" ". Pull a commit signed by a listed key, or remove that file to turn enforcement off (docs/LINUX_HOST.md, Signed updates).")"
     return 1
   fi
   add_step signature warn "$t0" "not enforced: $SIG_DETAIL"
@@ -1479,7 +1505,7 @@ check_upstream() {
     url=$(git_as remote get-url origin 2>/dev/null) || url=""
     if [ "$(norm_url "$url")" != "$(norm_url "$UPSTREAM_URL")" ]; then
       add_step upstream refused "$t0" "origin is ${url:-not set}; the pin is $UPSTREAM_URL"
-      finish refused "the checkout's origin is ${url:-not set}, not the pinned $UPSTREAM_URL (DOMOVOI_UPSTREAM_URL in /etc/default/domovoi-update), so nothing was changed"
+      finish refused "$(refusal "the checkout's origin is ${url:-not set}, not the pinned $UPSTREAM_URL (DOMOVOI_UPSTREAM_URL in /etc/default/domovoi-update)")"
       return 1
     fi
   fi
@@ -1494,7 +1520,7 @@ check_upstream() {
       want=$(printf 'origin/%s, ' ${branches[@]+"${branches[@]}"} | sed 's/, $//')
       add_step upstream refused "$t0" "HEAD tracks ${up:-no upstream branch}; the pin is $want"
       if [ "${#branches[@]}" -gt 1 ]; then want="one of the pinned branches ($want)"; else want="the pinned $want"; fi
-      finish refused "the checkout tracks ${up:-no upstream branch}, not $want (DOMOVOI_UPSTREAM_BRANCH in /etc/default/domovoi-update), so nothing was changed"
+      finish refused "$(refusal "the checkout tracks ${up:-no upstream branch}, not $want (DOMOVOI_UPSTREAM_BRANCH in /etc/default/domovoi-update)")"
       return 1
     fi
     # And the code itself, by root's own git (delta security review
@@ -1520,7 +1546,7 @@ check_upstream() {
         return 0
       fi
       add_step upstream refused "$t0" "HEAD ${HEAD_SHA:0:12} is on none of $want"
-      finish refused "HEAD ${HEAD_SHA:0:12} is on none of the pinned branches ($want) as this box last fetched them (DOMOVOI_UPSTREAM_BRANCH in /etc/default/domovoi-update), so nothing was changed"
+      finish refused "$(refusal "HEAD ${HEAD_SHA:0:12} is on none of the pinned branches ($want) as this box last fetched them (DOMOVOI_UPSTREAM_BRANCH in /etc/default/domovoi-update)")"
       return 1
     fi
   fi
@@ -4407,7 +4433,7 @@ main() {
   # checks. Restarting again verifies the new HEAD.
   if [ -n "$VERIFIED_SHA" ] && [ "$HEAD_SHA" != "$VERIFIED_SHA" ]; then
     add_step verify refused "$(now_ms)" "HEAD is ${HEAD_SHA:0:12}, the verified copy is of ${VERIFIED_SHA:0:12}"
-    finish refused "the checkout moved to ${HEAD_SHA:0:12} after the update verifier copied ${VERIFIED_SHA:0:12}, so nothing was changed; restart again to apply what is checked out now"
+    finish refused "$(refusal "the checkout moved to ${HEAD_SHA:0:12} after the update verifier copied ${VERIFIED_SHA:0:12}" "; restart again to apply what is checked out now")"
     exit 1
   fi
 

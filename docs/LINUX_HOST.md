@@ -2710,16 +2710,26 @@ enforcement off again. Two checks, in this order:
   and not taking the core's word for it, with the signers file and every
   program git could be told to run pinned on the command line, and no
   replacement object or graft followed. A HEAD that does not verify is
-  `refused`, nothing of it run, nothing stopped or changed, and the result
-  says what to do. The signers file must be a plain file owned by root that
+  `refused`: root runs nothing of it and stops nothing, and the result
+  says what to do. Root doesn't touch the checkout either, so a refusal
+  leaves its files wherever the pull put them (next paragraph). The signers file must be a plain file owned by root that
   no one else can write, or it is refused as well. The copy's
   `apply-update.sh` checks again, in the same mirror, and records the
   verdict as the `signature` step.
 
 So a tree moved to an unverified commit by a pull that skipped the core
 (`git pull` by hand as the service user) is refused at the next Restart
-too, before anything of it runs. Pull through the dashboard, or by hand
-with the same check git offers, so the pull itself is refused instead:
+too, before root runs anything of it. That does not stop the core and the
+dashboard: they run from the checkout as the service user, so their next
+start, a reboot or a crash as much as a Restart, runs whatever its files
+are. When the refused HEAD is not the commit last installed, the refusal
+says so in **last update** and gives the command that moves the files back,
+`sudo -u domovoi git -C /opt/domovoi reset --keep <the commit last
+installed>`; run it before anything restarts. When HEAD is the commit last
+installed, the refusal says nothing was changed. Never pull by hand with a
+bare `git pull`: pull through the dashboard (**Update Domovoi**), which
+verifies the fetched commit before it moves anything, or by hand with the
+same check git offers, so the pull itself is refused instead:
 
 ```bash
 sudo -u domovoi git -C /opt/domovoi -c gpg.ssh.allowedSignersFile=/etc/domovoi/allowed_signers pull --ff-only --verify-signatures
@@ -2856,10 +2866,13 @@ before the install script existed. One command sets it up. Over SSH, as
 your admin user:
 
 1. Pull, but don't press Restart yet. Use **Update Domovoi** in the
-   dashboard, or:
+   dashboard, which verifies the fetched commit before it moves
+   anything. By hand, only with the checking pull from
+   [Signed updates](#signed-updates) (it needs the allowed-signers
+   file; without one, use the dashboard), never a bare `git pull`:
 
    ```bash
-   sudo -u domovoi git -C /opt/domovoi pull --ff-only
+   sudo -u domovoi git -C /opt/domovoi -c gpg.ssh.allowedSignersFile=/etc/domovoi/allowed_signers pull --ff-only --verify-signatures
    ```
 
    The pull brings the installer. The core keeps running the old code until
@@ -2980,10 +2993,13 @@ in this order.
    `tee` must print a 40-character SHA. If it prints an error, stop there.
 
 2. Pull, but don't press Restart yet. Use **Update Domovoi** in the
-   dashboard, or:
+   dashboard, which verifies the fetched commit before it moves
+   anything. By hand, only with the checking pull from
+   [Signed updates](#signed-updates) (it needs the allowed-signers
+   file; without one, use the dashboard), never a bare `git pull`:
 
    ```bash
-   sudo -u domovoi git -C /opt/domovoi pull --ff-only
+   sudo -u domovoi git -C /opt/domovoi -c gpg.ssh.allowedSignersFile=/etc/domovoi/allowed_signers pull --ff-only --verify-signatures
    ```
 
 3. Install the verifier, the unit and the grant. The verifier comes from
@@ -3032,8 +3048,12 @@ in this order.
    `journalctl -u domovoi-update -n 200` has the detail. That old SHA
    predates the script, so its Restart button is still the plain bounce:
    once the cause is fixed, pull again (step 2) and repeat this step by
-   hand. `refused` means nothing was changed because the tree is not one
-   the unit will apply: tracked files in `/opt/domovoi` have local changes
+   hand. `refused` means the unit changed nothing because the tree is not
+   one it will apply. The pull in step 2 has still moved the files: when
+   HEAD does not verify or is not the pinned upstream, the `error` starts
+   with `Not installed.`, says the services will start from those files at
+   their next restart, and gives the `git reset --keep` that moves them
+   back; run it before anything restarts. The causes: tracked files in `/opt/domovoi` have local changes
    (commit or stash them as `domovoi`), or some are hidden from `git
    status` (`git update-index --no-skip-worktree --no-assume-unchanged
    FILE` as `domovoi` shows them again), or HEAD does not verify against
@@ -3219,8 +3239,9 @@ again, it writes nothing. You rarely type it: the
 [update unit](#updates-from-the-dashboard) runs it as the service user
 before anything uses compose, on every update and every Restart (a value
 it adds is an `env-secrets` step in **last update**), and `dev.sh` /
-`dev.ps1` run it too. **Updating by hand** (`git pull`, then restarting the
-units yourself)? Run it once after the pull and before the restart, or
+`dev.ps1` run it too. **Updating by hand** (the checking pull from
+[Signed updates](#signed-updates), never a bare `git pull`, then restarting
+the units yourself)? Run it once after the pull and before the restart, or
 `domovoi-db` refuses to start and takes the core with it.
 
 The search helper takes its new value the next time it is started (the

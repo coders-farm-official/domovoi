@@ -1001,6 +1001,30 @@ end_case() {
   fi
 }
 
+# not_installed_said HEAD PREV: the error of a refusal whose checkout a
+# pull had already moved off PREV (R7F-UPDATE-1): it says first that the
+# files on disk are a commit that was not installed, that the services
+# start from them at their next restart, and the command that moves them
+# back, all within the 500 characters the core keeps of an error
+# (git_version._ERROR_MAX_CHARS; 501 here for the JSON quote). And never
+# "nothing was changed".
+not_installed_said() {
+  local e; e=$(field error)
+  check "says it was not installed" eq "$(printf '%s' "$e" | grep -c '^"Not installed. ')" 1
+  check "names the files and the commit on disk" eq "$(printf '%s' "$e" | grep -cF "The files in $REPO are at ${1:0:12}, a commit that was not installed")" 1
+  check "says the services start from them" eq "$(printf '%s' "$e" | grep -cF "will start from them at their next restart (a reboot or a crash too)")" 1
+  check "gives the command, in the first 500 characters" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "To move them back to ${2:0:12}")" 1
+  check "the command itself" eq "$(printf '%s' "$e" | cut -c1-501 | grep -cF "sudo -u tester git -C $REPO reset --keep $2.")" 1
+  check "never says nothing was changed" eq "$(printf '%s' "$e" | grep -ci 'nothing was changed')" 0
+}
+
+# nothing_changed_said: the error of a refusal whose checkout is the
+# commit last installed: "so nothing was changed", as before.
+nothing_changed_said() {
+  check "says nothing was changed" eq "$(field error | grep -c 'so nothing was changed')" 1
+  check "no not-installed warning" eq "$(field error | grep -c 'Not installed')" 0
+}
+
 # ─── cases ───────────────────────────────────────────────────────────────
 
 case_noop_restart() {
@@ -4192,6 +4216,12 @@ case_unsigned_head_refused_when_enforced() {
   check "HEAD untouched" eq "$(g rev-parse HEAD)" "$sha_b"
   check "applied_sha untouched" file_is "$UPD/applied_sha" "$SHA_A"
   check "no bad_sha: nothing was tried" eq "$(field bad_sha)" null
+  # The pull had moved the files off A: the error says so, and how back.
+  not_installed_said "$sha_b" "$SHA_A"
+  check "and still why" eq "$(field error | grep -c 'Why: HEAD is not signed; signed updates are enforced by')" 1
+  # The command it gives works (as this harness's user, the service user here).
+  g reset -q --keep "$SHA_A"
+  check "the command moves the files back" eq "$(g rev-parse HEAD)" "$SHA_A"
   end_case
 }
 
@@ -4205,6 +4235,8 @@ case_plain_restart_is_refused_too_when_head_does_not_verify() {
   check "mode never decided" eq "$(field mode)" null
   check "nothing stopped" not_called "systemctl stop"
   check "the signature step is the only step" eq "$(step_names)" "signature"
+  # HEAD is the commit last installed: nothing on disk moved.
+  nothing_changed_said
   end_case
 }
 
@@ -4265,6 +4297,7 @@ case_upstream_pin_mismatch_is_refused() {
   check "nothing stopped" not_called "systemctl stop"
   check "no backup taken" not_called "pg_dump"
   check "HEAD untouched" eq "$(g rev-parse HEAD)" "$sha_b"
+  not_installed_said "$sha_b" "$SHA_A"
   # The same with another remote in place.
   g remote add origin https://example.invalid/someone-else/domovoi.git
   UPSTREAM_URL=https://github.com/coders-farm-official/domovoi run_update
@@ -4283,6 +4316,7 @@ case_upstream_branch_pin_mismatch_is_refused() {
   check "status refused" eq "$(field status)" '"refused"'
   check "the URL matched, the branch did not" eq "$(field error | grep -c 'tracks refs/remotes/origin/main, not the pinned origin/release')" 1
   check "nothing stopped" not_called "systemctl stop"
+  not_installed_said "$(g rev-parse HEAD)" "$SHA_A"
   end_case
 }
 
@@ -4366,10 +4400,11 @@ case_upstream_pin_refuses_a_head_on_no_pinned_branch() {
   check "says why" grep -qF "HEAD ${sha_b:0:12} is on none of the pinned branches (origin/stable)" "$RESULT"
   # A commit of its own, never pushed: refused under both channels.
   printf 'print("c")\n' >"$REPO/domovoi/app.py"
-  commit_all "C: local only" >/dev/null
+  local sha_c; sha_c=$(commit_all "C: local only")
   UPSTREAM_BRANCH="stable main" run_update
   check "local commit: refused" eq "$(field status)" '"refused"'
   check "names both" eq "$(field error | grep -c 'is on none of the pinned branches (origin/stable, origin/main)')" 1
+  not_installed_said "$sha_c" "$sha_b"
   end_case
 }
 
@@ -5284,12 +5319,32 @@ case_verifier_refuses_an_unsigned_head_when_enforced() {
   check "says how to fix it" grep -qF 'signed updates are enforced by' "$RESULT"
   check "from the applied commit" eq "$(field from_sha)" "\"$SHA_S\""
   check "to the unsigned one" eq "$(field to_sha)" "\"$sha_u\""
+  not_installed_said "$sha_u" "$SHA_S"
+  check "and still why" eq "$(field error | grep -c 'Why: HEAD is not signed; signed updates are enforced by')" 1
   check "verified in the mirror" called "-C $UPD/mirror.git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c advice.graftFileDeprecated=false -c gpg.ssh.allowedSignersFile=$CASE/keys/allowed_signers"
   check "apply-update.sh never ran" not apply_ran
   check "nothing of the commit ran" not planted_ran ran-apply-update
   check "nor its os-jobs.sh" not planted_ran ran-os-jobs
   check "nothing stopped" not_called "systemctl stop"
   check "no copy made" test ! -e "$(copy_of "$sha_u")"
+  end_case
+}
+
+# The same refusal with HEAD at the commit last installed (signing turned
+# on after it was installed): the files on disk are what runs already, so
+# "nothing was changed" stays true and is what it says.
+case_verifier_unsigned_head_at_the_applied_commit_changed_nothing() {
+  new_case verifier_unsigned_head_at_the_applied_commit_changed_nothing
+  if ! have_ssh_signing; then skip_case "no ssh-keygen -Y on this box"; return; fi
+  signed_box
+  printf 'print("u")\n' >"$REPO/domovoi/app.py"
+  local sha_u; sha_u=$(commit_all "U: unsigned")
+  echo "$sha_u" >"$UPD/applied_sha"
+  SIGNERS=$CASE/keys/allowed_signers run_unit
+  check "status refused" eq "$(field status)" '"refused"'
+  check "a refused signature step" step_is signature refused
+  nothing_changed_said
+  check "the old words" eq "$(field error | grep -c 'HEAD is not signed; signed updates are enforced by .*, so nothing was changed. Pull a commit signed by a listed key')" 1
   end_case
 }
 
@@ -5368,6 +5423,7 @@ case_verifier_head_moved_after_the_copy_is_refused() {
   check "run: refused" eq "$(field status)" '"refused"'
   check "run: a refused verify step" step_is verify refused
   check "run: says why" grep -qF "the checkout moved to ${sha_b:0:12} after the update verifier copied ${SHA_A:0:12}" "$RESULT"
+  not_installed_said "$sha_b" "$SHA_A"
   check "run: nothing stopped" not_called "systemctl stop"
   check "run: applied_sha unchanged" file_is "$UPD/applied_sha" "$SHA_A"
   end_case
@@ -5677,6 +5733,7 @@ stable_refused() {
   check "no copy made" test ! -e "$(copy_of "$SHA_B")"
   check "applied_sha still A" file_is "$UPD/applied_sha" "$SHA_A"
   check "to the refused commit" eq "$(field to_sha)" "\"$SHA_B\""
+  not_installed_said "$SHA_B" "$SHA_A"
 }
 
 case_verifier_stable_unsigned_release_refused() {
@@ -6390,6 +6447,7 @@ CASES=(
   case_verifier_skip_worktree_edit_has_no_effect
   case_verifier_refuses_a_link_in_the_commit
   case_verifier_refuses_an_unsigned_head_when_enforced
+  case_verifier_unsigned_head_at_the_applied_commit_changed_nothing
   case_verifier_signed_head_runs_the_signed_copy
   case_verifier_ignores_the_checkouts_replace_refs
   case_verifier_head_moved_after_the_copy_is_refused
