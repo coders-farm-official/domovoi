@@ -338,7 +338,7 @@ declare -A STEP_TITLE=(
   [ollama]="Installing Ollama"
   [models]="Downloading the AI models"
   [whisper]="Downloading the speech recognition model"
-  [piper]="Downloading the voice"
+  [piper]="Downloading the voices and wake words"
   [phone-app]="Downloading the phone app"
   [images]="Getting the container images"
   [searxng]="Setting up the search helper"
@@ -5318,8 +5318,19 @@ whisper_bin() { echo "$(hf_repo_dir)/snapshots/${M[whisper_revision]}/model.bin"
 # faster-whisper through Domovoi's import: the venv has no PyAV (installed
 # --no-deps, requirements-no-deps.in), and faster_whisper's package imports
 # it at load time; domovoi.clients.whisper stands in for it.
+#
+# Fetched whatever the internet answer, like the voices (PLAN 4.8; owner
+# 2026-12-07: a box that has internet gets every needful at install, even
+# when the household answered "never"). huggingface_hub never asks the egress
+# gate, so override_policy can't open it: under "never" domovoi.config sets
+# HF_HUB_OFFLINE=1 at import (egress.apply_process_env) and the download
+# only looks in the empty cache and fails. A value already in the
+# environment wins there, so "0" is put in first, before anything imports
+# domovoi or huggingface_hub. Online only: kit mode copies the model off
+# the stick (kit_whisper) and never runs this.
 PY_WHISPER='#provision:whisper-download
-import sys
+import os, sys
+os.environ["HF_HUB_OFFLINE"] = "0"
 from domovoi.clients.whisper import import_faster_whisper
 import_faster_whisper()
 from faster_whisper.utils import download_model
@@ -5490,10 +5501,10 @@ finally:
     part.unlink(missing_ok=True)
 print(d / se.MODEL_FILE)'
 # Domovoi's wake word, the household default a new install starts with
-# (domovoi/wake_default.py): online the core downloads it itself, through
-# the internet gate; from a kit it is put where that download puts it, held
-# to the same pin. "check" says whether it is there (status 0), "install
-# SRC" puts SRC there.
+# (domovoi/wake_default.py): online the install downloads it (wake-download
+# below); from a kit it is put where that download puts it, held to the
+# same pin. "check" says whether it is there (status 0), "install SRC" puts
+# SRC there.
 PY_WAKE_FROM_KIT='#provision:wake-from-kit
 import hashlib, os, shutil, sys
 from domovoi import wake_default as wd
@@ -5518,6 +5529,56 @@ try:
 finally:
     part.unlink(missing_ok=True)
 print(dest)'
+# Online, the wake words a room needs, fetched ahead like the voices,
+# whatever the internet answer (owner 2026-12-07: a box that has internet
+# gets every needful at install; an offline setup is the kit's job): the
+# egress gate is held open for these calls only, and the core keeps "never"
+# as it is. Domovoi's wake word (wake_default.fetch_published, held to its
+# pinned size and SHA-256, into settings.wake_models_dir) and the
+# openWakeWord base models (fetchers.fetch_oww_models, the 17 pinned files,
+# into the satellite media cache's oww_models, where Refresh caches puts
+# them): a phone in room mode can't wake without the base models, and an
+# offline Pi card needs them. Never fatal: the summary says what is
+# missing. "check" says whether both are here (status 0), and writes
+# nothing.
+PY_WAKE_DOWNLOAD='#provision:wake-download
+import logging, sys
+from domovoi import egress
+from domovoi import wake_default as wd
+from domovoi.satellite_media import cache, fetchers
+word = wd.NEW_INSTALL_WORD
+if sys.argv[1:] == ["check"]:
+    oww = cache.CACHE_ROOT / "oww_models"
+    here = all((oww / n).is_file() for n in fetchers.OWW_MODEL_FILES)
+    raise SystemExit(0 if here and wd.published_ready(word) else 1)
+logging.basicConfig(level=logging.WARNING, format="%(message)s")
+with egress.override_policy("always"):
+    word_ok, word_says = wd.fetch_published(word)
+    oww_ok, oww_says = fetchers.fetch_oww_models()
+print("wake word: " + word_says)
+print("base wake models: " + oww_says)
+raise SystemExit(0 if word_ok and oww_ok else 1)'
+# What the install says when they couldn't be fetched: the piper step's
+# summary and warning, and again in the finish step.
+WAKE_MISSING_MSG="The wake words couldn't be downloaded: the server fetches the Domovoi wake word itself when it can reach the internet, and an admin can get the rest with Refresh caches (Settings, Household, Rooms, prepare a room's SD card)"
+# yes, no (couldn't be fetched) or empty (kit mode, or not tried).
+WAKE_MODELS=""
+wake_ready() { svc_py -c "$PY_WAKE_DOWNLOAD" check >/dev/null 2>&1; }
+# fetch_wake_models: the online fetch above; never fatal.
+fetch_wake_models() {
+  local out=$TMP_DIR/wake-download.out why
+  if wake_ready; then WAKE_MODELS=yes; return 0; fi
+  no_net "the wake word download"
+  emit_frac 900 "Downloading the wake words"
+  if svc_py -c "$PY_WAKE_DOWNLOAD" >"$out" 2>&1 && wake_ready; then
+    WAKE_MODELS=yes
+    log "wake words: $(tr '\n' ' ' <"$out" | scrub_log | cut -c1-400)"
+    return 0
+  fi
+  why=$(grep -v '^[[:space:]]*$' "$out" 2>/dev/null | grep -v ' is here$\| verified in \| is downloaded and verified$' | tail -n 1 | scrub_log | cut -c1-300) || why=""
+  WAKE_MODELS=no
+  warn "$WAKE_MISSING_MSG${why:+ ($why)}"
+}
 SPEAKER_FILE="" SPEAKER_SHA="" SPEAKER_SIZE=0
 speaker_info() {
   local -a lines
@@ -5566,8 +5627,14 @@ check_piper() {
     piper_voice_ok "$i" || return 1
   done
   speaker_info && speaker_ok || return 1
-  # Kit mode: the wake word too, when the kit has it.
-  ! kit || ! kit_has "wake/$WAKE_WORD_FILE" || svc_py -c "$PY_WAKE_FROM_KIT" check >/dev/null 2>&1
+  # Kit mode: the wake word too, when the kit has it. Online: the wake word
+  # and the base wake models, so a run after one that couldn't fetch them
+  # (no internet then) tries again, until they are here.
+  if kit; then
+    ! kit_has "wake/$WAKE_WORD_FILE" || svc_py -c "$PY_WAKE_FROM_KIT" check >/dev/null 2>&1
+  else
+    wake_ready
+  fi
 }
 # The wake word a new install starts with (wake_default.NEW_INSTALL_WORD),
 # as the kit names its file.
@@ -5629,14 +5696,19 @@ do_piper() {
   fi
   speaker_ok || die "$SPEAKER_FILE does not match its pin $SPEAKER_SHA"
   emit_bytes "$((done_bytes + SPEAKER_SIZE))" "$total" "Downloaded the voice ID model"
-  # From a kit also the wake word: online the core downloads it itself on
-  # first need, which an offline house never could.
-  if kit; then kit_wake_word; fi
+  # The wake words: from a kit, Domovoi's (the base models come with the
+  # kit's rooms, kit_rooms in the phone-app step); online, both, whatever
+  # the internet answer and never fatal (PY_WAKE_DOWNLOAD).
+  if kit; then kit_wake_word; else fetch_wake_models; fi
   if [ ${#got[@]} -eq 0 ]; then
     STEP_DONE_MSG="Voice ${PIPER_VOICES[0]} left to the core"
   else
     STEP_DONE_MSG="Voices ${got[*]}"
   fi
+  case $WAKE_MODELS in
+    yes) STEP_DONE_MSG="$STEP_DONE_MSG, and the wake words" ;;
+    no) STEP_DONE_MSG="$STEP_DONE_MSG. $WAKE_MISSING_MSG" ;;
+  esac
 }
 
 # ─── phone-app ───────────────────────────────────────────────────────────
@@ -7106,6 +7178,8 @@ do_finish() {
     yes) log "phone app: on this server, for phones that have no internet" ;;
     no) log "$PHONE_APP_MISSING_MSG" ;;
   esac
+  # And the piper step's word about the wake words, when they couldn't be.
+  if [ "$WAKE_MODELS" = no ]; then log "$WAKE_MISSING_MSG"; fi
   detect_gpus
   if [ "$RESTART_REQUIRED" = true ]; then
     log "restart required: /etc/wsl.conf changed. Run 'wsl --terminate <this distro>' and start it again."
