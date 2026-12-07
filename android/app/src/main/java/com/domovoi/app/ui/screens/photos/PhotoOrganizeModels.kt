@@ -8,8 +8,8 @@ import java.util.Locale
  * Photos organizing (1.6.0, design note PHOTOS-ORGANIZE; the web's
  * photos_organize.jsx), over /api/photos (web/backend/api/photos_organize.py):
  *
- *   GET  /api/photos/timeline?kind=&month=YYYY-MM&cursor=   the Timeline (opaque cursor)
- *   GET  /api/photos/months?kind=                           the month jump
+ *   GET  /api/photos/timeline?month=YYYY-MM&cursor=         the Timeline (opaque cursor)
+ *   GET  /api/photos/months                                 the month jump
  *   GET  /api/photos/favorites?person_id=&cursor=           Mine, or "Liked by X"
  *   GET  /api/photos/favorites/people                       who has liked something
  *   PUT|DELETE /api/photos/items/{id}/favorite              the heart (can_like)
@@ -26,6 +26,11 @@ import java.util.Locale
  * can_organize): a shared screen or a phone that isn't anyone's gets them
  * false. The phone shows a control only when its flag is true, and leaves
  * it out (never greys it out) otherwise.
+ *
+ * Photos only (owner, 2026-12-06): these lists take no kind and answer with
+ * photos only. A video's details say can_like and can_organize false;
+ * hearting one answers 422 "Only photos can be hearted" and adding one to an
+ * album 422 "Only photos go in albums", shown as the server says it.
  */
 
 /** The exact words for a private album (the owner's). */
@@ -57,9 +62,9 @@ internal data class FavoritePerson(val id: Long = 0, val name: String = "", val 
 @Serializable
 internal data class FavoritePeople(val people: List<FavoritePerson> = emptyList(), val me: Long? = null)
 
-/** An album's cover, or a town's. */
+/** An album's cover, or a town's: always a photo. */
 @Serializable
-internal data class PhotoCover(val id: Long = 0, val library_id: String = "", val path: String = "", val kind: String? = null)
+internal data class PhotoCover(val id: Long = 0, val library_id: String = "", val path: String = "")
 
 /** One album (GET /api/photos/albums `albums`, an album page's `album`). */
 @Serializable
@@ -142,8 +147,8 @@ internal enum class PhotosTab(val label: String) {
 
 /**
  * Which tabs show. Favorites (who liked what) and Places never on a shared
- * screen; Places only while photo locations are on; People only while faces
- * are on, understanding is on, and not on a shared screen.
+ * screen; Places only while photo locations are on; People (the faces, a tab
+ * inside Photos since 2026-12-06) only while faces are shown ([facesShown]).
  */
 internal fun photosTabs(facesOn: Boolean, shared: Boolean, placesOn: Boolean = false): List<PhotosTab> =
     PhotosTab.entries.filter {
@@ -155,9 +160,13 @@ internal fun photosTabs(facesOn: Boolean, shared: Boolean, placesOn: Boolean = f
         }
     }
 
-/** Faces shown at all: faces on, understanding on, not a shared screen. */
-internal fun facesShown(facesEnabled: Boolean, understandingOn: Boolean, shared: Boolean): Boolean =
-    facesEnabled && understandingOn && !shared
+/**
+ * The People tab and the faces pages: only while "Recognize faces" is on as
+ * the server says (/api/faces/status `enabled`; a refusal, which is what a
+ * guest gets, or no answer yet is null: hidden), never on a shared screen.
+ * The web's rule (PhotosPage, useFacesPage).
+ */
+internal fun facesShown(facesEnabled: Boolean?, shared: Boolean): Boolean = facesEnabled == true && !shared
 
 // ─── routes ──────────────────────────────────────────────────────────────
 
@@ -169,10 +178,10 @@ private fun query(vararg parts: Pair<String, String?>): String =
 internal fun monthParam(m: YearMonth): String = String.format(Locale.US, "%04d-%02d", m.year, m.monthValue)
 
 /** The Timeline, from the end of [month] when one is picked (the paging adds the cursor). */
-internal fun timelinePath(kind: PhotoKind, month: YearMonth?): String =
-    "/api/photos/timeline" + query("kind" to kind.param, "month" to month?.let(::monthParam))
+internal fun timelinePath(month: YearMonth?): String =
+    "/api/photos/timeline" + query("month" to month?.let(::monthParam))
 
-internal fun monthsPath(kind: PhotoKind): String = "/api/photos/months" + query("kind" to kind.param)
+internal const val MONTHS_PATH = "/api/photos/months"
 
 /** One person's hearts; the caller's own when [personId] is null. */
 internal fun favoritesPath(personId: Long?): String =
@@ -226,9 +235,9 @@ internal fun placeTitle(key: PlaceKey): String = when (key) {
     PlaceKey.NoTown -> "No town found"
 }
 
-/** A cover as a tile's picture. */
+/** A cover as a tile's picture: a photo's thumbnail. */
 internal fun PhotoCover.toItem(): PhotoItem = PhotoItem(
-    key = "c$id", id = id, libraryId = library_id, path = path, name = fileName(path), video = kind == "video",
+    key = "c$id", id = id, libraryId = library_id, path = path, name = fileName(path), video = false,
 )
 
 // ─── words ───────────────────────────────────────────────────────────────

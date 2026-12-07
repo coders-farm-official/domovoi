@@ -82,6 +82,13 @@ internal const val PHOTOS_DELETE_SHARED = "deleting is on the dashboard"
  * from the details route; until it answers (or when it can't), what the
  * list already knows.
  *
+ * Photos' lists hold photos only (owner, 2026-12-06), so from them this is
+ * always a photo's. The video parts (play, length, frames, what is said,
+ * the summary) serve a person's page only, which still lists their videos
+ * and is unchanged. A video's details say can_like and can_organize false,
+ * so it gets no heart and no Add to album; if the server ever refuses one
+ * anyway (422), its own words are shown (failureText).
+ *
  * Deleting is the Files delete, so it has the Files rule: admin on the
  * server, offered only while this phone holds admin and never on a shared
  * screen, asked first in the dashboard's words.

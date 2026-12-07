@@ -15,12 +15,14 @@ class PhotoOrganizeModelsTest {
     private fun json(s: String) = DomovoiJson.parseToJsonElement(s)
 
     @Test fun theTimelineIsTheOrganizeRouteAndTheSearchStaysOnMediaSearch() {
-        assertEquals("/api/photos/timeline", timelinePath(PhotoKind.All, null))
-        assertEquals("/api/photos/timeline?kind=image&month=2024-07", timelinePath(PhotoKind.Photos, YearMonth.of(2024, 7)))
-        assertEquals("/api/photos/timeline?month=0999-01", timelinePath(PhotoKind.All, YearMonth.of(999, 1)))
-        assertEquals("/api/photos/months?kind=video", monthsPath(PhotoKind.Videos))
-        assertEquals("/api/photos/months", monthsPath(PhotoKind.All))
-        assertTrue(searchPath("dog", PhotoKind.All).startsWith("/api/media/search?q=dog"))
+        // Photos only: the organize routes take no kind= (the server answers with photos only).
+        assertEquals("/api/photos/timeline", timelinePath(null))
+        assertEquals("/api/photos/timeline?month=2024-07", timelinePath(YearMonth.of(2024, 7)))
+        assertEquals("/api/photos/timeline?month=0999-01", timelinePath(YearMonth.of(999, 1)))
+        assertEquals("/api/photos/months", MONTHS_PATH)
+        assertFalse(favoritesPath(null).contains("kind="))
+        assertFalse(albumPath(4).contains("kind="))
+        assertTrue(searchPath("dog").startsWith("/api/media/search?q=dog"))
         // The cursor is the server's, opaque: passed back as it came.
         val page = json("""{"items":[{"id":3,"library_id":"core:pictures","path":"a.jpg","kind":"image"}],
             "has_more":true,"next_cursor":"1720094400000000.3"}""").toPage<MediaHit>("items")
@@ -128,6 +130,14 @@ class PhotoOrganizeModelsTest {
         assertFalse(shared.can_like || shared.can_organize || offersSimilar(shared))
         assertNull(likedByLine(shared.liked_by))
         assertNull(likedByLine(emptyList()))
+        // A video's details (a person's page): no heart, no Add to album.
+        val video = json("""{"id":8,"kind":"video","can_like":false,"can_organize":false,"similar":false}""").decode<MediaDetails>()
+        assertFalse(video.can_like || video.can_organize || offersSimilar(video))
+        // If the server refuses one anyway, its own words are shown.
+        val refused = com.domovoi.app.net.ApiException(422, "422 Unprocessable Entity", body = "{\"detail\":\"Only photos can be hearted\"}")
+        assertEquals("Only photos can be hearted", com.domovoi.app.net.failureText("Liking it", refused))
+        val notInAlbums = com.domovoi.app.net.ApiException(422, "422 Unprocessable Entity", body = "{\"detail\":\"Only photos go in albums\"}")
+        assertEquals("Only photos go in albums", com.domovoi.app.net.failureText("Adding to the album", notInAlbums))
         // An older server's details: none of it, so nothing is offered.
         val old = json("""{"id":7,"kind":"image"}""").decode<MediaDetails>()
         assertFalse(old.can_like || old.can_organize || old.similar)

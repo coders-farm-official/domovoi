@@ -15,11 +15,15 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 /*
- * Photos (1.6.0): the dashboard's Photos and Faces pages (web/static/
- * photos.jsx) on the phone, over the same routes and the same tiers:
+ * Photos (1.6.0): the dashboard's Photos page and its People tab (web/static/
+ * photos.jsx) on the phone, over the same routes and the same tiers. Photos
+ * only (owner, 2026-12-06): videos, a phone's clips in Pictures among them,
+ * are on the Videos screen. The search asks for `kind=image` and a video the
+ * server sends anyway is left off ([photosOnly]); the organizing lists take
+ * no kind and answer with photos only.
  *
  *   GET  /api/media-understanding             switches and progress (household)
- *   GET  /api/media/search?q=&kind=&cursor=   the search (household)
+ *   GET  /api/media/search?q=&kind=image&cursor=   the search (household)
  *   /api/photos/...                           the Timeline, Favorites, Albums, Places,
  *                                             On this day, More like this (PhotoOrganizeModels.kt)
  *   GET  /api/media/items/{id}/details        one file's details (household)
@@ -50,12 +54,8 @@ internal const val PHOTOS_QUERY_MAX = 300
 /** The Pictures library: what Folders lists the folders of. */
 internal const val PICTURES_LIBRARY = "core:pictures"
 
-/** The dashboard's kinds filter: all, photos, videos. */
-internal enum class PhotoKind(val param: String?, val label: String) {
-    All(null, "all"),
-    Photos("image", "photos"),
-    Videos("video", "videos"),
-}
+/** What Photos asks the search for: photos only (videos are on the Videos screen). */
+internal const val PHOTOS_KIND = "image"
 
 // ─── wire models ─────────────────────────────────────────────────────────
 
@@ -329,19 +329,13 @@ internal fun FolderEntry.toItem(libraryId: String): PhotoItem = PhotoItem(
     video = kind == "video",
 )
 
-/** Whether Folders lists this entry: a folder, a photo or a video. */
-internal fun FolderEntry.inFolder(): Boolean = is_dir || kind == "image" || kind == "video"
+/** Whether Folders lists this entry: a folder or a photo (videos are on the Videos screen). */
+internal fun FolderEntry.inFolder(): Boolean = is_dir || kind == "image"
+
+/** A list for Photos: a video the server sends anyway is left off (photos.jsx). */
+internal fun List<MediaHit>.photosOnly(): List<MediaHit> = filter { it.kind != "video" }
 
 // ─── words ───────────────────────────────────────────────────────────────
-
-/** The small line on a tile Domovoi hasn't looked at yet (photosTileState). */
-internal fun tileState(item: PhotoItem): String? = when {
-    item.analysed -> null
-    item.state == "failed" -> "couldn’t be read"
-    item.state == "skipped" -> "skipped"
-    item.state == "running" -> "being looked at now"
-    else -> "not looked at yet"
-}
 
 /** What the runner's state means, in words (PHOTOS_STATES). */
 internal fun stateWords(state: String?): String = when (state) {
@@ -354,23 +348,14 @@ internal fun stateWords(state: String?): String = when (state) {
     else -> state
 }
 
-internal const val MIGHT_BE_WRONG = "Descriptions are a computer’s guess at what a picture shows, and are sometimes wrong."
 internal const val MIGHT_BE_WRONG_ONE = "A description is a computer’s guess at what a picture shows, and is sometimes wrong."
 internal const val PHOTOS_SETTINGS_WHERE = "Settings → Chat & AI → Photos and videos, on the dashboard"
 internal const val SEARCH_HINT = "dog at the beach, christmas 2023, snow last winter"
 
 internal fun mightShow(text: String): String = "Might show: $text"
 
-/** Totals across photos and videos (photosTotals). */
-internal fun totals(mu: MediaUnderstanding?): MuKind {
-    val p = mu?.progress ?: return MuKind()
-    return MuKind(
-        total = p.photos.total + p.videos.total,
-        done = p.photos.done + p.videos.done,
-        left = p.photos.left + p.videos.left,
-        failed = p.photos.failed + p.videos.failed,
-    )
-}
+/** The photos' totals (photosTotals): photos only, as this screen lists them. */
+internal fun totals(mu: MediaUnderstanding?): MuKind = mu?.progress?.photos ?: MuKind()
 
 private val COUNT = java.text.NumberFormat.getIntegerInstance(Locale.US)
 
@@ -393,23 +378,22 @@ internal fun progressLine(mu: MediaUnderstanding?, admin: Boolean): String? {
 /** Why there is nothing to list yet (PhotosNotReady): title and line. */
 internal fun notReady(mu: MediaUnderstanding, admin: Boolean): Pair<String, String> =
     if (!mu.settings.enabled) {
-        "no photos or videos found yet" to
-            "Domovoi looks through Pictures, Videos and the other media folders every hour and lists them here by date. " +
+        "no photos found yet" to
+            "Domovoi looks through Pictures and the other media folders every hour and lists your photos here by date. " +
+            "Videos are on the Videos page. " +
             "Understanding photos and videos is off, so it doesn’t search by what is in them; " +
             "${if (admin) "turn it on" else "an admin turns it on"} in Settings. Files shows the folders as they are."
     } else {
-        "no photos or videos found yet" to
-            "Domovoi looks through Pictures, Videos and the other media folders every hour (Rescan in Settings " +
-            "looks now), and lists them here as it finds them. Files shows the folders as they are."
+        "no photos found yet" to
+            "Domovoi looks through Pictures and the other media folders every hour (Rescan in Settings " +
+            "looks now), and lists them here as it finds them. Videos are on the Videos page; " +
+            "Files shows the folders as they are."
     }
 
-/** The empty grid's words (the dashboard's, by kind and search). */
-internal fun emptyGrid(kind: PhotoKind, searched: Boolean): Pair<String, String> = when {
-    searched -> "nothing found" to "Try other words, or a time like “last summer” or “2023”."
-    kind == PhotoKind.Videos -> "no videos yet" to "Put them in the Pictures or Videos library."
-    kind == PhotoKind.Photos -> "no photos yet" to "Put them in the Pictures or Videos library."
-    else -> "no photos or videos yet" to "Put them in the Pictures or Videos library."
-}
+/** The empty grid's words (the dashboard's): a search that found nothing, or no photos at all. */
+internal fun emptyGrid(searched: Boolean): Pair<String, String> =
+    if (searched) "nothing found" to "Try other words, or a time like “last summer” or “2023”."
+    else "no photos yet" to "Put them in the Pictures library. Videos are on the Videos page."
 
 // ─── the timeline ────────────────────────────────────────────────────────
 
@@ -462,8 +446,9 @@ internal fun monthRuns(items: List<PhotoItem>, byMonth: Boolean, zone: ZoneId = 
 /** A query value, encoded (java.net, so the JVM tests see the real thing). */
 private fun enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-internal fun searchPath(query: String, kind: PhotoKind): String =
-    "/api/media/search?q=" + enc(query.trim().take(PHOTOS_QUERY_MAX)) + (kind.param?.let { "&kind=$it" } ?: "")
+/** The search, photos only. */
+internal fun searchPath(query: String): String =
+    "/api/media/search?q=" + enc(query.trim().take(PHOTOS_QUERY_MAX)) + "&kind=$PHOTOS_KIND"
 
 /** A tile's picture: a photo's thumbnail at [size] (s, m, l, xl), a video's poster. */
 internal fun thumbPath(libraryId: String, path: String, video: Boolean, size: String = "m"): String =

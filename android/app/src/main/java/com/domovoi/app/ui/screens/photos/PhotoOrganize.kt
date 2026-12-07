@@ -150,7 +150,7 @@ internal object PhotosOrganizeApi {
 
 // ─── shared pieces ───────────────────────────────────────────────────────
 
-/** A grid of photos from one pager: tiles, the footer, an optional header. */
+/** A grid of photos from one pager: tiles (photos only), the footer, an optional header. */
 @Composable
 internal fun PhotoPagedGrid(
     pager: Pager<MediaHit>,
@@ -164,7 +164,7 @@ internal fun PhotoPagedGrid(
     header: LazyGridScope.() -> Unit = {},
 ) {
     val paged by pager.state.collectAsState()
-    val items = paged.items.map { it.toItem() }
+    val items = paged.items.photosOnly().map { it.toItem() }
     val grid = rememberLazyGridState()
     if (autoLoad) LoadMoreNearEnd(grid, pager)
     LazyVerticalGrid(
@@ -194,7 +194,6 @@ internal fun PhotoPagedGrid(
             Column {
                 PagedFooter(paged, noun, pager::retry, pager::loadMore)
                 footer?.invoke(paged)
-                if (items.any { it.mightShow != null }) Muted(MIGHT_BE_WRONG)
             }
         }
     }
@@ -210,7 +209,7 @@ private fun CoverRow(cover: PhotoCover?, title: String, line: String, onClick: (
     ) {
         Box(Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
             if (cover != null) {
-                Thumb(cover.library_id, cover.path, cover.kind == "video", Modifier.fillMaxSize())
+                Thumb(cover.library_id, cover.path, video = false, modifier = Modifier.fillMaxSize())
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     icon?.invoke() ?: Icon(Icons.Outlined.Image, contentDescription = null, tint = Domovoi.colors.fgFaint)
@@ -696,7 +695,7 @@ internal fun MemoriesStrip(compact: Boolean, groups: List<MemoryGroup>?, onOpen:
         Text(MEMORIES_TITLE, style = MaterialTheme.typography.titleSmall, color = Domovoi.colors.fg, modifier = Modifier.semantics { heading() })
         shown.forEach { g ->
             val hits = all[g.year] ?: g.items
-            val items = hits.map { it.toItem() }.let { if (compact) it.take(6) else it }
+            val items = hits.photosOnly().map { it.toItem() }.let { if (compact) it.take(6) else it }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(g.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Domovoi.colors.fg,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))

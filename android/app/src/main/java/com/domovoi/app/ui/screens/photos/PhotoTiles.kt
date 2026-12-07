@@ -135,10 +135,13 @@ internal fun Thumb(
 }
 
 /**
- * One tile of a grid: the picture, a video's play badge (and the moment a
- * search matched), and the line for a photo Domovoi hasn't looked at yet.
- * A tap opens it (a photo's details, a video plays); a video's Info opens
- * its details, as on the dashboard.
+ * One tile of a grid: the picture and its date, nothing more (owner,
+ * 2026-12-06: no "Might show" guess on a tile; it is in the details). Its
+ * label is the file's name, never a caption. A tap opens a photo's details.
+ *
+ * Photos' own lists hold photos only. The one place a video still reaches a
+ * tile is a person's page (People ▸ a person, unchanged): there it gets its
+ * play badge, a tap plays it and its Info opens its details.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -151,7 +154,7 @@ internal fun PhotoTile(
     selected: Boolean = false,
     modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
-    val state = tileState(item)
+    val day = dayLabel(item.takenAt)
     val verb = when {
         selecting -> if (selected) "unselect" else "select"
         item.video -> "play"
@@ -180,7 +183,7 @@ internal fun PhotoTile(
         }
         if (item.video) {
             Row(
-                Modifier.align(Alignment.BottomStart).padding(4.dp)
+                Modifier.align(if (selecting) Alignment.TopEnd else Alignment.TopStart).padding(4.dp)
                     .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 4.dp, vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -200,9 +203,9 @@ internal fun PhotoTile(
                 )
             }
         }
-        state?.let {
+        if (day.isNotEmpty()) {
             Text(
-                it,
+                day,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
                 maxLines = 1,

@@ -41,8 +41,9 @@ import com.domovoi.app.ui.theme.Domovoi
  * (GET /api/files/browse, newest first, a page at a time). A folder is how
  * a house already groups its pictures on disk (a trip, a year, Phone
  * backups); albums (PhotoAlbums.kt) are Domovoi's own hand-picked sets and
- * never move a file. A folder shows its folders first, then its photos and
- * videos; a tile opens the same details as the timeline (found by its
+ * never move a file. A folder shows its folders first, then its photos
+ * (photos only: a video in Pictures, a phone's clip, is on the Videos
+ * screen); a tile opens the same details as the timeline (found by its
  * library and path, "not looked at yet" when the catalogue hasn't got it).
  */
 
