@@ -462,9 +462,10 @@ struct RoomArtTile: View {
 /// The running timers, soonest first, then the next alarm.
 /// Photo and video results asked for here (1.5.0; the dashboard kiosk's
 /// DpMedia at phone size, Android's `MediaCard`): the spoken answer, a grid
-/// of up to six tiles (two across, three on a wide card) with a video marker
-/// and its moment, "Might show: …" as plain text, the date, and "and more"
-/// when there are more on the Photos page. Gone with the next results or
+/// of up to six tiles (two across, three on a wide card), each the picture
+/// (a video's marker and its moment) and its date with no AI caption
+/// (core-0221), and "and more on" the page the rest are on when there are
+/// more (``RoomDisplayModel/mediaMore(_:)``). Gone with the next results or
 /// after `expires_in_ms` (``RoomDisplayModel/State/media``).
 struct RoomMediaCard: View {
     let media: RoomDisplayModel.Media
@@ -558,13 +559,8 @@ struct RoomMediaTileView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
-            // A picture model's guess: plain text, never markup or a link.
-            if let caption = tile.caption {
-                Text(verbatim: caption)
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.text2)
-                    .lineLimit(2)
-            }
+            // The picture and its date only: no AI caption on a room's
+            // screen (owner, 2026-12-06; core-0221).
             if let date = tile.date {
                 Text(verbatim: date)
                     .font(.system(size: 13).monospacedDigit())
