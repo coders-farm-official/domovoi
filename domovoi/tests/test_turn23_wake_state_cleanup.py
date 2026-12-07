@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import time
 import types
 
 import pytest
@@ -21,6 +22,18 @@ from fastapi.testclient import TestClient
 from domovoi import main as core_main
 from domovoi.main import app
 from domovoi.streaming import StreamSession, forget_room_wake_state
+
+
+def _until(check, timeout: float = 5.0) -> bool:
+    """The server finishes a socket's close on its own loop after the
+    client's ``with`` block returns: wait for the cleanup rather than check
+    once (CI, 2026-12-07: the room's words were still there)."""
+    deadline = time.monotonic() + timeout
+    while not check():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 @pytest.fixture(autouse=True)
@@ -53,8 +66,9 @@ def test_session_close_drops_device_facts_keeps_last_word() -> None:
             assert state.satellite_wake_words.get("den") == ["hey_jarvis", "alexa"]
             assert state.satellite_wake_max.get("den") == 3
             assert state.satellite_wake_word.get("den") == "hey_jarvis"
-        assert "den" not in state.satellite_wake_words
-        assert "den" not in state.satellite_wake_max
+        assert _until(lambda: "den" not in state.satellite_wake_words
+                      and "den" not in state.satellite_wake_max), (
+            state.satellite_wake_words.get("den"), state.satellite_wake_max.get("den"))
         assert state.satellite_wake_word.get("den") == "hey_jarvis"
         state.satellite_wake_word.pop("den", None)
 
