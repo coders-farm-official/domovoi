@@ -366,7 +366,34 @@ namespace Domovoi.Windows.Helper
             foreach (string line in outText.Split('\n')) if (line.Trim().Length > 0) o.LogOnly("firewall: " + line.Trim());
             o.Say("added the firewall rule " + Firewall.MdnsRuleName + " (inbound UDP 5353 for DomovoiHost.exe, from the local subnet, on "
                 + Firewall.MdnsProfiles.Replace(",", " and ") + " networks): other devices find this PC as domovoi.local");
+            FastTransferRule(o, l);
             o.Kv("firewall", subnet);
+        }
+
+        // Fast transfer (Firewall.cs, TRANSPORT.md 1.3): its UDP port, from
+        // any address, only while an admin has it on, as DomovoiHost last
+        // read the switch (host-state.json; unknown on a first install, when
+        // it is off). The Hyper-V script above already took an old rule
+        // away. A failure here is said and the other rules stand.
+        static void FastTransferRule(Output o, Ledger l)
+        {
+            int port = 0;
+            try { port = FastTransferSwitch.RulePort(Json.Int(new HostStateStore(Path.Combine(Paths.HostOut, "host-state.json")).Read(), FastTransferSwitch.HostStateKey)); }
+            catch (Exception e) { o.LogOnly("firewall: can't read fast transfer's switch: " + e.Message); }
+            if (port == 0)
+            {
+                o.LogOnly("firewall: no fast-transfer rule (fast transfer is off)");
+                return;
+            }
+            string name = Firewall.FastTransferRuleName(port);
+            if (!l.FirewallRules.Contains(name)) { l.FirewallRules.Add(name); SaveLedger(l); }
+            string outText;
+            try { outText = PowerShell(Firewall.FastTransferAddScript(port), o); }
+            catch (InvalidOperationException e) { o.Say("couldn't add the fast-transfer firewall rule " + name + ": " + e.Message); return; }
+            catch (System.TimeoutException e) { o.Say("couldn't add the fast-transfer firewall rule " + name + ": " + e.Message); return; }
+            foreach (string line in outText.Split('\n')) if (line.Trim().Length > 0) o.LogOnly("firewall: " + line.Trim());
+            o.Say("added the Hyper-V firewall rule " + name + " (inbound UDP " + Inv.S(port) + " from any address, on "
+                + Firewall.FastTransferProfiles.Replace(",", " and ") + " networks): fast transfer between friend houses");
         }
 
         // Where Setup installs DomovoiHost.exe (an admin-owned folder).

@@ -8,6 +8,9 @@
 // The rules match WSL's VM creator, so they apply to every WSL VM on this
 // PC, not only Domovoi's: a household distro in mirrored mode listening on
 // one of these ports would be reachable from the LAN too.
+//
+// One rule is not for the LAN: fast transfer's UDP port, from any address,
+// only while an admin has fast transfer on (FastTransferAddScript below).
 
 using System;
 using System.Collections.Generic;
@@ -149,6 +152,120 @@ namespace Domovoi.Windows
         static string MdnsRemoveBody()
         {
             return "foreach ($r in @(Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction SilentlyContinue)) { Remove-NetFirewallRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n";
+        }
+
+        // -- fast transfer's rule (TRANSPORT.md 1.3) ---------------------
+        //
+        // Faster direct connections between friend houses: the helper
+        // (domovoi-fh-direct, domovoi/friend_houses/direct_runtime.py) runs
+        // in the distro with host networking, so a friend house's UDP
+        // packets reach WSL's VM, which sits behind the Hyper-V firewall
+        // like the TCP ports above. One Hyper-V rule: inbound UDP, the
+        // helper's one port only, from ANY remote address (a friend house
+        // is on the internet, not the home network), on Private and Domain
+        // networks only, as the mDNS rule (a network marked Public isn't
+        // trusted with it). The port is the one the admin picked (6372 by
+        // default, 1024-65535: domovoi/friend_houses/direct.py).
+        //
+        // Only while an admin has fast transfer on: the core writes
+        // ~/.domovoi/fast_transfer.json (direct_service.py, _note_firewall),
+        // DomovoiHost reads it as the service user and keeps the port in
+        // host-state.json (FastTransferSwitch below), and Setup and every
+        // update add the rule from there. DomovoiHost isn't an
+        // administrator, so a switch turned on or off moves the rule at the
+        // next update or Setup run, as the short address's does (WIN-10).
+        // AddScript's removal takes an old rule away first (its name starts
+        // with Domovoi-), and so does the uninstaller's RemoveScript.
+        //
+        // -Profiles is in the cmdlet's signature (a flags enum: Domain,
+        // Private, Public; read on Windows 11 26300). [unverified: the P1
+        // Windows spike] that a friend's packets reach the helper with this
+        // rule, and that under mirrored networking no Windows Defender
+        // Firewall rule is needed besides (the program is in the VM).
+        public const string FastTransferRulePrefix = "Domovoi-FastTransfer-";
+        public const int FastTransferDefaultPort = 6372;
+        public const int FastTransferPortMin = 1024;
+        public const int FastTransferPortMax = 65535;
+        public const string FastTransferProfiles = "Private,Domain";
+
+        public static bool FastTransferPortOk(int port)
+        {
+            return port >= FastTransferPortMin && port <= FastTransferPortMax;
+        }
+
+        public static string FastTransferRuleName(int port)
+        {
+            if (!FastTransferPortOk(port)) throw new ArgumentException("not a fast-transfer port: " + Inv.S(port));
+            return FastTransferRulePrefix + Inv.S(port);
+        }
+
+        // Add (or put back) the rule for this port; an earlier fast-transfer
+        // rule (another port) goes first.
+        public static string FastTransferAddScript(int port)
+        {
+            string name = FastTransferRuleName(port);
+            if (!SafeName.IsMatch(name)) throw new ArgumentException("refusing an unexpected rule: " + name);
+            return "$ErrorActionPreference = 'Stop'\n"
+                + "$old = @(Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "
+                + Q(FastTransferRulePrefix + "*") + " })\n"
+                + "foreach ($r in $old) { Remove-NetFirewallHyperVRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n"
+                + "New-NetFirewallHyperVRule -Name " + Q(name)
+                + " -DisplayName " + Q("Domovoi: fast transfer (UDP " + Inv.S(port) + ")")
+                + " -Direction Inbound -VMCreatorId " + Q(WslVmCreatorId)
+                + " -Protocol UDP -LocalPorts " + Q(Inv.S(port))
+                + " -Profiles " + FastTransferProfiles + " -Action Allow -Enabled True | Out-Null\n"
+                + "Write-Output " + Q("added " + name) + "\n";
+        }
+    }
+
+    // Fast transfer's switch as DomovoiHost reads it (Firewall.cs, fast
+    // transfer's rule). The file is the core's
+    // (domovoi/friend_houses/direct_service.py, firewall_state):
+    // {"enabled": true, "port": 6372} while the helper should run,
+    // {"enabled": false, "port": null} otherwise. DomovoiHost reads it every
+    // HardwareLimits.Every as the service user, like the short address's
+    // switch, and keeps the port in host-state.json ("fast_transfer_port",
+    // 0 for off), where Setup and every update read it.
+    public static class FastTransferSwitch
+    {
+        public const string ServiceUser = ShortAddressSwitch.ServiceUser;
+        public const string StateFile = "/home/" + ServiceUser + "/.domovoi/fast_transfer.json";
+        public const string HostStateKey = "fast_transfer_port";
+        public const int MaxBytes = 4096;
+
+        // As the service user, under timeout, never more than MaxBytes + 1.
+        public static string[] ReadArgs(string distro)
+        {
+            return new[] { "-d", distro, "-u", ServiceUser, "--cd", "/", "--exec", "/usr/bin/timeout", "-s", "KILL", "5",
+                           "/usr/bin/head", "-c", Inv.S(MaxBytes + 1), StateFile };
+        }
+
+        // The port while fast transfer is on. 0 (off: no rule, the safe
+        // side) for no file (exitCode 1 from head), "enabled" anything but
+        // true, a port outside 1024-65535, too much text or text that isn't
+        // JSON. Null when the read itself failed (keep what was known).
+        public static int? Parse(int exitCode, string stdout)
+        {
+            if (exitCode == 1) return 0;
+            if (exitCode != 0 || stdout == null) return null;
+            if (stdout.Length > MaxBytes) return 0;
+            try
+            {
+                Dictionary<string, object> d = Json.ParseObject(stdout);
+                if (Json.Bool(d, "enabled") != true) return 0;
+                int? port = Json.Int(d, "port");
+                if (port == null || !Firewall.FastTransferPortOk(port.Value)) return 0;
+                return port.Value;
+            }
+            catch (FormatException) { return 0; }
+        }
+
+        // The port Setup and the update open, from host-state.json's value:
+        // 0 (none) unless it is a valid port.
+        public static int RulePort(int? stored)
+        {
+            if (stored == null || !Firewall.FastTransferPortOk(stored.Value)) return 0;
+            return stored.Value;
         }
     }
 }

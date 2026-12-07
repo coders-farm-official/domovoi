@@ -99,6 +99,9 @@ namespace Domovoi.Windows.Host
         // The short address's switch (Ports.cs, ShortAddressSwitch; WIN-10):
         // when it is next read.
         DateTime shortAddressNext = DateTime.MinValue;
+        // Fast transfer's switch (Firewall.cs, FastTransferSwitch): when it
+        // is next read.
+        DateTime fastTransferNext = DateTime.MinValue;
         string limitsLastReport;
         string limitsLastProblem;
         // The last restart of Domovoi's Linux system for new limits or new
@@ -354,6 +357,7 @@ namespace Domovoi.Windows.Host
                     if (ready) PeriodicCoreLog();
                     TrackLanName(ready);
                     if (ready) PollShortAddress();
+                    if (ready) PollFastTransfer();
                     if (ready)
                     {
                         ready = PollLimits(job);
@@ -761,6 +765,31 @@ namespace Domovoi.Windows.Host
             if (UpdateState(ShortAddressSwitch.HostStateKey, on.Value))
                 log.Write("the short address is " + (on.Value ? "on" : "off")
                     + "; its port-80 firewall rule follows at the next update or Setup run");
+        }
+
+        // -- fast transfer's switch (Firewall.cs, TRANSPORT.md 1.3) ------
+
+        // Every HardwareLimits.Every while Domovoi runs: read fast transfer's
+        // switch as the service user and keep a change in host-state.json,
+        // where Setup and the next update read it to add or leave out the
+        // inbound UDP rule for the helper's port (this account can't change
+        // the firewall itself).
+        void PollFastTransfer()
+        {
+            if (DateTime.UtcNow < fastTransferNext) return;
+            fastTransferNext = DateTime.UtcNow + HardwareLimits.Every;
+            if (holder == null || SafeExited(holder)) return;   // a wsl.exe -d would start it
+            WslResult r;
+            try { r = Wsl.Run(FastTransferSwitch.ReadArgs(Paths.DistroName), HardwareLimits.TimeoutMs, null, FastTransferSwitch.MaxBytes + 64); }
+            catch (System.ComponentModel.Win32Exception e) { log.Write("can't read fast transfer's switch: " + e.Message); return; }
+            if (r.TimedOut) return;
+            int? port = FastTransferSwitch.Parse(r.ExitCode, r.Stdout);
+            if (port == null) return;
+            if (Json.Int(ReadState(), FastTransferSwitch.HostStateKey) == port) return;
+            if (UpdateState(FastTransferSwitch.HostStateKey, port.Value))
+                log.Write(port.Value > 0
+                    ? "fast transfer is on (UDP " + Inv.S(port.Value) + "); its firewall rule follows at the next update or Setup run"
+                    : "fast transfer is off; its firewall rule goes at the next update or Setup run");
         }
 
         // -- the household's hardware limits (HardwareLimits.cs) ---------
