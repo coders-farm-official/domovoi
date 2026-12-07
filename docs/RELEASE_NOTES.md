@@ -4,7 +4,151 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
-## Unreleased — Photos shows photos only; Faces is Photos ▸ People
+## 2026-12-07 — 1.5.1
+
+Version 1.5.1: the server, the Windows Setup (1.5.1, with the Windows
+satellite Setup beside it) and the Mac server's installer. It is a fix
+release for the server and Windows (docs/CONTRIBUTING.md, "Releasing"):
+**the Android app is unchanged and stays 1.5.0**. It isn't released
+again, the v1.5.1 release carries no APKs, and `android/release.json`
+still names v1.5.0, so servers keep handing phones the app from there.
+The phone-app changes already on `main` (the "someone is waiting for an
+admin" note and an admin phone's notice) come with a later app release.
+It follows 1.5.0 (2026-11-30) and holds every change merged since,
+gathered here by area; nothing else changed in the release commit
+itself. The plain-language summary is `docs/release/v1.5.1.md`.
+
+### Highlights
+
+- Voice answers come sooner, with fewer waits for the AI to get ready
+- Say the wake word and your command in one breath, with no greeting
+- Someone new can wait days for an admin, and the dashboard says so
+
+### In short
+
+What a household notices:
+
+* **Voice:** fewer "Just a moment, I'm getting ready." waits, since the
+  AI models now fit in memory together; a command said straight after the
+  wake word is heard without a greeting first; a false wake gives the
+  music back after about 5 seconds instead of 30; a room no longer goes
+  deaf while music plays; an answer that asks you something keeps the
+  room listening for your reply.
+* **Rooms:** a Pi's ring no longer stays on "thinking" after a dropped
+  connection, the resting ring shows music that starts outside a turn,
+  and Home says when a room was last heard even while the server is
+  busy.
+* **Someone new** waits until an admin answers (at most 7 days), and the
+  dashboard tells anyone not signed in as admin that someone is waiting.
+  The sidebar names the person a browser belongs to.
+* **Photos** lists photos only, Faces is its **People** tab, a tile is
+  the picture and its date, and you can find a photo by the words in it.
+* **Friend Houses by voice** asks for the message when you don't say one,
+  and understands a friend house's name heard slightly wrong.
+* **Updates** can roll back again: a house database saved before
+  an update restores (migration V094).
+* **Security:** pictures, videos and downloads on the dashboard no longer
+  carry the household key in their links; a read-only cookie, good only
+  for those, takes its place.
+
+**Migration V094**, run by the update: the library's search function
+names its helper's schema, so a database dump of the house restores. The
+stored search text doesn't change. Nothing to do.
+
+By hand, after updating:
+
+* **Upgrade each room** (Settings → Household → Rooms → the room's
+  **Overview** tab → **Upgrade satellite**): the satellite code changed,
+  for talking straight through the wake word, the shorter false wake, the
+  ring fixes and the no-answer apology. A room on older software keeps
+  working.
+* **The phone apps** stay Android 1.5.0; nothing to update on a phone.
+* **The AI context window** (`ollama_num_ctx`, `ollama_tool_num_ctx`) is
+  now 8192 when it was never set. A value saved on the dashboard, 0
+  included, is kept; 0 lets the AI server choose, which on large graphics
+  cards can push the models out of memory.
+* **Plugin authors:** the plugin SDK is now 1.26 (see "Plugins and the
+  SDK" below). Update Domovoi before installing a plugin that asks for a
+  newer SDK.
+
+### Voice and rooms
+
+- **Fewer "getting ready" waits.** With no context window sent, a newer
+  AI server picked one from the total graphics memory (32768 on a 24 to
+  48 GB house), so the router and the Q&A model couldn't stay loaded
+  together and almost every voice turn waited for a cold load. Both
+  windows (`ollama_num_ctx`, `ollama_tool_num_ctx`) now default to
+  **8192**, the same value, so one model serving both roles never
+  reloads. 0 still sends nothing. `provision.sh` and the core's model
+  slots count 8192 too: a new 24 GB CPU-only server starts with
+  `OLLAMA_NUM_PARALLEL` 1 at these defaults (2 with both windows at 4096);
+  32 GB and larger servers are unchanged.
+- **Talk straight through the wake word.** Someone still talking after
+  the wake word gets no greeting or chime: the capture opens at once and
+  keeps their words. A pause still gets the greeting. Nothing is recorded
+  while a sound plays, and a short guard skips the wake word's own tail.
+- **A false wake ends after 5 seconds of silence,** not 30, and the music
+  comes back. The room's **Wake word wait** (`[listen]
+  wake_pre_speech_timeout`) is 2 to 20 seconds on a slider, or 0 (off) in
+  `config.toml`.
+- **A room no longer goes deaf while music plays.** Every wake now ducks
+  the room's music, and a turn with nothing heard brings it back; a
+  claim that answered late no longer swallows the satellite's next turns.
+  A capture that ended on speech but came back blank says "Sorry, I
+  didn't catch that." instead of nothing.
+- **Talking over a reply stops what it was about to do,** such as a Wi-Fi
+  reconnect or music it was starting. Only a real barge-in undoes it, and
+  only music the turn itself started.
+- **A dead AI server fails fast,** with the outage line and no "One
+  moment." first, also on a server running natively on Windows.
+- **The satellite apologises** when the server drops the connection
+  while it waits for a reply.
+- **A Pi's ring leaves "thinking"** when its connection drops mid-turn
+  (a 1.5.0 fault), and a room's resting ring follows the room's player,
+  so music or a story started after the reply shows on the ring at once.
+  A strip with no lights no longer stops the satellite.
+- **Every room dropped at once** when the server's disk was saturated:
+  the file work every satellite asks for on reconnect (the sound, code and
+  wake-model lists, plugin payloads, signed envelopes) now runs off the
+  server's main loop. Each satellite also logs every 10 minutes how its
+  wake word scores against the room.
+- **Answers that ask you something keep the room listening** for your
+  reply: never after a filler closer, a long capture, a typed turn or an
+  interrupted answer. The models are told not to end with filler
+  questions.
+- **A room's voice check:** a "yes" too short or noisy to score counts on
+  the asking turn's score. A yes that scores as someone else, or a voice
+  that opted out, is still refused (SECURITY_PRIVACY.md).
+- **Commands:** "tune the radio to ninety point five" tunes 90.5;
+  "shuffle … everywhere" and "shuffle … upstairs" play, and "yes" to "Did
+  you mean …?" keeps the play's place; "play this in the kitchen" shares
+  what plays here with that room (a song called "This" still plays as a
+  song); "make a list" asks the list's name; "jot down" or "take a note"
+  alone asks what to note; "what's playing" after a stop says nothing is.
+- **A tool call the house can't do** goes to the Q&A model instead of a
+  broken "I don't know how to …" line. Chat tools play in the room the
+  call names, and ask which room when they can't tell.
+- **Banners and toasts name the room,** not its id.
+
+### Someone new and admin approvals
+
+- **"Someone new" waits** until an admin answers or the asker cancels, at
+  most 7 days, and its yes can be collected for 7 days, so a phone that
+  was off at the time still becomes the new person's. Claiming a device
+  and a device key's ask still last 5 minutes.
+- **Anyone not signed in as admin** sees "Someone is waiting for an admin
+  to say yes. Sign in as admin to see who." with a sign-in button. The
+  asker's page checks less often as the wait grows and has no deadline.
+- **The sidebar names the browser's person,** with the admin state under
+  it; a shared screen says "Shared screen".
+- **New reads:** `GET /api/claim-requests/waiting` (a count only, never a
+  name, code, person or device) and `GET /api/devices/{id}/claim-requests`
+  (a device's own open asks, proven by its device key). API_REFERENCE.md
+  and SECURITY_PRIVACY.md say more.
+
+### Photos and videos
+
+#### Photos shows photos only; Faces is Photos ▸ People
 
 * **Photos lists photos only.** Its grid, search, counts and progress line
   leave videos out (the page asks `GET /api/media/search` with
@@ -19,6 +163,126 @@ a way that would otherwise get reported as a bug.
 * **The answer names the right page.** A chat or voice search that found
   only videos says "They're on the Videos page."; photos and videos, "the
   Photos and Videos pages". A video found by the search in Settings plays.
+
+#### Also in Photos
+
+* **A tile is the picture and its date.** The "Might show" guess moved to
+  the photo's details.
+* **Find a photo by the words in it:** "find the photo that says corner
+  market", "show me photos with the word total", "any photos of a
+  receipt". The asking words drop out of the search (quoted text is kept
+  as an exact phrase), and these questions go to photo search instead of
+  the Q&A model, typed or spoken.
+* **Answers name the right page** from every item found, not only the
+  cards shown: twelve photos and a video read "photos and videos".
+* **The "Understand photos and videos" card** updates when the work is
+  done, instead of showing items still waiting.
+
+### Music, radio, podcasts and news
+
+- **Radio:** a station's on/off switches apply at once, with no restart;
+  song details that started on a 4096-byte edge are read; **Forget** asks
+  first; a new stream address checks for song details again.
+- **Podcasts:** subscribing to a page that isn't a podcast feed is refused
+  with a plain reason (a feed that can't be reached right now still
+  subscribes, so subscribing offline keeps working). Podcasts and News
+  show the server's reason when an add is refused.
+- **Music:** removing a track after a drag reorder leaves the playlist
+  drawer; **Smart matching**'s off text says what turns it on, and its
+  counts refresh after **Edit names**; Stats rounds minutes one way.
+
+### Chat, calendar and Home
+
+- **A renamed, archived or shared chat** refreshes every chat list at
+  once, without jumping to the top.
+- **Calendar:** an event that ends before it starts is refused in plain
+  words, on create and on edit.
+- **Announce:** Enter opens the read-back and never sends it by itself;
+  the read-back closes when **Send** is pressed.
+- **Home** says when a room was last heard, not when it last connected,
+  and doesn't count rooms offline while the server is down.
+- **The desktop page list scrolls** when it is taller than the window.
+- **The documents editor** closes quietly, and a document path outside
+  the Documents folder is refused without naming the server's folders.
+
+### Friend Houses
+
+- **"Send a message to …" by voice** asks "What should I tell …?" and
+  listens for the message, then reads it back and sends it only on a yes.
+  "Never mind" or a bare no sends nothing.
+- **A friend house's name heard slightly wrong** still matches: a doubled
+  letter, y and i, ph and f, ck and k, z and s, a trailing s, or one letter
+  off when only one friend house is that close. A room or person the house
+  knows always wins, and two friend houses that sound alike are never
+  guessed. With Friend Houses on, an unknown name says "I don't know a
+  room or friend house called …".
+- **A shared list whose name is already taken here** (like "groceries")
+  is accepted as "groceries (from …)".
+
+### Updates and the database
+
+- **A house database dump restores again** (migration V094). Since V058
+  a dump stopped at the music library's table, so an update that had to
+  roll back could not restore the database saved before it. A
+  test now dumps and restores the fully migrated database the way the
+  update does.
+- **The server no longer hangs at start** on a sound encoder that never
+  exits: the room sounds are made in the background and given up after
+  10 minutes, and satellites keep the sounds they have.
+- **The Tor libraries for the phone apps** moved to Arti 0.49.0 for two
+  security advisories; they ship with the next app release. The release
+  workflow now attaches each release's build provenance, and a
+  dependency (filelock 4.3.0) clears its advisories.
+
+### Security
+
+Hardening from the seventh security review and from testing, with no
+known misuse:
+
+- **Dashboard pictures, videos and downloads no longer carry the
+  household key in their links** (R7F-WEB-1). A request that shows a valid
+  key gets a read-only cookie instead: HttpOnly, SameSite=Strict, 24
+  hours, renewed while the page is open (`GET /api/auth/media-cookie`). It
+  holds a signature, never the key, and changing the key ends every older
+  cookie at once. Protected media is now cached as private.
+- **That cookie opens only what a page loads by address** (R7F-WEB-2):
+  the 14 picture, video, document, download, chat-file and wake-clip
+  routes. Every other read and every write still needs the key itself.
+  SECURITY_PRIVACY.md describes it.
+- **The Play page** sends the household key in its connection handshake,
+  not in the address.
+- **A 422 never repeats the value that was sent,** and switching the AI
+  model checks who is asking before anything else.
+
+### Plugins and the SDK
+
+- **SDK 1.26.** 1.23: `core_config.ollama_keep_alive` and
+  `core_config.ollama_num_ctx`, so a plugin calling the Q&A model never
+  reloads the model the voice turns use. 1.24: `FieldSpec` `min=` and
+  `max=` for number settings, checked on every save. 1.25: `sdk.rooms`
+  (`rooms()`, `resolve()`, `spoken()`), the core's own room-name rules.
+  1.26: a plugin websocket accepts the household key as the
+  `domovoi.device-token-b64.<base64url>` subprotocol, so it stays out of
+  the address.
+- **A select setting refuses a value outside its choices** on save,
+  reported under the field's name with the allowed values.
+- **Same-origin links on the dashboard no longer get `?device_token=`.**
+  A plugin page that loads one of its own device-tier GETs by address on
+  the dashboard's own server is opened by the read-only media cookie;
+  a link to another Domovoi server still carries the key.
+- **Workers follow their on/off switch live,** and an open Play page
+  hears when a game plugin is switched off or on. **Cards** adds Euchre,
+  Klondike and FreeCell.
+- **A busy house retries a plugin install's safety scan** and says so,
+  and a purge after a reinstall says the plugin was installed again.
+
+### For developers
+
+- A throwaway test database in memory (`scripts/dev/test-db.sh`), tests
+  that empty only the tables they wrote, low priority for test runs, an
+  optional one-run-at-a-time slot, `scripts/dev/affected_tests.py` and
+  `scripts/dev/leftovers.py` (docs/CONTRIBUTING.md, "Keep your machine
+  responsive").
 
 ## 2026-11-30 — 1.5.0
 
