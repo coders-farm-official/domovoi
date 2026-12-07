@@ -15,6 +15,7 @@ Docker and the database are fakes throughout."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
@@ -369,6 +370,71 @@ async def test_the_minute_look_clears_the_doubt_once_the_container_is_removed(mo
     monkeypatch.setattr(dn, "docker_stamped", gone)        # the admin removed it
     await dn.check_home_copy(may_reidentify=False)
     assert not dn.unresolved() and dn.create_refusal() is None
+
+
+async def test_a_copy_question_that_opens_while_the_house_runs_is_noticed(monkeypatch) -> None:
+    # Testing's go-dark run on c0b96847e: a doubt container made while the
+    # house ran went unseen until a restart. The minute look runs in every
+    # running core now, and tells Friend Houses when the question opens
+    # (it goes dark) and when it settles (it starts again), once each.
+    from domovoi.friend_houses import service
+
+    dn.set_for_tests(HOUSE_A, required=True)
+    dn._STATE.runs_rooms = True
+    told: list[bool] = []
+    monkeypatch.setattr(service, "schedule_reconcile", lambda: told.append(dn.unresolved()))
+    monkeypatch.setattr(dn, "MOVE_RECHECK_SEC", 0)
+    looks: list[int] = []
+
+    async def look(**k):
+        assert k == {"may_reidentify": False}
+        looks.append(1)
+        if len(looks) == 2:
+            dn._STATE.home_problem = "another copy made a container"
+        elif len(looks) >= 4:
+            dn._STATE.home_problem = None
+            dn._STATE.runs_rooms = False          # ends the loop for the test
+        return False
+
+    monkeypatch.setattr(dn, "check_home_copy", look)
+    await asyncio.wait_for(dn._home_watch_loop(), 5)
+    assert len(looks) == 4 and told == [True, False]
+
+
+async def test_the_minute_look_waits_for_the_boot_check(monkeypatch) -> None:
+    dn.set_for_tests(HOUSE_A, required=True, verified=False)
+    dn._STATE.runs_rooms = True
+    monkeypatch.setattr(dn, "MOVE_RECHECK_SEC", 0)
+    turns: list[int] = []
+
+    async def look(**k):
+        raise AssertionError("looked before the boot's own check")
+
+    real_ready = dn.ready
+
+    def ready():
+        turns.append(1)
+        if len(turns) >= 3:
+            dn._STATE.runs_rooms = False
+        return real_ready()
+
+    monkeypatch.setattr(dn, "check_home_copy", look)
+    monkeypatch.setattr(dn, "ready", ready)
+    await asyncio.wait_for(dn._home_watch_loop(), 5)
+    assert len(turns) == 3
+
+
+async def test_a_running_core_starts_the_minute_look_at_boot(monkeypatch) -> None:
+    dn.set_for_tests(HOUSE_A)
+
+    async def settled(**k):
+        return True
+
+    monkeypatch.setattr(dn, "settle", settled)
+    monkeypatch.setattr(dn, "_docker_present", lambda: True)
+    monkeypatch.setattr(dn, "MOVE_RECHECK_SEC", 3600)
+    await dn.boot(use_docker=True)
+    assert dn._STATE.home_watch is not None and not dn._STATE.home_watch.done()
 
 
 async def test_the_minute_look_never_takes_a_new_identity(monkeypatch, tmp_path) -> None:

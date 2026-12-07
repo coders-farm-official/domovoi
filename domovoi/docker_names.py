@@ -163,7 +163,8 @@ class _State:
     # moved away from remain: (old folder, its stamp, the note).
     move_note: tuple[str, str, str] | None = None
     move_watch: Any = None
-    # The minute look at an open home-stamp doubt (:func:`_home_watch_loop`).
+    # The minute look at the home stamps (:func:`_home_watch_loop`): in a
+    # running core with Docker always, elsewhere while a doubt is open.
     home_watch: Any = None
     # The work after a doubt settles on the minute look (doubt_settled).
     settle_task: Any = None
@@ -1389,7 +1390,7 @@ async def check_home_copy(
              "share a container; its rooms' music players are made anew.",
              name, other, suffix(), old)
         return True
-    if moved and not unsure:
+    if moved and not unsure and (may_reidentify or _STATE.move_note is None):
         log.info("docker names: the data folder moved from %s to %s; the room players are being "
                  "remade for the new folder (%s first)", moved[1], _STATE.home_dir, moved[0])
         # Also a soft line on Health while the old folder's containers
@@ -1488,14 +1489,36 @@ async def _move_watch_loop() -> None:
 
 
 async def _home_watch_loop() -> None:
-    """While the home-stamp doubt is open, look again every minute: an
-    admin who removed the container it names needn't restart the core."""
-    while _STATE.home_problem is not None:
+    """Look at the home stamps again every minute: in a running core with
+    Docker always, elsewhere while the doubt is open. An admin who removed
+    the container a doubt names needn't restart the core, and a doubt that
+    appears while the house runs (another copy made a container under this
+    house's names) is noticed within a minute, not at the next boot. When
+    the question opens or settles, Friend Houses is told at once: it goes
+    dark while it is open (the owner's answer, 2026-12-06), and starts
+    again once it is settled."""
+    while _STATE.home_problem is not None or _STATE.runs_rooms:
         await asyncio.sleep(MOVE_RECHECK_SEC)
+        if not ready():
+            continue                       # the boot's own check comes first
+        was = unresolved()
         try:
             await check_home_copy(may_reidentify=False)
         except Exception as e:  # noqa: BLE001 — looked at again next time
-            log.debug("docker names: the doubtful container not looked at again: %s", e)
+            log.debug("docker names: the home stamps not looked at again: %s", e)
+        if unresolved() != was:
+            _tell_friend_houses()
+
+
+def _tell_friend_houses() -> None:
+    """The copy question opened or settled: Friend Houses reconciles now
+    (it stops its Tor while the question is open, and starts again after)."""
+    try:
+        from domovoi.friend_houses import service
+
+        service.schedule_reconcile()
+    except Exception as e:  # noqa: BLE001 — its own retry looks again within minutes
+        log.debug("docker names: Friend Houses not told about the copy question: %s", e)
 
 
 def _start_home_watch() -> None:
@@ -2220,6 +2243,8 @@ async def boot(*, use_docker: bool) -> None:
     retries in the background while it can't (Health says why)."""
     _STATE.required = True
     _STATE.runs_rooms = bool(use_docker)
+    if use_docker and _docker_present():
+        _start_home_watch()                # a copy question can open while the house runs
     if await settle(use_docker=use_docker):
         log.info("docker names: this house's suffix is %s", suffix())
         return
