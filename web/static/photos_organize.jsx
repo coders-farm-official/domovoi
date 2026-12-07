@@ -512,7 +512,9 @@ const PhotosOrgMonthJump = ({ month, onMonth }) => {
   );
 };
 
-const PhotosOrgMemoriesStrip = ({ compact = false }) => {
+/* In select mode (sel, the Timeline's) a tap selects, as in the grid
+ * below it, never opens the details under the select bar. */
+const PhotosOrgMemoriesStrip = ({ compact = false, sel = null }) => {
   const { data } = useApiObject('/api/photos/memories', { quiet: true });
   const [open, setOpen] = React.useState(null);
   const [all, setAll] = React.useState({});
@@ -540,7 +542,9 @@ const PhotosOrgMemoriesStrip = ({ compact = false }) => {
             </div>
             <div className="photos-org-strip">
               {items.slice(0, compact ? 6 : items.length).map((it) => (
-                <PhotosTile key={it.key} item={it} onOpen={(x) => setOpen(x)}/>
+                <PhotosTile key={it.key} item={it}
+                            onOpen={sel && sel.selecting ? (x) => sel.toggle(x.id) : (x) => setOpen(x)}
+                            selecting={!!(sel && sel.selecting)} selected={!!(sel && sel.selected.has(it.id))}/>
               ))}
             </div>
           </div>

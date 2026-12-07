@@ -105,6 +105,7 @@ HIT = {"id": 1, "library_id": "core:pictures", "path": "2024/a.jpg", "name": "a.
        "analysed": True, "state": "done", "taken_at": "2024-07-01T10:00:00+00:00", "date_from": "photo",
        "might_show": None, "tags": [], "has_text": False, "text": None, "place": None}
 PAGE = {"items": [HIT], "has_more": False, "next_cursor": None}
+MEMORY_HIT = {**HIT, "id": 2, "path": "2023/b.jpg", "name": "b.jpg"}
 DETAILS = {"id": 1, "kind": "image", "name": "a.jpg", "folder": "2024", "library_id": "core:pictures",
            "library": "Pictures", "path": "2024/a.jpg", "size_bytes": 10, "taken_at": "2024-07-01T10:00:00+00:00",
            "date_from": "photo", "missing": False,
@@ -158,6 +159,14 @@ def driven(tmp_path_factory) -> dict:
                                                         "can_edit": False, "can_change_items": False}}}
     return _run({
         "timeline": _sc("PhotosOrgPage", BASE, _snap()),
+        # Testing, 017b12a16: in select mode an "On this day" tile opened the
+        # details under the select bar instead of being selected.
+        "memory_select": _sc("PhotosOrgPage", {**BASE, "GET /api/photos/memories": {
+            "date": "2026-12-03", "groups": [{"year": 2023, "years_ago": 3, "count": 1,
+                                              "title": "3 years ago", "items": [MEMORY_HIT]}]}},
+            _snap("await h.click({ type: 'button', text: 'Select' });"
+                  " await h.click((el) => el.type === 'button' && String(el.props['aria-label'] || '') === 'select b.jpg');"
+                  " h.rerender(); await h.settle();")),
         # PHO-22: the first click on Favorites/Albums/Places after a fresh
         # load used to be rewritten back to #photos by the Timeline's route tab.
         "first_tab_click": _sc("PhotosOrgPage", BASE, _snap(HASH_GO + " await go('photos/albums');",
@@ -337,3 +346,9 @@ def test_the_timelines_route_tab_never_rewrites_an_organizing_address(driven) ->
     """PHO-22's cause: useRouteTab('photos', ...) didn't know favorites,
     albums or places, and rewrote #photos/albums to #photos."""
     assert driven["route_tab_keeps_albums"]["hash"].lstrip("#") == "photos/albums"
+
+
+def test_an_on_this_day_tile_is_selected_in_select_mode(driven) -> None:
+    o = driven["memory_select"]
+    assert "1 selected" in o["blob"]
+    assert not any("/api/media/items/2/details" in c["path"] for c in o["calls"])

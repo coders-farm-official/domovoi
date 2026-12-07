@@ -584,7 +584,7 @@ const PhotosLibrary = ({ guest }) => {
         <Button type="submit" variant="primary" icon="search">Search</Button>
         {asked && <Button type="button" icon="x" onClick={clear}>clear</Button>}
       </form>
-      {org && !asked && <PhotosOrgMemoriesStrip/>}
+      {org && !asked && <PhotosOrgMemoriesStrip sel={sel}/>}
       {org && !asked && <PhotosOrgMonthJump kind={kind} month={month} onMonth={setMonth}/>}
       {sel && <PhotosOrgSelectBar sel={sel} items={list.items}/>}
       {!list.loading && !list.error && list.items.length === 0 && (
