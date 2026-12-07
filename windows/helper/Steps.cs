@@ -331,6 +331,16 @@ namespace Domovoi.Windows.Helper
                 Preflight.LanInfo lan = Preflight.Lan();
                 if (lan == null || !lan.Private)
                 {
+                    // Rules an earlier run added (an old subnet's, an old
+                    // fast-transfer port's) go all the same, as the add
+                    // script below would take them away first.
+                    try
+                    {
+                        string removed = PowerShell(Firewall.RemoveScript(), o);
+                        foreach (string line in removed.Split('\n')) if (line.Trim().Length > 0) o.LogOnly("firewall: " + line.Trim());
+                    }
+                    catch (InvalidOperationException e) { o.Say("couldn't remove the old Domovoi firewall rules: " + e.Message); }
+                    catch (System.TimeoutException e) { o.Say("couldn't remove the old Domovoi firewall rules: " + e.Message); }
                     o.Say("added no firewall rules: this PC has no private home-network address (Domovoi answers on this PC only)");
                     o.Kv("firewall", "none");
                     return;
