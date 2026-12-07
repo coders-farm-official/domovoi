@@ -45,18 +45,21 @@ TOKEN = "household-token"
 KEY = b"k" * 43
 
 # The shape the real adopters will take (a picture or an audio stream an
-# <img>/<audio> loads): one GET a page loads by URL, marked, through the feature-detect a plugin uses to
-# keep loading on an older core; one ordinary device-tier JSON GET.
+# <img>/<audio> loads): one GET a page loads by URL, marked, through the
+# feature-detect a plugin uses to keep loading on an older core; one
+# ordinary device-tier JSON GET.
 PLUGIN_WEB = '''
 from fastapi import APIRouter, Request
-from domovoi import webkit
+import domovoi.webkit as webkit
 from domovoi.webkit import device_endpoint
 
 router = APIRouter()
 
 # SDK 1.27: mark the GETs a page loads by URL; an older core lacks it.
-by_url = (device_endpoint(by_url=True)
-          if getattr(webkit, "DEVICE_ENDPOINT_BY_URL", False) else device_endpoint)
+# A plain assignment and an if, the form an older core's route walk reads.
+by_url = device_endpoint
+if getattr(webkit, "DEVICE_ENDPOINT_BY_URL", False):
+    by_url = device_endpoint(by_url=True)
 
 
 @router.get("/file/{name}")

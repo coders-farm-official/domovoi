@@ -106,7 +106,9 @@ _BY_URL_MARKER = "_domovoi_loaded_by_url"
 #: Feature flag for ``@device_endpoint(by_url=True)`` (SDK 1.27): a plugin
 #: that must also load on an older core checks
 #: ``getattr(sdk, "DEVICE_ENDPOINT_BY_URL", False)`` before passing it
-#: (an older ``device_endpoint`` takes no arguments).
+#: (an older ``device_endpoint`` takes no arguments), as a plain assignment
+#: and an ``if``: an older core's route walk does not read a conditional
+#: expression (docs/PLUGIN_DEVELOPMENT.md §4.15).
 DEVICE_ENDPOINT_BY_URL = True
 
 #: Where :func:`enforce_route_tier` records, per request, whether the

@@ -2110,12 +2110,13 @@ R7F-WEB-1 `withDeviceToken` no longer puts the token in a same-origin URL).
 Mark each device-tier GET your page loads that way:
 
 ```python
-from domovoi import sdk
+import domovoi.sdk as sdk
 from domovoi.sdk import device_endpoint
 
 # SDK 1.27; an older core's device_endpoint takes no arguments.
-by_url = (device_endpoint(by_url=True)
-          if getattr(sdk, "DEVICE_ENDPOINT_BY_URL", False) else device_endpoint)
+by_url = device_endpoint
+if getattr(sdk, "DEVICE_ENDPOINT_BY_URL", False):
+    by_url = device_endpoint(by_url=True)
 
 @router.get("/file/{name}")
 @by_url
@@ -2123,7 +2124,13 @@ async def file(name: str): ...
 ```
 
 (`domovoi.webkit` exports the same `device_endpoint` and
-`DEVICE_ENDPOINT_BY_URL` for a plugin's `web` module.) Only a GET (or
+`DEVICE_ENDPOINT_BY_URL` for a plugin's `web` module; import it there as
+`import domovoi.webkit as webkit`, since `from domovoi import webkit` trips
+the web import check.) Write the feature-detect as the plain assignment
+and `if` above, not as a conditional expression
+(`a if getattr(...) else b`): a core older than 1.27 reads only plain
+aliases when it lists your routes, so it would refuse a route bound
+through a conditional expression as "not listed on the install preview". Only a GET (or
 HEAD) route may carry it: on any other method, on a websocket route, or
 set by hand without the device marker, the load refuses the plugin. The
 install preview lists a marked route on the device tier like any other,
