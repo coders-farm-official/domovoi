@@ -2,31 +2,30 @@ import Foundation
 import Observation
 import Synchronization
 
-/// What the timeline asks for: the search, the kind, and whether the house
-/// has anything to list yet. Read from the pager's `@Sendable` fetch.
+/// What the timeline asks for: the search, and whether the house has any
+/// photo to list yet. Read from the pager's `@Sendable` fetch.
 final class PhotosQueryBox: Sendable {
-    private struct Value { var asked = ""; var kind = PhotoKind.all; var ready = false; var month: PhotoMonth? }
+    private struct Value { var asked = ""; var ready = false; var month: PhotoMonth? }
     private let value = Mutex(Value())
     var asked: String { value.withLock { $0.asked } }
-    var kind: PhotoKind { value.withLock { $0.kind } }
     var ready: Bool { value.withLock { $0.ready } }
     var month: PhotoMonth? { value.withLock { $0.month } }
-    func set(asked: String? = nil, kind: PhotoKind? = nil, ready: Bool? = nil) {
+    func set(asked: String? = nil, ready: Bool? = nil) {
         value.withLock { v in
             if let asked { v.asked = asked }
-            if let kind { v.kind = kind }
             if let ready { v.ready = ready }
         }
     }
     func set(month: PhotoMonth?) { value.withLock { $0.month = month } }
 
     /// The Timeline by date taken (`/api/photos/timeline`, from a month when
-    /// one was picked); a search by what matched best (`/api/media/search`).
+    /// one was picked); a search by what matched best (`/api/media/search`,
+    /// photos only). Neither has a photos/videos choice.
     var path: String {
         value.withLock { v in
             v.asked.isEmpty
-                ? PhotosOrganizeRules.timelinePath(kind: v.kind, month: v.month)
-                : PhotosRules.searchPath(v.asked, kind: v.kind)
+                ? PhotosOrganizeRules.timelinePath(month: v.month)
+                : PhotosRules.searchPath(v.asked)
         }
     }
 }
@@ -44,15 +43,21 @@ final class PhotosSharedBox: Sendable {
 /// switches and progress, whether faces are on, the timeline and its search,
 /// the people above it, the thumbnails, and which page is open.
 ///
+/// Photos only (owner, 2026-12-06): no video in any of these lists, and no
+/// photos/videos filter; videos, phone clips included, are on the Videos
+/// screens. A video a list sends anyway is left off.
+///
 /// Tabs, in the owner's order (``PhotosTab``): the **timeline** (every photo
-/// and video by date taken, newest first under month headings, a month jump,
-/// "On this day" above it, the dashboard's search and its all / photos /
-/// videos filter, and select mode to add to an album); **favorites** (Mine,
+/// by date taken, newest first under month headings, a month jump, "On this
+/// day" above it, the dashboard's search, and select mode to add to an
+/// album); **favorites** (Mine,
 /// or "Liked by X"; never on a shared screen); **albums** (Domovoi's own
 /// hand-picked albums, ``PhotoAlbumsModel``); **folders** (the folders in
 /// Pictures, ``PhotoFolderModel``); **people** (the faces,
-/// ``PhotoPeopleModel``), only while "Recognize faces" and understanding are
-/// on and never on a shared screen; **places** (by town), only while photo
+/// ``PhotoPeopleModel``; the Faces page of old, now a tab here), only while
+/// the server says "Recognize faces" is on (a refusal or no answer: hidden)
+/// and understanding is on, never for a guest and never on a shared screen;
+/// **places** (by town), only while photo
 /// locations are on and never on a shared screen.
 @MainActor
 @Observable
@@ -68,7 +73,7 @@ public final class PhotosModel {
     public let peopleRow: ApiRead<[FacePerson]>
     public let timeline: Pager<MediaHit, String>
     public let thumbs: PhotoThumbStore
-    /// The month jump: the months that have photos, for the kind shown.
+    /// The month jump: the months that have photos.
     public let months: ApiRead<[PhotoMonthCount]>
     /// "On this day", above the Timeline.
     public let memories: PhotoMemoriesModel
@@ -85,7 +90,6 @@ public final class PhotosModel {
     public private(set) var query = ""
     /// The search the timeline shows ("" for none).
     public private(set) var asked = ""
-    public private(set) var kind = PhotoKind.all
     /// The month the Timeline starts at (the month jump), nil for the newest.
     public private(set) var month: PhotoMonth?
     /// The album open (from Albums, or a photo's details).
@@ -126,6 +130,8 @@ public final class PhotosModel {
             try await client.get(PhotosRules.understanding, as: MediaUnderstanding.self)
         }
         facesStatus = ApiRead(in: container, eventTypes: PhotosConfig.understandingEvents) {
+            // A shared screen never asks; a refusal (a guest's 401) or no
+            // answer is nil, and nil hides People.
             if sharedBox.shared { return nil }
             return try? await client.get(PhotosRules.facesStatus, as: FacesStatus.self)
         }
@@ -140,7 +146,7 @@ public final class PhotosModel {
         }
         thumbs = PhotoThumbStore(in: container)
         months = ApiRead(in: container) {
-            (try? await client.get(PhotosOrganizeRules.monthsPath(kind: box.kind), as: PhotoMonthsAnswer.self))?.months ?? []
+            (try? await client.get(PhotosOrganizeRules.monthsPath, as: PhotoMonthsAnswer.self))?.months ?? []
         }
         memories = PhotoMemoriesModel(in: container)
         albumFlags = ApiRead(in: container) { try? await client.get(PhotosOrganizeRules.albumsPath, as: PhotoAlbums.self) }
@@ -178,10 +184,14 @@ public final class PhotosModel {
 
     public var totals: MuKind { PhotosRules.totals(understanding.data) }
 
-    /// The house has photos or videos to list.
+    /// The house has photos to list.
     public var listReady: Bool { understanding.data != nil && totals.total > 0 }
 
-    public var items: [PhotoItem] { timeline.state.items.map(\.item) }
+    /// The subtitle: the People tab's own, else Photos'.
+    public var subtitle: String { shownTab == PhotosTab.people.label ? PhotosRules.peopleSubtitle : PhotosRules.subtitle }
+
+    /// The Timeline's tiles: photos only (a video sent anyway is left off).
+    public var items: [PhotoItem] { PhotosRules.photosOnly(timeline.state.items) }
 
     public var runs: [PhotoMonthRun] { PhotosRules.monthRuns(items, byMonth: asked.isEmpty) }
 
@@ -254,16 +264,6 @@ public final class PhotosModel {
         asked = ""
         queryBox.set(asked: "")
         timeline.reset()
-    }
-
-    public func pick(kind next: PhotoKind) {
-        guard next != kind else { return }
-        kind = next
-        month = nil
-        queryBox.set(kind: next)
-        queryBox.set(month: nil)
-        timeline.reset()
-        months.refresh()
     }
 
     /// A tile's tap: a video plays (from the moment matched), a photo opens

@@ -15,7 +15,7 @@ import SwiftUI
 
 // MARK: - shared pieces
 
-/// A grid of photos from a list: tiles, the empty words, the foot.
+/// A grid of photos from a list: tiles (photos only), the empty words, the foot.
 struct PhotoHitsGrid: View {
     let pager: Pager<MediaHit, String>
     let photos: PhotosModel
@@ -24,7 +24,7 @@ struct PhotoHitsGrid: View {
 
     var body: some View {
         let state = pager.state
-        let items = state.items.map(\.item)
+        let items = PhotosRules.photosOnly(state.items)
         if !state.loaded && state.loading { ProgressView().frame(maxWidth: .infinity) }
         if let empty, state.loaded, items.isEmpty, state.error == nil {
             PhotoEmpty(title: empty.title, line: empty.line ?? "")
@@ -49,7 +49,6 @@ struct PhotoHitsGrid: View {
             }
         }
         PhotoPagedFoot(state: state) { pager.retry() }
-        if items.contains(where: { $0.mightShow != nil }) { PhotoMuted(PhotosRules.mightBeWrong) }
     }
 }
 
@@ -68,7 +67,7 @@ struct PhotoCoverRow: View {
                 ZStack {
                     Color(.secondarySystemBackground)
                     if let cover {
-                        PhotoThumbView(libraryID: cover.libraryID, path: cover.path, video: cover.video, thumbs: thumbs)
+                        PhotoThumbView(libraryID: cover.libraryID, path: cover.path, video: false, thumbs: thumbs)
                     } else {
                         Image(systemName: icon).foregroundStyle(Color.fgMuted)
                     }
@@ -648,7 +647,7 @@ struct PhotoSimilarPageView: View {
             if similar.empty {
                 PhotoEmpty(title: PhotosOrganizeRules.similarEmptyTitle, line: PhotosOrganizeRules.similarEmptyLine)
             }
-            let items = similar.items.map(\.item)
+            let items = PhotosRules.photosOnly(similar.items)
             LazyVGrid(columns: photoGridColumns, spacing: 4) {
                 ForEach(items, id: \.key) { item in
                     PhotoTileView(item: item, thumbs: photos.thumbs, onOpen: photos.tapped, onInfo: photos.info)
@@ -660,7 +659,6 @@ struct PhotoSimilarPageView: View {
             }
             if similar.hasMore && !similar.loading { HomeLink("load more") { similar.loadMore() } }
             if similar.capped { PhotoMuted(PhotosOrganizeRules.similarCapped) }
-            if items.contains(where: { $0.mightShow != nil }) { PhotoMuted(PhotosRules.mightBeWrong) }
         }
     }
 }
@@ -695,7 +693,7 @@ struct PhotoMemoriesStrip: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(spacing: 4) {
                                 ForEach(memories.items(g), id: \.key) { item in
-                                    PhotoTileView(item: item, thumbs: thumbs, onOpen: onOpen, onInfo: onOpen)
+                                    PhotoTileView(item: item, thumbs: thumbs, onOpen: onOpen, onInfo: onOpen, showsDate: false)
                                         .frame(width: 88, height: 88)
                                 }
                             }

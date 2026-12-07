@@ -21,10 +21,12 @@ public enum Route: String, CaseIterable, Sendable {
     case podcasts = "Podcasts"
     case audiobooks = "Audiobooks"
     case videos = "Videos"
-    /// The household's photos and videos (1.6.0, the web's `#photos` and
-    /// `#faces`, Android 1ff2f0d7 `Route.Photos`): the timeline, albums (the
-    /// folders in Pictures) and, while faces are on and not on a shared
-    /// screen, the people in them (`Domovoi/Photos/`). Core, so ungated.
+    /// The household's photos (1.6.0, the web's `#photos`, Android 1ff2f0d7
+    /// `Route.Photos`): photos only (videos are on ``videos``), the timeline,
+    /// albums, the folders in Pictures and, while faces are on and not on a
+    /// shared screen, the People tab, the Faces page of old
+    /// (`Domovoi/Photos/`). There is no Faces route: a saved bar naming one
+    /// drops it (``PhoneBar/decode(_:)``). Core, so ungated.
     case photos = "Photos"
     case images = "Images"
     case news = "News"

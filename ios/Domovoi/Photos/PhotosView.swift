@@ -1,20 +1,24 @@
 import DomovoiKit
 import SwiftUI
 
-/// Photos (1.6.0): the dashboard's Photos and Faces pages on the phone
-/// (Android 1ff2f0d7 `PhotosScreen.kt`; ``PhotosModel`` has the routes).
+/// Photos (1.6.0): the dashboard's Photos page and its People tab on the
+/// phone (Android 1ff2f0d7 `PhotosScreen.kt`; ``PhotosModel`` has the routes).
 ///
-/// Tabs, in the owner's order: timeline (every photo and video by date
-/// taken, newest first under month headings, a month jump, "On this day",
-/// the search and the all / photos / videos filter, select mode to add to an
-/// album), favorites (never on a shared screen), albums (Domovoi's own
-/// hand-picked sets), folders (the folders in Pictures), people (the faces,
-/// only while "Recognize faces" and understanding are on, never on a shared
-/// screen) and places (only while photo locations are on, never on a shared
-/// screen). A photo opens its details (open full size, share, the heart, add
-/// to album, more like this, delete for an admin); a video plays in the
-/// Videos player from the moment a search matched, and its Info opens its
-/// details. No upload or phone backup here.
+/// Photos only (owner, 2026-12-06): no video in any list here and no
+/// photos/videos filter; videos, phone clips included, are on the Videos
+/// screens, and the empty words point there.
+///
+/// Tabs, in the owner's order: timeline (every photo by date taken, newest
+/// first under month headings, a month jump, "On this day", the search,
+/// select mode to add to an album), favorites (never on a shared screen),
+/// albums (Domovoi's own hand-picked sets), folders (the folders in
+/// Pictures), people (the faces: the Faces page of old, only while the
+/// server says "Recognize faces" is on and understanding is on, never for a
+/// guest or on a shared screen) and places (only while photo locations are
+/// on, never on a shared screen). A photo opens its details (open full size,
+/// share, the heart, add to album, more like this, delete for an admin). A
+/// person's page still lists their videos: one plays in the Videos player,
+/// and its Info opens its details. No upload or phone backup here.
 struct PhotosView: View {
 
     let model: ShellModel
@@ -89,7 +93,7 @@ struct PhotosView: View {
                     Text(PhotosRules.title)
                         .font(.title2)
                         .accessibilityAddTraits(.isHeader)
-                    PhotoMuted(PhotosRules.subtitle)
+                    PhotoMuted(photos.subtitle)
                 }
                 if tabs.count > 1 {
                     // Six tabs at most: a row that scrolls, not a segmented
@@ -173,13 +177,14 @@ struct PhotosView: View {
         if mu.data == nil, let error = mu.error {
             // The household's photos are for paired phones (a guest gets 401).
             VStack(alignment: .leading, spacing: 6) {
-                PhotoEmpty(title: "couldn’t load the household’s photos and videos", line: error)
+                PhotoEmpty(title: "couldn’t load the household’s photos", line: error)
                 HomeLink("try again") { mu.refresh() }
             }
         } else if let data = mu.data {
             if photos.totals.total == 0 {
                 let words = PhotosRules.notReady(data, admin: adminSignedIn)
                 PhotoEmpty(title: words.title, line: words.line + " (\(PhotosRules.settingsWhere))")
+                videosLink
             } else {
                 timelineList(photos)
             }
@@ -210,8 +215,10 @@ struct PhotosView: View {
         let state = photos.timeline.state
         let items = photos.items
         if state.loaded, items.isEmpty, state.error == nil {
-            let words = PhotosRules.emptyGrid(photos.kind, searched: !photos.asked.isEmpty)
+            let searched = !photos.asked.isEmpty
+            let words = PhotosRules.emptyGrid(searched: searched)
             PhotoEmpty(title: words.title, line: words.line)
+            if !searched { videosLink }
         }
         let runs = photos.runs
         ForEach(Array(runs.enumerated()), id: \.offset) { _, run in
@@ -233,7 +240,11 @@ struct PhotosView: View {
             }
         }
         PhotoPagedFoot(state: state) { photos.timeline.retry() }
-        if items.contains(where: { $0.mightShow != nil }) { PhotoMuted(PhotosRules.mightBeWrong) }
+    }
+
+    /// Where the videos are: the Videos screen, a tap away.
+    private var videosLink: some View {
+        HomeLink(PhotosRules.videosLink) { model.navigate(.videos) }
     }
 
     private func nearEnd(_ item: PhotoItem, _ photos: PhotosModel) {
@@ -245,36 +256,30 @@ struct PhotosView: View {
     }
 
     private func searchBox(_ photos: PhotosModel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Color.fgMuted)
-                TextField(
-                    "search",
-                    text: Binding(get: { photos.query }, set: { photos.typed($0) }),
-                    prompt: Text(verbatim: PhotosRules.searchHint)
-                )
-                .submitLabel(.search)
-                .onSubmit { photos.search() }
-                .autocorrectionDisabled()
-                .accessibilityLabel(Text("search photos and videos"))
-                if !photos.query.isEmpty || !photos.asked.isEmpty {
-                    Button { photos.clearSearch() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(Color.fgMuted)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("clear"))
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Color.fgMuted)
+            TextField(
+                "search",
+                text: Binding(get: { photos.query }, set: { photos.typed($0) }),
+                prompt: Text(verbatim: PhotosRules.searchHint)
+            )
+            .submitLabel(.search)
+            .onSubmit { photos.search() }
+            .autocorrectionDisabled()
+            .accessibilityLabel(Text("search photos"))
+            if !photos.query.isEmpty || !photos.asked.isEmpty {
+                Button { photos.clearSearch() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Color.fgMuted)
+                        .frame(width: 44, height: 44)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("clear"))
             }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-            Picker("kind", selection: Binding(get: { photos.kind }, set: { photos.pick(kind: $0) })) {
-                ForEach(PhotoKind.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
-            }
-            .pickerStyle(.segmented)
         }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 44)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
     }
 
     /// "Jump to": the months that have photos, newest first, and "Newest"
@@ -350,7 +355,7 @@ struct PhotoFeed: Identifiable {
 
 // MARK: - Albums
 
-/// One album: its folders, then its photos and videos as the timeline's tiles.
+/// One folder in Pictures: its folders, then its photos as the timeline’s tiles.
 struct PhotoFolderPage: View {
     let path: String
     let photos: PhotosModel

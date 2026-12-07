@@ -119,10 +119,10 @@ final class PhotosOrganizeTests: XCTestCase {
     }
 
     func testTheRoutesAreTheServers() {
-        XCTAssertEqual("/api/photos/timeline", PhotosOrganizeRules.timelinePath(kind: .all, month: nil))
-        XCTAssertEqual("/api/photos/timeline?kind=image&month=2024-07",
-                       PhotosOrganizeRules.timelinePath(kind: .photos, month: PhotoMonth(year: 2024, month: 7)))
-        XCTAssertEqual("/api/photos/months?kind=video", PhotosOrganizeRules.monthsPath(kind: .videos))
+        // Photos only: no kind= on any /api/photos list.
+        XCTAssertEqual("/api/photos/timeline", PhotosOrganizeRules.timelinePath(month: nil))
+        XCTAssertEqual("/api/photos/timeline?month=2024-07", PhotosOrganizeRules.timelinePath(month: PhotoMonth(year: 2024, month: 7)))
+        XCTAssertEqual("/api/photos/months", PhotosOrganizeRules.monthsPath)
         XCTAssertEqual("/api/photos/favorites?person_id=3", PhotosOrganizeRules.favoritesPath(personID: 3))
         XCTAssertEqual("/api/photos/albums/4/items", PhotosOrganizeRules.albumItemsPath(4))
         XCTAssertEqual("/api/photos/items/7/favorite", PhotosOrganizeRules.favoritePath(7))
@@ -251,13 +251,15 @@ final class PhotosOrganizeTests: XCTestCase {
     func testTheTimelineIsByDateTakenAndTheMonthJumpStartsItThere() async {
         let house = House()
         house.on("GET /api/media-understanding", #"{"settings":{"enabled":false,"places":false},"progress":{"photos":{"total":3}}}"#)
-        house.on("GET /api/photos/timeline", Self.hits)
+        // Photos only: a video the house sends anyway is left off.
+        house.on("GET /api/photos/timeline", Self.hitsAndAVideo)
         house.on("GET /api/photos/months", #"{"months":[{"year":2024,"month":7,"count":2},{"year":2024,"month":6,"count":1}]}"#)
         house.on("GET /api/photos/albums", #"{"albums":[],"can_create":false,"can_make_private":false}"#)
         let photos = PhotosModel(container: container(house))
         photos.start()
         defer { photos.stop() }
-        await settle("the timeline") { photos.items.count == 1 }
+        await settle("the timeline") { photos.timeline.state.items.count == 2 }
+        XCTAssertEqual(["i7"], photos.items.map(\.key), "the video is not on the Timeline")
         XCTAssertTrue(house.lines("GET /api/photos/timeline").contains { $0.hasPrefix("GET /api/photos/timeline?limit=") },
                       "by date taken, not the search")
         XCTAssertTrue(house.lines("GET /api/media/search").isEmpty)
@@ -274,6 +276,90 @@ final class PhotosOrganizeTests: XCTestCase {
         photos.search()
         await settle("the search") { !house.lines("GET /api/media/search?q=dog").isEmpty }
         XCTAssertTrue(photos.monthJump.isEmpty)
+        XCTAssertTrue(house.lines("GET /api/media/search?q=dog").allSatisfy { $0.contains("&kind=image") }, "the search asks for photos")
+        // No kind= on the /api/photos lists.
+        XCTAssertTrue(house.lines("GET /api/photos").allSatisfy { !$0.contains("kind=") }, "\(house.lines("GET /api/photos"))")
+    }
+
+    private static let hitsAndAVideo = #"{"items":[{"id":7,"library_id":"core:pictures","path":"a.jpg","kind":"image","taken_at":"2024-07-04T12:00:00Z"},{"id":8,"library_id":"core:pictures","path":"clip.mp4","kind":"video","taken_at":"2024-07-03T12:00:00Z"}],"has_more":false,"next_cursor":null}"#
+
+    func testPeopleIsATabOfPhotosOnlyWhileTheHouseSaysFacesAreOn() async {
+        let on = #"{"settings":{"enabled":true,"faces":true,"places":false},"progress":{"photos":{"total":3}}}"#
+        // On: People is a tab, beside the others.
+        let house = House()
+        house.on("GET /api/media-understanding", on)
+        house.on("GET /api/faces/status", #"{"enabled":true,"models_ready":true}"#)
+        house.on("GET /api/faces/people", #"{"people":[],"groups":[]}"#)
+        let photos = PhotosModel(container: container(house))
+        photos.start()
+        defer { photos.stop() }
+        await settle("faces on") { photos.tabs.contains("people") }
+        XCTAssertEqual(PhotosRules.subtitle, photos.subtitle)
+        photos.pick(tab: "people")
+        XCTAssertEqual(PhotosRules.peopleSubtitle, photos.subtitle)
+        // A shared screen: no People, and faces aren't asked for.
+        photos.setSharedScreen(true)
+        await settle("shared") { !photos.tabs.contains("people") }
+        XCTAssertEqual("timeline", photos.shownTab)
+
+        // A refusal means hidden.
+        let refused = House()
+        refused.on("GET /api/media-understanding", on)
+        refused.on("GET /api/faces/status", #"{"detail":"Not allowed"}"#, status: 403)
+        let guest = PhotosModel(container: container(refused))
+        guest.start()
+        defer { guest.stop() }
+        await settle("the answers") { guest.understanding.data != nil && !refused.lines("GET /api/faces/status").isEmpty }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(guest.tabs.contains("people"), "a refusal hides People")
+    }
+
+    func testThereIsNoFacesEntryAndASavedBarNamingOneDropsIt() {
+        XCTAssertNil(Route(rawValue: "Faces"))
+        XCTAssertNil(routeForNavKey("faces"))
+        XCTAssertEqual([.home, .music], PhoneBar.decode(#"["Home","Faces","Music"]"#))
+    }
+
+    func testAVideosDetailsOfferNoHeartAndNoAlbum() async {
+        let house = House()
+        // Even from a house that still says yes, a video gets neither.
+        house.on("GET /api/media/items/8/details",
+                 #"{"id":8,"kind":"video","understanding":{"on":true},"favorite":false,"can_like":true,"can_organize":true,"albums":[]}"#)
+        let item = PhotoItem(key: "i8", id: 8, libraryID: "l", path: "clip.mp4", name: "clip.mp4", video: true)
+        let details = PhotoDetailsModel(item: item, in: container(house))
+        details.start()
+        defer { details.stop() }
+        await settle("the details") { details.details != nil }
+        XCTAssertFalse(details.offersHeart)
+        XCTAssertFalse(details.offersAddToAlbum)
+        let said = await details.heart()
+        XCTAssertNil(said)
+        XCTAssertTrue(house.lines("PUT").isEmpty, "no heart is sent for a video")
+    }
+
+    func testAVideoRefusedWith422SaysTheHousesWords() async {
+        let house = House()
+        house.on("GET /api/media/items/9/details",
+                 #"{"id":9,"kind":"image","understanding":{"on":true},"favorite":false,"can_like":true,"can_organize":true,"albums":[]}"#)
+        house.on("PUT /api/photos/items/9/favorite", #"{"detail":"Only photos can be hearted"}"#, status: 422)
+        house.on("GET /api/photos/albums", #"{"albums":[{"id":4,"name":"Beach","can_change_items":true}],"can_create":true}"#)
+        house.on("POST /api/photos/albums/4/items", #"{"detail":"Only photos go in albums"}"#, status: 422)
+        let c = container(house)
+        let item = PhotoItem(key: "i9", id: 9, libraryID: "l", path: "a.jpg", name: "a.jpg", video: false)
+        let details = PhotoDetailsModel(item: item, in: c)
+        details.start()
+        defer { details.stop() }
+        await settle("the details") { details.details != nil }
+        let refused = await details.heart()
+        XCTAssertEqual("Only photos can be hearted", refused)
+
+        let add = PhotoAddToAlbumModel(ids: [9], in: c)
+        add.start()
+        defer { add.stop() }
+        await settle("the albums") { !add.albums.isEmpty }
+        let added = await add.add(to: add.albums[0])
+        XCTAssertNil(added)
+        XCTAssertEqual("Only photos go in albums", add.error)
     }
 
     func testAnAlbumPageOffersOnlyWhatItsFlagsSayAndTakesPhotosOut() async {

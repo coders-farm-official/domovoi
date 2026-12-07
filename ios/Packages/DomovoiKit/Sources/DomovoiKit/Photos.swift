@@ -1,13 +1,19 @@
 import Foundation
 
 // ---------------------------------------------------------------------------
-// Photos (1.6.0): the dashboard's Photos and Faces pages
+// Photos (1.6.0): the dashboard's Photos page and its People tab
 // (web/static/photos.jsx) on the phone, over the same routes and the same
 // tiers. The port of Android 1ff2f0d7's `ui/screens/photos/PhotosModels.kt`,
-// rule for rule and word for word:
+// rule for rule and word for word.
+//
+// Photos only (owner, 2026-12-06): Photos lists photos, never videos. Videos,
+// a phone's clips in Pictures among them, are on the Videos screens. The
+// search asks for `kind=image`, and a video any list sends anyway is left
+// off (``PhotosRules/photosOnly(_:)``). Only a person's page (People) still
+// lists their videos, as the dashboard's does.
 //
 //   GET  /api/media-understanding             switches and progress (household)
-//   GET  /api/media/search?q=&kind=&cursor=   the search (household)
+//   GET  /api/media/search?q=&kind=image&cursor=   the search (household)
 //   GET  /api/media/items/{id}/details        one file's details (household)
 //   GET  /api/media/items/details?library_id=&path=   the same, by its file
 //   GET  /api/faces/status|people             (household; never a shared screen)
@@ -43,22 +49,6 @@ public enum PhotosConfig {
     public static let understandingEvents: Set<String> = ["media_understanding.changed"]
     /// The thumbnail worker's word that a picture it said 204 for is saved.
     public static let thumbsReady = "media_thumbs.ready"
-}
-
-/// The dashboard's kinds filter: all, photos, videos.
-public enum PhotoKind: String, CaseIterable, Sendable {
-    case all, photos, videos
-
-    /// The search route's `kind`, or nil for all.
-    public var param: String? {
-        switch self {
-        case .all: return nil
-        case .photos: return "image"
-        case .videos: return "video"
-        }
-    }
-
-    public var label: String { rawValue }
 }
 
 // MARK: - wire models (lenient: a field an older server leaves out is its default)
@@ -230,8 +220,9 @@ public struct FolderEntry: Equatable, Sendable, PagedRow {
         kind = c.opt(String.self, .kind) ?? "other"
     }
 
-    /// Whether Folders lists this entry: a folder, a photo or a video.
-    public var inFolder: Bool { isDir || kind == "image" || kind == "video" }
+    /// Whether Folders lists this entry: a folder or a photo. Photos only:
+    /// a video in Pictures (a phone's clip) is on the Videos screens.
+    public var inFolder: Bool { isDir || kind == "image" }
 
     /// A folder's file: found by its library and path.
     public func item(libraryID: String) -> PhotoItem {
@@ -622,15 +613,17 @@ public enum PhotosRules {
         return p.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? p
     }
 
-    /// The small line on a tile Domovoi hasn't looked at yet (`photosTileState`).
-    public static func tileState(_ item: PhotoItem) -> String? {
-        if item.analysed { return nil }
-        switch item.state {
-        case "failed": return "couldn’t be read"
-        case "skipped": return "skipped"
-        case "running": return "being looked at now"
-        default: return "not looked at yet"
-        }
+    /// Photos only: a list's hits as tiles, any video the server sends
+    /// anyway left off (it is on the Videos screens).
+    public static func photosOnly(_ hits: [MediaHit]) -> [PhotoItem] {
+        hits.map(\.item).filter { !$0.video }
+    }
+
+    /// The line under a tile: its date, nothing more (owner, 2026-12-06: no
+    /// "Might show" guess and no "not looked at yet" on a tile; they are in
+    /// the details). Nil when it has no date.
+    public static func tileDate(_ item: PhotoItem, in zone: TimeZone = .current) -> String? {
+        blankless(dayLabel(item.takenAt, in: zone))
     }
 
     /// What the runner's state means, in words (`PHOTOS_STATES`).
@@ -646,24 +639,24 @@ public enum PhotosRules {
         }
     }
 
-    public static let mightBeWrong = "Descriptions are a computer’s guess at what a picture shows, and are sometimes wrong."
     public static let mightBeWrongOne = "A description is a computer’s guess at what a picture shows, and is sometimes wrong."
     public static let settingsWhere = "Settings → Chat & AI → Photos and videos, on the dashboard"
     public static let searchHint = "dog at the beach, christmas 2023, snow last winter"
     public static let title = "Photos"
-    public static let subtitle = "your photos and videos, by what is in them and when"
+    public static let subtitle = "your photos, by what is in them and when"
+    /// The subtitle on the People tab.
+    public static let peopleSubtitle = "the people in your photos and videos; only this household sees them"
+    /// Where the videos are, under the empty words (a link to Videos).
+    public static let videosLink = "Videos"
     /// Deleting on a shared screen: not here (the Files screen's words).
     public static let deleteShared = "deleting is on the dashboard"
 
     public static func mightShow(_ text: String) -> String { "Might show: \(text)" }
 
-    /// Totals across photos and videos (`photosTotals`).
+    /// The photos' totals (`photosTotals`): photos only, as the page lists
+    /// them; the videos are on the Videos screens.
     public static func totals(_ mu: MediaUnderstanding?) -> MuKind {
-        guard let p = mu?.progress else { return MuKind() }
-        return MuKind(
-            total: p.photos.total + p.videos.total, done: p.photos.done + p.videos.done,
-            left: p.photos.left + p.videos.left, failed: p.photos.failed + p.videos.failed
-        )
+        mu?.progress.photos ?? MuKind()
     }
 
     /// `1,010`: grouped, US style, as the dashboard and Android.
@@ -691,24 +684,22 @@ public enum PhotosRules {
     /// Why there is nothing to list yet (`PhotosNotReady`): title and line.
     public static func notReady(_ mu: MediaUnderstanding, admin: Bool) -> (title: String, line: String) {
         if !mu.settings.enabled {
-            return ("no photos or videos found yet",
-                    "Domovoi looks through Pictures, Videos and the other media folders every hour and lists them here by date. "
+            return ("no photos found yet",
+                    "Domovoi looks through Pictures and the other media folders every hour and lists your photos here by date. "
+                    + "Videos are on the Videos page. "
                     + "Understanding photos and videos is off, so it doesn’t search by what is in them; "
                     + "\(admin ? "turn it on" : "an admin turns it on") in Settings. Files shows the folders as they are.")
         }
-        return ("no photos or videos found yet",
-                "Domovoi looks through Pictures, Videos and the other media folders every hour (Rescan in Settings "
-                + "looks now), and lists them here as it finds them. Files shows the folders as they are.")
+        return ("no photos found yet",
+                "Domovoi looks through Pictures and the other media folders every hour (Rescan in Settings "
+                + "looks now), and lists them here as it finds them. Videos are on the Videos page; "
+                + "Files shows the folders as they are.")
     }
 
-    /// The empty grid's words (the dashboard's, by kind and search).
-    public static func emptyGrid(_ kind: PhotoKind, searched: Bool) -> (title: String, line: String) {
+    /// The empty grid's words (the dashboard's): photos only.
+    public static func emptyGrid(searched: Bool) -> (title: String, line: String) {
         if searched { return ("nothing found", "Try other words, or a time like “last summer” or “2023”.") }
-        switch kind {
-        case .videos: return ("no videos yet", "Put them in the Pictures or Videos library.")
-        case .photos: return ("no photos yet", "Put them in the Pictures or Videos library.")
-        case .all: return ("no photos or videos yet", "Put them in the Pictures or Videos library.")
-        }
+        return ("no photos yet", "Put them in the Pictures library. Videos are on the Videos page.")
     }
 
     /// Which tabs show, in the owner's order (``PhotosOrganizeRules/tabs(facesOn:shared:placesOn:)``).
@@ -784,10 +775,11 @@ public enum PhotosRules {
     public static let facesStatus = "/api/faces/status"
     public static let people = "/api/people"
 
-    public static func searchPath(_ query: String, kind: PhotoKind) -> String {
+    /// The search: photos only (`kind=image`).
+    public static func searchPath(_ query: String) -> String {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let cut = String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(PhotosConfig.queryMax)))
-        return "/api/media/search?q=\(enc(cut))" + (kind.param.map { "&kind=\($0)" } ?? "")
+        return "/api/media/search?q=\(enc(cut))&kind=image"
     }
 
     /// A tile's picture: a photo's thumbnail at `size` (s, m, l, xl), a

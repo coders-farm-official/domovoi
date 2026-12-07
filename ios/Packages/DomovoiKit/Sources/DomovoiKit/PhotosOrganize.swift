@@ -5,8 +5,8 @@ import Foundation
 // photos_organize.jsx), over /api/photos (web/backend/api/photos_organize.py).
 // The twin of Android's `PhotoOrganizeModels.kt`, word for word:
 //
-//   GET  /api/photos/timeline?kind=&month=YYYY-MM&cursor=   the Timeline (opaque cursor)
-//   GET  /api/photos/months?kind=                           the month jump
+//   GET  /api/photos/timeline?month=YYYY-MM&cursor=         the Timeline (opaque cursor)
+//   GET  /api/photos/months                                 the month jump
 //   GET  /api/photos/favorites?person_id=&cursor=           Mine, or "Liked by X"
 //   GET  /api/photos/favorites/people                       who has liked something
 //   PUT|DELETE /api/photos/items/{id}/favorite              the heart (can_like)
@@ -24,6 +24,11 @@ import Foundation
 // can_organize): a shared screen or a phone that isn't anyone's gets them
 // false. The phone shows a control only when its flag is true, and leaves
 // it out (never greys it out) otherwise.
+//
+// Photos only (owner, 2026-12-06): these lists hold photos, never videos (no
+// `kind=` is sent; the server leaves videos out, and the phone drops one it
+// sends anyway). Hearting a video or putting one in an album answers 422,
+// whose `detail` is shown as the house wrote it.
 // ---------------------------------------------------------------------------
 
 /// A container's optional field, read leniently: a wrong type is nil.
@@ -82,7 +87,7 @@ public struct FavoritePeople: Equatable, Sendable, Decodable {
     }
 }
 
-/// An album's cover, or a town's.
+/// An album's cover, or a town's: always a photo.
 public struct PhotoCover: Equatable, Sendable, Decodable {
     public var id: Int64 = 0
     public var libraryID = "", path = ""
@@ -95,7 +100,6 @@ public struct PhotoCover: Equatable, Sendable, Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.opt(Int64.self, .id) ?? 0; libraryID = c.str(.libraryID); path = c.str(.path); kind = c.opt(String.self, .kind)
     }
-    public var video: Bool { kind == "video" }
 }
 
 /// One album (`GET /api/photos/albums` `albums`, an album page's `album`).
@@ -346,11 +350,13 @@ public enum PhotosOrganizeRules {
 
     public static func monthParam(_ m: PhotoMonth) -> String { String(format: "%04d-%02d", m.year, m.month) }
 
-    public static func timelinePath(kind: PhotoKind, month: PhotoMonth?) -> String {
-        "/api/photos/timeline" + query([("kind", kind.param), ("month", month.map(monthParam))])
+    /// The Timeline: photos only, so no `kind=`.
+    public static func timelinePath(month: PhotoMonth?) -> String {
+        "/api/photos/timeline" + query([("month", month.map(monthParam))])
     }
 
-    public static func monthsPath(kind: PhotoKind) -> String { "/api/photos/months" + query([("kind", kind.param)]) }
+    public static let monthsPath = "/api/photos/months"
+
     public static func favoritesPath(personID: Int64) -> String { "/api/photos/favorites?person_id=\(personID)" }
     public static let favoritePeoplePath = "/api/photos/favorites/people"
     public static let albumsPath = "/api/photos/albums"
@@ -473,6 +479,11 @@ public enum PhotosOrganizeRules {
 
     public static let foldersEmptyLine = "The folders in the Pictures library show here. Files moves pictures into them."
 
+    /// Whether the heart and "add to album" can be offered for these details:
+    /// a photo with a catalogue id. A video's are never (the server says
+    /// `can_like` and `can_organize` false for one, and refuses with 422).
+    public static func organizable(_ d: MediaDetails) -> Bool { d.kind != "video" && d.id != nil }
+
     /// Whether More like this is offered for a photo: the server's
     /// `similar`, a photo (not a video), understanding on, and a catalogue id.
     public static func offersSimilar(_ d: MediaDetails) -> Bool {
@@ -502,7 +513,7 @@ public enum PhotosOrganizeRules {
 public extension PhotoCover {
     /// A cover as a tile's picture.
     var item: PhotoItem {
-        PhotoItem(key: "c\(id)", id: id, libraryID: libraryID, path: path, name: PhotosRules.fileName(path), video: video)
+        PhotoItem(key: "c\(id)", id: id, libraryID: libraryID, path: path, name: PhotosRules.fileName(path), video: false)
     }
 }
 

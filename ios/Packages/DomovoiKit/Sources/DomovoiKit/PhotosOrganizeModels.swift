@@ -512,7 +512,7 @@ public final class PhotoMemoriesModel {
     public func items(_ g: MemoryGroup) -> [PhotoItem] {
         let hits = all[g.year] ?? g.items
         let shown = homeCard ? Array(hits.prefix(PhotosOrganizeRules.homeMemoriesShown)) : hits
-        return shown.map(\.item)
+        return PhotosRules.photosOnly(shown)
     }
 
     public func offersSeeAll(_ g: MemoryGroup) -> Bool {

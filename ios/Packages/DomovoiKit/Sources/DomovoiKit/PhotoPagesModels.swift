@@ -13,7 +13,8 @@ import Observation
 /// (`GET /api/files/browse`, newest first, a page at a time). A folder is how
 /// a house already groups its pictures on disk (a trip, a year, phone
 /// backups); albums (``PhotoAlbumPageModel``) are Domovoi's own hand-picked
-/// sets and never move a file. Its folders first, then its photos and videos.
+/// sets and never move a file. Its folders first, then its photos (photos
+/// only: a video in Pictures is on the Videos screens).
 @MainActor
 @Observable
 public final class PhotoFolderModel {
@@ -445,10 +446,18 @@ public final class PhotoDetailsModel {
     public var likedByLine: String? { PhotosOrganizeRules.likedByLine(heartNow?.likedBy ?? details?.likedBy) }
     public var albums: [AlbumRef] { albumsNow ?? details?.albums ?? [] }
 
-    /// The heart, only where the server says this phone may (`can_like`).
-    public var offersHeart: Bool { details?.canLike == true && details?.id != nil }
-    /// "add to album", only where the server says so (`can_organize`).
-    public var offersAddToAlbum: Bool { details?.canOrganize == true && details?.id != nil }
+    /// The heart, only where the server says this phone may (`can_like`),
+    /// and never on a video (photos only: the server says false for one).
+    public var offersHeart: Bool {
+        guard let d = details, !item.video else { return false }
+        return d.canLike && PhotosOrganizeRules.organizable(d)
+    }
+    /// "add to album", only where the server says so (`can_organize`), and
+    /// never for a video (albums hold photos only).
+    public var offersAddToAlbum: Bool {
+        guard let d = details, !item.video else { return false }
+        return d.canOrganize && PhotosOrganizeRules.organizable(d)
+    }
     /// "more like this": a photo, understanding on, the server offering it.
     public var offersSimilar: Bool { details.map(PhotosOrganizeRules.offersSimilar) ?? false }
 
