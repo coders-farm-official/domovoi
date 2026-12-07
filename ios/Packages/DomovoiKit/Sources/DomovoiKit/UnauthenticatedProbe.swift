@@ -102,7 +102,7 @@ public extension DomovoiClient {
 
 extension DomovoiClient {
 
-    /// ``perform(_:mode:wsUpgrade:)`` with the body counted as it arrives
+    /// ``perform(_:mode:wsUpgrade:sendIf:)`` with the body counted as it arrives
     /// and the read cancelled the moment it passes `limit` bytes, or before
     /// a byte is read when the `Content-Length` already says it will, so an
     /// answer that never stops costs `limit` bytes of memory and not

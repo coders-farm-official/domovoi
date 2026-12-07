@@ -556,7 +556,7 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
 }
 
 /// `POST|DELETE /api/away/enroll` and `GET /api/away/status`, over a call the
-/// app wires to its client (``DomovoiClient/raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:)``,
+/// app wires to its client (``DomovoiClient/raw(method:path:body:contentType:trackPairing:timeout:headers:onlyTo:sendIf:)``,
 /// which adds the household token and, for `/api/away`, the device key —
 /// ``DeviceKeyRoutes``).
 ///
