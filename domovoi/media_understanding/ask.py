@@ -71,13 +71,18 @@ _DET = r"(?:(?:the|my|our|some|any|all|all the|all my|all our) )?"
 #: ``rest`` (what the photos might show, and when).
 #: "... in my library" is the music library's (handlers/library.py).
 _NOT_LIBRARY = r"(?!.* in my library$)"
+#: What a question's words after the kind begin with ("do we have any
+#: pictures OF ...", "... THAT SAY thursday"): a subject is needed, so "do
+#: we have any pictures" alone stays the model's.
+_QREST = (r"(?P<rest>(?:of|from|with|where|when|showing|at|in|saying|containing"
+          r"|(?:that|which) (?:says?|reads?|shows?|has|have|contains?)) .+)")
 REQUEST_RES: tuple[re.Pattern[str], ...] = (
     re.compile(rf"^{_NOT_LIBRARY}{_LEAD} {_DET}(?P<kind>{KIND})(?: (?P<rest>.+))?\Z"),
     re.compile(rf"^{_NOT_LIBRARY}search {_DET}(?P<kind>{KIND}) for (?P<rest>.+)\Z"),
-    re.compile(rf"^{_NOT_LIBRARY}(?:do|have) (?:we|i) (?:have|got) {_DET}(?P<kind>{KIND}) "
-               rf"(?P<rest>(?:of|from|with|where|when|showing|at|in) .+)\Z"),
-    re.compile(rf"^{_NOT_LIBRARY}(?:are there|is there) {_DET}(?P<kind>{KIND}) "
-               rf"(?P<rest>(?:of|from|with|where|when|showing|at|in) .+)\Z"),
+    re.compile(rf"^{_NOT_LIBRARY}(?:do|have) (?:we|i|you) (?:have|got) {_DET}(?P<kind>{KIND}) {_QREST}\Z"),
+    re.compile(rf"^{_NOT_LIBRARY}(?:are there|is there) {_DET}(?P<kind>{KIND}) {_QREST}\Z"),
+    # "any photos of a receipt" (Testing, 2026-12-07: went to Q&A)
+    re.compile(rf"^{_NOT_LIBRARY}(?:got )?any (?P<kind>{KIND}) {_QREST}\Z"),
 )
 _CUE = re.compile(r"\b(?:photos?|pictures?|pics|videos?|clips?|snaps)\b")
 
@@ -88,11 +93,22 @@ class Request:
     time, maybe a name) and how the answer puts what it's about."""
 
     q: str
-    connector: str = ""   # "where" / "when" for a clause, "" otherwise
+    connector: str = ""   # "where" / "when" for a clause, "says" for text in it, "" otherwise
     subject: str = ""     # the words after the kind, as said
 
 
 _CONNECTORS = ("of", "showing", "that show", "that shows", "with", "where", "when")
+#: Asking for the text in a picture ("the photo that says corner market",
+#: "photos with the word total"; Testing, 2026-12-07: the asking words were
+#: searched for too, and nothing matched). The text is what's left.
+_SAYS_LEAD = re.compile(
+    r"^(?:(?:that|which|it) (?:says?|reads?|shows?|has|have|contains?) (?:the )?(?:words?|text)"
+    r"|(?:with|containing) (?:the )?(?:words?|text)"
+    r"|(?:that|which) (?:says?|reads?)"
+    r"|saying) (?=\S)")
+#: "photos with total written on it": the text between "with" and the end.
+_WRITTEN = re.compile(r"^(?:with )?(?P<text>.+?) (?:written|printed) (?:on|in) (?:it|them|there)\Z")
+_QUOTED = re.compile(r'^"[^"]+"\Z')
 
 
 def read_request(normalized: str) -> Request | None:
@@ -106,8 +122,30 @@ def read_request(normalized: str) -> Request | None:
     return None
 
 
+def _says(rest: str) -> str | None:
+    """The text asked for when ``rest`` asks for the words in a picture
+    ("that says corner market", "with "total" written on it", a quoted
+    phrase alone), as said (quotes kept: a phrase), or None."""
+    m = _SAYS_LEAD.match(rest)
+    if m:
+        rest = rest[m.end():]
+        w = _WRITTEN.match(rest)
+        return w.group("text") if w else rest
+    w = _WRITTEN.match(rest)
+    if w and rest.startswith("with "):
+        return w.group("text")
+    if _QUOTED.match(rest):
+        return rest
+    return None
+
+
 def request_from(kind: str, rest: str) -> Request:
-    rest = " ".join((rest or "").split())
+    rest = " ".join((rest or "").replace("“", '"').replace("”", '"').split())
+    said = _says(rest)
+    if said is not None:
+        subject = " ".join(said.replace('"', " ").split())
+        if subject:
+            return Request(q=f"{kind} {said}", connector="says", subject=subject)
     connector = ""
     subject = rest
     for c in _CONNECTORS:
@@ -381,7 +419,9 @@ def answer_text(ans: Answer, req: Request | None = None) -> str:
     if ans.person:
         about = f" of {ans.person}"
     subject = _strip_when(req.subject, q.when, ans.person) if req is not None else ""
-    if req is not None and req.connector in ("where", "when") and subject:
+    if req is not None and req.connector == "says" and subject:
+        about += f" with the word{'s' if len(subject.split()) > 1 else ''} “{subject}”"
+    elif req is not None and req.connector in ("where", "when") and subject:
         about += f" that might be from when {subject}" if req.connector == "when" else \
             f" that might be the one{'s' if ans.count != 1 else ''} where {subject}"
     elif subject:

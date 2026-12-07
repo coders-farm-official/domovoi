@@ -161,6 +161,21 @@ HOME_PREPS = {"at", "near", "around", "from"}
 TIME_PREPS = {"in", "from", "at", "during", "on", "of", "around"}
 
 _WORD = re.compile(r"\"[^\"]*\"|\S+")
+#: Words that ask for the text in a picture, not words in it ("that says
+#: corner market", "with the word total", "with sale written on it";
+#: Testing, 2026-12-07). Taken out of what's searched for, outside quotes.
+_TEXT_ASK = re.compile(
+    r"\b(?:(?:that|which|it) (?:says?|reads?|shows?|has|have|contains?) (?:the )?(?:words?|text)"
+    r"|(?:with|containing) (?:the )?(?:words?|text)"
+    r"|(?:that|which|it) (?:says?|reads?)"
+    r"|saying|the words?"
+    r"|(?:written|printed) (?:on|in) (?:it|them|there))\b", re.I)
+_QUOTE_SPLIT = re.compile(r"(\"[^\"]*\")")
+
+
+def _drop_text_asking(q: str) -> str:
+    parts = _QUOTE_SPLIT.split(q)
+    return "".join(p if i % 2 else _TEXT_ASK.sub(" ", p) for i, p in enumerate(parts))
 
 
 @dataclass
@@ -223,7 +238,8 @@ def parse_query(q: str, *, today: date | None = None) -> Query:
         from domovoi import household_time
 
         today = household_time.now().date()
-    raw = _WORD.findall((q or "").replace("’", "'").strip())
+    q = (q or "").replace("’", "'").replace("“", '"').replace("”", '"')
+    raw = _WORD.findall(_drop_text_asking(q).strip())
     toks = [t.lower().strip(",.!?;:") if not t.startswith('"') else t for t in raw]
     out = Query()
     used = [False] * len(toks)

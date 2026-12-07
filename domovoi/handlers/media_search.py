@@ -243,5 +243,6 @@ class MediaSearchHandler(Handler):
 def _asked(req: ask.Request) -> str:
     """The question as the chat shows it ("Photos of the beach last summer")."""
     kind = (req.q.split() or ["photos"])[0]
-    words = " ".join(x for x in (kind, req.connector or ("of" if req.subject else ""), req.subject) if x)
+    connector = "with the words" if req.connector == "says" else req.connector
+    words = " ".join(x for x in (kind, connector or ("of" if req.subject else ""), req.subject) if x)
     return words[:1].upper() + words[1:]
