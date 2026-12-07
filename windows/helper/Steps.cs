@@ -549,6 +549,30 @@ namespace Domovoi.Windows.Helper
             o.Kv("imported", imported ? "yes" : "no");
             o.Kv("provisioned", provisioned ? "yes" : "no");
             o.Kv("house", disk || imported || provisioned ? "yes" : "no");
+            // DomovoiHost as Setup found it, before it changes anything: a
+            // failure puts it back so (running: started again; stopped and
+            // Automatic: stopped, Automatic; stopped and Manual, a parked
+            // half-install or an owner's choice: parked again).
+            string svc = "missing", start = "";
+            try
+            {
+                using (var s = HostService.Find())
+                {
+                    if (s != null)
+                    {
+                        s.Refresh();
+                        svc = s.Status == ServiceControllerStatus.Running ? "running"
+                            : s.Status == ServiceControllerStatus.Stopped ? "stopped" : "pending";
+                        start = s.StartType == ServiceStartMode.Automatic ? "auto"
+                            : s.StartType == ServiceStartMode.Manual ? "manual"
+                            : s.StartType == ServiceStartMode.Disabled ? "disabled" : "";
+                    }
+                }
+            }
+            catch (InvalidOperationException) { svc = ""; start = ""; }
+            catch (System.ComponentModel.Win32Exception) { svc = ""; start = ""; }
+            o.Kv("service", svc);
+            o.Kv("start", start);
         }
 
         public static void HostRetry(Output o)

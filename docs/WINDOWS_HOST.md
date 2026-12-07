@@ -163,9 +163,13 @@ signature, before it runs it.
    such as after a Windows update that didn't finish), a failure never
    offers to remove anything and never parks the service: your Domovoi
    and its data (the database, settings and the house's identity) are
-   kept as they were, and Setup sets DomovoiHost back to Automatic and
-   starts it again if it was running before (not when Windows is about
-   to restart: it starts by itself then). The last page says what failed
+   kept as they were, and Setup puts DomovoiHost back as it found it: if
+   it was running, back to Automatic and started again; if it was
+   stopped, left stopped with its start type (stopped and Manual, as a
+   half-finished install that was kept, stays Manual, so it doesn't carry
+   on at every boot). Not when Windows is about to restart: nothing
+   changed it yet, and it starts by itself after the restart, as the
+   Preparing page says. The last page says what failed
    and has **Copy logs**; run Setup again to carry on. Setup decides
    this before it changes anything, from the helper's `existing-house`:
    the distro's disk in `C:\ProgramData\Domovoi\distro`, or DomovoiHost's
@@ -961,8 +965,8 @@ you share them.
 
 - **Setup stopped partway:** run Setup again; it carries on, and
   `provision.sh` resumes where it stopped. Over an existing Domovoi, a
-  Setup that stops keeps Domovoi and its data as they were and starts it
-  again. A first install that stopped can also be uninstalled, which
+  Setup that stops keeps Domovoi and its data as they were, and starts it
+  again if it was running. A first install that stopped can also be uninstalled, which
   undoes a half-finished setup too. On a Domovoi that was already running, the tray
   icon's menu and the dashboard's Version card say a Setup didn't finish,
   where and why, until one does.

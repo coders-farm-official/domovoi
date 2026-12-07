@@ -987,6 +987,7 @@ def test_a_failed_setup_over_an_existing_domovoi_keeps_it():
     assert 'case "existing-house": Steps.ExistingHouse(o); return 0;' in program
     steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
     verb = steps[steps.index("public static void ExistingHouse"):]
+    verb_all = verb[: verb.index("\n        }\n\n")]
     verb = verb[: verb.index("\n        }\n")]
     assert "File.Exists(Paths.DistroDisk)" in verb
     assert 'Json.Bool(st, "imported") == true' in verb and 'Json.Str(st, "result") == "ok"' in verb
@@ -1003,22 +1004,43 @@ def test_a_failed_setup_over_an_existing_domovoi_keeps_it():
     assert "(Recommended" not in step and "Recommended unless" not in s
     # Data brought back from the last install is never offered for removal.
     assert step.index("if UseKeptDir = '' then") < step.index("UndoOnExit := SuppressibleMsgBox(")
-    # DomovoiHost back to Automatic and started (host-start does both),
-    # only when it ran before Setup stopped it, and not before a restart.
+    # DomovoiHost put back as Setup found it, not before a restart.
     prep = _pascal_block(s, "function PrepareToInstall")
     assert prep.index("RunHelper(AppHelper, 'host-status'") < prep.index("HostStopped := True;") < prep.index("'host-stop'")
     assert prep.count("RestartPending := True;") == prep.count("NeedsRestart := True;") == 2
     deinit = _pascal_block(s, "procedure DeinitializeSetup")
     branch = deinit[deinit.index("else if ExistingHouse then"):]
     branch = branch[: branch.index("\n  end;")]
-    assert "UndoOnExit := False;" in branch and "host-park" not in branch
-    assert "if HostStopped and HostWasRunning and not InstallOk and not RestartPending and FileExists(AppHelper) then" in branch
-    assert "RunHelper(AppHelper, 'host-start'" in branch and "StartTray;" in branch
+    assert "UndoOnExit := False;" in branch and "UndoOnExit := True" not in branch
+    assert "if HostStopped and not InstallOk and not RestartPending and FileExists(AppHelper) then" in branch
+    # Running: started again; stopped and Manual or Disabled (a parked
+    # half-install that now counts as existing, or the owner's choice):
+    # parked again, never left Automatic by the account step; stopped and
+    # Automatic: stopped, start type kept.
+    assert ("      if HostWasRunning then\n        HostVerb := 'host-start'\n"
+            "      else if (HostStartType = 'manual') or (HostStartType = 'disabled') then\n        HostVerb := 'host-park'\n"
+            "      else\n        HostVerb := 'host-stop';\n"
+            "      if RunHelper(AppHelper, HostVerb, Lines, Code) and (Code = 0) then") in branch
+    assert "StartTray;" in branch
+    # The start type comes from the probe, before anything changes.
+    assert "HostStartType := KvValue(Lines, 'start');" in find
+    assert s.count("HostStartType := ") == 1
+    assert 'o.Kv("start", start);' in verb_all and "s.StartType == ServiceStartMode.Manual" in verb_all
     assert deinit.index("else if ExistingHouse then") < deinit.index("if UndoOnExit and FileExists(ExpandConstant('{uninstallexe}'))")
     host_start = steps[steps.index("public static void HostStart"):]
     assert host_start.index("HostService.SetAutomatic(true);") < host_start.index("HostService.Start(")
-    # host-park appears once in the whole script: the first install's No.
-    assert s.count("'host-park'") == 1
+    # host-park: the first install's No, and the existing house that was
+    # parked (stopped, Manual) before Setup.
+    assert s.count("'host-park'") == 2
+    # The fallback counts a linked distro folder, as the helper does.
+    assert "not IsPlainDir(ExpandConstant('{commonappdata}" in find
+    # A Preparing-page failure over an existing Domovoi says it is kept,
+    # and, before a restart, that Domovoi starts again after it.
+    wrap = _pascal_block(s, "function PrepareToInstall(var NeedsRestart: Boolean): String;\nbegin")
+    assert "Result := PrepareToInstallSteps(NeedsRestart);" in wrap
+    assert "if (Result = '') or UpdateMode or not ExistingHouse then" in wrap
+    assert "'Your Domovoi and its data are kept as they were.'" in wrap
+    assert "if RestartPending and HostStopped and HostWasRunning then" in wrap and "starts again after the restart" in wrap
     # The finish page: what failed, Copy logs, and the house kept.
     finish = _pascal_block(s, "procedure ShowFinish")
     assert "CopyLogsButton.Visible := not InstallOk and FileExists(AppHelper);" in finish
