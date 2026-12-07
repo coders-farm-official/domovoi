@@ -29,6 +29,8 @@ import hashlib
 import logging
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -87,6 +89,34 @@ def test_a_value_already_set_wins_over_never(monkeypatch):
     with egress.override_policy("never"):
         assert egress.apply_process_env() is False
     assert os.environ["HF_HUB_OFFLINE"] == "0"
+
+
+def test_under_never_the_snippets_preamble_leaves_the_hub_online(tmp_path):
+    """The real thing, in a fresh interpreter: INTERNET_ACCESS=never, the
+    snippet's own lines up to (not including) the download, then
+    domovoi.config (apply_process_env) and huggingface_hub's own reading of
+    its constant. No download is made."""
+    lines = _snippet("PY_WHISPER").splitlines()
+    preamble = "\n".join(ln for ln in lines if not ln.startswith("print(download_model"))
+    probe = preamble + (
+        "\nimport domovoi.config, huggingface_hub.constants as c"
+        "\nfrom domovoi import egress"
+        "\nassert egress.policy() == 'never', egress.policy()"
+        "\nprint(os.environ.get('HF_HUB_OFFLINE'), c.HF_HUB_OFFLINE)\n")
+    env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"}
+    env.update(INTERNET_ACCESS="never", HF_HOME=str(tmp_path / "hf"), PYTHONPATH=str(REPO))
+    out = subprocess.run([sys.executable, "-c", probe, "small.en", "rev"], cwd=REPO, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split()[-2:] == ["0", "False"], out.stdout
+    assert not (tmp_path / "hf").exists(), "nothing downloaded"
+
+    # The control: without the snippet's line, never turns the hub offline.
+    control = probe.replace('os.environ["HF_HUB_OFFLINE"] = "0"', "pass")
+    out = subprocess.run([sys.executable, "-c", control, "small.en", "rev"], cwd=REPO, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split()[-2:] == ["1", "True"], out.stdout
 
 
 def test_whisper_snippet_runs_online_only():
@@ -164,6 +194,20 @@ def test_wake_snippet_failure_is_status_1_with_the_reason(wake_dirs, monkeypatch
     assert not (tmp / "wake_models" / "domovoi_v1.onnx").exists()
 
 
+def test_check_holds_the_base_models_to_their_pins(wake_dirs, monkeypatch, capsys):
+    """An old refresh's file of the right name but not the pinned bytes
+    doesn't count as here."""
+    tmp, _, _ = wake_dirs
+    assert _run("PY_WAKE_DOWNLOAD", [], monkeypatch, capsys)[0] == 0
+    assert _run("PY_WAKE_DOWNLOAD", ["check"], monkeypatch, capsys)[0] == 0
+    mel = tmp / "cache" / "oww_models" / "melspectrogram.onnx"
+    mel.write_bytes(b"MEL")                        # same size, other digest
+    assert _run("PY_WAKE_DOWNLOAD", ["check"], monkeypatch, capsys)[0] == 1
+    mel.write_bytes(b"mel, longer")                # other size
+    assert _run("PY_WAKE_DOWNLOAD", ["check"], monkeypatch, capsys)[0] == 1
+    assert mel.read_bytes() == b"mel, longer", "check removes nothing"
+
+
 def test_check_writes_nothing(wake_dirs, monkeypatch, capsys):
     tmp, _, _ = wake_dirs
     assert _run("PY_WAKE_DOWNLOAD", ["check"], monkeypatch, capsys)[0] == 1
@@ -176,11 +220,14 @@ def test_piper_step_fetches_online_and_copies_from_a_kit():
     fetch = _bash_function("fetch_wake_models")
     assert 'no_net "the wake word download"' in fetch
     assert "die " not in fetch, "never fatal"
-    assert 'warn "$WAKE_MISSING_MSG' in fetch
+    assert 'warn "$WAKE_MISSING_SAY' in fetch
+    # Under never the core fetches neither and Refresh caches is refused:
+    # its own words, from the household's answer.
+    assert '[ "$(internet_policy)" = never ]' in fetch and "WAKE_MISSING_NEVER_MSG" in fetch
     snippet = _snippet("PY_WAKE_DOWNLOAD")
     held = snippet.split('with egress.override_policy("always"):\n', 1)[1]
     assert "wd.fetch_published(word)" in held and "fetchers.fetch_oww_models()" in held
     # A rerun after one with no internet tries again: online, the step's
     # check needs both here.
     assert "wake_ready" in _bash_function("check_piper")
-    assert 'log "$WAKE_MISSING_MSG"' in _bash_function("do_finish")
+    assert 'log "$WAKE_MISSING_SAY"' in _bash_function("do_finish")

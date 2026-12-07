@@ -5539,8 +5539,8 @@ print(dest)'
 # into the satellite media cache's oww_models, where Refresh caches puts
 # them): a phone in room mode can't wake without the base models, and an
 # offline Pi card needs them. Never fatal: the summary says what is
-# missing. "check" says whether both are here (status 0), and writes
-# nothing.
+# missing. "check" says whether both are here, each file held to its
+# pinned size and SHA-256 (status 0), and writes nothing.
 PY_WAKE_DOWNLOAD='#provision:wake-download
 import logging, sys
 from domovoi import egress
@@ -5549,7 +5549,11 @@ from domovoi.satellite_media import cache, fetchers
 word = wd.NEW_INSTALL_WORD
 if sys.argv[1:] == ["check"]:
     oww = cache.CACHE_ROOT / "oww_models"
-    here = all((oww / n).is_file() for n in fetchers.OWW_MODEL_FILES)
+    def pinned(name, sha256, size):
+        p = oww / name
+        return (p.is_file() and not p.is_symlink() and p.stat().st_size == size
+                and fetchers._sha256_file(p) == sha256)
+    here = all(pinned(n, *pin) for n, pin in fetchers.OWW_MODEL_FILES.items())
     raise SystemExit(0 if here and wd.published_ready(word) else 1)
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 with egress.override_policy("always"):
@@ -5559,8 +5563,13 @@ print("wake word: " + word_says)
 print("base wake models: " + oww_says)
 raise SystemExit(0 if word_ok and oww_ok else 1)'
 # What the install says when they couldn't be fetched: the piper step's
-# summary and warning, and again in the finish step.
+# summary and warning, and again in the finish step. Under "never" the
+# core fetches neither and Refresh caches is refused, so that answer gets
+# its own words (WAKE_MISSING_NEVER_MSG); WAKE_MISSING_SAY is the one this
+# run said.
 WAKE_MISSING_MSG="The wake words couldn't be downloaded: the server fetches the Domovoi wake word itself when it can reach the internet, and an admin can get the rest with Refresh caches (Settings, Household, Rooms, prepare a room's SD card)"
+WAKE_MISSING_NEVER_MSG="The wake words couldn't be downloaded: run the installer again when this box has internet, or set Internet to Yes or Sometimes (Settings, Privacy, Internet) and press Refresh caches (Settings, Household, Rooms, prepare a room's SD card)"
+WAKE_MISSING_SAY=""
 # yes, no (couldn't be fetched) or empty (kit mode, or not tried).
 WAKE_MODELS=""
 wake_ready() { svc_py -c "$PY_WAKE_DOWNLOAD" check >/dev/null 2>&1; }
@@ -5577,7 +5586,10 @@ fetch_wake_models() {
   fi
   why=$(grep -v '^[[:space:]]*$' "$out" 2>/dev/null | grep -v ' is here$\| verified in \| is downloaded and verified$' | tail -n 1 | scrub_log | cut -c1-300) || why=""
   WAKE_MODELS=no
-  warn "$WAKE_MISSING_MSG${why:+ ($why)}"
+  # The household's answer (domovoi/.env, as the env step wrote it), not
+  # the install's held-open one.
+  if [ "$(internet_policy)" = never ]; then WAKE_MISSING_SAY=$WAKE_MISSING_NEVER_MSG; else WAKE_MISSING_SAY=$WAKE_MISSING_MSG; fi
+  warn "$WAKE_MISSING_SAY${why:+ ($why)}"
 }
 SPEAKER_FILE="" SPEAKER_SHA="" SPEAKER_SIZE=0
 speaker_info() {
@@ -5707,7 +5719,7 @@ do_piper() {
   fi
   case $WAKE_MODELS in
     yes) STEP_DONE_MSG="$STEP_DONE_MSG, and the wake words" ;;
-    no) STEP_DONE_MSG="$STEP_DONE_MSG. $WAKE_MISSING_MSG" ;;
+    no) STEP_DONE_MSG="$STEP_DONE_MSG. $WAKE_MISSING_SAY" ;;
   esac
 }
 
@@ -7179,7 +7191,7 @@ do_finish() {
     no) log "$PHONE_APP_MISSING_MSG" ;;
   esac
   # And the piper step's word about the wake words, when they couldn't be.
-  if [ "$WAKE_MODELS" = no ]; then log "$WAKE_MISSING_MSG"; fi
+  if [ "$WAKE_MODELS" = no ]; then log "$WAKE_MISSING_SAY"; fi
   detect_gpus
   if [ "$RESTART_REQUIRED" = true ]; then
     log "restart required: /etc/wsl.conf changed. Run 'wsl --terminate <this distro>' and start it again."

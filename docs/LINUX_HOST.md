@@ -524,7 +524,10 @@ stop the install: without internet the run finishes and says "The wake words
 couldn't be downloaded"; the server then fetches Domovoi's wake word itself
 when it can reach the internet, and an admin gets the base models with
 **Refresh caches** (Settings → Household → Rooms → prepare a room's SD card),
-and a later run tries again. The phone app is fetched the same way, and it
+and a later run tries again. With `--internet never` the server fetches
+neither and **Refresh caches** is refused, so the run says to run the
+installer again when the box has internet, or to set Internet to Yes or
+Sometimes and press **Refresh caches**. The phone app is fetched the same way, and it
 never stops the install either: without internet the run finishes,
 and its summary says "The phone app couldn't be downloaded: this server
 needs the internet once, at some point, to put it here (or upload it in

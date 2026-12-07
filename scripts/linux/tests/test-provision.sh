@@ -2409,6 +2409,21 @@ case_wake_failure_is_not_fatal() {
   end_case
 }
 
+# Under never the core fetches neither and Refresh caches is refused: the
+# run says what does work instead, and never promises the server will.
+case_wake_failure_under_never_says_what_works() {
+  new_case wake_failure_under_never_says_what_works
+  : >"$STATE/wake-fail"
+  run_prov --internet never --skip-models
+  check "exit 0" eq "$RC" 0
+  check "piper done" eq "$(state_of piper)" done
+  check "the never words" said "WARNING: The wake words couldn't be downloaded: run the installer again when this box has internet, or set Internet to Yes or Sometimes (Settings, Privacy, Internet) and press Refresh caches"
+  check "in the step's summary" grep -qF "run the installer again when this box has internet" "$CASE/progress.jsonl"
+  check "and in the finish step" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The wake words couldn't be downloaded: run the installer again")" 1
+  check "no promise the server fetches it" not_said "the server fetches the Domovoi wake word itself"
+  end_case
+}
+
 # Already on the server (an earlier install, or an admin's download): the
 # step skips it and fetches nothing.
 case_phone_app_already_here_skips() {
@@ -6544,6 +6559,7 @@ CASES=(
   case_phone_app_fetched_under_never
   case_wake_fetched_under_never
   case_wake_failure_is_not_fatal
+  case_wake_failure_under_never_says_what_works
   case_phone_app_already_here_skips
   case_phone_app_no_release_or_unreadable
   case_piper_unpinned_voice_with_a_space
