@@ -220,7 +220,8 @@ async def test_ordinary_dropin_into_a_kids_room_is_refused(db_session, monkeypat
     ctx = Context(session_id=uuid4(), room_id="kitchen", online=True, app=app)
     r = await DropInHandler()._start_checked("the nursery", ctx)
     assert not getattr(r, "dropin_action", None)
-    assert "kids' room" in r.text
+    # Said with the room's own name (Settings' "Nursery"), not its id.
+    assert r.text == "The Nursery is a kids' room. Only its parents or an admin can listen in, from the phone app."
     # The kitchen is not a kids' room: an ordinary drop-in still asks.
     ctx2 = Context(session_id=uuid4(), room_id="nursery", online=True, app=app)
     r2 = await DropInHandler()._start_checked("the kitchen", ctx2)
@@ -513,6 +514,59 @@ async def test_renew_is_explicit_and_checked(db_session, quiet, monkeypatch):
     assert phone.ws.frames("listen_renew_refused")[0]["code"] == kids_room.NOT_ALLOWED
     rows = await _log_rows()
     assert rows[0]["renewals"] == 1 and rows[0]["end_reason"] == "not_allowed"
+
+
+async def test_a_parent_taken_off_the_room_hears_why(db_session, quiet):
+    await _house(db_session)
+    app, pi, phone, task = await _start(db_session)
+    async with session_scope() as s:
+        await s.execute(text("DELETE FROM kids_room_parents WHERE room_id = 'nursery'"))
+    assert await phone.still_allowed() is False
+    assert phone.stopped_code == "not_allowed" and phone.end_reason == "not_allowed"
+    stopped = phone.ws.frames("listen_stopped")[0]
+    assert stopped == {"type": "listen_stopped", "code": "not_allowed",
+                       "detail": "You're no longer a parent for the Nursery, so listening stopped."}
+    phone.ws.feed({"type": "listen_end"})
+    await asyncio.wait_for(task, timeout=3)
+
+
+async def test_the_recheck_closes_with_the_kids_room_code(monkeypatch):
+    """run_while_admitted: a `still` that answers a code closes 1008 with
+    that code, not the credential reason."""
+    monkeypatch.setattr(admin_auth, "LIVE_MIC_RECHECK_SEC", 0.01)
+    closed = {}
+
+    class WS:
+        async def close(self, code=1000, reason=""):
+            closed.update(code=code, reason=reason)
+
+    async def work():
+        await asyncio.sleep(5)
+
+    async def still():
+        return "not_allowed"
+
+    await asyncio.wait_for(admin_auth.run_while_admitted(WS(), None, work(), still=still), timeout=3)
+    assert closed == {"code": 1008, "reason": "not_allowed"}
+
+    async def lost():
+        return False
+    closed.clear()
+    await asyncio.wait_for(admin_auth.run_while_admitted(WS(), None, work(), still=lost), timeout=3)
+    assert closed == {"code": 1008, "reason": "household device token or admin session required"}
+
+
+def test_the_dashboard_drop_in_leaves_kids_rooms_out_and_says_why():
+    src = (ROOT / "web" / "static" / "satellites.jsx").read_text(encoding="utf-8")
+    body = src[src.index("const OverviewBody"):src.index("const hangUp")]
+    # The picker never offers a kids' room.
+    assert "&& !kidsNames[p.room_id]" in body
+    # The server's `kids_room` is said in words, never as the raw code.
+    assert "e.detail.detail === 'kids_room'" in body and "kidsRoomRefusal(kidsNames, [peer, s.room_id])" in body
+    words = src[src.index("const kidsRoomRefusal"):src.index("const OverviewBody")]
+    assert "is a kids’ room. Only its parents or an admin can listen in, from the phone app." in words
+    # A kids' room's own drawer says it can't start one.
+    assert "This is a kids’ room, so drop-in calls can’t start here." in src
 
 
 async def test_the_recheck_ends_a_session_its_listener_lost(db_session, quiet):

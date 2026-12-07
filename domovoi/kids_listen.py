@@ -81,6 +81,19 @@ def listen_feasibility(app: Any, phone_id: str, target_room: str) -> str:
     return phone_dropin_feasibility(app, phone_id, target_room)
 
 
+def stopped_words(code: str, room_name: str) -> str:
+    """What the phone shows when the recheck ends a listen-in
+    (``listen_stopped``): plain words for the kids' room code."""
+    return {
+        "not_allowed": f"You're no longer a parent for the {room_name}, so listening stopped.",
+        "not_kids_room": f"The {room_name} isn't a kids' room any more, so listening stopped.",
+        "parent_device_unconfirmed": ("This phone isn't allowed to listen any more. Ask an admin to allow it "
+                                      "(Settings › Household › Rooms › the room › Settings › Kids' room)."),
+        "shared_screen": "This device is a shared screen now, so listening stopped.",
+        "device_key_missing": "This phone isn't registered with the house any more, so listening stopped.",
+    }.get(code, "You can't listen in here any more, so listening stopped.")
+
+
 def _iso(when: datetime) -> str:
     return when.astimezone(timezone.utc).isoformat()
 
@@ -104,6 +117,9 @@ class KidsListenSession(PhoneDropinSession):
         self._deadline = 0.0
         #: Why it ended, for the log (None until something ends it).
         self.end_reason: str | None = None
+        #: The kids' room code the 30-second recheck stopped it with
+        #: (``not_allowed`` …), also the socket's close reason.
+        self.stopped_code: str | None = None
 
     # ── who, read fresh ────────────────────────────────────────────────
 
@@ -122,6 +138,9 @@ class KidsListenSession(PhoneDropinSession):
         if code is not None:
             log.info("kids' listen-in %s->%s: no longer allowed (%s)", self.room_id, self.room.room_id, code)
             self.end_reason = "not_allowed"
+            self.stopped_code = code
+            await self._safe_send_text({"type": "listen_stopped", "code": code,
+                                        "detail": stopped_words(code, self.room.name)})
             return False
         return True
 

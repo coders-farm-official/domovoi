@@ -2459,7 +2459,9 @@ async def run_while_admitted(
 
     ``still``, when given, is a no-argument coroutine function that answers
     the recheck instead (a socket whose admission is not one device-tier
-    result, such as the dashboard's state socket).
+    result, such as the dashboard's state socket). It may answer a string
+    instead of False: the socket is then closed 1008 with that reason (a
+    kids' room listen-in names its own cause, ``not_allowed``).
 
     Before CORE-44 only plugin sockets were re-checked: a drop-in opened
     with a household token kept carrying the room's microphone after the
@@ -2498,6 +2500,10 @@ async def run_while_admitted(
                     return
                 continue
             failures = 0
+            if isinstance(ok, str):
+                log.info("%s closed: %s", what, ok)
+                await _end(1008, ok[:120])
+                return
             if not ok:
                 log.info("%s closed: its credential no longer opens it", what)
                 await _end(1008, "household device token or admin session required")

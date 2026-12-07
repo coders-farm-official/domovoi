@@ -135,6 +135,24 @@ async def is_kids_room(room_id: str | None) -> bool:
         return True
 
 
+async def kids_room_name(room_id: str | None) -> str | None:
+    """The kids' room's display name (Settings' name for it), or None when
+    ``room_id`` isn't a kids' room. Fails closed like :func:`is_kids_room`:
+    a database that can't answer gives the room id with spaces."""
+    if not room_id:
+        return None
+    from domovoi.db.session import session_scope
+
+    try:
+        async with session_scope() as s:
+            room = await get_kids_room(s, room_id)
+    except Exception as e:  # noqa: BLE001 — fail closed
+        log.warning("kids' room check for %r failed (%s); treating it as a kids' room", room_id,
+                    type(e).__name__)
+        return room_id.replace("_", " ").replace("-", " ")
+    return room.name if room is not None else None
+
+
 # ─── Who is asking ──────────────────────────────────────────────────────
 
 

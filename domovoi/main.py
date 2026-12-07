@@ -11597,11 +11597,16 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
 
     session = KidsListenSession(ws, phone_id=phone_id, room=room, listener=who)
 
-    async def _still() -> bool:
+    async def _still() -> bool | str:
         if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
             session.end_reason = "not_allowed"
             return False
-        return await session.still_allowed()
+        if await session.still_allowed():
+            return True
+        # The listener lost the right to this room (a parent taken off it,
+        # the room unmarked): the phone heard `listen_stopped` with the
+        # code and words; the close reason is the same code.
+        return session.stopped_code or False
 
     await admin_auth_mod.run_while_admitted(
         ws, verdict, session.run(), what=f"kids listen-in {phone_id}->{room_id}", still=_still)

@@ -2826,6 +2826,7 @@ A refusal from a phone with a valid device key is written to the listen log
 | `{"type":"listen_renewed","expires_at":…,"limit_sec":1800}` | renewed: 30 minutes from now (never added on top) |
 | `{"type":"listen_renew_refused","code":…}` | not renewed; with `not_allowed` / `parent_device_unconfirmed` the session ends next |
 | `{"type":"listen_time_up"}` | 30 minutes passed without a renew; `dropin_end` follows |
+| `{"type":"listen_stopped","code":…,"detail":…}` | the 30-second recheck found the listener may no longer listen here; the socket closes next with code `1008` and the reason `code`. `code` is a refusal code from the table above: `not_allowed` (taken off the room's parents, or marked a child: "You're no longer a parent for the Nursery, so listening stopped."), `not_kids_room` (the room was unmarked), `parent_device_unconfirmed`, `shared_screen`, `device_key_missing`. Show `detail` as written |
 | `{"type":"dropin_end","reason":…}` | over (either side, the time limit, or the listener lost the right to listen) |
 
 Binary frames both ways: 16 kHz mono int16 PCM, as `/v1/dropin` (the
@@ -2838,6 +2839,10 @@ the phone's talk-back).
 
 Every 30 s while it runs, the household credential (or admin session) and
 the listener's right to this room are read again; either failing ends it.
+A lost right sends `listen_stopped` and closes `1008` with its code as the
+reason; a lost credential (a rotated household token, an admin signed
+out) closes `1008` with "household device token or admin session
+required", as every live-microphone socket does.
 It never rings, whatever `DROPIN_ACCEPT_MODE` says. A room whose device
 has no light is NOT refused (since 2026-12-07; a pre-release core sent
 `target_no_light`, which no core sends now): the room shows the listen-in
@@ -2863,9 +2868,13 @@ What each device does with it:
 | `none`: anything else (a Pi with its LEDs off or no LED driver) | only the chime, when it is on |
 
 `/v1/dropin/{room_id}` to a kids' room is refused with `kids_room`, as are
-the voice "drop in on the …" (spoken: "The nursery is a kids' room. Only
-its parents or an admin can listen in, from the phone app.") and
-`POST /v1/admin/dropin/start` with a kids' room on either side (`409 kids_room`).
+the voice "drop in on the …" (spoken with the room's name from Settings:
+"The Nursery is a kids' room. Only its parents or an admin can listen in,
+from the phone app.") and `POST /v1/admin/dropin/start` with a kids' room
+on either side (`409 kids_room`). The dashboard's drop-in picker leaves
+kids' rooms out, a kids' room's own drawer says drop-in can't start there,
+and a `kids_room` refusal is shown in those words. Phone apps should do the
+same for `kids_room` (Android and iPhone show the raw code today).
 
 #### Routes (web :6369)
 
