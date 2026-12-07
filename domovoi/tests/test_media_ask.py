@@ -48,9 +48,23 @@ OURS = [
     "are there any pictures of grandma",
     "pull up the clips from halloween",
     "show me the photos",
+    # the text in a picture (Testing, 2026-12-07)
+    "find the photo that says corner market",
+    "show me photos with the word total",
+    # questions that went to Q&A (Testing, 2026-12-07)
+    "do we have any pictures that say thursday",
+    "any photos of a receipt",
+    "are there any photos that say open",
+    "do you have any photos of the beach",
+    "have we got any pictures with the word sale",
 ]
 #: Phrasings near ours that stay another handler's (or nobody's).
 NOT_OURS = {
+    "do we have any milk": None,
+    "what does the receipt say": None,
+    "any news": None,
+    "do we have any pictures": None,
+    "any pictures": None,
     "play the video of the beach": "music",
     "print the photos of the beach": "printing",
     "find photos in my library": "library",
@@ -90,6 +104,77 @@ def test_a_request_keeps_its_clause() -> None:
     r = ask.read_request("show me photos of the beach from last summer")
     assert r is not None and r.connector == "" and r.q == "photos the beach from last summer"
     assert ask.read_request("what's the weather") is None
+
+
+#: Asking for the text in a picture: the words searched for are the text
+#: alone (Testing, 2026-12-07: "that says" and "the word" were searched too).
+SAYS = {
+    "find the photo that says corner market": ("corner market", "corner market"),
+    "find the photos that say corner market": ("corner market", "corner market"),
+    "show me pictures saying corner market": ("corner market", "corner market"),
+    "show me photos with the word total": ("total", "total"),
+    "show me photos with the words corner market": ("corner market", "corner market"),
+    "show me photos with the text total": ("total", "total"),
+    "find the photo that reads corner market": ("corner market", "corner market"),
+    "show me photos with total written on it": ("total", "total"),
+    "show me photos with corner market written on them": ("corner market", "corner market"),
+    'find the photo that says "corner market"': ("corner market", '"corner market"'),
+    'show me photos with "total" written on it': ("total", '"total"'),
+    'show me photos "corner market"': ("corner market", '"corner market"'),
+    "show me photos “corner market”": ("corner market", '"corner market"'),
+    "do we have any pictures that say thursday": ("thursday", "thursday"),
+    "any photos that say total from last summer": ("total from last summer", "total"),
+}
+
+
+@pytest.mark.parametrize("said", sorted(SAYS))
+def test_asking_for_the_text_in_a_picture_searches_the_text_alone(said: str) -> None:
+    from datetime import date
+
+    from domovoi.media_understanding import search
+
+    subject, words = SAYS[said]
+    r = ask.read_request(said)
+    assert r is not None and r.connector == "says" and r.subject == subject
+    assert search.parse_query(r.q, today=date(2026, 12, 7)).words == words
+
+
+def test_the_text_asking_words_go_even_without_a_request() -> None:
+    """The chat model's tool line and the Photos page search read the same
+    words: the asking ones are never searched for, quoted text is kept."""
+    from datetime import date
+
+    from domovoi.media_understanding import search
+
+    def words(q: str) -> str:
+        return search.parse_query(q, today=date(2026, 12, 7)).words
+
+    assert words("photos that say thursday") == "thursday"
+    assert words("pictures with the word total") == "total"
+    assert words("photos of a cake with happy birthday written on it") == "cake happy birthday"
+    assert words('photos that say "the word total"') == '"the word total"'
+    # the request's own subject is kept as said
+    r = ask.read_request("show me photos of a cake with happy birthday written on it")
+    assert r is not None and r.connector == "" and r.subject == "a cake with happy birthday written on it"
+    # the subjects that already worked are unchanged
+    for said, subject in (("show me pictures of bakery", "bakery"),
+                          ("show me pictures of corner market", "corner market"),
+                          ("show me pictures of thursday", "thursday")):
+        r = ask.read_request(said)
+        assert r is not None and r.connector == "" and r.subject == subject
+        assert words(r.q) == subject
+
+
+def test_the_answer_names_the_text_asked_for() -> None:
+    from domovoi.handlers.media_search import _asked
+
+    one = ask.Answer("found", _q("image", "corner market"), cards=[_card()], count=1)
+    req = ask.read_request("find the photo that says corner market")
+    assert ask.answer_text(one, req) == "I found 1 photo with the words “corner market”. It's on the Photos page."
+    none = ask.Answer("none", _q("image", "total"))
+    assert ask.answer_text(none, ask.read_request("show me photos with the word total")) == \
+        "I couldn't find any photos with the word “total”."
+    assert _asked(req) == "Photo with the words corner market"
 
 
 def test_the_tool_line() -> None:
@@ -263,6 +348,22 @@ async def test_words_and_a_time_find_cards(house) -> None:  # noqa: F811
     assert c["taken_at"].startswith("2026-07-10")
     assert (await _find("photos of the beach")).count == 2
     assert (await _find("photos of a giraffe")).state == "none"
+
+
+@requires_db
+async def test_the_text_in_a_picture_finds_it(house) -> None:  # noqa: F811
+    """Testing, 2026-12-07: "find the photo that says corner market" and
+    "show me photos with the word total" found nothing."""
+    shop = await _seed_item("shop.jpg", taken=_utc(2025, 3, 1), caption="A shop front.", ocr="CORNER MARKET")
+    bill = await _seed_item("bill.jpg", taken=_utc(2025, 3, 2), caption="A receipt.", tags=["receipt"],
+                            ocr="TOTAL 12.50 THURSDAY")
+    for said, item in (("find the photo that says corner market", shop),
+                       ('find the photo that says "corner market"', shop),
+                       ("show me photos with the word total", bill),
+                       ("do we have any pictures that say thursday", bill),
+                       ("any photos of a receipt", bill)):
+        ans = await _find(ask.read_request(said).q)
+        assert ans.state == "found" and [c["id"] for c in ans.cards] == [item], said
 
 
 @requires_db
