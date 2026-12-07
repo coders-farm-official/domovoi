@@ -106,6 +106,7 @@ from web.backend import short_address
 from web.backend import realtime as realtime_mod
 from web.backend.middleware import (
     BodyLimitMiddleware as UploadBodyLimitMiddleware,
+    MediaCookieMiddleware,
     RequireRequestedWithMiddleware,
     SecurityHeadersMiddleware,
     cors_origin_regex,
@@ -398,6 +399,11 @@ app = FastAPI(
 # CORE-42. The very innermost: an admin write restarts the idle hour only
 # once the route answered 2xx, never on a refusal (422, 404, 409...).
 app.add_middleware(admin_auth.AdminActivityMiddleware)
+
+# R7F-WEB-1. The read-only media cookie the dashboard's <img>/<video>
+# requests carry instead of ?device_token=: set on the answer to a request
+# whose X-Device-Token just validated (domovoi/admin_auth.py).
+app.add_middleware(MediaCookieMiddleware)
 
 # WEB-6. A write under /api/ without X-Requested-With is refused in front
 # of the router, so no endpoint runs and nothing reads the body.

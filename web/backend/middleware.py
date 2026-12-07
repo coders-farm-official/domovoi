@@ -18,10 +18,14 @@ outermost wrapper. So the last one registered sees a request first.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
-from starlette.responses import JSONResponse
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
+from domovoi import admin_auth
+from domovoi.db.session import session_scope
 from domovoi.transport_guard import lan_origin_regex
 
 from web.backend.api.csrf_guard import REQUESTED_WITH_HEADER
@@ -287,6 +291,72 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class MediaCookieMiddleware:
+    """Hand the browser its read-only media cookie (R7F-WEB-1,
+    ``domovoi.admin_auth`` "The read-only media cookie").
+
+    Only on the response to a request whose household token just validated
+    (``_classify_device`` marks the scope), and only when the browser's copy
+    is missing, no longer good (the token rotated) or past half its life —
+    so an ordinary API call costs one small read and no new header. The
+    dashboard learns every media URL from an API answer, and that answer
+    is where the cookie arrives, so its first ``<img>`` already carries it.
+
+    HttpOnly (no page script reads it), SameSite=Strict (a page on another
+    site can't make the browser present it), path ``/``. No ``secure``: v1
+    runs over LAN HTTP. Never fatal: a failure here costs a picture, not
+    the answer it rides on.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_cookie(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start" and scope.get(
+                admin_auth.DEVICE_TOKEN_OK_SCOPE_KEY
+            ):
+                header = await _media_cookie_header(scope)
+                if header is not None:
+                    message["headers"] = [*message.get("headers", ()), (b"set-cookie", header)]
+            await send(message)
+
+        await self.app(scope, receive, send_with_cookie)
+
+
+async def _media_cookie_header(scope: Scope) -> bytes | None:
+    """The ``Set-Cookie`` value to add, or None when the browser's cookie
+    is still good for more than ``MEDIA_COOKIE_REFRESH_SEC``."""
+    request = Request(scope)
+    name = admin_auth.media_cookie_name(request.headers.get("host"))
+    current = request.cookies.get(name)
+    try:
+        async with session_scope() as s:
+            if current:
+                expiry = await admin_auth.media_cookie_expiry(s, current)
+                if expiry is not None and expiry - time.time() > admin_auth.MEDIA_COOKIE_REFRESH_SEC:
+                    return None
+            minted = await admin_auth.issue_media_cookie(s)
+    except Exception as e:  # noqa: BLE001 — never fail the answer for it
+        log.warning("media cookie not issued: %s", e)
+        return None
+    if minted is None:
+        return None
+    value, max_age = minted
+    carrier = Response()
+    carrier.set_cookie(
+        name, value, max_age=max_age, httponly=True, samesite="strict", path="/",
+    )
+    for key, raw in carrier.raw_headers:
+        if key == b"set-cookie":
+            return raw
+    return None  # pragma: no cover — set_cookie always writes one
 
 
 def cors_origin_regex(port: int) -> str:

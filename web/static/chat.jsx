@@ -43,8 +43,8 @@
 
 /* An <img src> (and the new tab its link opens) cannot set a header, and a
  * chat image is read on the device tier like the thread it was sent in, so
- * the URL carries the household token as ?device_token= (withDeviceToken,
- * data.js) — the query the server accepts on reads and nowhere else. */
+ * the request rides the read-only media cookie (withDeviceToken, data.js;
+ * the token in the query only for another selected server). */
 const chatUploadUrl = (token) => withDeviceToken(`${API_BASE}/api/chat/uploads/${token}`);
 // A reply carrying photo and video results (chat_media.jsx).
 const hasMediaCards = (m) => !!(m && m.media && Array.isArray(m.media.items) && m.media.items.length);

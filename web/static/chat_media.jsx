@@ -13,7 +13,7 @@
  *
  * Captions, tags and text come from a picture model and from reading the
  * picture: untrusted words, drawn only as text, never markup. Thumbnails
- * ride the household token in the query (withDeviceToken), as every image
+ * ride the read-only media cookie (withDeviceToken), as every image
  * the chat shows does; only the two thumbnail routes the server names are
  * ever loaded.
  *

@@ -380,9 +380,18 @@ const _claimKeyHeader = () => {
 const apiHeaders = () => ({ ..._authHeaders(), ..._deviceIdHeader(), ..._claimKeyHeader(), ...REQUESTED_WITH });
 
 // Media the BROWSER fetches by URL — <img src>, <video src>, window.open —
-// can't carry a header, so the household device token rides in the query
-// for those reads (the server honours it there for reads only). Returns the
-// url unchanged when this browser holds no token yet.
+// can't carry a header. On THIS page's own server those reads ride the
+// read-only media cookie (R7F-WEB-1, domovoi/admin_auth.py): HttpOnly,
+// SameSite=Strict, set by the server on the answer to any API call whose
+// X-Device-Token was good, and not the token itself. So a same-origin URL
+// is returned UNCHANGED: the household token no longer lands in history,
+// access logs or a copied link.
+//
+// The one exception is a dashboard pointed at ANOTHER Domovoi (the server
+// switcher, API_BASE): an <img> from this page to that host is a cross-site
+// request, which never carries a SameSite=Strict cookie, so there the token
+// still rides in the query (the server honours it for reads only), as it
+// did before. Returns the url unchanged when this browser holds no token.
 // Auth owns the storage and keys the token PER SERVER (`<key>@<base>`,
 // bare key for same-origin), so read through it rather than guessing the
 // key here: otherwise a dashboard pointed at another Domovoi would put no
@@ -394,7 +403,17 @@ const deviceToken = () => {
   } catch { /* Auth not loaded yet - fall through */ }
   try { return localStorage.getItem(DEVICE_TOKEN_KEY) || null; } catch { return null; }
 };
+// True only when `url` provably points at another origin than this page.
+// Anything unparseable, or no window to compare with, counts as same-origin:
+// the safe failure is a picture that needs a reload, not a token in a URL.
+const _isCrossOriginUrl = (url) => {
+  try {
+    const here = window.location;
+    return new URL(String(url), here.href).origin !== here.origin;
+  } catch { return false; }
+};
 const withDeviceToken = (url) => {
+  if (!_isCrossOriginUrl(url)) return url;
   const token = deviceToken();
   if (!token) return url;
   return `${url}${url.includes('?') ? '&' : '?'}device_token=${encodeURIComponent(token)}`;
