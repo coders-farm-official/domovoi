@@ -239,3 +239,71 @@ test('a STUN lookup goes only to the server asked, and reads its answer', { time
     await close(a)
   }
 })
+
+test('a STUN lookup counts as asked only once send() took it', { timeout: 30000 }, async () => {
+  const { Endpoint } = require('../src/link')
+  const server = { name: 'stun.example', port: 3478 }
+  const resolve = async () => ({ address: '127.0.0.1' })
+  // Never bound: no socket, so nothing is sent and nothing is counted.
+  const unbound = new Endpoint({ port: 0, log: () => {}, loopbackOk: true, ownAddresses: () => [] })
+  const quiet = dgram.createSocket('udp4') // takes the request, never answers
+  await new Promise(resolve => quiet.bind(0, '127.0.0.1', resolve))
+  const bound = new Endpoint({ port: 0, log: () => {}, loopbackOk: true, ownAddresses: () => [] })
+  bound.bind()
+  try {
+    const none = { sent: 0 }
+    const one = { sent: 0 }
+    const [a, b] = await Promise.all([
+      unbound.lookup(server, { resolve, stats: none }),
+      bound.lookup({ ...server, port: quiet.address().port }, { resolve, stats: one })
+    ])
+    assert.equal(a, null)
+    assert.equal(b, null)
+    assert.equal(none.sent, 0)
+    assert.equal(one.sent, 1) // two tries, one server asked
+  } finally {
+    quiet.close()
+    await bound.close()
+  }
+})
+
+test('no STUN answer with a working router mapping is not "UDP blocked"', async () => {
+  const lookups = { n: 0 }
+  const endpoint = {
+    lookup: async (s, { stats }) => { lookups.n++; stats.sent++; return null }
+  }
+  const mapped = { detect: async () => ({ router: 'upnp', external: '203.0.113.5' }), map: async () => ({ ok: true, externalPort: 6372 }), unmap: async () => ({ ok: true }) }
+  const refused = { ...mapped, map: async () => ({ ok: false, externalPort: null }) }
+  const stun = [{ name: 'stun1.example', port: 3478 }, { name: 'stun2.example', port: 3478 }]
+  for (const [router, want] of [[mapped, 'unknown'], [refused, 'udp_blocked']]) {
+    const out = []
+    const h = new Helper({ port: 6372, write: o => out.push(o), log: () => {}, router, endpoint, localAddresses: () => ({ lan: ['192.168.1.20'], ipv6: [] }) })
+    h.bound = true
+    await h.handle(JSON.stringify({ id: 1, op: 'probe-nat', stun, router: true, map: true }))
+    const report = out.find(x => x.id === 1)
+    assert.equal(report.ev, 'nat-report', JSON.stringify(report))
+    assert.equal(report.nat, want, JSON.stringify(report))
+  }
+  assert.equal(lookups.n, 4)
+})
+
+test('an attempt reads this machine\'s addresses once, not per probe', () => {
+  const { Endpoint } = require('../src/link')
+  let reads = 0
+  const ep = new Endpoint({ port: 6372, log: () => {}, ownAddresses: () => { reads++; return ['192.168.1.20'] } })
+  const a = ep.attempt({
+    attemptId: crypto.randomBytes(16),
+    initiator: true,
+    keyPair: null,
+    localToken: crypto.randomBytes(32),
+    remoteToken: crypto.randomBytes(32),
+    remoteKey: crypto.randomBytes(32),
+    remote: []
+  })
+  a._finish = () => {}
+  const junk = Buffer.alloc(64, 7)
+  for (let i = 0; i < 50; i++) a._onProbe(4, junk, { host: '192.168.1.30', port: 6372 })
+  assert.equal(reads, 1)
+  a._onProbe(4, junk, { host: '192.168.1.20', port: 6372 }) // itself: still the one read
+  assert.equal(reads, 1)
+})

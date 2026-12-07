@@ -101,8 +101,9 @@ class Helper {
     }
     report.mapped = answers[0] ? { address: answers[0].address, port: answers[0].port } : null
     // Two servers asked and neither answered: outgoing UDP is blocked here
-    // (TRANSPORT.md 5, "This network doesn't allow direct connections").
-    report.nat = nat.classify(answers, this.port, local.lan, stats.sent)
+    // (TRANSPORT.md 5, "This network doesn't allow direct connections"),
+    // unless the router took a mapping, which says otherwise.
+    report.nat = nat.classify(answers, this.port, local.lan, stats.sent, report.mapping_ok === true)
     const situation = nat.routerSituation(report.external, answers[0] && answers[0].address)
     report.carrier_nat = situation.carrierNat
     report.two_routers = situation.twoRouters

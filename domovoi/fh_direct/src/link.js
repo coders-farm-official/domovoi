@@ -108,11 +108,12 @@ class Endpoint extends EventEmitter {
   // Whether host:port is this helper's own port. Two friend houses often
   // have the same LAN address (both 192.168.1.100, say): the friend's LAN
   // candidate is then this helper itself, and its own probes would pass
-  // the MAC (both sides hold the same tokens).
-  isSelf (host, port) {
+  // the MAC (both sides hold the same tokens). `own`: the addresses
+  // already read (an attempt reads them once, not per probe).
+  isSelf (host, port, own = null) {
     if (port !== this.port) return false
     if (host === '::1' || /^127\./.test(host)) return true
-    return this.ownAddresses().includes(host)
+    return (own || this.ownAddresses()).includes(host)
   }
 
   send (family, buf, port, host) {
@@ -123,7 +124,12 @@ class Endpoint extends EventEmitter {
       this.log('BUG: a send to an address that is not allowed right now was refused')
       return false
     }
-    s.trySend(buf, port, host)
+    if (s.closing) return false
+    try {
+      s.trySend(buf, port, host)
+    } catch {
+      return false // not sent: never counted as asked or probed
+    }
     return true
   }
 
@@ -142,7 +148,8 @@ class Endpoint extends EventEmitter {
 
   // One STUN lookup to `server` ({ name, port }): its answer, or null.
   // `stats.sent` counts the lookups whose request actually went out (the
-  // name resolved), so "nobody answered" can be told from "no DNS".
+  // name resolved and send() took it), so "nobody answered" can be told
+  // from "no DNS" or "nothing was sent".
   async lookup (server, { resolve = dns.lookup, stats = null } = {}) {
     let host
     try {
@@ -154,14 +161,17 @@ class Endpoint extends EventEmitter {
     const { txid, packet } = stun.request()
     const key = txid.toString('hex')
     const release = this.allow(host, server.port)
-    if (stats) stats.sent = (stats.sent || 0) + 1
+    let counted = false
     try {
       for (let i = 0; i < 2; i++) {
         const got = new Promise(resolve => {
           this.stunWaits.set(key, { resolve, host, port: server.port })
           setTimeout(() => resolve(null), STUN_TIMEOUT_MS)
         })
-        this.send(4, packet, server.port, host)
+        if (this.send(4, packet, server.port, host) && stats && !counted) {
+          counted = true
+          stats.sent = (stats.sent || 0) + 1
+        }
         const buf = await got
         if (buf) {
           const parsed = stun.parseResponse(buf, txid)
@@ -215,6 +225,13 @@ class Attempt {
     this.reflexive = new Set()
     this.closed = false
     this.stream = null
+    this._own = null // this machine's addresses, read once per attempt
+  }
+
+  _isSelf (host, port) {
+    if (port !== this.ep.port) return false
+    if (!this._own) this._own = this.ep.ownAddresses()
+    return this.ep.isSelf(host, port, this._own)
   }
 
   _kindOf (host, port) {
@@ -235,7 +252,7 @@ class Attempt {
     if (this.closed) return Promise.resolve({ ok: false, reason: 'cancelled' })
     const active = step === 'punch' || (step === 'dial') === this.initiator
     const targets = this.remote.filter(c => this.ep.sockets[c.family] &&
-      nat.usable(c.address, { loopbackOk: this.ep.loopbackOk }) && !this.ep.isSelf(c.address, c.port) &&
+      nat.usable(c.address, { loopbackOk: this.ep.loopbackOk }) && !this._isSelf(c.address, c.port) &&
       (step === 'punch' || DIAL_KINDS.has(c.kind)))
     for (const t of targets) this.releases.push(this.ep.allow(t.address, t.port))
     this.confirmed = new Map()
@@ -271,7 +288,7 @@ class Attempt {
 
   _onProbe (family, buf, rinfo) {
     if (this.closed || !this._finish) return
-    if (this.ep.isSelf(rinfo.host, rinfo.port)) return // our own probe, looped back
+    if (this._isSelf(rinfo.host, rinfo.port)) return // our own probe, looped back
     const p = probe.verify(this.key, buf)
     if (!p) return // wrong MAC: no answer at all
     const k = addrKey(rinfo.host, rinfo.port)
