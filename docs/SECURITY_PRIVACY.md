@@ -425,7 +425,7 @@ loaders move. No other gate reads the cookie: `require_device_read` and
 every write ignore it. **For now, plugin device-tier GETs take it too**
 (a plugin cannot yet mark which of its reads a page loads by URL), so the
 cookie also opens plugins' household reads until that marker exists. Like
-every cookie on a plain-HTTP address, it reaches every port of the host.
+every cookie, it reaches every port of the host.
 
 **Reading what the household said is for paired devices only.** Every turn
 anybody speaks to Domovoi is written down (`conversation_log`), and so is
@@ -448,7 +448,7 @@ token, or an admin session — and by nothing else on the network:
   (`GET /api/wake-words/{id}/clips/{name}/audio`).
 
 They take the READ half of the device tier, `require_device_read`, the same
-gate as the Documents, Files, Images and Videos reads: the household token
+gate as the Documents, Files and Videos lists: the household token
 (header) or an admin Bearer, the dashboard's session cookie, or the
 household token as `?device_token=`. The gate takes the query on every one
 of these reads, as it does on every read of that tier. The two a browser
