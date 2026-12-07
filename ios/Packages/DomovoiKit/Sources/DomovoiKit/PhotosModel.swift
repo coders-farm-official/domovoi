@@ -41,7 +41,7 @@ final class PhotosSharedBox: Sendable {
 
 /// The Photos screen (1.6.0, Android 1ff2f0d7 `PhotosScreen.kt`): the
 /// switches and progress, whether faces are on, the timeline and its search,
-/// the people above it, the thumbnails, and which page is open.
+/// the thumbnails, and which page is open.
 ///
 /// Photos only (owner, 2026-12-06): no video in any of these lists, and no
 /// photos/videos filter; videos, phone clips included, are on the Videos
@@ -55,8 +55,9 @@ final class PhotosSharedBox: Sendable {
 /// hand-picked albums, ``PhotoAlbumsModel``); **folders** (the folders in
 /// Pictures, ``PhotoFolderModel``); **people** (the faces,
 /// ``PhotoPeopleModel``; the Faces page of old, now a tab here), only while
-/// the server says "Recognize faces" is on (a refusal or no answer: hidden)
-/// and understanding is on, never for a guest and never on a shared screen;
+/// the server says "Recognize faces" is on (a refusal or no answer: hidden),
+/// never for a guest and never on a shared screen (the web's rule; it no
+/// longer also needs understanding on);
 /// **places** (by town), only while photo
 /// locations are on and never on a shared screen.
 @MainActor
@@ -69,8 +70,6 @@ public final class PhotosModel {
     /// `GET /api/faces/status`, asked only off a shared screen; nil there or
     /// when it can't be read.
     public let facesStatus: ApiRead<FacesStatus?>
-    /// The named people above the timeline while faces are on.
-    public let peopleRow: ApiRead<[FacePerson]>
     public let timeline: Pager<MediaHit, String>
     public let thumbs: PhotoThumbStore
     /// The month jump: the months that have photos.
@@ -104,8 +103,8 @@ public final class PhotosModel {
     public private(set) var albumsVersion = 0
     /// The folder open (its path in Pictures; "" the top).
     public var folderAt = ""
-    /// A person's or group's page, opened from the people tab, the row above
-    /// the timeline or a photo's details.
+    /// A person's or group's page, opened from the People tab or a photo's
+    /// details.
     public private(set) var personID: Int64?
     public private(set) var groupID: Int64?
     /// The details on screen.
@@ -135,10 +134,6 @@ public final class PhotosModel {
             if sharedBox.shared { return nil }
             return try? await client.get(PhotosRules.facesStatus, as: FacesStatus.self)
         }
-        peopleRow = ApiRead(in: container, eventTypes: PhotosConfig.understandingEvents) {
-            if sharedBox.shared { return [] }
-            return (try? await client.get(PhotosRules.peoplePath(more: false), as: FacesOverview.self))?.people ?? []
-        }
         timeline = Pager(in: container, pageSize: PhotosConfig.pageSize, keyOf: { $0.key }) { request in
             guard box.ready else { return Page(items: [], total: 0, serverHasMore: false, nextCursor: nil) }
             let body = try await client.raw(method: "GET", path: Paging.path(box.path, request))
@@ -163,8 +158,7 @@ public final class PhotosModel {
     public var placesOn: Bool { understanding.data?.settings.places == true }
 
     public var facesOn: Bool {
-        PhotosOrganizeRules.facesShown(facesEnabled: facesStatus.data??.enabled == true,
-                                       understandingOn: understandingOn, shared: sharedScreen)
+        PhotosOrganizeRules.facesShown(facesEnabled: facesStatus.data??.enabled, shared: sharedScreen)
     }
 
     public var tabs: [String] { PhotosRules.tabs(facesOn: facesOn, shared: sharedScreen, placesOn: placesOn) }
@@ -332,7 +326,6 @@ public final class PhotosModel {
         sharedBox.shared = shared
         if shared { personID = nil; groupID = nil; place = nil; selection.stop() }
         facesStatus.refresh()
-        peopleRow.refresh()
     }
 
     private func understandingLanded() {
@@ -352,7 +345,6 @@ public final class PhotosModel {
         }
         understanding.refresh()
         facesStatus.refresh()
-        peopleRow.refresh()
         months.refresh()
         memories.start()
         albumFlags.refresh()
@@ -367,7 +359,6 @@ public final class PhotosModel {
         }
         understanding.stop()
         facesStatus.stop()
-        peopleRow.stop()
         months.stop()
         memories.stop()
         albumFlags.stop()
@@ -377,7 +368,6 @@ public final class PhotosModel {
     public func received(_ event: StateEvent) {
         understanding.received(event)
         facesStatus.received(event)
-        peopleRow.received(event)
         timeline.received(event)
         thumbs.received(event)
     }
@@ -399,7 +389,6 @@ public final class PhotosModel {
         queryBox.set(ready: false)
         understanding.serverChanged()
         facesStatus.serverChanged()
-        peopleRow.serverChanged()
         months.serverChanged()
         albumFlags.serverChanged()
         memories.serverChanged()

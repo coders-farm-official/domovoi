@@ -13,8 +13,8 @@ import SwiftUI
 /// select mode to add to an album), favorites (never on a shared screen),
 /// albums (Domovoi's own hand-picked sets), folders (the folders in
 /// Pictures), people (the faces: the Faces page of old, only while the
-/// server says "Recognize faces" is on and understanding is on, never for a
-/// guest or on a shared screen) and places (only while photo locations are
+/// server says "Recognize faces" is on, never for a guest or on a shared
+/// screen) and places (only while photo locations are
 /// on, never on a shared screen). A photo opens its details (open full size,
 /// share, the heart, add to album, more like this, delete for an admin). A
 /// person's page still lists their videos: one plays in the Videos player,
@@ -197,7 +197,6 @@ struct PhotosView: View {
     private func timelineList(_ photos: PhotosModel) -> some View {
         if let line = photos.progressLine(admin: adminSignedIn) { PhotoMuted(line) }
         searchBox(photos)
-        if photos.facesOn { peopleRow(photos) }
         if photos.asked.isEmpty {
             PhotoMemoriesStrip(memories: photos.memories, thumbs: photos.thumbs, onOpen: photos.tapped)
             monthJump(photos)
@@ -300,30 +299,6 @@ struct PhotosView: View {
                         .font(.subheadline)
                         .foregroundStyle(Color.brandInk)
                         .frame(minHeight: 44)
-                }
-            }
-        }
-    }
-
-    /// The named people above the timeline while faces are on.
-    @ViewBuilder
-    private func peopleRow(_ photos: PhotosModel) -> some View {
-        let people = photos.peopleRow.data ?? []
-        if !people.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(people) { p in
-                        Button { photos.openPerson(p.id) } label: {
-                            Text(verbatim: p.name)
-                                .lineLimit(1)
-                                .font(.subheadline)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 36)
-                                .background(Color(.secondarySystemBackground), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .frame(minHeight: 44)
-                    }
                 }
             }
         }

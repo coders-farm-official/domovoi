@@ -113,9 +113,11 @@ final class PhotosOrganizeTests: XCTestCase {
         XCTAssertEqual([.timeline, .albums, .folders],
                        PhotosOrganizeRules.tabs(facesOn: true, shared: true, placesOn: true),
                        "a shared screen: no favorites, people or places")
-        XCTAssertFalse(PhotosOrganizeRules.facesShown(facesEnabled: true, understandingOn: false, shared: false),
-                       "faces are hidden while understanding is off")
-        XCTAssertTrue(PhotosOrganizeRules.facesShown(facesEnabled: true, understandingOn: true, shared: false))
+        // The web's rule: Recognize faces on as the server says, never a shared screen.
+        XCTAssertTrue(PhotosOrganizeRules.facesShown(facesEnabled: true, shared: false))
+        XCTAssertFalse(PhotosOrganizeRules.facesShown(facesEnabled: false, shared: false))
+        XCTAssertFalse(PhotosOrganizeRules.facesShown(facesEnabled: nil, shared: false), "a refusal or no answer: hidden")
+        XCTAssertFalse(PhotosOrganizeRules.facesShown(facesEnabled: true, shared: true), "never a shared screen")
     }
 
     func testTheRoutesAreTheServers() {
@@ -266,7 +268,7 @@ final class PhotosOrganizeTests: XCTestCase {
         await settle("the months") { photos.monthJump.count == 2 }
         XCTAssertFalse(photos.understandingOn)
         XCTAssertFalse(photos.canAddToAlbums, "can_create false: no select bar")
-        XCTAssertEqual(["timeline", "favorites", "albums", "folders"], photos.tabs, "understanding off: no people, no places")
+        XCTAssertEqual(["timeline", "favorites", "albums", "folders"], photos.tabs, "faces off: no people; locations off: no places")
 
         photos.pick(month: PhotoMonth(year: 2024, month: 6))
         await settle("the jump") { house.lines("GET /api/photos/timeline?month=2024-06").count == 1 }
@@ -284,7 +286,8 @@ final class PhotosOrganizeTests: XCTestCase {
     private static let hitsAndAVideo = #"{"items":[{"id":7,"library_id":"core:pictures","path":"a.jpg","kind":"image","taken_at":"2024-07-04T12:00:00Z"},{"id":8,"library_id":"core:pictures","path":"clip.mp4","kind":"video","taken_at":"2024-07-03T12:00:00Z"}],"has_more":false,"next_cursor":null}"#
 
     func testPeopleIsATabOfPhotosOnlyWhileTheHouseSaysFacesAreOn() async {
-        let on = #"{"settings":{"enabled":true,"faces":true,"places":false},"progress":{"photos":{"total":3}}}"#
+        // Understanding off: People still shows while faces are on (the web's rule).
+        let on = #"{"settings":{"enabled":false,"faces":true,"places":false},"progress":{"photos":{"total":3}}}"#
         // On: People is a tab, beside the others.
         let house = House()
         house.on("GET /api/media-understanding", on)

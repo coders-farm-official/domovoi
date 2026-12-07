@@ -322,7 +322,7 @@ public enum PhotosOrganizeRules {
 
     /// Which tabs show. Favorites (who liked what) and Places never on a
     /// shared screen; Places only while photo locations are on; People only
-    /// while faces are shown (``facesShown(facesEnabled:understandingOn:shared:)``).
+    /// while faces are shown (``facesShown(facesEnabled:shared:)``).
     public static func tabs(facesOn: Bool, shared: Bool, placesOn: Bool) -> [PhotosTab] {
         PhotosTab.allCases.filter {
             switch $0 {
@@ -334,9 +334,13 @@ public enum PhotosOrganizeRules {
         }
     }
 
-    /// Faces shown at all: faces on, understanding on, not a shared screen.
-    public static func facesShown(facesEnabled: Bool, understandingOn: Bool, shared: Bool) -> Bool {
-        facesEnabled && understandingOn && !shared
+    /// The People tab and the faces pages: only while "Recognize faces" is on
+    /// as the server says (`/api/faces/status` `enabled`; a refusal, which is
+    /// what a guest gets, or no answer yet is nil: hidden), never on a shared
+    /// screen. The web's rule (`PhotosPage`, `useFacesPage`): it no longer
+    /// also needs understanding on.
+    public static func facesShown(facesEnabled: Bool?, shared: Bool) -> Bool {
+        facesEnabled == true && !shared
     }
 
     // MARK: routes
