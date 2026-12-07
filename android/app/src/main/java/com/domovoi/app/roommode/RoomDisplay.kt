@@ -511,8 +511,7 @@ private fun MediaTileView(t: RoomDisplayModel.MediaTile, c: RoomColors, a: Displ
                 )
             }
         }
-        // A picture model's guess: plain text, never markup or a link.
-        t.caption?.let { Text(it, color = c.text2, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        // The picture and its date only: no caption on a room's screen.
         t.date?.let { Text(it, color = c.text2, fontSize = 13.sp, style = Tabular) }
     }
 }
