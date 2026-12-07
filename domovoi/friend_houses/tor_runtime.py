@@ -75,12 +75,14 @@ def _house_labels() -> list[str]:
     return docker_names.label_args()
 
 
-async def _names_ready() -> None:
-    """The house knows these containers' names (adopted or suffixed)."""
+async def _names_ready(*, stopping: bool = False) -> None:
+    """The house knows these containers' names (adopted or suffixed). A
+    stop also goes on while a copy question is open (privacy first:
+    docker_names.fh_stop_ready)."""
     from domovoi import docker_names
 
     try:
-        await docker_names.fh_ready()
+        await (docker_names.fh_stop_ready() if stopping else docker_names.fh_ready())
     except (docker_names.DockerUnavailable, docker_names.IdentityUnknown) as e:
         raise DockerFailed(str(e)) from None
 
@@ -402,8 +404,9 @@ async def stop() -> None:
     """Stop Tor. While the house doesn't know its Tor's name (Docker slow at
     boot, an older container it can't place) this raises, so the caller
     retries: a stop is never reported done for a container it didn't stop
-    (going dark depends on it)."""
-    await _names_ready()
+    (going dark depends on it). An open copy question doesn't hold it
+    back (docker_names.fh_stop_ready)."""
+    await _names_ready(stopping=True)
     rc, _, err = await _docker("stop", "-t", "10", container(), timeout=40.0)
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])

@@ -244,8 +244,8 @@ def problems() -> list[tuple[str, str]]:
     if _STATE.required and not ready():
         out.append(("err", _STATE.problem or "Domovoi doesn't know this house's Docker identity "
                     "yet, so it makes, starts or removes no container until it does."))
-    # Said once, on the line that holds everything back (DKR-4): fh_ready
-    # refuses even a stop meanwhile.
+    # Said once, on the line that holds everything back (DKR-4): Friend
+    # Houses is stopped meanwhile (fh_stop_ready).
     holder = _STATE.home_problem or (_STATE.copy_problem if _STATE.copy_doubt else None)
     for text in (_STATE.fh_problem, _STATE.copy_problem, _STATE.home_problem, _STATE.write_problem):
         if text:
@@ -270,8 +270,9 @@ def problems() -> list[tuple[str, str]]:
 
 
 #: Added to the line that holds everything back while a copy question is open.
-FH_WAITS = (" Friend Houses can't be started or stopped here until this is settled; a Tor "
-            "container may still be running.")
+#: The owner's answer (2026-12-06): privacy first, the Tor container is stopped.
+FH_WAITS = (" Until this is settled, Friend Houses stays stopped and so does its Tor container, "
+            "even if that container is the other copy's.")
 
 
 def problem() -> str | None:
@@ -1203,6 +1204,22 @@ async def fh_ready() -> None:
                                 "aren't known yet")
     if outcome == "uncertain":
         raise DockerUnavailable(_STATE.fh_problem or "the Friend Houses containers' names aren't known")
+
+
+async def fh_stop_ready() -> None:
+    """Before Friend Houses STOPS a container: as :func:`fh_ready`, except
+    that an open copy question doesn't hold the stop back. The owner's
+    answer (2026-12-06), privacy first: while Domovoi can't tell whether
+    this house is a copy of another, its Tor is always stopped, under this
+    house's name for it, even though that container may be the other
+    copy's (whose Friend Houses then stops too until it is settled; Health
+    says so). Only a stop: nothing is made, started or removed meanwhile."""
+    if not _STATE.required and not loaded():
+        return
+    require()
+    if unresolved():
+        return
+    await fh_ready()
 
 
 # ─── boot ─────────────────────────────────────────────────────────────────

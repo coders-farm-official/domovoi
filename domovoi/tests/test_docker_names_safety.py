@@ -120,6 +120,120 @@ async def test_going_dark_with_the_name_unknown_is_an_error_that_retries(monkeyp
     assert docker.calls == []
 
 
+# The owner's answer (2026-12-06), privacy first: while a copy question is
+# open, Friend Houses goes dark and its Tor is stopped, even though the
+# container under that name may be the other copy's. Nothing else runs.
+
+@pytest.mark.parametrize("op", ["state", "restart", "reload", "remove"])
+async def test_only_a_stop_goes_on_while_a_copy_question_is_open(monkeypatch, op) -> None:
+    from domovoi.friend_houses import tor_runtime as rt
+
+    dn.set_for_tests(HOUSE_A, FH_ADOPTED, required=True)
+    dn._STATE.home_problem = "Domovoi can't tell whether this house is a copy"
+    assert dn.unresolved()
+    docker = _TorDocker()
+    monkeypatch.setattr(rt, "_docker", docker)
+    with pytest.raises(rt.DockerFailed, match="copy"):
+        await getattr(rt, op)()
+    assert docker.calls == []
+    await rt.stop()
+    assert docker.calls == [("stop", "-t", "10", "domovoi-tor")]
+
+
+async def test_a_stop_under_the_suffixed_name_while_friend_houses_copy_doubt_is_open(monkeypatch) -> None:
+    from domovoi.friend_houses import tor_runtime as rt
+
+    dn.set_for_tests(HOUSE_A, required=True)            # FH undecided: never adopted
+    dn._STATE.copy_problem = "Domovoi's container uses another house's files"
+    dn._STATE.copy_doubt = True
+    docker = _TorDocker()
+    monkeypatch.setattr(rt, "_docker", docker)
+    monkeypatch.setattr(dn, "adopt_core_legacy", _unknown)  # never asked
+    await rt.stop()
+    assert docker.calls == [("stop", "-t", "10", f"domovoi-tor-{SFX_A}")]
+
+
+def test_health_says_friend_houses_is_stopped_while_the_copy_question_is_open() -> None:
+    dn.set_for_tests(HOUSE_A, required=True)
+    dn._STATE.home_problem = "Domovoi can't tell whether this house is a copy of another."
+    (line,) = [t for _, t in dn.problems() if "copy" in t]
+    assert line.endswith(dn.FH_WAITS)
+    assert "stays stopped" in line and "other copy's" in line
+    assert "may still be running" not in line
+
+
+class _Folder:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.applied: list = []
+
+    def set_applied(self, value) -> None:
+        self.applied.append(value)
+
+
+async def _going_dark_for_a_copy(monkeypatch, tmp_path, *, enabled: bool):
+    import sys as _sys
+
+    from domovoi.config import settings
+    from domovoi.friend_houses import direct_service
+    from domovoi.friend_houses import service as svc
+    from domovoi.friend_houses import tor_runtime as rt
+
+    dn.set_for_tests(HOUSE_A, FH_ADOPTED, required=True)
+    dn._STATE.home_problem = "Domovoi can't tell whether this house is a copy of another."
+    docker = _TorDocker()
+    retried: list[bool] = []
+    folder = _Folder(tmp_path)
+    stopped_listener: list[bool] = []
+
+    async def stop_listener():
+        stopped_listener.append(True)
+
+    async def never(*a, **k):
+        raise AssertionError("nothing but the stop runs while a copy question is open")
+
+    monkeypatch.setattr(_sys, "platform", "linux")
+    monkeypatch.setattr(settings, "friend_houses_enabled", enabled, raising=False)
+    monkeypatch.setattr(rt, "_docker", docker)
+    monkeypatch.setattr(rt, "start", never)
+    monkeypatch.setattr(svc, "_inputs", never)
+    monkeypatch.setattr(svc, "_away_inputs", never)
+    monkeypatch.setattr(svc, "_folder", lambda: folder)
+    monkeypatch.setattr(svc, "_stop_listener", stop_listener)
+    monkeypatch.setattr(svc, "_retry_reconcile_later", lambda: retried.append(True))
+    monkeypatch.setattr(direct_service, "schedule_reconcile", lambda: None)
+    monkeypatch.setattr(svc, "_STATE", dict(svc._STATE, status="on", onion="abc.onion"))
+    monkeypatch.setattr(svc, "_AWAY", dict(svc._AWAY))
+    await svc.reconcile()
+    return svc, docker, retried, folder, stopped_listener
+
+
+async def test_friend_houses_goes_dark_while_a_copy_question_is_open(monkeypatch, tmp_path) -> None:
+    svc, docker, retried, folder, stopped_listener = await _going_dark_for_a_copy(
+        monkeypatch, tmp_path, enabled=True)
+    assert docker.calls == [("stop", "-t", "10", "domovoi-tor")]
+    assert stopped_listener == [True] and folder.applied == [None]
+    assert svc._STATE["status"] == "stopped" and svc._STATE["onion"] is None
+    assert svc._STATE["detail"] == svc.COPY_QUESTION_STOPPED
+    assert "copy of another Domovoi" in svc._STATE["detail"]
+    assert svc._STATE["applied"] is None             # the next reconcile starts it again
+    assert retried == [True]                         # looked at again until it is settled
+
+
+async def test_a_left_running_tor_is_stopped_even_with_friend_houses_off(monkeypatch, tmp_path) -> None:
+    svc, docker, retried, _, _ = await _going_dark_for_a_copy(monkeypatch, tmp_path, enabled=False)
+    assert docker.calls == [("stop", "-t", "10", "domovoi-tor")]
+    assert svc._STATE["status"] == "off" and svc._STATE["detail"] is None
+
+
+async def test_an_untouched_house_never_asks_docker_while_a_copy_question_is_open(
+        monkeypatch, tmp_path) -> None:
+    svc, docker, _, folder, _ = await _going_dark_for_a_copy(
+        monkeypatch, tmp_path / "never-made", enabled=True)
+    assert docker.calls == [] and folder.applied == []
+    assert svc._STATE["status"] == "stopped"
+
+
 async def test_an_adopted_tor_is_stopped_under_its_bare_name(monkeypatch) -> None:
     from domovoi.friend_houses import tor_runtime as rt
 

@@ -222,15 +222,17 @@ def _tor(monkeypatch, docker):
     return rt
 
 
-async def test_an_unresolved_copy_s_friend_houses_touches_nothing(monkeypatch, tmp_path) -> None:
+async def test_an_unresolved_copy_s_friend_houses_only_stops(monkeypatch, tmp_path) -> None:
+    # The owner's answer (2026-12-06), privacy first: nothing is made or
+    # started, but the Tor is stopped even if it is the other copy's.
     await _ambiguous(tmp_path)
     docker = _TorDocker(labels=None)
     rt = _tor(monkeypatch, docker)
     with pytest.raises(rt.DockerFailed, match="can't tell yet"):
         await rt.start(data=tmp_path / "d", run=tmp_path / "r")
-    with pytest.raises(rt.DockerFailed):
-        await rt.stop()
     assert docker.calls == []
+    await rt.stop()
+    assert [c[0] for c in docker.calls] == ["stop"]
 
 
 def _adopt_declined() -> None:

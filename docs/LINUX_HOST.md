@@ -3150,8 +3150,10 @@ container needs an admin's attention. When Docker can't say whose a player
 is, nothing is done and it is asked again later. While the copy question
 is open the house also MAKES no room player (not even one a music command
 asks for after the other copy retired its room: its name may be that
-copy's), Friend Houses makes, starts or stops nothing (a Tor container
-Docker started may still run; Health says so), and plugins get no Docker
+copy's), Friend Houses is stopped and so is its Tor container, even if
+that container is the other copy's (privacy first; Health and the Friend
+Houses page say so, and it starts again by itself once the question is
+settled), Friend Houses makes or starts nothing, and plugins get no Docker
 names (docs/PLUGIN_DEVELOPMENT.md); Health names each player it didn't make
 ("Domovoi didn't make the music player NAME: ..."). The doubt's line says
 what to do: remove the containers it names (every one that holds the
