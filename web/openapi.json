@@ -26305,6 +26305,46 @@
         }
       }
     },
+    "/api/friend-houses/shares/events": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Events",
+        "description": "``share_offer`` / ``share_arrived`` events and the share unread counts.",
+        "operationId": "shares_events_api_friend_houses_shares_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/friend-houses/shares/seen": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Shares Seen",
+        "description": "``{ids?}``: arrivals someone here has seen.",
+        "operationId": "shares_seen_api_friend_houses_shares_seen_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/friend-houses/shares/settings": {
       "get": {
         "tags": [

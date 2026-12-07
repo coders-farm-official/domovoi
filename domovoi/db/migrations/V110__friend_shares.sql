@@ -35,6 +35,8 @@
 --                  person's name or 'admin' or the friend's house.
 --   expires_at     an offer nobody answers, or an accepted share that makes
 --                  no progress, expires 14 days after its last progress.
+--   seen_at        in: when someone here saw that it arrived (the
+--                  "arrived" event and the unread count stop then).
 --
 -- friend_share_items: one row per photo or file, by index.
 --   photo_id       photos: 16 bytes, HMAC of the house secret, the friend,
@@ -104,7 +106,8 @@ CREATE TABLE IF NOT EXISTS friend_shares (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     finished_at      TIMESTAMPTZ,
-    expires_at       TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '14 days')
+    expires_at       TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '14 days'),
+    seen_at          TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS friend_shares_friend_idx ON friend_shares (friend_id, created_at DESC);

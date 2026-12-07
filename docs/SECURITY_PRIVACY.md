@@ -4356,7 +4356,9 @@ house over fast transfer. What protects each side:
   each finished file against the index, then decodes it only in a
   decode-only container (no network, read-only, no capabilities, a memory
   cap, a time limit per photo, the 40-megapixel cap checked from the header
-  before anything is decoded). Only raw pixels come out; core checks the
+  before anything is decoded) in one of two fixed slots the container
+  guard expects, running only the image the core built and recorded. Only
+  raw pixels come out; core checks the
   buffer is exactly width × height × channels bytes and encodes the stored
   file itself, with the date from the signed offer when it is sane. Folder
   names that come from the friend (their name, their album's title) are
@@ -4374,8 +4376,10 @@ house over fast transfer. What protects each side:
   it and when, the signed offer) and its items (date-based name, type,
   size, final SHA-256, where it landed). Never internet addresses, keys,
   tokens or contents. Kept like Friend Houses history.
+* **Speed:** the household's "use at most N Mbit/s" applies to the photos
+  this house sends.
 * **Staging:** prepared photos wait in the helper's outbox, which the
-  helper mounts read-only; partial files in its inbox are deleted when a
+  helper mounts read-only (a test pins the mount options); partial files in its inbox are deleted when a
   share ends, expires (14 days without progress) or is cancelled.
 
 ### Faster direct connections between friend houses (1.6.0)

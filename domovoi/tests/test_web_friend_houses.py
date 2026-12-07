@@ -252,6 +252,8 @@ SHARE_TIERS = {
     ("GET", "/api/friend-houses/shares"): "read",
     ("GET", "/api/friend-houses/shares/available"): "read",
     ("GET", "/api/friend-houses/shares/{share_id}"): "read",
+    ("GET", "/api/friend-houses/shares/events"): "read",
+    ("POST", "/api/friend-houses/shares/seen"): "device",
     ("POST", "/api/friend-houses/shares/{share_id}/accept"): "device",
     ("POST", "/api/friend-houses/shares/{share_id}/decline"): "device",
     ("POST", "/api/friend-houses/shares/{share_id}/later"): "device",

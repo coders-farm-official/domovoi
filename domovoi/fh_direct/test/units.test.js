@@ -202,3 +202,14 @@ test('receive-share is bounded: shares, counts, skips and have-lists', () => {
   }
   assert.throws(() => ctl.parse(JSON.stringify({ id: 2, op: 'receive-share', attempt, max_item_bytes: 1000, shares: Array(9).fill(sh) })), ctl.BadOrder)
 })
+
+test('send-share takes an optional speed cap within bounds', () => {
+  const ctl = require('../src/control')
+  const share = 'ab'.repeat(16)
+  const base = { id: 1, op: 'send-share', attempt: 'cd'.repeat(16), share, files: [{ name: `${share}-0.jpg`, size: 1 }] }
+  assert.equal(ctl.parse(JSON.stringify(base)).mbit, null)
+  assert.equal(ctl.parse(JSON.stringify({ ...base, mbit: 20 })).mbit, 20)
+  for (const mbit of [0, -1, 100001, 1.5, '20']) {
+    assert.throws(() => ctl.parse(JSON.stringify({ ...base, mbit })), ctl.BadOrder)
+  }
+})

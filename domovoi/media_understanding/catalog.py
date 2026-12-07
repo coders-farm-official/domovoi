@@ -521,7 +521,7 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
 
 
 #: A HEIC photo and its JPEG copy: the same name in the same folder
-#: (owner question 18, V113). Case doesn't matter: IMG_1.HEIC, img_1.jpg.
+#: (owner question 18, V112). Case doesn't matter: IMG_1.HEIC, img_1.jpg.
 HEIC_RE = r"\.(heic|heif)$"
 JPEG_RE = r"\.(jpg|jpeg)$"
 _STEM = "lower(regexp_replace({c}, '\\.[^./]+$', ''))"

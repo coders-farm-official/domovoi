@@ -197,6 +197,7 @@ const FhShareCard = ({ s, onChanged }) => {
       <div>{s.text}</div>
       {live && <progress max={s.item_count} value={s.items_done} aria-label="photos moved"/>}
       {s.note && <div className="photos-muted">“{s.note}”</div>}
+      {s.data_cap_line && <div className="photos-muted">{s.data_cap_line}</div>}
       {s.can_answer && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
           {s.album && <label>Album name here <input value={name} maxLength={80} onChange={(e) => setName(e.target.value)}/></label>}
@@ -222,11 +223,38 @@ const FhShareCard = ({ s, onChanged }) => {
   );
 };
 
+/* Seeing a share that arrived takes it off the unread badge (and the
+ * phones' "arrived" alert): once per list load that shows new ones. */
+const useFhShareSeen = (all) => {
+  const ids = all.filter((s) => s.new).map((s) => s.id);
+  const key = ids.join(',');
+  React.useEffect(() => {
+    if (!ids.length) return;
+    apiPost('/api/friend-houses/shares/seen', { ids }).catch(() => {});
+  }, [key]);
+};
+
+/* The offer cards inside a friend's conversation (FRIEND-SHARES 1.2 step
+ * 4): only what waits for an answer or is still moving. */
+const FhShareOffersFor = ({ friendId }) => {
+  const list = useApiObject(`/api/friend-houses/shares?friend_id=${encodeURIComponent(friendId)}`, { quiet: true });
+  const all = ((list.data && list.data.shares) || []).filter((s) => s.can_answer || s.live || s.new);
+  useFhShareSeen(all);
+  if (!all.length) return null;
+  const reread = () => { if (list.refresh) list.refresh(); };
+  return (
+    <div aria-label="shares with this friend">
+      {all.map((s) => <FhShareCard key={s.id} s={s} onChanged={reread}/>)}
+    </div>
+  );
+};
+
 const FhSharesCard = ({ friendId = null }) => {
   const url = friendId ? `/api/friend-houses/shares?friend_id=${encodeURIComponent(friendId)}` : '/api/friend-houses/shares';
   const list = useApiObject(url, { quiet: true });
   const all = (list.data && list.data.shares) || [];
   const reread = () => { if (list.refresh) list.refresh(); };
+  useFhShareSeen(all);
   if (list.error && !list.data) return null;
   const waiting = all.filter((s) => s.can_answer);
   const rest = all.filter((s) => !s.can_answer);

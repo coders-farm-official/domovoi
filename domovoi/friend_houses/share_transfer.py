@@ -143,8 +143,9 @@ async def _run_out(sid: bytes, friend_id: str) -> None:
 
         async def work(h: Any, live: Any) -> dict[str, int]:
             await shares._set_state(sid, "moving")
+            cap = house.limit("mbit")
             out = await h.call("send-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
-                               share=sid.hex(), files=files)
+                               share=sid.hex(), files=files, **({"mbit": int(cap)} if cap else {}))
             if out.get("ev") != "shared":
                 why = dw.reason_from_code(str(out.get("reason"))) or dw.Reason.NO_PACKETS
                 if str(out.get("reason")) == "changed":

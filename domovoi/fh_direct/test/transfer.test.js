@@ -259,3 +259,17 @@ test('a file changed while it is sent fails, never a mixed file', async () => {
   assert.equal(r.status, 'rejected')
   assert.equal(landed.length, 0)
 })
+
+test('the speed cap paces a share, and no cap sends at once', async () => {
+  assert.equal(tr.pacer(null), null)
+  let clock = 0
+  const slept = []
+  const take = tr.pacer(8, { now: () => clock, sleep: async ms => { slept.push(ms); clock += ms } }) // 1 MB/s
+  await take(1000 * 1000)          // the first second's worth: no wait
+  assert.deepEqual(slept, [])
+  await take(500 * 1000)           // half a second more
+  assert.equal(slept.reduce((a, b) => a + b, 0), 500)
+  const files = tmpFiles([3 * SMALL])
+  const { r } = await shareOnce(files)
+  assert.equal(r.status, 'fulfilled')
+})

@@ -1234,11 +1234,43 @@ _LIST_SQL = (
     "sh.created_at, sh.updated_at, sh.finished_at, sh.expires_at, sh.hashlist_sha256 IS NOT NULL AS ready, "
     "(SELECT count(*) FROM friend_share_items i WHERE i.share_id = sh.id AND i.state IN ('done', 'have')) AS items_done, "
     "(SELECT count(*) FROM friend_share_items i WHERE i.share_id = sh.id AND i.state = 'held') AS held, "
-    "sh.sender_handle, sh.person_id "
+    "sh.sender_handle, sh.person_id, sh.seen_at "
     "FROM friend_shares sh ")
 
 
-def _row(r: Any, *, sender_known: bool | None = None) -> dict[str, Any]:
+async def month_left() -> int | None:
+    """Bytes left of the household's monthly data cap (section 3.4): the
+    cap an admin entered minus what fast transfer really moved this month
+    (the daily counts, friend_houses_direct_usage). None when no cap was
+    entered: then no line is shown, never a guess."""
+    from domovoi.friend_houses import direct as dr
+    from domovoi.friend_houses import direct_service as ds
+
+    house = await ds.load_settings()
+    if not house.monthly_cap_gb:
+        return None
+    async with _db() as s:
+        used = int((await s.execute(text(
+            "SELECT coalesce(sum(bytes), 0) FROM friend_houses_direct_usage "
+            "WHERE day >= date_trunc('month', current_date)::date"))).scalar() or 0)
+    return house.monthly_cap_gb * dr.GB - used
+
+
+def cap_line(total: int, left: int | None) -> str | None:
+    """"This uses about 6% of what's left this month." for a share whose
+    size is known exactly (a received offer's signed total, or a sent share
+    once its photos are prepared); None without a cap."""
+    if left is None or total <= 0:
+        return None
+    if left <= 0:
+        return "This month's data cap is used up already."
+    pct = max(1, round(100 * total / left))
+    if pct > 100:
+        return "This is more than what's left of this month's data cap."
+    return f"This uses about {pct}% of what's left this month."
+
+
+def _row(r: Any, *, sender_known: bool | None = None, left: int | None = None) -> dict[str, Any]:
     d = dict(r._mapping)
     out = {
         "id": bytes(d["id"]).hex(), "direction": d["direction"], "purpose": d["purpose"],
@@ -1255,8 +1287,12 @@ def _row(r: Any, *, sender_known: bool | None = None) -> dict[str, Any]:
         "finished_at": d["finished_at"].isoformat() if d["finished_at"] else None,
         "expires_at": d["expires_at"].isoformat(), "live": d["state"] in LIVE, "held": int(d["held"]),
         "ready": bool(d["ready"]),
+        # Arrived and nobody here has looked at it yet (the unread badge).
+        "new": d["direction"] == "in" and d["state"] == "done" and d["seen_at"] is None,
     }
     out["text"] = sentence({**out, "space_id": d["space_id"], "total_bytes": out["total_bytes"]})
+    if d["state"] == "offered" and (d["direction"] == "in" or d["ready"]):
+        out["data_cap_line"] = cap_line(out["total_bytes"], left)
     if d["direction"] == "in" and d["state"] == "offered":
         out["size_text"] = _size(out["total_bytes"])
         out["needs_sender_ok"] = not bool(sender_known)
@@ -1287,12 +1323,13 @@ async def listing(actor: Actor, *, direction: str | None = None, friend_id: str 
         rows = (await s.execute(text(
             _LIST_SQL + "WHERE " + " AND ".join(where) + " ORDER BY sh.created_at DESC, sh.id DESC LIMIT :n"),
             {**p, "n": PAGE + 1})).all()
+        left = await month_left() if any(r._mapping["state"] == "offered" for r in rows[:PAGE]) else None
         out = []
         for r in rows[:PAGE]:
             known = None
             if r._mapping["direction"] == "in" and r._mapping["friend_id"] and r._mapping["sender_handle"]:
                 known = await _sender_allowed(s, r._mapping["friend_id"], bytes(r._mapping["sender_handle"]))
-            out.append(_public(_row(r, sender_known=known), actor))
+            out.append(_public(_row(r, sender_known=known, left=left), actor))
         album_names = {}
         for x in out:
             if x["direction"] == "in" and x["state"] == "offered":
@@ -1337,7 +1374,8 @@ async def one(actor: Actor, share_hex: str) -> dict[str, Any]:
                  for i in await s.execute(text(
                      "SELECT idx, name, type, size_bytes, state, taken_at FROM friend_share_items "
                      "WHERE share_id = :i ORDER BY idx"), {"i": sid})]
-    out = _public(_row(r, sender_known=known), actor)
+    left = await month_left() if r._mapping["state"] == "offered" else None
+    out = _public(_row(r, sender_known=known, left=left), actor)
     out["items"] = items
     return out
 
@@ -1363,11 +1401,58 @@ async def remove_sender(friend_id: str, handle_hex: str) -> bool:
     return bool(r.rowcount)
 
 
-async def unread() -> int:
-    """Offers waiting for someone here: added to the Friend Houses count."""
+async def unread() -> dict[str, int]:
+    """What the Friend Houses unread count adds for shares: offers waiting
+    for an answer here, and shares that arrived and nobody has looked at."""
     async with _db() as s:
-        return int((await s.execute(text(
-            "SELECT count(*) FROM friend_shares WHERE direction = 'in' AND state = 'offered'"))).scalar() or 0)
+        row = (await s.execute(text(
+            "SELECT count(*) FILTER (WHERE state = 'offered'), "
+            "count(*) FILTER (WHERE state = 'done' AND seen_at IS NULL) "
+            "FROM friend_shares WHERE direction = 'in'"))).first()
+    offers, arrived = int(row[0] or 0), int(row[1] or 0)
+    return {"offers": offers, "arrived": arrived, "total": offers + arrived}
+
+
+EVENTS_MAX = 50
+
+
+async def events() -> list[dict[str, Any]]:
+    """The share events the phones' Friend Houses alerts and the pages
+    show (FRIEND-SHARES 1.5): ``share_offer`` for each offer waiting here,
+    ``share_arrived`` for each share that arrived and nobody has looked at
+    yet. Names as this house calls the friend, and the sender's name as
+    their house gave it; never a note, a file name or a photo."""
+    async with _db() as s:
+        rows = (await s.execute(text(
+            "SELECT id, state, friend_id, friend_name, sender_name, item_count, space_id IS NOT NULL, "
+            "coalesce(finished_at, created_at) FROM friend_shares WHERE direction = 'in' "
+            "AND (state = 'offered' OR (state = 'done' AND seen_at IS NULL)) "
+            "ORDER BY coalesce(finished_at, created_at) DESC LIMIT :n"), {"n": EVENTS_MAX})).all()
+    out = []
+    for sid, state, friend_id, fname, sname, n, album, at in rows:
+        offer = state == "offered"
+        out.append({
+            "kind": "share_offer" if offer else "share_arrived", "id": bytes(sid).hex(), "friend_id": friend_id,
+            "friend_name": fname, "sender_name": sname, "count": int(n), "album": bool(album),
+            "at": at.isoformat(),
+            "text": (f"{sname or 'Someone'} at {fname} wants to share {n} photos" if offer
+                     else f"{n} photos from {fname} arrived"),
+        })
+    return out
+
+
+async def mark_seen(actor: Actor, ids: list[str] | None) -> int:
+    """Someone here saw these arrivals (all of them when ``ids`` is None):
+    they leave the unread count and the events."""
+    if actor.shared and not actor.admin:
+        return 0  # a shared screen doesn't clear what the household hasn't seen
+    sids = [_sid(x) for x in ids] if ids is not None else None
+    async with _db() as s:
+        r = await s.execute(text(
+            "UPDATE friend_shares SET seen_at = now() WHERE direction = 'in' AND state = 'done' "
+            "AND seen_at IS NULL AND (CAST(:all AS boolean) OR id = ANY(:ids))"),
+            {"all": sids is None, "ids": sids or []})
+    return int(r.rowcount or 0)
 
 
 # ─── the periodic pass ────────────────────────────────────────────────────

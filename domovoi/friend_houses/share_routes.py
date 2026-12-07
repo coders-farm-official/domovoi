@@ -143,6 +143,31 @@ async def shares_available(request: Request) -> dict[str, Any]:
             "can_accept": actor.may_accept(), "admin": actor.admin}
 
 
+@router.get("/shares/events", dependencies=READ)
+async def share_events() -> dict[str, Any]:
+    """``share_offer`` and ``share_arrived`` events (for the phones'
+    Friend Houses alerts and the pages) and the counts the unread badge adds."""
+    from domovoi.friend_houses import shares
+
+    return {"events": await shares.events(), "unread": await shares.unread()}
+
+
+@router.post("/shares/seen", dependencies=WRITE)
+async def shares_seen(request: Request):
+    """``{ids?}``: these arrivals were seen (all when left out)."""
+    from domovoi.friend_houses import shares
+
+    body = await _json(request, {"ids"})
+    ids = body.get("ids")
+    if ids is not None and (not isinstance(ids, list) or len(ids) > 200
+                            or any(not isinstance(x, str) or not _HEX16.match(x) for x in ids)):
+        raise HTTPException(status_code=400, detail="ids is a list of share ids.")
+    try:
+        return {"seen": await shares.mark_seen(await _actor(request), ids)}
+    except shares.ShareError as e:
+        return _err(e)
+
+
 @router.get("/shares/settings", dependencies=ADMIN_READ)
 async def get_share_settings() -> dict[str, Any]:
     from domovoi.db.session import session_scope

@@ -106,12 +106,32 @@ async function hashList (source, chunkSize = CHUNK_SIZE) {
   return out
 }
 
+// The speed cap ("use at most N Mbit/s"): a token bucket of one second's
+// worth, so a share never goes faster than the household asked. Null: no
+// cap. `now` and `sleep` are for tests.
+function pacer (mbit, { now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  if (!mbit) return null
+  const rate = mbit * 1000 * 1000 / 8 / 1000 // bytes per millisecond
+  let tokens = rate * 1000
+  let last = now()
+  return async function take (n) {
+    for (;;) {
+      const t = now()
+      tokens = Math.min(rate * 1000, tokens + (t - last) * rate)
+      last = t
+      if (tokens >= n || tokens >= rate * 1000) { tokens -= n; return }
+      await sleep(Math.ceil((n - tokens) / rate))
+    }
+  }
+}
+
 class Sender {
-  constructor (transport, shareId, source, { chunkSize = CHUNK_SIZE } = {}) {
+  constructor (transport, shareId, source, { chunkSize = CHUNK_SIZE, pace = null } = {}) {
     this.t = transport
     this.shareId = shareId
     this.source = source
     this.chunkSize = chunkSize
+    this.pace = pace
     this.count = chunkCount(source.total, chunkSize)
     this.sent = 0
     this.bytes = 0
@@ -149,6 +169,7 @@ class Sender {
       c[21] = flags
       c.writeUInt32BE(len, 22)
       data.copy(c, 26)
+      if (this.pace) await this.pace(c.length)
       this.t.send(c)
       this.sent++
       this.bytes += c.length
@@ -370,10 +391,10 @@ function fileSource (filePath, size) {
 }
 
 class ShareSender {
-  // items: [{ source }], in index order.
-  constructor (mux, transport, shareId, items, { chunkSize = CHUNK_SIZE } = {}) {
+  // items: [{ source }], in index order. mbit: the speed cap, or null.
+  constructor (mux, transport, shareId, items, { chunkSize = CHUNK_SIZE, mbit = null } = {}) {
     if (!items.length || items.length > SHARE_ITEMS_MAX) throw new TransferError('damaged', 'items')
-    Object.assign(this, { mux, t: transport, shareId, items, chunkSize })
+    Object.assign(this, { mux, t: transport, shareId, items, chunkSize, pace: pacer(mbit) })
     this.opened = new Map()
     this.bytes = 0
     this.done = new Promise((resolve, reject) => { this._resolve = resolve; this._reject = reject })
@@ -404,7 +425,8 @@ class ShareSender {
     if (type !== S.OPEN || body.length !== 4) throw new TransferError('damaged', 'unexpected message')
     const index = body.readUInt32BE(0)
     if (index >= this.items.length || this.opened.has(index)) throw new TransferError('damaged', 'bad open')
-    const sender = new Sender(this.t, itemId(this.shareId, index), this.items[index].source, { chunkSize: this.chunkSize })
+    const sender = new Sender(this.t, itemId(this.shareId, index), this.items[index].source,
+      { chunkSize: this.chunkSize, pace: this.pace })
     this.opened.set(index, sender)
     this.mux.add(sender.shareId, sender)
     sender.done.then(r => { this.bytes += r.bytes }, err => this.fail(err))
@@ -497,5 +519,5 @@ module.exports = {
   bitsOf,
   CHUNK_SIZE, WINDOW, BAD_PER_CHUNK, BAD_PER_SHARE, T, S, ABORT, TransferError,
   Sender, Receiver, Mux, pack, unpack, hashList, bufferSource, testSource, fileSink, nullSink,
-  fileSource, itemId, ShareSender, ShareReceiver, chunkCount, chunkLength, sha256
+  fileSource, itemId, ShareSender, ShareReceiver, pacer, chunkCount, chunkLength, sha256
 }

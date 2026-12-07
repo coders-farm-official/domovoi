@@ -110,6 +110,8 @@ function parse (line, opts = {}) {
         if (!m || m[1] !== want || Number(m[2]) !== i) throw new BadOrder('file name')
         return { name: f.name, size: int(f.size, 0, ITEM_BYTES_MAX, 'file size') }
       })
+      // The household's speed cap ("use at most N Mbit/s"), or none.
+      out.mbit = o.mbit === undefined || o.mbit === null ? null : int(o.mbit, 1, 100000, 'mbit')
       break
     }
     case 'receive-share':

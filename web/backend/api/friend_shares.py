@@ -130,6 +130,18 @@ async def shares_available(request: Request):
     return bridge_response(*await get_admin(f"{CORE}/shares/available", headers=_headers(request)))
 
 
+@router.get("/api/friend-houses/shares/events", dependencies=READ)
+async def shares_events(request: Request):
+    """``share_offer`` / ``share_arrived`` events and the share unread counts."""
+    return bridge_response(*await get_admin(f"{CORE}/shares/events", headers=_headers(request)))
+
+
+@router.post("/api/friend-houses/shares/seen", dependencies=WRITE)
+async def shares_seen(request: Request):
+    """``{ids?}``: arrivals someone here has seen."""
+    return await _post(request, f"{CORE}/shares/seen", body=await _body(request))
+
+
 @router.get("/api/friend-houses/shares/settings", dependencies=ADMIN_READ)
 async def shares_settings(request: Request):
     return bridge_response(*await get_admin(f"{CORE}/shares/settings", headers=_headers(request)))

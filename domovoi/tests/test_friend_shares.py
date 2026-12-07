@@ -581,3 +581,45 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     finally:
         st._IN.pop(bad, None)
     assert (await _q("SELECT state, reason FROM friend_shares WHERE id = :i", i=offer.share_id))[0] == ("failed", "damaged")
+
+
+# ─── events, the unread count, the data-cap line ─────────────────────────
+
+
+async def test_share_events_and_the_unread_count(fh) -> None:
+    data = _jpeg()
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), data)], person="Ana")
+    await _deliver(fh, env)
+    assert await shares.unread() == {"offers": 1, "arrived": 0, "total": 1}
+    (ev,) = await shares.events()
+    assert ev["kind"] == "share_offer" and ev["friend_name"] == "The Smiths" and ev["sender_name"] == "Ana"
+    assert ev["text"] == "Ana at The Smiths wants to share 1 photos"
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    await _land(fh, offer, [data])
+    async with session_scope() as s:
+        await shares._end(s, offer.share_id, "done", reason=None, by=None)
+    (ev,) = await shares.events()
+    assert ev["kind"] == "share_arrived" and ev["text"] == "1 photos from The Smiths arrived"
+    card = (await shares.listing(fh.adult, direction="in"))["shares"][0]
+    assert card["new"] is True
+    assert await shares.mark_seen(fh.shared, None) == 0        # a shared screen doesn't clear it
+    assert await shares.mark_seen(fh.adult, [offer.share_id.hex()]) == 1
+    assert await shares.events() == [] and (await shares.unread())["total"] == 0
+
+
+async def test_the_data_cap_line_uses_real_numbers_only(fh, monkeypatch) -> None:
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+    await _deliver(fh, env)
+    card = (await shares.listing(fh.adult, direction="in"))["shares"][0]
+    assert card["data_cap_line"] is None                      # no cap entered: no line, never a guess
+
+    async def capped():
+        return dr.Settings(enabled=True, cap_accepted_at=1.0, monthly_cap_gb=1)
+
+    monkeypatch.setattr(ds, "load_settings", capped)
+    await _q("INSERT INTO friend_houses_direct_usage (day, friend_id, direction, bytes) VALUES "
+             "(current_date, 'fthem', 'in', :b)", b=dr.GB - 10 * offer.total)
+    card = (await shares.listing(fh.adult, direction="in"))["shares"][0]
+    assert card["data_cap_line"] == "This uses about 10% of what's left this month."
+    assert shares.cap_line(100, 0) == "This month's data cap is used up already."
+    assert shares.cap_line(300, 100) == "This is more than what's left of this month's data cap."

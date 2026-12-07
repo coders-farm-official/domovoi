@@ -5008,6 +5008,11 @@ async def admin_friend_houses_status() -> dict[str, Any]:
 
     out["house_name"] = await friending.house_name()
     out["unread"] = await messages.unread_total()
+    # Photos between friend houses (1.6.0): offers waiting here and arrivals
+    # nobody has looked at, beside the messages' count.
+    from domovoi.friend_houses import shares as fh_shares
+
+    out["shares_unread"] = await fh_shares.unread()
     out["invite_days"] = await friending.invite_days_default()
     out["changes"] = await friending.recent_changes()  # new friends, shared lists (R6 FH-8)
     out["notice"] = await friending.notice()  # e.g. a friend file closed after failed tries
@@ -5349,8 +5354,9 @@ async def admin_friend_houses_unread() -> dict[str, Any]:
     """How many messages in the house inbox are unread, and nothing else:
     for Home's "needs attention" (no names, no text)."""
     from domovoi.friend_houses import messages
+    from domovoi.friend_houses import shares as fh_shares
 
-    return {"unread": await messages.unread_total()}
+    return {"unread": await messages.unread_total(), "shares": (await fh_shares.unread())["total"]}
 
 
 @app.get("/v1/admin/friend-houses/conversations/{house}", dependencies=_FH_HOUSEHOLD)
