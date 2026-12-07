@@ -642,10 +642,11 @@ new Domovoi release once a day, without installing it (an admin can turn
 that off). One download stays current by itself: the
 Android app for phones, which the installer puts on the server with its
 other downloads (whatever the answer, as it does the voices and models),
-is kept current on a box answered **Yes, always**: it fetches the newer app
-an update names (from the project's GitHub release, once per start with
-retries); under **Sometimes** it waits for the admin's **Download the app
-to this server**, as big downloads do. On a Windows install that includes the
+is kept current on a box answered **Yes, always** or **Sometimes**, or not
+answered yet: it fetches the newer app an update names (from the project's
+GitHub release, once per start with retries, each file held to its pinned
+size, SHA-256 and the release key's signature); under **No** it never does,
+and an admin uploads the files instead. On a Windows install that includes the
 Windows part of **Update Domovoi**: the tray on the PC downloads the
 release's `DomovoiSetup.exe`, its manifest and their signatures from
 github.com, after an admin asked for it in the dashboard or chose it in the
