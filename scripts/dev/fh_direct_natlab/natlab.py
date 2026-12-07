@@ -196,7 +196,7 @@ class HouseSpec:
               "blocked" (keeps, but the router drops all UDP).
     outer:    None, "cgn" (carrier NAT: a second router on 100.64.0.0/10 in
               front, run by the internet provider) or "isp_box" (two routers
-              in a row: the provider's box on 192.168.0.0/24 in front).
+              in a row: the provider's box on 172.16.0.0/24 in front).
     forward:  "", "inner" or "both": a manual port forward of 6372/udp
               (a DNAT rule) on the house's own router, or on both routers;
               the house's "I set up a port forward" switch is on with it.
@@ -287,7 +287,7 @@ def build_house(lab: Lab, tag: str, spec: HouseSpec, *, v6_site: str, router: st
     public = lab.next_public()
     if spec.outer:
         outer = f"{PREFIX}{tag}-o"
-        mid = "100.64.0" if spec.outer == "cgn" else "192.168.0"
+        mid = "100.64.0" if spec.outer == "cgn" else "172.16.0"
         build_router(lab, outer, INET, f"{public}/24", "198.51.100.1", f"{mid}.1/24")
         build_router(lab, inner, outer, f"{mid}.2/24", f"{mid}.1", "192.168.1.1/24")
         # The provider's NAT (or box) keeps one mapping per port; the house's

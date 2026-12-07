@@ -42,7 +42,7 @@ as at many real homes), except in `same_network`, where the second house is
 | changes port (per destination) | `MASQUERADE --random-fully` |
 | UDP blocked | keeps port, plus `FORWARD -p udp -j DROP` |
 | carrier NAT | a second "keeps port" router in front, on 100.64.0.0/24 |
-| two routers in a row | a second "keeps port" router in front, on 192.168.0.0/24 |
+| two routers in a row | a second "keeps port" router in front, on 172.16.0.0/24 |
 | port forward | `DNAT` of 6372/udp to the house (on its own router, or on both) |
 | UPnP | the same DNAT, plus the router's UPnP answer filled into the helper's report |
 | IPv6 | a global address (2001:db8::/32) behind a stateful firewall: replies in, nothing unasked in |
