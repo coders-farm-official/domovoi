@@ -290,6 +290,43 @@ async def test_the_query_token_still_reads(material) -> None:
         assert (await c.post("/device", params={"device_token": DEVICE})).status_code == 401
 
 
+@pytest.mark.asyncio
+async def test_the_middleware_mints_from_the_gates_own_database(monkeypatch, material) -> None:
+    """The cookie is minted through admin_auth.session_scope, the same seam
+    the gate validated the token through (CI 2026-12-07: the middleware
+    used its own import of the real session while a test faked the gate's,
+    so with a token row left in the lane it minted a cookie the faked gate
+    could not read back, and a later "no credential" request carrying it
+    became a 503)."""
+    from contextlib import asynccontextmanager
+
+    from web.backend.middleware import MediaCookieMiddleware
+
+    used: list[str] = []
+    faked = admin_auth.session_scope
+
+    @asynccontextmanager
+    async def recording_scope():
+        used.append("gate-scope")
+        async with faked() as s:
+            yield s
+
+    monkeypatch.setattr(admin_auth, "session_scope", recording_scope)
+    app = MediaCookieMiddleware(_app())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get("/read", headers={HEADER: DEVICE, "Host": "192.168.1.20:6370"})
+        assert r.status_code == 200
+        [header] = [h for h in r.headers.get_list("set-cookie") if h.startswith(NAME)]
+        assert "gate-scope" in used
+        # ...and the gate reads back what was minted.
+        name, value = header.split(";", 1)[0].split("=", 1)
+        c.cookies.clear()
+        c.cookies.set(name, value)
+        assert (await c.get("/read")).status_code == 200
+        c.cookies.clear()
+        assert (await c.get("/read")).status_code == 401
+
+
 def test_the_cookie_name_is_port_qualified() -> None:
     assert admin_auth.media_cookie_name("192.168.1.20:6370") == f"{NAME}_6370"
     assert admin_auth.media_cookie_name("[fd00::1]:6390") == f"{NAME}_6390"
@@ -490,32 +527,45 @@ EXPECTED_READ_GATE_WRITES = {
 }
 
 
-def _calls(dependant) -> list:
-    out = []
+def _gate_names(dependant) -> set[str]:
+    """Qualified names (``module.function``) of every dependency in the
+    tree: by name, not identity, so a re-imported module cannot make the
+    walk silently match nothing."""
+    out: set[str] = set()
     for d in dependant.dependencies:
-        out.append(d.call)
-        out.extend(_calls(d))
+        call = d.call
+        out.add(f"{getattr(call, '__module__', '')}.{getattr(call, '__qualname__', '')}")
+        out |= _gate_names(d)
     return out
 
 
-def test_the_non_get_routes_on_the_read_gate_are_a_closed_list() -> None:
-    from fastapi.routing import APIRoute
+_READ_GATE = f"{admin_auth.__name__}.require_device_read"
+_STRONG_QUALIFIED = {f"{admin_auth.__name__}.{n}" for n in _STRONG}
 
+
+def test_the_non_get_routes_on_the_read_gate_are_a_closed_list() -> None:
     from domovoi.main import app as core_app
+    from domovoi.tests.route_walk import iter_route_contexts
     from web.backend.main import app as web_app
 
     found = {}
+    walked = 0
     for service, app in (("web", web_app), ("core", core_app)):
-        for route in app.routes:
-            if not isinstance(route, APIRoute):
+        # iter_route_contexts, not isinstance(APIRoute): from FastAPI 0.139
+        # an included router is one entry and the isinstance walk sees
+        # nothing (domovoi/tests/route_walk.py; CI runs the newer one).
+        for route in iter_route_contexts(app.routes):
+            dependant = getattr(route, "dependant", None)
+            if dependant is None:
                 continue
-            calls = _calls(route.dependant)
-            if admin_auth.require_device_read not in calls:
+            walked += 1
+            names = _gate_names(dependant)
+            if _READ_GATE not in names:
                 continue
-            strong = any(getattr(c, "__name__", "") in _STRONG
-                         and getattr(c, "__module__", "") == admin_auth.__name__ for c in calls)
-            for method in sorted(set(route.methods) - {"GET", "HEAD"}):
+            strong = bool(names & _STRONG_QUALIFIED)
+            for method in sorted(set(getattr(route, "methods", None) or ()) - {"GET", "HEAD"}):
                 found[(service, method, route.path)] = strong
+    assert walked > 200, f"the walk saw only {walked} routes"
     assert found == EXPECTED_READ_GATE_WRITES
     only_read = sorted(k for k, strong in found.items() if not strong)
     assert only_read == [("web", "POST", "/api/documents/convert/docx"),

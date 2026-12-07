@@ -24,7 +24,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from domovoi import admin_auth
-from domovoi.db.session import session_scope
 from domovoi.transport_guard import lan_origin_regex
 
 from web.backend.api.csrf_guard import REQUESTED_WITH_HEADER
@@ -339,7 +338,12 @@ async def _media_cookie_header(scope: Scope) -> bytes | None:
     name = admin_auth.media_cookie_name(request.headers.get("host"))
     current = request.cookies.get(name)
     try:
-        async with session_scope() as s:
+        # admin_auth's OWN session_scope, looked up at call time: the one
+        # the gate that validated this request's token used. Minting from a
+        # different database than the gate checked against (a test's fake
+        # auth over a real lane) handed out cookies that gate could not
+        # read back, so a later request carrying one fell into a 503.
+        async with admin_auth.session_scope() as s:
             minted = await admin_auth.refresh_media_cookie(s, current)
     except Exception as e:  # noqa: BLE001 — never fail the answer for it
         log.warning("media cookie not issued: %s", e)

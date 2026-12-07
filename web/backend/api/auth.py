@@ -287,7 +287,12 @@ class PasswordChangeRequest(BaseModel):
     new_password: str = Field(..., min_length=10, max_length=256)
 
 
-@router.get("/media-cookie", dependencies=[Depends(admin_auth.require_device)])
+@router.get(
+    "/media-cookie",
+    status_code=204,
+    response_class=Response,
+    dependencies=[Depends(admin_auth.require_device)],
+)
 async def media_cookie_touch() -> Response:
     """Renew this browser's read-only media cookie (R7F-WEB-1). The work is
     the gate's: a valid ``X-Device-Token`` marks the request, and
