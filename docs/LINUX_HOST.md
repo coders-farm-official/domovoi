@@ -511,11 +511,24 @@ check it. To get the same check by hand, use `install.sh`, or give
 checked either way. On top
 of the manual steps it pre-downloads what the core would otherwise fetch
 at its first boot: the Ollama models for the box's memory (`--tier`), the
-Whisper model, the Piper voice and the room image; and the phone app
+Whisper model, the Piper voice and the room image; the wake words (Domovoi's
+own wake word, `domovoi_v1`, about 0.2 MB, and openWakeWord's 17 base models,
+about 19 MB, each held to its pinned SHA-256: rooms and phones in room mode
+need them to wake); and the phone app
 (the Android app `android/release.json` names, about 100 MB, from the
 project's GitHub release), so the server can hand it to phones that have
-no internet. The phone app is fetched whatever `--internet` says, like the
-rest, but it never stops the install: without internet the run finishes,
+no internet. Everything here is fetched whatever `--internet` says, `never`
+included: that answer is the house's for later, and a box set up with no
+internet at all uses the [offline kit](OFFLINE_KIT.md). The wake words never
+stop the install: without internet the run finishes and says "The wake words
+couldn't be downloaded"; the server then fetches Domovoi's wake word itself
+when it can reach the internet, and an admin gets the base models with
+**Refresh caches** (Settings → Household → Rooms → prepare a room's SD card),
+and a later run tries again. With `--internet never` the server fetches
+neither and **Refresh caches** is refused, so the run says to run the
+installer again when the box has internet, or to set Internet to Yes or
+Sometimes and press **Refresh caches**. The phone app is fetched the same way, and it
+never stops the install either: without internet the run finishes,
 and its summary says "The phone app couldn't be downloaded: this server
 needs the internet once, at some point, to put it here (or upload it in
 Settings)"; a later run tries again, and Settings → Phones & browsers →

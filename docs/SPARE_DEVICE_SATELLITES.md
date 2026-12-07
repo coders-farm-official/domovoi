@@ -421,7 +421,7 @@ with its own home-screen icon, **Domovoi Room**.
 | The Domovoi app | From your own server: the QR code's page offers it. The server gets it when Domovoi is installed ([below](#getting-the-app-onto-the-server)). |
 | Its charger | A satellite listens all day. Turn on the phone's battery-protection (charge limit) setting if it has one, and never use a phone whose battery has swollen. |
 | Your home Wi-Fi | Room mode uses Wi-Fi (or a wired dock) only, never mobile data: with no Wi-Fi it is offline. |
-| The server's wake-word models | The phone runs the same openWakeWord models as a Pi, fetched from your server. On the dashboard, **Settings → Household → Rooms → prepare a room's SD card → Refresh caches** once (it downloads them; it needs the internet that one time). A Pi you prepared already did this. |
+| The server's wake-word models | The phone runs the same openWakeWord models as a Pi, fetched from your server. The install downloads them; if it had no internet then, on the dashboard, **Settings → Household → Rooms → prepare a room's SD card → Refresh caches** once (it needs the internet that one time). A Pi you prepared already did this. |
 | A room code | On the dashboard, **Settings → Household → Rooms → add a spare device**: a QR code (a link to your server's join page with the code in it) and a line of text that starts `domovoi-room:1?…`. It names your server, the server's key and the room. It holds no secret. |
 
 #### Getting the app onto the server

@@ -189,11 +189,13 @@ async def test_the_file_route_serves_the_old_release_until_the_new_one_is_here(t
 @pytest.mark.parametrize("policy,old_cached,go", [
     ("always", True, True),
     ("always", False, False),      # the first download is the install's or an admin's, never the core's
-    ("sometimes", True, False),    # big automatic downloads stay off (docs/INTERNET.md)
+    # Owner decision 2026-12-07 ("D"): "sometimes" and an unanswered
+    # question keep the app current too; only "never" refuses.
+    ("sometimes", True, True),
     ("sometimes", False, False),
     ("never", True, False),
     ("never", False, False),
-    ("", True, False),             # not answered: every default stays as it was
+    ("", True, True),
     ("", False, False),
 ])
 def test_the_automatic_refresh_decision(tmp_path, cache, policy, old_cached, go):
@@ -242,13 +244,40 @@ def test_the_refresh_fetches_the_new_release_where_an_admin_put_the_old_one(tmp_
     assert aa.status(m)["current_ready"] is True and not old.exists()
 
 
-@pytest.mark.parametrize("policy", ["never", "sometimes", ""])
-def test_the_refresh_downloads_nothing_unless_internet_is_always(tmp_path, cache, github, fresh_job, policy):
-    put_old(cache)
+@pytest.mark.parametrize("policy", ["sometimes", ""])
+def test_the_refresh_also_runs_under_sometimes_and_unanswered(tmp_path, cache, github, fresh_job, policy):
+    """The same signed, pinned fetch as under "always": every file held to
+    its size, SHA-256 and the release key before the old release goes."""
+    old = put_old(cache)
     m = load(tmp_path, manifest_doc(GOOD))
     with egress.override_policy(policy):
-        _run(aa.auto_refresh(lambda: m, delays=(0.0,), sleep=_no_wait))
-    assert github.seen == [] and aa._auto["state"] == "skipped"
+        why = _run(aa.auto_refresh(lambda: m, delays=(0.0,), sleep=_no_wait, poll=0.01))
+    assert "is on this server" in why and aa._auto["state"] == "done"
+    assert github.seen, "it downloaded"
+    assert aa.status(m)["current_ready"] is True and not old.exists()
+
+
+def test_the_refresh_downloads_nothing_under_never(tmp_path, cache, github, fresh_job):
+    put_old(cache)
+    m = load(tmp_path, manifest_doc(GOOD))
+    with egress.override_policy("never"):
+        why = _run(aa.auto_refresh(lambda: m, delays=(0.0,), sleep=_no_wait))
+    assert github.seen == [] and aa._auto["state"] == "skipped" and "turned off" in why
+
+
+def test_the_refresh_keeps_a_file_the_release_key_did_not_sign_out(tmp_path, cache, github, fresh_job):
+    """Under "sometimes" too: a replaced asset is refused, the old release
+    keeps serving."""
+    from domovoi.tests.test_android_app import fixture as apk
+
+    old = put_old(cache)
+    m = load(tmp_path, manifest_doc(GOOD))
+    github.files = {aa.file_name(VERSION, "arm64-v8a"): apk("other-arm64-v8a.apk"),
+                    aa.file_name(VERSION, "armeabi-v7a"): GOOD["armeabi-v7a"]}
+    with egress.override_policy("sometimes"):
+        _run(aa.auto_refresh(lambda: m, delays=(0.0,), sleep=_no_wait, poll=0.01))
+    assert aa._auto["state"] == "failed"
+    assert aa.status(m)["current_ready"] is False and old.exists()
 
 
 def test_the_refresh_never_makes_the_first_download(tmp_path, cache, github, fresh_job):
