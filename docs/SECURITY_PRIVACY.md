@@ -157,8 +157,10 @@ lets you make rather than one it checks.
 
 **And it is stored in the clear.** The plaintext token is in Postgres, in
 `~/.domovoi/device-token.txt`, in the settings page's DOM, in every paired
-browser's `localStorage`, in the phone's DataStore — and, because media
-loads carry it as `?device_token=`, in the server's own access log. Anyone
+browser's `localStorage`, in the phone's DataStore — and, because the phone
+apps' media loads (and a dashboard pointed at another Domovoi) carry it as
+`?device_token=`, in the server's own access log, blanked there since
+2026-10-16. Anyone
 already signed in on a browser in the house can read it without re-entering
 a password. **Do not reuse a password from anywhere else as the household
 token.**
@@ -403,6 +405,28 @@ same token as a `?device_token=` query parameter. Nothing that writes looks
 at the query — a token in a URL lands in history and logs, which is a
 reasonable price for rendering a thumbnail and not for changing a file.
 
+**The read-only media cookie.** The routes a page loads by URL — pictures,
+video streams and posters, the raw document serves and exports, file and
+audiobook downloads, chat uploads and draft exports, wake-word clips — wear
+their own gate, `require_device_media`. It takes everything
+`require_device_read` takes, plus one more credential on GET and HEAD
+only: the **media cookie** (`domovoi_media_<port>`). The web process sets
+it, HttpOnly and SameSite=Strict, on the answer to any request whose
+household token checked out. Its value is an expiry and an HMAC over that
+expiry and the household token's stored hash, keyed by a random server key
+kept in the database: it never holds the token, and the token cannot be
+worked out from it. It lasts 24 hours (the dashboard renews it every 4),
+and rotating or changing the household token ends every cookie at once.
+With it, the dashboard puts no token in the URLs it loads from its own
+server; only a URL on another Domovoi (the server switcher) still carries
+`?device_token=`, since a SameSite=Strict cookie does not ride a
+cross-site `<img>`. The phone apps still send `?device_token=` until their
+loaders move. No other gate reads the cookie: `require_device_read` and
+every write ignore it. **For now, plugin device-tier GETs take it too**
+(a plugin cannot yet mark which of its reads a page loads by URL), so the
+cookie also opens plugins' household reads until that marker exists. Like
+every cookie on a plain-HTTP address, it reaches every port of the host.
+
 **Reading what the household said is for paired devices only.** Every turn
 anybody speaks to Domovoi is written down (`conversation_log`), and so is
 what the house keeps about a person. Reading any of it back used to need
@@ -427,10 +451,12 @@ They take the READ half of the device tier, `require_device_read`, the same
 gate as the Documents, Files, Images and Videos reads: the household token
 (header) or an admin Bearer, the dashboard's session cookie, or the
 household token as `?device_token=`. The gate takes the query on every one
-of these reads, as it does on every read of that tier, but the dashboard
-only puts it in the two a browser fetches by URL (a chat image, a clip's
-`<audio>`); its JSON reads send the header, so the token does not land in
-a URL for them. No credential, a stale token or a wrong query token is
+of these reads, as it does on every read of that tier. The two a browser
+fetches by URL (a chat image, a clip's `<audio>`) wear
+`require_device_media` instead, which also takes the read-only media cookie
+above; on its own server the dashboard puts no token in their URLs (the
+cookie carries them), and its JSON reads send the header, so the token does
+not land in a URL for any of them. No credential, a stale token or a wrong query token is
 `401`, and the pre-setup grace still applies. They are device tier rather
 than admin because the people reading them are the household — somebody
 checking what they asked the kitchen this morning from their own phone —
