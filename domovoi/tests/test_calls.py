@@ -767,6 +767,39 @@ async def test_nothing_records_when_a_phone_could_be_rung(db_session, monkeypatc
 # ─── Ask first ───────────────────────────────────────────────────────────
 
 
+async def test_ask_first_fails_closed_when_the_setting_cant_be_read(monkeypatch):
+    # Owner, 2026-12-07: an unreadable setting rings the room and asks;
+    # the microphone never opens unasked.
+    import contextlib
+
+    from domovoi.db import session as session_module
+
+    @contextlib.asynccontextmanager
+    async def broken():
+        raise OSError("database down")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(session_module, "session_scope", broken)
+    assert await calls_store.asks_first_now("office") is True
+    assert await calls_store.asks_first_now("office", away=True) is True
+    assert await calls_store.asks_first_now(None) is False             # no room, nothing to ask
+
+
+@requires_db
+async def test_ask_first_fails_closed_when_quiet_hours_cant_be_read(db_session, monkeypatch):
+    from domovoi import quiet_hours
+
+    await _house(db_session)
+    async with session_scope() as s:
+        await calls_store.set_asks_first(s, "office", True)
+
+    async def broken(room_id, **kw):
+        raise RuntimeError("quiet hours unreadable")
+    monkeypatch.setattr(quiet_hours, "is_quiet", broken)
+    assert await calls_store.asks_first_now("office") is True
+    assert await calls_store.asks_first_now("kitchen") is False        # setting off: nothing to ask
+
+
 @requires_db
 async def test_ask_first_is_off_by_default_and_rings_first_in_quiet_hours(db_session, monkeypatch):
     from datetime import datetime, timezone

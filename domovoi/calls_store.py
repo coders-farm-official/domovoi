@@ -442,11 +442,12 @@ async def asks_first_now(room_id: str | None, *, away: bool = False, now: dateti
     """Whether a call into ``room_id`` must ring the room first, whatever
     its accept mode: the room's "Ask first for calls from away and in quiet
     hours" is on, and the call is from away (a later phase) or the room is
-    in its quiet hours. Off by default (owner, 2026-12-07). A database that
-    can't answer leaves the room's accept mode to decide, as before 1.6.0."""
-    # TODO(owner decision pending, review of 670d2e8ab fix 7): whether a
-    # database that can't be read should fail OPEN here (the accept mode
-    # decides, today) or CLOSED (the room rings first). Asked 2026-12-07.
+    in its quiet hours. Off by default (owner, 2026-12-07).
+
+    Fails CLOSED (owner, 2026-12-07): when the setting or the room's quiet
+    hours can't be read, the call rings the room and asks first. A rare
+    extra question is the cheap failure; a microphone opened unasked at
+    night is not."""
     if not room_id:
         return False
     from domovoi import quiet_hours
@@ -455,14 +456,18 @@ async def asks_first_now(room_id: str | None, *, away: bool = False, now: dateti
     try:
         async with session_scope() as s:
             on = await asks_first(s, room_id)
-    except Exception as e:  # noqa: BLE001 — the accept mode decides
-        log.debug("calls: ask-first for %r unreadable (%s)", room_id, type(e).__name__)
-        return False
+    except Exception as e:  # noqa: BLE001 — unreadable: ask first
+        log.warning("calls: ask-first for %r unreadable (%s); asking first", room_id, type(e).__name__)
+        return True
     if not on:
         return False
     if away:
         return True
-    return await quiet_hours.is_quiet(room_id, now=now)
+    try:
+        return bool(await quiet_hours.is_quiet(room_id, now=now))
+    except Exception as e:  # noqa: BLE001 — unreadable quiet hours: ask first
+        log.warning("calls: quiet hours for %r unreadable (%s); asking first", room_id, type(e).__name__)
+        return True
 
 
 # ─── The call log ───────────────────────────────────────────────────────

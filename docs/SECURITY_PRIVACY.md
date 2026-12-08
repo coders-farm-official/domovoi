@@ -5386,6 +5386,8 @@ a record of when someone was home.
 hours**, off by default. With it on, a call into that room during its quiet
 hours rings the room first ("Sam is calling from a phone. Should I let them
 in?") and opens only when someone there says yes.
+If the setting or the room's quiet hours can't be read, the call rings and
+asks first: it fails closed, and never opens the microphone unasked.
 
 **Limits.** A room starts at most 10 calls in 10 minutes (refused ones
 count); one room rings one person at most 6 times an hour; a phone calls
