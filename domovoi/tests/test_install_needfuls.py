@@ -97,7 +97,12 @@ def test_under_never_the_snippets_preamble_leaves_the_hub_online(tmp_path):
     domovoi.config (apply_process_env) and huggingface_hub's own reading of
     its constant. No download is made."""
     lines = _snippet("PY_WHISPER").splitlines()
-    preamble = "\n".join(ln for ln in lines if not ln.startswith("print(download_model"))
+    # Up to the download: drop the faster_whisper import (not installed in
+    # CI's test environment) and the download itself.
+    preamble = "\n".join(
+        ln for ln in lines
+        if not ln.startswith(("print(download_model", "import_faster_whisper()",
+                              "from faster_whisper")))
     probe = preamble + (
         "\nimport domovoi.config, huggingface_hub.constants as c"
         "\nfrom domovoi import egress"
