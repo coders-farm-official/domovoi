@@ -213,14 +213,12 @@ async def rename_person(person_id: int, payload: PersonRename) -> Person:
     if outcome == "missing":
         raise HTTPException(status_code=404, detail=f"person {person_id} not found")
     if outcome == "taken":
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Someone else is already called {name}. Voice ID can't tell two "
-                "people with one name apart when the name is said, so pick "
-                "another (add a surname or use a nickname)."
-            ),
-        )
+        from domovoi.db.repositories import name_taken_text
+
+        async with session_scope() as s:
+            found = await PeopleRepository(s).find_by_name(name)
+        other = next((n for pid, n in found if pid != person_id), name)
+        raise HTTPException(status_code=409, detail=name_taken_text(other))
     return await get_person(person_id)
 
 

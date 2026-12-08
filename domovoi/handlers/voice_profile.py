@@ -2275,21 +2275,34 @@ class VoiceProfileHandler(Handler):
         """``saved``: given, it gets ``(sample_id, person_id, name)`` of the
         sample saved (:meth:`_go_on`).
 
-        The "no" to "I already know someone called X. Is that you?": a
-        new person called X, on purpose, with this clip as their satellite
-        sample for ``room_id``. The opt-out list first, under the name lock
-        like every enrolment. From then on "my name is X" from a voice
-        neither of them is matched as meets the two-namesakes refusal."""
+        The "no" to "I already know someone called X. Is that you?". Since
+        1.6.0 one name is one person, whatever its case (``PeopleRepository
+        .create`` refuses): the speaker is told to use a different name or
+        add a last name, and nobody is added. Only when the other X was
+        forgotten since the question is a new X added, with this clip as
+        their satellite sample for ``room_id``. The opt-out list first,
+        under the name lock like every enrolment."""
         if await self._is_denylisted(embedding, session):
             return Response(
                 text="I wasn't able to save that voice profile.",
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
+        from domovoi.db.repositories import name_taken_text
+
         people = PeopleRepository(session)
         try:
             await people.lock_names()
             others = await people.find_by_name(name)
+        except Exception as e:
+            log.warning("namesake check failed for name=%s: %s", name, e)
+            others = None
+        if others:
+            return Response(text=name_taken_text(others[0][1]), session_id=ctx.session_id,
+                            matched_handler=self.name)
+        try:
+            if others is None:
+                raise RuntimeError("the names couldn't be read")
             person_id = await people.create(name=name)
             sample_id = await VoiceProfilesRepository(session).add(
                 person_id=person_id,
@@ -2310,16 +2323,9 @@ class VoiceProfileHandler(Handler):
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
-        log.info("enrolled namesake person=%s id=%d (%d before)", name, person_id, len(others))
-        if not others:
-            # The other X was forgotten since the question: no pair to flag.
-            text = f"Got it, {name}."
-        else:
-            text = (
-                f"Okay, I've added you as a new {name}. An admin can give one of "
-                "you a different name in Settings, under People."
-            )
-        return Response(text=text, session_id=ctx.session_id, matched_handler=self.name)
+        # The other X was forgotten since the question: no pair to flag.
+        log.info("enrolled person=%s id=%d (the other was forgotten)", name, person_id)
+        return Response(text=f"Got it, {name}.", session_id=ctx.session_id, matched_handler=self.name)
 
     async def _add_room_sample(
         self,

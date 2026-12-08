@@ -2538,6 +2538,10 @@ are personal.
   memories.
 - *(admin)* **rename**, **forget person**, or delete one wrong voice
   sample.
+- One name is one person: a name someone else already has, even with other
+  capitals ("Joe" and "joe"), is refused when adding or renaming someone, by
+  voice too: "There's already someone called Joe. Use a different name, or
+  add a last name."
 - Make this phone or browser yours: open your name there and press
   **this is me** (or pick your name in **Who's using this browser?** on
   Home). What you play on it then counts as your listening, your private
@@ -2554,8 +2558,10 @@ are personal.
   you say **this is me** on it again. Each person's page lists their
   phones and browsers and how each was added; an admin can remove one.
 
-**If something's wrong:** two people with the same name: an admin renames
-one on [Settings → Household → People](#settings/people). "That was too
+**If something's wrong:** two people with the same name (from before
+1.6.0, or with other capitals): Domovoi won't guess between them, so
+neither can be called by voice; an admin renames one on
+[Settings → Household → People](#settings/people). "That was too
 short for me to tell who's talking": a very short request ("who am I?")
 can be too little voice to tell; ask with a few more words ("who am I,
 Domovoi?"). It doesn't mean Domovoi has forgotten you.

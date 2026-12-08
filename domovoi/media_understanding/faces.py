@@ -714,8 +714,7 @@ async def person_for_name(s: Any, name: str) -> int:
         raise Refused(f"two people are called {name}; pick one of them instead")
     if found:
         return found[0][0]
-    return int((await s.execute(text(
-        "INSERT INTO people (name, notes) VALUES (:n, NULL) RETURNING id"), {"n": name})).scalar())
+    return await repo.create(name=name)
 
 
 async def group_person(s: Any, gid: int) -> int | None:

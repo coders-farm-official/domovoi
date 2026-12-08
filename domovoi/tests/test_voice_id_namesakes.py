@@ -251,57 +251,23 @@ async def test_my_name_at_a_satellite_for_someone_known_asks_then_adds_a_room_sa
         )).scalar_one() == 0
 
 
-NEW_NAMESAKE = (
-    "Okay, I've added you as a new Priya. An admin can give one of you a "
-    "different name in Settings, under People."
-)
+async def test_no_adds_nobody_one_name_is_one_person(room) -> None:
+    """1.6.0 (calls test round; reverses the 2026-10-15 "no adds another
+    Priya"): one name is one person whatever its case, because two Priyas
+    could never be told apart by voice ("call Priya"). The "no" to "Is that
+    you?" is told to use a different name or add a last name, and nobody
+    is added."""
+    from domovoi.db.repositories import name_taken_text
 
-
-async def test_no_enrols_a_new_namesake_from_the_same_clip(room) -> None:
-    """Owner decision 2026-10-15: "no" to "Is that you?" is a different
-    Priya, added at once (no "tell me your full name" first). From then
-    on "my name is Priya" from a voice neither of them is matched as meets
-    the two-namesakes refusal; the one the voice names is told so."""
     priya = await _person("Priya", (PRIYA_OFFICE, "office"))
     asked = await room.say("My name is Priya.", STRANGER)
     assert _reply(asked) == ROOM_QUESTION
-    # The QUESTION's clip is the new person's, whoever says the no — and a
-    # no in a voice unlike it isn't mixed in (2026-11-16: an answer that
-    # sounds like the introduction is more of the voice).
     no = await room.say("No.", PRIYA_HERE, trigger="followup")
-    assert _reply(no) == f"{NEW_NAMESAKE} {COUNT_TEXT}"
-    people = await _people()
-    assert [n for _, n in people] == ["Priya", "Priya"]
-    newcomer = people[1][0]
+    assert _reply(no) == name_taken_text("Priya")
+    assert no["expect_followup"] is False
+    assert [n for _, n in await _people()] == ["Priya"]
     assert await _samples(priya) == [("satellite", "office")]
-    assert await _samples(newcomer) == [("satellite", ROOM)]
-    async with SessionLocal() as s:
-        blob = (await s.execute(
-            text("SELECT embedding FROM voice_profiles WHERE person_id = :p"), {"p": newcomer},
-        )).scalar_one()
-    np.testing.assert_allclose(
-        np.frombuffer(bytes(blob), dtype=np.float32),
-        np.frombuffer(await _vec(STRANGER), dtype=np.float32), atol=1e-6,
-    )
-    assert (await room.pending())["stage"] == "count"
-
-    # The first Priya, unknown to this room's mic: never guessed.
-    again = await room.say("My name is Priya.", PRIYA_HERE)
-    assert _reply(again) == _more_than_one("Priya")
-    assert again["expect_followup"] is False
-    # The newcomer from a mic that doesn't know their voice either.
-    other_mic = np.full(16_000, 4444, dtype=np.int16).tobytes()
-    assert _reply(await room.say("My name is Priya.", other_mic)) == _more_than_one("Priya")
-    # The newcomer as this room hears them: named by voice, not a guess.
-    # (Its one sample is the one-second introduction's, so the room goes on
-    # to learn it better: still no third Priya.)
-    assert _reply(await room.say("My name is Priya.", STRANGER)) == (
-        "I already know you, Priya. Let me learn your voice better here: count "
-        "from one to ten for me, at your normal voice."
-    )
-    assert len(await _people()) == 2
-    assert await _samples(priya) == [("satellite", "office")]
-    assert await _samples(newcomer) == [("satellite", ROOM)]
+    assert await room.pending() is None
 
 
 async def test_a_no_after_the_other_was_forgotten_just_enrols(room) -> None:
@@ -715,7 +681,7 @@ def test_rename_refuses_a_name_someone_else_has_and_sorts_out_a_pair() -> None:
     with _web() as c:
         taken = c.patch(f"/api/people/{sam}", json={"name": "  ALEX "})
         assert taken.status_code == 409, taken.text
-        assert taken.json()["detail"].startswith("Someone else is already called ALEX.")
+        assert taken.json()["detail"] == "There's already someone called Alex. Use a different name, or add a last name."
         assert c.get(f"/api/people/{sam}").json()["name"] == "Sam"
 
         # Two Alexes: renaming one tells them apart, for the roster and voice.

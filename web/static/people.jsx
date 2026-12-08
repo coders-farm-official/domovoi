@@ -268,13 +268,12 @@ const PersonVoiceRelearn = ({ person, voiceId }) => {
 
 /* ---- Same name as somebody else ---------------------------- */
 /*
- * One name, one person (handlers/voice_profile.py): voice enrolment makes
- * a second person with a name only when told to (a "no" to "I already know
- * someone called X. Is that you?"), and the rename below refuses one
- * someone else has (409). People who share a name (that "no", an
- * enrolment from before the rule, a parent and child) are flagged here, because when
- * the name is said Domovoi won't guess which of them is meant — "my name
- * is …" and "who am I" both send the speaker to this page.
+ * One name, one person (PeopleRepository.create / rename, 1.6.0): no path
+ * adds or renames a person to a name someone else has, whatever its case.
+ * People who already share a name (from before the rule, "Joe" and "joe")
+ * keep working and are flagged here, because when the name is said
+ * Domovoi won't guess which of them is meant — "my name is …", "who am
+ * I" and "call …" all send the speaker to this page.
  */
 const PersonNamesakes = ({ person }) => (
   <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-soft)',
@@ -287,7 +286,8 @@ const PersonNamesakes = ({ person }) => (
       When someone says “my name is {person.name}”, Domovoi won’t guess which one they are.
       If these are the same person, forget the extra one (below); they can then say
       “my name is {person.name}” wherever Domovoi doesn’t know their voice yet.
-      If they are different people, rename one of them.
+      If they are different people, rename one of them (add a last name): until then
+      neither can be called by voice (“call {person.name}”).
     </div>
   </div>
 );

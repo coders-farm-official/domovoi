@@ -454,6 +454,21 @@ class ConversationLogRepository:
         )
 
 
+class NameTaken(ValueError):
+    """A person's name another person already has, compared as
+    :meth:`PeopleRepository.name_key` compares (case, Unicode case folding,
+    NFC and spacing aside). ``existing``: that person's name as stored."""
+
+    def __init__(self, existing: str) -> None:
+        self.existing = existing
+        super().__init__(name_taken_text(existing))
+
+
+def name_taken_text(existing: str) -> str:
+    """The one plain refusal every path that names a person says."""
+    return f"There's already someone called {existing}. Use a different name, or add a last name."
+
+
 class PeopleRepository:
     #: The ``pg_advisory_xact_lock`` key every writer of a person's NAME
     #: takes first (voice enrolment, the People page's rename): the
@@ -467,6 +482,18 @@ class PeopleRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self.s = session
+
+    @staticmethod
+    def name_key(name: str | None) -> str:
+        """How two people's names compare (1.6.0): NFC, Unicode case folding
+        ("Joe" = "joe", "Straße" = "STRASSE"), one space between words.
+        Every path that adds or renames a person goes through
+        :meth:`create` / :meth:`rename`, which refuse a name whose key
+        another person has."""
+        import unicodedata
+
+        folded = unicodedata.normalize("NFC", " ".join((name or "").split())).casefold()
+        return unicodedata.normalize("NFC", folded)
 
     async def lock_names(self) -> None:
         """Hold :data:`NAME_LOCK_KEY` until this transaction ends."""
@@ -491,6 +518,13 @@ class PeopleRepository:
         return "renamed"
 
     async def create(self, *, name: str, notes: str | None = None) -> int:
+        """Add a person called ``name``. Raises :class:`NameTaken` when
+        someone already has that name (:meth:`name_key`), under the names
+        lock: no path makes a second "Joe", not even one spelled "joe"."""
+        await self.lock_names()
+        found = await self.find_by_name(name)
+        if found:
+            raise NameTaken(found[0][1])
         row = await self.s.execute(
             text(
                 """
@@ -531,18 +565,13 @@ class PeopleRepository:
         tell "nobody", "this person" and "more than one" apart. A caller
         that finds more than one must not pick (a parent and child can
         share a name)."""
-        rows = await self.s.execute(
-            text(
-                """
-                SELECT id, name FROM people
-                 WHERE lower(btrim(name)) = lower(btrim(:name))
-                 ORDER BY id
-                 LIMIT 2
-                """
-            ),
-            {"name": name},
-        )
-        return [(int(r[0]), r[1]) for r in rows.all()]
+        # Compared in Python (name_key): Postgres' lower() is no Unicode
+        # case folding. The household's people are a short list.
+        want = self.name_key(name)
+        if not want:
+            return []
+        rows = (await self.s.execute(text("SELECT id, name FROM people ORDER BY id"))).all()
+        return [(int(r[0]), r[1]) for r in rows if self.name_key(r[1]) == want][:2]
 
     async def list_recently_seen(
         self, since: datetime
