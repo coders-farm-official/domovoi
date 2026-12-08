@@ -483,12 +483,28 @@ what is already gone.
   DomovoiHost never recorded the import as finished, and with **Remove
   everything** too (1.5.1). Only Setup's own undo of a first install that
   failed may let such a disk go with `C:\ProgramData\Domovoi`, and only
-  when that install brought nothing back. A Setup that brought back data
-  kept from the last install records it in the install record
-  (`adopted_kept`) before it moves the disk, and from then on every
-  uninstall keeps that disk; Setup's undo of such an install runs as
-  **Keep my data** (and so does an undo that finds no readable install
-  record).
+  when that install brought nothing back and **Keep my data** wasn't
+  asked. A Setup that brought back data kept from the last install
+  records it in the install record (`adopted_kept`) before it moves the
+  disk; from then on, while WSL no longer lists the distro (its import
+  failed, say), every uninstall keeps that disk. On a working install,
+  **Remove everything** still removes it with the distro, as you asked.
+  Setup's undo of such an install runs as **Keep my data** (and so does an
+  undo that finds no readable install record).
+- **A disk DomovoiHost set aside** (`ext4.vhdx.unregistered-<time>` in
+  `C:\ProgramData\Domovoi\distro`: a disk no import finished, moved out of
+  the way before a fresh import) is moved to a `Domovoi-kept-*` folder of
+  its own by every uninstall, before `C:\ProgramData\Domovoi` is deleted:
+  it may hold a house. Its folder's `kept.json` says whether it is known
+  to (brought back from kept data) or may be a half-finished import; Setup
+  offers kept folders that hold a known house first, newest first, then
+  the rest.
+- **A brought-back disk whose import failed** (1.5.1): run Setup again and
+  it imports that same disk in place again (the install record says it
+  was brought back, so Setup doesn't need the kept folder, which is gone
+  by then). DomovoiHost never sets such a disk aside for a new, empty
+  Domovoi: if it can't be loaded, Setup stops saying the data is kept,
+  untouched, in `C:\ProgramData\Domovoi\distro\ext4.vhdx`.
 - **Remove everything and a disk WSL no longer lists:** if WSL no longer
   lists the distro but its disk is still there, a disk that was never
   imported, or that came back from kept data, is moved to a

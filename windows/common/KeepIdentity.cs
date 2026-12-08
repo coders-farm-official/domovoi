@@ -16,6 +16,36 @@ using System.Text.RegularExpressions;
 
 namespace Domovoi.Windows
 {
+    // A brought-back disk (Setup's "use the kept data") whose import failed
+    // (2026-12-08 security review): Setup run again must carry on from it,
+    // and DomovoiHost must never set it aside for a fresh, empty house.
+    public enum LeftDisk { Import, ImportInPlace, Refuse, SetAside }
+
+    public static class KeptImport
+    {
+        // The job step: import in place when asked, or when the install
+        // record says kept data was brought back and its disk is still
+        // there, not imported yet (Setup run again, its kept folder gone).
+        public static bool InPlace(bool asked, bool adopted, bool diskExists, bool imported)
+        {
+            return asked || (adopted && diskExists && !imported);
+        }
+
+        // DomovoiHost's import with a disk already in the distro folder:
+        // imported before, it is the household's (refuse); brought back
+        // (the job, or the install record, says so; a record it can't read
+        // counts as yes), it is imported in place or refused, never set
+        // aside; only a disk of the fresh import itself, killed midway, is
+        // set aside (and the uninstaller keeps that too).
+        public static LeftDisk WithDisk(bool diskExists, bool importedBefore, bool importInPlace, bool keptDisk)
+        {
+            if (importInPlace && !importedBefore) return LeftDisk.ImportInPlace;
+            if (!diskExists) return LeftDisk.Import;
+            if (importedBefore || keptDisk) return LeftDisk.Refuse;
+            return LeftDisk.SetAside;
+        }
+    }
+
     public static class KeptName
     {
         static readonly Regex Name = new Regex(@"^Domovoi-kept-(\d{8}-\d{6})\z");
@@ -23,6 +53,42 @@ namespace Domovoi.Windows
         public static bool IsKept(string folderName)
         {
             return folderName != null && Name.IsMatch(folderName);
+        }
+
+        // kept.json in a kept folder: whether its disk is known to hold a
+        // house (imported, or brought back) or may be a half-finished
+        // import. A folder without it is from before 1.5.1, when only an
+        // imported disk was ever kept: a house.
+        public const string NoteName = "kept.json";
+
+        public static string Note(bool household, string why)
+        {
+            var d = new Dictionary<string, object>();
+            d["v"] = 1;
+            d["household"] = household;
+            d["why"] = why;
+            return Json.Serialize(d);
+        }
+
+        public static bool Household(string noteText)
+        {
+            if (noteText == null) return true;
+            try { return Json.Bool(Json.ParseObject(noteText), "household") != false; }
+            catch (FormatException) { return true; }
+        }
+
+        // The kept folders Setup offers, best first: those holding a house
+        // before those that may not, each newest first (never a half-finished
+        // import ahead of an older real house).
+        public static List<string> Order(IEnumerable<KeyValuePair<string, bool>> folders)
+        {
+            var house = new List<string>();
+            var other = new List<string>();
+            foreach (var f in folders) (f.Value ? house : other).Add(f.Key);
+            house.Sort(StringComparer.Ordinal); house.Reverse();
+            other.Sort(StringComparer.Ordinal); other.Reverse();
+            house.AddRange(other);
+            return house;
         }
 
         // "2026-11-22 21:05" for a kept folder's name, or null.

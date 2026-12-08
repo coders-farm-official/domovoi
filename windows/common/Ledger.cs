@@ -97,6 +97,28 @@ namespace Domovoi.Windows
             return d;
         }
 
+        // For DomovoiHost (the install record is readable by everyone): true
+        // unless the record reads cleanly and says nothing was brought back;
+        // a record that is missing or can't be read counts as brought back
+        // (KeptImport: when in doubt, never replace a disk).
+        public static bool RecordSaysAdoptedKept()
+        {
+            try
+            {
+                using (var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64))
+                using (var k = hklm.OpenSubKey(Paths.RecordKey))
+                {
+                    string text = k == null ? null : k.GetValue(Paths.RecordValue) as string;
+                    if (text == null) return true;
+                    return FromJson(Json.ParseObject(text)).AdoptedKept;
+                }
+            }
+            catch (FormatException) { return true; }
+            catch (System.Security.SecurityException) { return true; }
+            catch (UnauthorizedAccessException) { return true; }
+            catch (System.IO.IOException) { return true; }
+        }
+
         public static Ledger FromJson(Dictionary<string, object> d)
         {
             if (Json.Int(d, "v") != 1) throw new FormatException("install.json: unknown version");

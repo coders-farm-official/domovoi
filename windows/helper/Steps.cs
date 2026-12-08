@@ -456,6 +456,18 @@ namespace Domovoi.Windows.Helper
             }
             if (importInPlace && !File.Exists(Paths.DistroDisk))
                 throw new InvalidOperationException("--import-in-place: there is no kept disk in " + Paths.Distro + " (adopt-kept first)");
+            // Setup run again after a brought-back disk's import failed: its
+            // kept folder is gone, so Setup doesn't ask; the install record
+            // does (2026-12-08 security review).
+            bool hostImported = false;
+            try { var hs = ReadHostFile(Path.Combine(Paths.HostOut, "host-state.json")); hostImported = hs != null && Json.Bool(hs, "imported") == true; }
+            catch (FormatException) { }
+            catch (IOException) { }
+            catch (InvalidOperationException) { }
+            bool inPlace = KeptImport.InPlace(importInPlace, l.AdoptedKept, File.Exists(Paths.DistroDisk), hostImported);
+            if (inPlace && !importInPlace)
+                o.Say("the data brought back from the last install is still waiting in " + Paths.Distro + ": DomovoiHost imports it in place again");
+            importInPlace = inPlace;
             if (lanIp == "auto")
             {
                 Preflight.LanInfo lan = Preflight.Lan();
@@ -481,6 +493,7 @@ namespace Domovoi.Windows.Helper
                 job.RestoreIdentitySha256 = restoreSha;
             }
             job.ImportInPlace = importInPlace;
+            job.KeptDisk = l.AdoptedKept;
 
             // Same inputs, same generation: the host then skips work it did.
             HostJob old = null;
@@ -490,7 +503,7 @@ namespace Domovoi.Windows.Helper
                 && old.Image == job.Image && old.Provision == job.Provision
                 && string.Join("\n", old.ProvisionArgs.ToArray()) == string.Join("\n", job.ProvisionArgs.ToArray())
                 && old.WslConfig == job.WslConfig && old.Kit == job.Kit
-                && old.RestoreIdentitySha256 == job.RestoreIdentitySha256 && old.ImportInPlace == job.ImportInPlace;
+                && old.RestoreIdentitySha256 == job.RestoreIdentitySha256 && old.ImportInPlace == job.ImportInPlace && old.KeptDisk == job.KeptDisk;
             if (!same) l.JobGeneration++;
             if (l.JobGeneration == 0) l.JobGeneration = 1;
             job.Generation = l.JobGeneration;
@@ -538,6 +551,10 @@ namespace Domovoi.Windows.Helper
             try
             {
                 disk = File.Exists(Paths.DistroDisk) || (Directory.Exists(Paths.Distro) && Folders.IsReparse(Paths.Distro));
+                // A disk DomovoiHost set aside (UninstallDisk.IsSetAside) may hold a house too.
+                if (!disk && Directory.Exists(Paths.Distro))
+                    foreach (string f in Directory.GetFiles(Paths.Distro))
+                        if (UninstallDisk.IsSetAside(Path.GetFileName(f))) disk = true;
             }
             catch (IOException) { disk = true; }
             catch (UnauthorizedAccessException) { disk = true; }
