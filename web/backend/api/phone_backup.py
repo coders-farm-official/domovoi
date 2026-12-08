@@ -49,7 +49,7 @@ household (hard links made after an upload is checked, never told to the
 phone, so a phone learns nothing about another person's files it couldn't
 see in Files).
 
-**Edits** (V115, HEIC-ON-PHONE §2b and §6). A phone backs up the latest
+**Edits** (V116, HEIC-ON-PHONE §2b and §6). A phone backs up the latest
 edit of a photo as "<stem>-edited.jpg" beside the original. A new edit
 names the bytes it takes the place of (``replaces_sha256``) and Revert
 asks ``POST /remove``; both only when :func:`replaceable` holds: the name
@@ -709,7 +709,7 @@ async def _manifest_row(s: Any, folder_id: int, rel: str) -> Any:
         "FROM phone_backup_files WHERE folder_id = :f AND rel_path = :r"), {"f": folder_id, "r": rel})).first()
 
 
-# ─── Edits: the phone's own, replaced or removed (V115) ──────────────────
+# ─── Edits: the phone's own, replaced or removed (V116) ──────────────────
 
 #: The end of an edit's stem: "IMG_1-edited.jpg" (any case).
 EDIT_MARK = "-edited"
@@ -908,7 +908,7 @@ class FileIn(BaseModel):
     #: Its modification time on the phone, in milliseconds since 1970.
     mtime_ms: Optional[int] = Field(None, ge=0, le=32503680000000)
     sha256: str = Field(..., min_length=64, max_length=64)
-    #: An edit only (V115): the sha256 of this phone's earlier edit at this
+    #: An edit only (V116): the sha256 of this phone's earlier edit at this
     #: path, which these bytes take the place of (no "(earlier)" file).
     replaces_sha256: Optional[str] = Field(None, min_length=64, max_length=64)
 
@@ -1379,7 +1379,7 @@ class RemoveIn(BaseModel):
 
 @router.post("/remove", dependencies=PHONE_WRITE)
 async def remove_edit(request: Request, body: RemoveIn) -> dict[str, Any]:
-    """Revert: remove this phone's own edit (V115), under the same three
+    """Revert: remove this phone's own edit (V116), under the same three
     conditions as a replace (:func:`replaceable`). ``404 no_file`` when
     nothing is there (a repeat call too); ``409 not_replaceable`` when a
     condition fails. An original, a copy or any other file is never

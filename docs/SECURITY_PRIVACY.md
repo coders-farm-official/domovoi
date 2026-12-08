@@ -5402,7 +5402,7 @@ phone: it can be called as a room.
 ## Phone backup (1.6.0)
 
 A phone copies the folders its owner chose to the house, one way only
-(`web/backend/api/phone_backup.py`, V101, V109, V115; the contract is
+(`web/backend/api/phone_backup.py`, V101, V109, V116; the contract is
 [API_REFERENCE.md §3.13b](API_REFERENCE.md#313b-phone-backup-160)).
 
 **Visible to the household, on purpose** (owner decision). Backups land in
@@ -5440,7 +5440,7 @@ Learn about other people's files: `/check` answers `linked` only from the
 asking person's own backups; the household-wide one-copy-on-disk step runs
 after an upload is checked and is never reported to the phone.
 
-**A phone's own edit** (V115, owner 2026-12-08). The house keeps a
+**A phone's own edit** (V116, owner 2026-12-08). The house keeps a
 photo's original, its JPEG copy and the latest edit (`<stem>-edited.jpg`).
 A new edit may take the place of the phone's earlier edit (no "(earlier)"
 copy), and Revert may remove it (`POST /api/phone-backup/remove`), only

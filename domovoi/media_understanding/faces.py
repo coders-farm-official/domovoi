@@ -337,6 +337,95 @@ async def store(s: Any, item_id: int, found: list[Found], *, at_s: float | None 
     return ids
 
 
+# ─── One photo, several files (V116, catalog.pair_photos) ────────────────
+
+#: What a person did to a face: confirmed it (named, or "not this group"),
+#: or said who it is not.
+PERSON_MADE = "(confirmed OR cardinality(rejected_person_ids) > 0)"
+
+
+async def carry_to_shown(s: Any, library_id: str) -> list[int]:
+    """A photo's members Photos doesn't show (``paired_jpeg_id`` set) hand
+    the faces a person confirmed or corrected to the member shown, the same
+    photo, so nothing people did is lost when an edit arrives or is
+    reverted. Each keeps ``carried_from`` (where it was detected) until it
+    is matched with a face found on the shown file (:func:`match_carried`).
+    Machine-made faces are left for the walker to drop. Returns the shown
+    items that received faces."""
+    rows = (await s.execute(text(
+        "UPDATE media_faces f SET item_id = m.paired_jpeg_id, carried_from = COALESCE(f.carried_from, f.item_id) "
+        "FROM media_items m WHERE m.id = f.item_id AND m.library_id = :l AND m.kind = 'image' "
+        "AND m.paired_jpeg_id IS NOT NULL AND (f.confirmed OR cardinality(f.rejected_person_ids) > 0) "
+        # One that matched nothing there and went back is kept where it is.
+        "AND f.carried_from IS DISTINCT FROM f.item_id RETURNING f.item_id"),
+        {"l": library_id})).all()
+    return sorted({int(r[0]) for r in rows})
+
+
+async def match_carried(s: Any, item_id: int, *, settle: bool) -> dict[str, int]:
+    """Put each carried face (a confirmation from another file of the same
+    photo) on the face found on this file that matches it best (at least
+    :data:`NAMED_MATCH`): that face takes its person, confirmation and
+    rejections, and the carried row goes. With ``settle`` (this file's faces
+    are found), one that matches nothing goes back to the file it was
+    detected on, still marked, and is never deleted."""
+    carried = (await s.execute(text(
+        "SELECT id, embedding, person_id, confirmed, rejected_person_ids, group_id, carried_from "
+        "FROM media_faces WHERE item_id = :i AND carried_from IS NOT NULL ORDER BY id"), {"i": item_id})).all()
+    if not carried:
+        return {"matched": 0, "kept": 0}
+    fresh = (await s.execute(text(
+        "SELECT id, embedding, group_id FROM media_faces WHERE item_id = :i AND carried_from IS NULL "
+        f"AND NOT {PERSON_MADE} ORDER BY id"), {"i": item_id})).all()
+    pairs = []
+    for c in carried:
+        ce = from_bytes(c[1])
+        for f in fresh:
+            fe = from_bytes(f[1])
+            if ce is not None and fe is not None:
+                sim = float(unit(ce) @ unit(fe))
+                if sim >= NAMED_MATCH:
+                    pairs.append((sim, c, f))
+    pairs.sort(key=lambda p: -p[0])
+    done_c: set[int] = set()
+    done_f: set[int] = set()
+    touched: set[int | None] = set()
+    for _sim, c, f in pairs:
+        if int(c[0]) in done_c or int(f[0]) in done_f:
+            continue
+        done_c.add(int(c[0]))
+        done_f.add(int(f[0]))
+        touched.update({c[5], f[2]})
+        await s.execute(text("DELETE FROM media_faces WHERE id = :c"), {"c": int(c[0])})
+        await s.execute(text(
+            "UPDATE media_faces SET person_id = :p, confirmed = :k, rejected_person_ids = :r, "
+            "group_id = COALESCE(CAST(:g AS BIGINT), group_id) WHERE id = :f"),
+            {"p": c[2], "k": bool(c[3]), "r": list(c[4] or []), "g": c[5], "f": int(f[0])})
+    kept = 0
+    if settle:
+        for c in carried:
+            if int(c[0]) in done_c or c[6] is None or int(c[6]) == item_id:
+                continue
+            kept += 1
+            # Back to the file it came from while that file is there; a
+            # file gone (an edit reverted) would take it with it, so then
+            # it stays here, marked as kept here.
+            there = (await s.execute(text(
+                "SELECT 1 FROM media_items WHERE id = :h AND missing_since IS NULL"), {"h": int(c[6])})).first()
+            await s.execute(text("UPDATE media_faces SET item_id = :h, carried_from = :h WHERE id = :c"),
+                            {"h": int(c[6]) if there else item_id, "c": int(c[0])})
+    if touched:
+        await refresh(s, touched)
+    return {"matched": len(done_c), "kept": kept}
+
+
+async def faces_found_on(s: Any, item_id: int) -> bool:
+    """Whether the face stage has run to the end on this file."""
+    return (await s.execute(text(
+        "SELECT 1 FROM media_item_stages WHERE item_id = :i AND analyser = :a AND state = 'done'"),
+        {"i": item_id, "a": ANALYSER})).first() is not None
+
+
 async def _received_groups(s: Any, house: bytes) -> list[Group]:
     """The unnamed groups of one friend's received faces, loaded directly
     (:func:`_groups` leaves them out, so this house's faces never join them)."""
@@ -1134,14 +1223,18 @@ class FaceAnalyser:
         async with session_scope() as s:
             # A retried photo starts clean (confirmed faces are the
             # household's and stay).
-            await s.execute(text("DELETE FROM media_faces WHERE item_id = :i AND NOT confirmed"),
-                            {"i": item.id})
+            # Faces carried from another file of the same photo stay too.
+            await s.execute(text("DELETE FROM media_faces WHERE item_id = :i AND NOT confirmed "
+                                 "AND carried_from IS NULL"), {"i": item.id})
             try:
                 ids = await store(s, item.id, found)
             except FacesOff:
                 from domovoi.media_understanding.runner import Skip
 
                 raise Skip("faces-off") from None
+            # What a person confirmed on another file of this photo goes on
+            # the matching face found here (V116).
+            await match_carried(s, item.id, settle=True)
         await ctx.save({"faces": len(ids)})
 
 

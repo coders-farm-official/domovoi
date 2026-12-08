@@ -2608,7 +2608,7 @@ credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 
 ### 3.13b Phone backup (1.6.0)
 
-`web/backend/api/phone_backup.py`, V101, V109, V115. A paired phone copies the
+`web/backend/api/phone_backup.py`, V101, V109, V116. A paired phone copies the
 folders it chose to the house, **one way only**: phone → house. **Videos
 land in the Videos library, everything else (photos and any other file) in
 Pictures**, both under `Phone backups/<person>/<phone>/<folder>/<path on
@@ -2773,7 +2773,7 @@ and finish it: it is then kept as a plain upload, the file there kept as
 **`DELETE /api/phone-backup/uploads/{upload_id}`** — give up on one; its
 bytes are deleted.
 
-**Edits** (V115; design note 1.6.0/HEIC-ON-PHONE.md §2b, §6). The house
+**Edits** (V116; design note 1.6.0/HEIC-ON-PHONE.md §2b, §6). The house
 keeps the original as shot, its JPEG copy and **the latest edit** of a
 photo, as `<stem>-edited.jpg` beside them (`IMG_0001.HEIC`,
 `IMG_0001.jpg`, `IMG_0001-edited.jpg`; with the collision fallback

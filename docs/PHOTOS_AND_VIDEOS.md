@@ -275,8 +275,12 @@ what travels and what never does.
   shows one picture: the edit, else the JPEG copy, else the original. Files
   shows all three. Thumbnails, understanding, faces and friend shares use
   the picture shown, so a face is counted once; when the edit is removed
-  (Revert on the phone), the JPEG copy is understood again. A HEIC with no
-  JPEG copy or edit isn't sent, and the sheet says so.
+  (Revert on the phone), the JPEG copy is understood again. What people did
+  follows the picture shown: hearts, albums, album covers, and faces
+  someone named, confirmed or said "not this person" about (matched to the
+  same face on the shown file; one that matches nothing is kept, never
+  deleted). A HEIC with no JPEG copy or edit isn't sent, and the sheet
+  says so.
 
 ## What turning each switch off deletes
 

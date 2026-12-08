@@ -535,7 +535,7 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
     return stats
 
 
-#: The members of one photo, in one folder (V112, owner question 18; V115,
+#: The members of one photo, in one folder (V112, owner question 18; V116,
 #: HEIC-ON-PHONE section 6): the original as shot, its JPEG copy and the
 #: latest edit. Case never matters, on any house: IMG_1.HEIC, img_1.jpg,
 #: IMG_1-EDITED.JPG.
@@ -667,22 +667,69 @@ async def pair_photos(s: Any, library_id: str) -> int:
             "new_arrival = false, updated_at = now() WHERE id = ANY(:ids) AND missing_since IS NULL"),
             {"ids": shown_again})
     if want:
-        # Hidden members keep no understanding (and the runner leaves them
-        # alone): also what an older house understood of a paired HEIC, or
-        # what a run finished after its member was hidden.
+        await carry_marks(s, library_id)
+        # Hidden members keep no machine-made understanding (and the runner
+        # leaves them alone): also what an older house understood of a
+        # paired HEIC, or what a run finished after its member was hidden.
+        # A face a person confirmed or corrected is never dropped here.
         stale = [int(r[0]) for r in (await s.execute(text(
             "SELECT m.id FROM media_items m WHERE m.id = ANY(:ids) AND (m.state <> 'done' "
             "OR m.search_doc IS NOT NULL OR m.analysed_at IS NOT NULL "
             "OR EXISTS (SELECT 1 FROM media_item_stages st WHERE st.item_id = m.id) "
-            "OR EXISTS (SELECT 1 FROM media_faces f WHERE f.item_id = m.id))"),
+            f"OR EXISTS (SELECT 1 FROM media_faces f WHERE f.item_id = m.id AND NOT {_PERSON_MADE_FACE}))"),
             {"ids": sorted(want)})).all()]
         if stale:
-            await _forget_results(s, stale)
+            for t in _RESULT_TABLES:
+                extra = f" AND NOT {_PERSON_MADE_FACE}" if t == "media_faces" else ""
+                await s.execute(text(f"DELETE FROM {t} f WHERE f.item_id = ANY(:ids){extra}"), {"ids": stale})
             await s.execute(text(
                 "UPDATE media_items SET state = 'done', stage = NULL, attempts = 0, error_code = NULL, "
                 "frame_pass = NULL, analysed_at = NULL, vision_model = NULL, search_doc = NULL, "
                 "updated_at = now() WHERE id = ANY(:ids)"), {"ids": stale})
     return len(changes)
+
+
+#: A face a person confirmed (named, or "not this group") or corrected.
+_PERSON_MADE_FACE = "(f.confirmed OR cardinality(f.rejected_person_ids) > 0)"
+
+
+async def carry_marks(s: Any, library_id: str) -> None:
+    """What people did to a photo follows the member Photos shows, the same
+    photo, when an edit arrives or goes (V116; coordinator 2026-12-08):
+    hearts and album memberships move to it (merged where it already has
+    them), an album cover follows, and confirmed or corrected faces go
+    with :func:`faces.carry_to_shown` (matched later with the faces found
+    on the shown file). Friend-share marks stay with the file whose bytes
+    they are about: a received mark stays on the received file, and what
+    was sent to a friend stays on the file that was sent (an album shared
+    with a friend then sends the edit, as the album's photo changed)."""
+    from domovoi.media_understanding import faces
+
+    hidden = "m.library_id = :l AND m.kind = 'image' AND m.paired_jpeg_id IS NOT NULL"
+    lib = {"l": library_id}
+    await s.execute(text(
+        "INSERT INTO photo_album_items (album_id, item_id, added_at) SELECT a.album_id, m.paired_jpeg_id, "
+        "a.added_at FROM photo_album_items a JOIN media_items m ON m.id = a.item_id "
+        f"WHERE {hidden} ON CONFLICT (album_id, item_id) DO NOTHING"), lib)
+    await s.execute(text(f"DELETE FROM photo_album_items a USING media_items m WHERE m.id = a.item_id AND {hidden}"),
+                    lib)
+    await s.execute(text(
+        "INSERT INTO photo_favorites (person_id, item_id, added_at) SELECT v.person_id, m.paired_jpeg_id, "
+        "v.added_at FROM photo_favorites v JOIN media_items m ON m.id = v.item_id "
+        f"WHERE {hidden} ON CONFLICT (person_id, item_id) DO NOTHING"), lib)
+    await s.execute(text(f"DELETE FROM photo_favorites v USING media_items m WHERE m.id = v.item_id AND {hidden}"),
+                    lib)
+    await s.execute(text(
+        "UPDATE photo_albums p SET cover_item_id = m.paired_jpeg_id, updated_at = now() FROM media_items m "
+        f"WHERE m.id = p.cover_item_id AND {hidden}"), lib)
+    for shown in await faces.carry_to_shown(s, library_id):
+        # A shown file whose faces are already found matches them now;
+        # otherwise its face stage does, when it runs.
+        if await faces.faces_found_on(s, shown):
+            await faces.match_carried(s, shown, settle=True)
+        from domovoi.media_understanding import search
+
+        await search.refresh_doc(s, shown)
 
 
 #: The name the walker called it by before edits joined (V112).

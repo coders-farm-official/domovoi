@@ -1,4 +1,4 @@
-"""Phone backup of edits (1.6.0, V115; HEIC-ON-PHONE §2b and §6, owner
+"""Phone backup of edits (1.6.0, V116; HEIC-ON-PHONE §2b and §6, owner
 answers 2026-12-08: Revert removes the edit; only the latest edit counts).
 
 Pins: a new edit takes the place of the phone's own earlier edit with no

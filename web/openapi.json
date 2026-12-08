@@ -23702,7 +23702,7 @@
           "phone-backup"
         ],
         "summary": "Remove Edit",
-        "description": "Revert: remove this phone's own edit (V115), under the same three\nconditions as a replace (:func:`replaceable`). ``404 no_file`` when\nnothing is there (a repeat call too); ``409 not_replaceable`` when a\ncondition fails. An original, a copy or any other file is never\nremoved; a hard link of the same bytes elsewhere stays.",
+        "description": "Revert: remove this phone's own edit (V116), under the same three\nconditions as a replace (:func:`replaceable`). ``404 no_file`` when\nnothing is there (a repeat call too); ``409 not_replaceable`` when a\ncondition fails. An original, a copy or any other file is never\nremoved; a hard link of the same bytes elsewhere stays.",
         "operationId": "remove_edit_api_phone_backup_remove_post",
         "requestBody": {
           "content": {

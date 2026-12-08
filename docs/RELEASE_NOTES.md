@@ -161,13 +161,22 @@ lands.
   registers a new one by itself on the home network. uvicorn's lines for
   `/v1/calls/listen` are no longer logged, and call ids in paths are
   logged as `{call_id}`.
-* Phone backup edits (V115): `phone_backup_uploads.replaces_sha256` and a
-  new route, `POST /api/phone-backup/remove`. `media_items.paired_jpeg_id`
-  now also points a JPEG copy (or an original JPEG) at the edit Photos
-  shows. The first walk after the update drops what was understood of a
-  photo's hidden members (a paired HEIC's date and captions, a JPEG copy
-  behind an edit, faces included), so nothing is counted twice; a member
-  shown again is understood again.
+* Phone backup edits (V116): `phone_backup_uploads.replaces_sha256`,
+  `media_faces.carried_from`, and a new route, `POST
+  /api/phone-backup/remove`. Pairing applies to every Pictures library:
+  `media_items.paired_jpeg_id` now also points a JPEG copy, or an original
+  next to `<name>-edited.jpg` (Google Photos exports and Android editors
+  make these), at the edit Photos shows. On the first walk after the
+  update, only machine results of the members no longer shown (automatic
+  dates, captions, tags, unconfirmed faces) are dropped and made again for
+  the shown file. Nothing people did is lost: hearts, album memberships and
+  album covers move to the shown photo (merged where it already had them),
+  and confirmed, named or rejected faces go with it and land on the
+  matching face once it is understood (one that matches nothing is kept on
+  the file it came from). Revert moves it all back. Friend-share marks stay
+  with the file whose bytes they describe: received marks on the received
+  file, sent marks on the file sent (an album shared with a friend then
+  sends the edit).
 * After a refused update (unsigned commit, wrong origin or branch), when the
   program files are at a commit the update unit never installed (a `git
   pull` by hand), Settings → About & updates says so and an admin can

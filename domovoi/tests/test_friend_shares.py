@@ -708,7 +708,7 @@ async def test_2_photos_an_album_cant_send_are_not_offered_again_and_again(fh) -
 
 
 async def test_2_a_photo_with_an_edit_goes_as_the_edit(fh) -> None:
-    """HEIC-ON-PHONE section 6 (V115): a photo goes as the member Photos
+    """HEIC-ON-PHONE section 6 (V116): a photo goes as the member Photos
     shows, the edit when there is one (else the JPEG copy), once."""
     lib = fh.lib
     (lib.root / "trip/IMG_7.HEIC").write_bytes(b"\x00" * 50)

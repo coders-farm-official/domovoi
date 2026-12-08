@@ -202,7 +202,7 @@ def unregister_housekeeping(name: str) -> None:
     _HOUSEKEEPING.pop(name, None)
 
 
-#: Only the member of a photo that Photos shows is understood (V112, V115:
+#: Only the member of a photo that Photos shows is understood (V112, V116:
 #: a HEIC with its JPEG copy and edit is one photo; catalog.pair_photos):
 #: no face or caption counted twice.
 SHOWN_ONLY = "(kind <> 'image' OR paired_jpeg_id IS NULL)"
