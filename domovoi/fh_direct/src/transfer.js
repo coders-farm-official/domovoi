@@ -109,15 +109,21 @@ async function hashList (source, chunkSize = CHUNK_SIZE) {
 // The speed cap ("use at most N Mbit/s"): a token bucket of one second's
 // worth, so a share never goes faster than the household asked. Null: no
 // cap. `now` and `sleep` are for tests.
+// `mbit` may be a function, read again for every chunk: a live call caps a
+// share while it lasts (1.6.0, CALLS.md 4.6), whatever the household's own
+// cap is; null from it means no cap for that chunk.
 function pacer (mbit, { now = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   if (!mbit) return null
-  const rate = mbit * 1000 * 1000 / 8 / 1000 // bytes per millisecond
-  let tokens = rate * 1000
+  const cap = typeof mbit === 'function' ? mbit : () => mbit
+  let tokens = null
   let last = now()
   return async function take (n) {
     for (;;) {
+      const m = cap()
+      if (!m) return
+      const rate = m * 1000 * 1000 / 8 / 1000 // bytes per millisecond
       const t = now()
-      tokens = Math.min(rate * 1000, tokens + (t - last) * rate)
+      tokens = tokens === null ? rate * 1000 : Math.min(rate * 1000, tokens + (t - last) * rate)
       last = t
       if (tokens >= n || tokens >= rate * 1000) { tokens -= n; return }
       await sleep(Math.ceil((n - tokens) / rate))

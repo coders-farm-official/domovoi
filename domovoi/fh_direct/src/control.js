@@ -9,7 +9,10 @@ const nat = require('./nat')
 
 const LINE_MAX = 64 * 1024
 const OPS = new Set(['hello', 'probe-nat', 'upnp-unmap', 'prepare', 'attempt', 'test-transfer', 'send-share',
-  'receive-share', 'cancel', 'stop'])
+  'receive-share', 'cancel', 'stop', 'call-open', 'call-audio', 'call-close'])
+// A call's PCM frame (src/call.js): 20 ms of 16 kHz mono int16, base64.
+const PCM_BYTES = 640
+const PCM_B64 = /^[A-Za-z0-9+/]{852}[A-Za-z0-9+/=]{4}$/
 // A prepared item in the outbox: <share hex>-<index>.<jpg|png> for photos,
 // <share hex>-<index>.bin for files (P3).
 const STAGED = /^([0-9a-f]{32})-([0-9]{1,3})\.(jpg|png|bin)$/
@@ -32,7 +35,7 @@ function int (v, lo, hi, what) {
   return v
 }
 
-function candidates (list, { loopbackOk = false } = {}) {
+function candidates (list, { loopbackOk = false, phone = false } = {}) {
   if (!Array.isArray(list) || list.length > 16) throw new BadOrder('candidates')
   const seen = new Set()
   return list.map(c => {
@@ -42,7 +45,7 @@ function candidates (list, { loopbackOk = false } = {}) {
     if (!KINDS.has(c.kind)) throw new BadOrder('kind')
     const port = int(c.port, 1, 65535, 'port')
     if (typeof c.address !== 'string' || net.isIP(c.address) !== family ||
-        !nat.usable(c.address, { loopbackOk })) throw new BadOrder('address')
+        !(phone ? nat.usablePhone : nat.usable)(c.address, { loopbackOk })) throw new BadOrder('address')
     const k = `${c.address}|${port}`
     if (seen.has(k)) throw new BadOrder('duplicate candidate')
     seen.add(k)
@@ -90,7 +93,12 @@ function parse (line, opts = {}) {
       // PQ-HYBRID.md 4: core's per-attempt secret from the two pq_halfs.
       // Optional: without it the stream is classical (and says so).
       out.psk = o.psk === undefined || o.psk === null ? null : hex(o.psk, 32, 'psk')
-      out.remote = candidates(o.remote, opts)
+      // A call from away (1.6.0): the remote is a phone; its addresses
+      // must be globally routable (core filtered them; this is the second
+      // check, Security's C3).
+      if (o.purpose !== undefined && o.purpose !== 'call') throw new BadOrder('purpose')
+      out.purpose = o.purpose === 'call' ? 'call' : null
+      out.remote = candidates(o.remote, { ...opts, phone: out.purpose === 'call' })
       if (!STEPS.has(o.step)) throw new BadOrder('step')
       out.step = o.step
       out.delayMs = int(o.delay_ms || 0, 0, 10000, 'delay')
@@ -115,6 +123,19 @@ function parse (line, opts = {}) {
       out.mbit = o.mbit === undefined || o.mbit === null ? null : int(o.mbit, 1, 100000, 'mbit')
       break
     }
+    case 'call-open':
+      out.attempt = hex(o.attempt, 16, 'attempt')
+      out.call = hex(o.call, 16, 'call')
+      break
+    case 'call-audio':
+      out.call = hex(o.call, 16, 'call')
+      if (typeof o.pcm !== 'string' || !PCM_B64.test(o.pcm)) throw new BadOrder('pcm')
+      out.pcm = Buffer.from(o.pcm, 'base64')
+      if (out.pcm.length !== PCM_BYTES) throw new BadOrder('pcm size')
+      break
+    case 'call-close':
+      out.call = hex(o.call, 16, 'call')
+      break
     case 'receive-share':
       out.attempt = hex(o.attempt, 16, 'attempt')
       if (!Array.isArray(o.shares) || !o.shares.length || o.shares.length > RECEIVE_SHARES_MAX) throw new BadOrder('shares')
@@ -152,4 +173,4 @@ function redact (text) {
     .replace(IPV4, '[address]').replace(IPV6, '[address]')
 }
 
-module.exports = { parse, candidates, stunList, redact, BadOrder, LINE_MAX, STAGED }
+module.exports = { parse, candidates, stunList, redact, BadOrder, LINE_MAX, STAGED, PCM_BYTES }

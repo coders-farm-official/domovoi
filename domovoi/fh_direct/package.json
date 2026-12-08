@@ -9,10 +9,11 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/units.test.js test/transfer.test.js test/link.test.js test/pq.test.js"
+    "test": "node --test test/units.test.js test/transfer.test.js test/link.test.js test/pq.test.js test/call.test.js"
   },
   "dependencies": {
     "@hyperswarm/secret-stream": "6.9.2",
+    "opusscript": "0.1.1",
     "udx-native": "1.22.2"
   }
 }
