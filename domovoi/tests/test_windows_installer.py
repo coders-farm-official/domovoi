@@ -1214,6 +1214,76 @@ def test_kept_data_brought_back_is_never_deleted():
     assert "if ExpandConstant('{param:setupundo|0}') = '1' then\n      Params := Params + ' --setup-undo';" in step
 
 
+def test_every_helper_switch_setup_passes_parses():
+    """The 2026-12-08 VM test: Setup's own undo passed `uninstall
+    --setup-undo`, but the helper's parser didn't list --setup-undo among
+    the switches without a value, so it stopped with "--setup-undo needs a
+    value" and the undo never ran. Every --switch the helper reads that
+    DomovoiSetup.iss passes it is either in Args.ValueLess or followed by
+    a value: more text in the same string, or a `' + ...` that isn't
+    another ' --switch'."""
+    s = SCRIPT.read_text(encoding="ascii")
+    code = s.split("[Code]", 1)[1]
+    program = (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
+    block = program[program.index("public static readonly string[] ValueLess"):]
+    block = block[: block.index("};")]
+    value_less = set(re.findall(r'"(--[a-z0-9-]+)"', block))
+    assert "--setup-undo" in value_less and "--keep-data" in value_less
+    helper = "".join(p.read_text(encoding="ascii") for p in (WIN / "helper").glob("*.cs"))
+    known = set(re.findall(r'a\.(?:Flag|Opt|Req)\("(--[a-z0-9-]+)"\)', helper))
+    # Every value-less switch the helper reads with Flag, and every Flag is listed.
+    flags = set(re.findall(r'a\.Flag\("(--[a-z0-9-]+)"\)', helper))
+    assert flags <= value_less, flags - value_less
+    values = set(re.findall(r'a\.(?:Opt|Req)\("(--[a-z0-9-]+)"\)', helper))
+    assert not (values & value_less), values & value_less
+    # The code without its comments ({ ... } and // outside strings).
+    out, i, in_str = [], 0, False
+    while i < len(code):
+        c = code[i]
+        if in_str:
+            out.append(c)
+            if c == "'":
+                in_str = False
+            elif c == "\n":
+                in_str = False
+            i += 1
+        elif c == "'":
+            in_str = True
+            out.append(c)
+            i += 1
+        elif c == "{" and not code.startswith("{#", i):
+            i = code.index("}", i) + 1
+        elif code.startswith("//", i):
+            i = code.index("\n", i)
+        else:
+            out.append(c)
+            i += 1
+    code = "".join(out)
+    checked = set()
+    for m in re.finditer(r"--([a-z0-9][a-z0-9-]*)", code):
+        name = "--" + m.group(1)
+        if name not in known:
+            continue
+        line_start = code.rfind("\n", 0, m.start()) + 1
+        if code[line_start: m.start()].count("'") % 2 == 0:
+            continue  # not inside a string
+        checked.add(name)
+        rest = code[m.end():]
+        if name in value_less:
+            continue
+        where = code[max(0, m.start() - 60): m.end() + 40].replace("\n", " ")
+        if rest.startswith(" ") and not rest.startswith(" '") and not rest.startswith(" -"):
+            continue  # a value in the same string: '--kind ' + ... has a space then a quote
+        after = rest.lstrip(" ")
+        assert after.startswith("'"), f"{name} has no value: {where}"
+        after = after[1:].lstrip(" ")
+        assert after.startswith("+"), f"{name} ends a string with nothing after it: {where}"
+        nxt = after[1:].lstrip(" ")
+        assert not nxt.startswith("' --"), f"{name} is followed by another switch, not a value: {where}"
+    # The undo's switch, and the others the helper reads, were all seen.
+    assert {"--setup-undo", "--keep-data", "--offline", "--kind", "--dest", "--internet"} <= checked
+
+
 def test_setup_installs_only_in_program_files():
     """Inno's /DIR= still works with the folder page off (review
     2026-12-08): a folder at a drive's root that a standard user made and

@@ -172,6 +172,18 @@ namespace Domovoi.Windows.Helper
 
     sealed class Args
     {
+        // The switches that take no value; every other --name takes the next
+        // argument as its value. A switch missing here makes the helper stop
+        // with "needs a value" (2026-12-08 VM test: --setup-undo, so Setup's
+        // own undo stopped at once); tests/Tests.cs parses the uninstaller's
+        // own lines, and test_windows_installer.py checks every switch
+        // DomovoiSetup.iss passes against this list.
+        public static readonly string[] ValueLess =
+        {
+            "--dry-run", "--ports-only", "--skip-internet", "--have-image", "--no-deny-logon", "--installing", "--wait",
+            "--linuxfirst", "--offline", "--need-wsl", "--keep-data", "--import-in-place", "--setup-undo",
+        };
+
         readonly Dictionary<string, string> values = new Dictionary<string, string>();
         readonly HashSet<string> flags = new HashSet<string>();
 
@@ -181,7 +193,7 @@ namespace Domovoi.Windows.Helper
             {
                 string k = argv[i];
                 if (!k.StartsWith("--", StringComparison.Ordinal)) throw new ArgumentException("unexpected argument: " + k);
-                if (k == "--dry-run" || k == "--ports-only" || k == "--skip-internet" || k == "--have-image" || k == "--no-deny-logon" || k == "--installing" || k == "--wait" || k == "--linuxfirst" || k == "--offline" || k == "--need-wsl" || k == "--keep-data" || k == "--import-in-place") { flags.Add(k); continue; }
+                if (Array.IndexOf(ValueLess, k) >= 0) { flags.Add(k); continue; }
                 if (i + 1 >= argv.Length) throw new ArgumentException(k + " needs a value");
                 values[k] = argv[++i];
             }

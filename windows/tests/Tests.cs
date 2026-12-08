@@ -1519,6 +1519,24 @@ static partial class Tests
             Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: kept");
             True(UninstallDisk.KeepData(false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: keep data");
         });
+        Run("helper arguments: every line the uninstaller sends parses, its switches set (2026-12-08 VM test)", delegate
+        {
+            // DomovoiSetup.iss CurUninstallStepChanged: 'uninstall' or
+            // 'uninstall --keep-data', then ' --setup-undo' for Setup's own
+            // undo; the dry run by hand.
+            foreach (string line in new[] { "uninstall", "uninstall --keep-data", "uninstall --setup-undo", "uninstall --keep-data --setup-undo", "uninstall --dry-run", "uninstall --dry-run --keep-data" })
+            {
+                var a = new Domovoi.Windows.Helper.Args(line.Split(' '));
+                True(a.Flag("--setup-undo") == line.Contains("--setup-undo"), line + ": --setup-undo");
+                True(a.Flag("--keep-data") == line.Contains("--keep-data"), line + ": --keep-data");
+                True(a.Flag("--dry-run") == line.Contains("--dry-run"), line + ": --dry-run");
+            }
+            True(Array.IndexOf(Domovoi.Windows.Helper.Args.ValueLess, "--setup-undo") >= 0, "--setup-undo takes no value");
+            // A switch that takes a value still needs one.
+            bool threw = false;
+            try { new Domovoi.Windows.Helper.Args(new[] { "adopt-kept", "--dir" }); } catch (ArgumentException) { threw = true; }
+            True(threw, "--dir without a value is refused");
+        });
         Run("install record: adopted_kept survives a round trip, and an old record has none", delegate
         {
             var l = FullLedger();
