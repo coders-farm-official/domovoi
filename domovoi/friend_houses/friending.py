@@ -718,8 +718,11 @@ async def rename(friend_id: str, local_name: str) -> bool:
 async def unfriend(friend_id: str) -> bool:
     """Remove a friend. The listener refuses it from the next connection;
     Tor's key is withdrawn at the next (batched) reload."""
-    from domovoi.friend_houses import plugin_mail
+    from domovoi.friend_houses import plugin_mail, shares
 
+    # Photos and files on the way stop now, and the friend hears it while it
+    # is still a friend (FRIEND-SHARES 3.5).
+    await shares.before_unfriend(friend_id)
     async with _db() as s:
         # The row is deleted below: lock it FOR UPDATE first, so the delete
         # is never an upgrade (plugin_mail's lock order).

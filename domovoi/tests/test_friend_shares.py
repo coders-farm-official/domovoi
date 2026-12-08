@@ -1045,3 +1045,48 @@ async def test_r17_a_share_moving_when_the_core_stopped_moves_again_after_boot(f
     await _q("UPDATE friend_shares SET state = 'moving' WHERE id = :i", i=sid)
     await shares.startup_clean()
     assert (await _state_of(sid))[0] == "waiting"
+
+
+async def test_r17_unfriending_stops_shares_at_once_and_tells_the_friend(fh, monkeypatch) -> None:
+    from domovoi.friend_houses import friending
+    from domovoi.friend_houses import messages as fm
+
+    flushed: list = []
+
+    async def flush(house):
+        flushed.append(house)
+        return 0
+
+    monkeypatch.setattr(fm, "flush", flush)
+    stopped: list = []
+    monkeypatch.setattr(st, "stop", lambda sid: stopped.append(sid))
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Trip", False)
+        await org.add_items(s, aid, [fh.ids["trip/b.jpg"]])
+    space = bytes.fromhex((await shares.share_album(fh.admin, aid, "fthem"))["space_id"])
+    assert await shares.before_unfriend("fthem") == 2
+    assert (await _state_of(sid))[0] == "cancelled" and sid in stopped
+    envs = [sw.parse_body(fe.parse(e, sender=fh.us.house_key, recipient=fh.them.house_key).body)
+            for _m, e in await shares.queued_envelopes(fh.them.house_key)]
+    assert any(isinstance(x, sw.State) and x.share_id == sid and x.state == "cancelled" for x in envs)
+    assert (await _q("SELECT state FROM friend_houses_spaces WHERE id = :i", i=space))[0][0] == "left"
+    assert (await _q("SELECT count(*) FROM friend_houses_space_ops WHERE space_id = :i AND op = 'leave'",
+                     i=space))[0][0] == 1
+    assert flushed == [fh.them.house_key]
+    # The removal itself runs it first.
+    called: list = []
+
+    async def before(fid_, tell=True):
+        called.append((fid_, tell))
+        return 0
+
+    monkeypatch.setattr(shares, "before_unfriend", before)
+
+    async def reconcile():
+        return None
+
+    monkeypatch.setattr(friending, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    assert await friending.unfriend("fthem")
+    assert called == [("fthem", True)]

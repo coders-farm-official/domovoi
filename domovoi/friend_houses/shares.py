@@ -1717,6 +1717,53 @@ async def expire() -> int:
     return len(rows)
 
 
+UNFRIEND_TELL_SEC = 20.0
+
+
+async def before_unfriend(friend_id: str, *, tell: bool = True) -> int:
+    """A friendship is ending (FRIEND-SHARES 3.5, owner question 9; Testing
+    r17 step 8: the transfer went on to "Sent" / "Arrived"). Every live
+    share with that friend stops at once (its transfer cancelled, partial
+    data deleted), ending as cancelled; albums shared either way become
+    ordinary albums here. With ``tell`` (a removal, not a block) the friend
+    hears it while it is still a friend: each share's "cancelled" and each
+    album's "leave", so its side stops too and its copies stay ordinary
+    albums. What already arrived stays at both houses."""
+    from domovoi.friend_houses import shared_albums
+
+    async with _LOCK, _db() as s:
+        row = (await s.execute(text("SELECT house_key FROM friend_houses_friends WHERE id = :f"),
+                               {"f": friend_id})).first()
+        if row is None:
+            return 0
+        house = bytes(row[0])
+        live = [bytes(r[0]) for r in await s.execute(text(
+            "SELECT id FROM friend_shares WHERE friend_id = :f AND state = ANY(:live)"),
+            {"f": friend_id, "live": list(LIVE)})]
+        for sid in live:
+            await _end(s, sid, "cancelled", reason="cancelled", by="the friendship ended")
+            if tell:
+                await _queue_state(s, sid, house, "cancelled", int(dw.Reason.CANCELLED))
+            _stop_transfer(sid)
+        spaces = [bytes(r[0]) for r in await s.execute(text(
+            "SELECT id FROM friend_houses_spaces WHERE friend_id = :f AND kind = 'album' AND state <> 'left'"),
+            {"f": friend_id})]
+        for space_id in spaces:
+            if tell:
+                await shared_albums.leave(s, space_id)
+            else:
+                await s.execute(text("UPDATE friend_houses_spaces SET state = 'left', local_album_id = NULL "
+                                     "WHERE id = :i"), {"i": space_id})
+    if tell and (live or spaces):
+        from domovoi.friend_houses import messages
+
+        try:
+            await asyncio.wait_for(messages.flush(house), UNFRIEND_TELL_SEC)
+        except Exception as e:  # noqa: BLE001 — offline: their side stops at its own next check
+            log.info("Friend Houses: a leaving friend couldn't be told about shares (%s)", type(e).__name__)
+    return len(live)
+
+
 async def stop_for_gone_friends() -> int:
     """Unfriended or blocked: every live share with that house stops and is
     cancelled, partial data deleted (owner question 9). Followed albums
