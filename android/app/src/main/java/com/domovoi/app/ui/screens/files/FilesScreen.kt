@@ -318,6 +318,13 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
     // where its own chat can run.
     val caps = LocalCapabilities.current
     val sharedScreen = LocalSharedScreen.current
+    // Phone backup (1.6.0): this phone's folders to the house, from here and
+    // from Home's card. Offered on the house's Files, on a paired phone that
+    // isn't a shared screen; the screen says why when the house won't.
+    val pairedToken by app.prefs.deviceToken.collectAsState()
+    val offersBackup = !source.onPhone && !uploadMode && !sharedScreen && !pairedToken.isNullOrBlank() &&
+        !com.domovoi.app.net.HouseholdLock.roomModeActive
+    var backupOpen by remember { mutableStateOf(false) }
     // Deleting on the server: admin on this phone (AdminDeletes.kt).
     val adminState by app.admin.state.collectAsState()
     val serverDeletes = !source.onPhone && deletesAdminHeld(adminState, sharedScreen)
@@ -556,6 +563,9 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                         OutlinedButton(onClick = { folderPicker.launch(null) }) { Text("add folder") }
                     }
                 } else {
+                    if (offersBackup) {
+                        OutlinedButton(onClick = { backupOpen = true }) { Text("phone backup") }
+                    }
                     if (canScanHere) {
                         OutlinedButton(onClick = { scanning = true }) { Text("scan") }
                     }
@@ -997,6 +1007,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
         )
     }
     readingScan?.let { s -> ScanReadSheet(scan = s, onDismiss = { readingScan = null }) }
+    if (backupOpen) com.domovoi.app.ui.screens.backup.PhoneBackupOverlay { backupOpen = false }
 }
 
 @Composable

@@ -140,6 +140,14 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     val savedBar by app.prefs.phoneBar.collectAsState()
     val openSettingsTab = LocalOpenSettingsTab.current
     val paired = !deviceToken.isNullOrBlank()
+    // Phone backup's card: a paired phone that belongs to a person.
+    val owners by app.prefs.deviceOwners.collectAsState()
+    val backupCard = com.domovoi.app.ui.screens.backup.rememberBackupCard(
+        eligible = paired && !shared && !com.domovoi.app.net.HouseholdLock.roomModeActive &&
+            owners.isNotEmpty() && app.prefs.deviceOwnerFor(serverUrl) != null,
+        server = serverUrl,
+    )
+    var backupOpen by remember { mutableStateOf(false) }
     val compact = currentWindowAdaptiveInfo().windowSizeClass.windowWidthSizeClass ==
         WindowWidthSizeClass.COMPACT
     val zone = ZoneId.systemDefault()
@@ -621,6 +629,11 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             }
             if (appUpdate != null) item(key = "app-update") { AppUpdateCard(appUpdate) }
             if (whoShown) item(key = "who-is-using") { WhoIsUsingCard() }
+            backupCard?.let { text ->
+                item(key = "phone-backup") {
+                    com.domovoi.app.ui.screens.backup.PhoneBackupHomeCard(text) { backupOpen = true }
+                }
+            }
             if (keyPendingHere) {
                 item(key = "key-pending") {
                     com.domovoi.app.ui.components.DomovoiCard(androidx.compose.ui.Modifier.fillMaxWidth()) {
@@ -676,6 +689,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     }
     // A room row's queue button: that room's queue (batch 2 §2).
     queueRoom?.let { r -> RoomQueueSheet(r) { queueRoom = null } }
+    if (backupOpen) com.domovoi.app.ui.screens.backup.PhoneBackupOverlay { backupOpen = false }
 }
 
 /** The manual read on a first run: [manual] is null when it failed. */
