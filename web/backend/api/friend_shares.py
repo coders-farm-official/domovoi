@@ -1,5 +1,5 @@
-"""Photos between friend houses on the dashboard (1.6.0, P2; design note
-1.6.0/FRIEND-SHARES.md section 5.2).
+"""Photos and files between friend houses on the dashboard (1.6.0, P2 and
+P3; design note 1.6.0/FRIEND-SHARES.md section 5.2).
 
 The core owns shares (domovoi/friend_houses/shares.py); these routes
 forward to its ``/v1/admin/friend-houses`` share routes with the caller's
@@ -11,6 +11,9 @@ before anything is forwarded:
 * device (``require_device_after_setup``): accept, decline, later, cancel,
   retry; ``/api/photos/albums/{id}/share``, ``…/stop-following``,
   ``/api/photos/send-to-friend``, ``/api/photos/items/{id}/make-own-copy``;
+* device and the CSRF header: ``POST /api/files/send-preview`` and
+  ``/api/files/send-to-friend`` (Files ⋮ "Send to a friend"; 404 while the
+  feature is off for this caller);
 * admin (``require_admin_security`` and the CSRF header): the share
   settings, per-friend rules, allowed senders, the check of photos of
   children.
@@ -256,3 +259,33 @@ async def photos_send_to_friend(request: Request):
 async def photos_make_own_copy(item_id: int, request: Request):
     """"Make my own copy" of a received photo (a linked person)."""
     return await _post(request, f"{CORE}/photos/items/{int(item_id)}/make-own-copy", timeout=60.0)
+
+
+# ─── Files (P3) ───────────────────────────────────────────────────────────
+#
+# Files ⋮ "Send to a friend": device tier and the CSRF header, like every
+# Files write. 404 when the feature is off for this caller (so it is not
+# discoverable); who may send is the core's call (owner question 3).
+FILES_WRITE = [Depends(require_requested_with), Depends(require_device_after_setup)]
+
+
+async def _files_feature_on(request: Request) -> None:
+    status, body = await get_admin(f"{CORE}/shares/available", headers=_headers(request))
+    if status != 200 or not isinstance(body, dict) or not body.get("can_share"):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+@router.post("/api/files/send-preview", dependencies=FILES_WRITE)
+async def files_send_preview(request: Request):
+    """The send sheet: ``{items: [{library_id, path}], friend_id?}``."""
+    await _files_feature_on(request)
+    return await _post(request, f"{CORE}/files/preview", body=await _body(request), timeout=120.0)
+
+
+@router.post("/api/files/send-to-friend", dependencies=FILES_WRITE)
+async def files_send_to_friend(request: Request):
+    """``{friend_id, items: [{library_id, path}] (≤500), note?, accept_notice?}``.
+    Files marked as received are left out and counted (409
+    ``received_item`` when only those were picked)."""
+    await _files_feature_on(request)
+    return await _post(request, f"{CORE}/files/send", body=await _body(request), timeout=120.0)

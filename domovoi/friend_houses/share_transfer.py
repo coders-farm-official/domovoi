@@ -1,4 +1,5 @@
-"""Moving a share's photos over fast transfer, and landing them (1.6.0, P2).
+"""Moving a share's photos (P2) or files (P3) over fast transfer, and
+landing them (1.6.0).
 
 Design note 1.6.0/FRIEND-SHARES.md sections 1.4, 3.3 and 3.5; TRANSPORT.md
 section 10. The offer and its answer went over Tor
@@ -21,6 +22,10 @@ touches Tor and never falls back to it.
   file from the pixels with only the date taken, and stores it in
   ``Pictures/From <friend>/<album>/`` (both names cleaned like file names),
   adds it to the album and marks it received.
+* **Files** (P3) move the same way under purpose ``files``; each finished
+  file lands through :func:`domovoi.friend_houses.share_files.land`
+  (re-hashed, checked for programs, named cleanly, in
+  ``Documents/From <friend>/``, never opened, marked as received).
 * **Daily limits** (3.3): the share pauses when today's limit for the
   friend or the house is used up, and continues the next day.
 """
@@ -45,6 +50,8 @@ log = logging.getLogger("domovoi.friend_houses.shares")
 SEND_TIMEOUT_SEC = 6 * 3600.0
 HAVE_FLUSH_SEC = 2.0
 RECEIVE_SHARES_MAX = 8
+#: The helper's own cap on one item (control.js ITEM_BYTES_MAX).
+FILE_ITEM_MAX = 50 * 1024 ** 3
 _OUT: dict[bytes, asyncio.Task] = {}
 #: Receiving, per share id: the index from the helper, the have-list, bytes.
 _IN: dict[str, dict[str, Any]] = {}
@@ -103,23 +110,29 @@ async def start_ready() -> int:
         return 0
     async with _db() as s:
         rows = (await s.execute(text(
-            "SELECT id, friend_id FROM friend_shares WHERE direction = 'out' AND state IN ('waiting', 'paused') "
+            "SELECT id, friend_id, purpose FROM friend_shares WHERE direction = 'out' "
+            "AND state IN ('waiting', 'paused') "
             "AND hashlist_sha256 IS NOT NULL AND friend_id IS NOT NULL ORDER BY accepted_at, created_at"))).all()
     started = 0
     busy = {t_.get_name() for t_ in _OUT.values() if not t_.done()}
-    for sid, friend_id in rows:
+    for sid, friend_id, purpose in rows:
         sid = bytes(sid)
         if sid in _OUT and not _OUT[sid].done():
             continue
         if f"fh-share-out-{friend_id}" in busy:
             continue  # one share moving per friend
         busy.add(f"fh-share-out-{friend_id}")
-        _OUT[sid] = asyncio.get_running_loop().create_task(_run_out(sid, friend_id), name=f"fh-share-out-{friend_id}")
+        _OUT[sid] = asyncio.get_running_loop().create_task(_run_out(sid, friend_id, str(purpose)),
+                                                           name=f"fh-share-out-{friend_id}")
         started += 1
     return started
 
 
-async def _run_out(sid: bytes, friend_id: str) -> None:
+def purpose_of(name: str) -> dw.Purpose:
+    return dw.Purpose.FILES if name == "files" else dw.Purpose.PHOTOS
+
+
+async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
     from domovoi.friend_houses import direct as dr
     from domovoi.friend_houses import direct_service as ds
 
@@ -157,7 +170,7 @@ async def _run_out(sid: bytes, friend_id: str) -> None:
 
         _SENT[sid] = {"friend_id": friend_id, "bytes": 0,
                       "room": max(0, (house.limit("house_out_day_gb") or 0) * dr.GB - used["house_out"])}
-        got = await ds.run_initiator(f, dw.Purpose.PHOTOS, total, work)
+        got = await ds.run_initiator(f, purpose_of(purpose), total, work)
         paused = bool(_SENT.pop(sid, {}).get("paused"))
         if got.get("ok"):
             async with _db() as s:
@@ -171,7 +184,7 @@ async def _run_out(sid: bytes, friend_id: str) -> None:
                     "UPDATE friend_shared_photos SET state = 'here', updated_at = now() WHERE share_id = :i "
                     "AND direction = 'out' AND state = 'offered'"), {"i": sid})
                 await shares._end(s, sid, "done", reason=None, by=None)
-            log.info("Friend Houses: photos sent to %s", f.name)
+            log.info("Friend Houses: %s sent to %s", purpose, f.name)
             return
         reason = "daily_limit" if paused else str(got.get("reason") or "no_packets")
         if reason in ("damaged", "too_big", "disk_full", "declined"):
@@ -190,13 +203,13 @@ async def _run_out(sid: bytes, friend_id: str) -> None:
 # ─── the receiver ─────────────────────────────────────────────────────────
 
 
-async def _in_shares(friend_id: str) -> list[dict[str, Any]]:
+async def _in_shares(friend_id: str, purpose: str = "photos") -> list[dict[str, Any]]:
     async with _db() as s:
         rows = (await s.execute(text(
             "SELECT id, hashlist_sha256, item_count, total_bytes, bytes_done FROM friend_shares "
             "WHERE direction = 'in' AND friend_id = :f AND state IN ('waiting', 'moving', 'paused') "
-            "AND hashlist_sha256 IS NOT NULL ORDER BY accepted_at LIMIT :n"),
-            {"f": friend_id, "n": RECEIVE_SHARES_MAX})).all()
+            "AND purpose = :p AND hashlist_sha256 IS NOT NULL ORDER BY accepted_at LIMIT :n"),
+            {"f": friend_id, "p": purpose, "n": RECEIVE_SHARES_MAX})).all()
         out = []
         for sid, hl, count, total, done in rows:
             skip = [int(r[0]) for r in await s.execute(text(
@@ -209,13 +222,14 @@ async def _in_shares(friend_id: str) -> list[dict[str, Any]]:
         return out
 
 
-async def expects(friend_id: str) -> dw.Reason | None:
-    """Whether this house takes a photos attempt from this friend now: a
-    share from them is accepted here, and today's limits allow it."""
+async def expects(friend_id: str, purpose: str = "photos") -> dw.Reason | None:
+    """Whether this house takes a photos (or files) attempt from this
+    friend now: a share of that kind from them is accepted here, and
+    today's limits allow it."""
     from domovoi.friend_houses import direct as dr
     from domovoi.friend_houses import direct_service as ds
 
-    waiting = await _in_shares(friend_id)
+    waiting = await _in_shares(friend_id, purpose)
     if not waiting:
         return dw.Reason.CANCELLED
     house = await ds.load_settings()
@@ -238,7 +252,8 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
     from domovoi.friend_houses import photo_decoder
 
     f = live.friend
-    waiting = await _in_shares(f.id)
+    purpose = "files" if live.attempt.purpose is dw.Purpose.FILES else "photos"
+    waiting = await _in_shares(f.id, purpose)
     if not waiting:
         return {"bytes": 0}
     house = await ds.load_settings()
@@ -255,7 +270,7 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
                 "WHERE id = :i"), {"i": w["id"]})).first()
             meta[w["id"].hex()] = {"friend_name": r[0], "album_name": r[1], "album_id": r[2],
                                    "space_id": bytes(r[3]) if r[3] else None, "resize": bool(r[4]),
-                                   "house_key": bytes(r[5])}
+                                   "house_key": bytes(r[5]), "purpose": purpose}
     for w in waiting:
         _IN[w["id"].hex()] = {"friend_id": f.id, "hashlist": w["hashlist"], "count": w["count"],
                               "have": {i: bytearray(b) for i, b in w["have"].items()}, "index": None,
@@ -264,8 +279,10 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
     try:
         out = await h.call(
             "receive-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
-            # A photo is at most what the decode-only container takes.
-            max_item_bytes=photo_decoder.MAX_INPUT,
+            # A photo is at most what the decode-only container takes; a
+            # file at most this house's one-file limit (the helper's cap).
+            max_item_bytes=(photo_decoder.MAX_INPUT if purpose == "photos" else
+                            min(FILE_ITEM_MAX, (house.limit("file_gb") or 1) * dr.GB)),
             shares=[{"share": w["id"].hex(), "hashlist": w["hashlist"].hex(), "count": w["count"], "skip": w["skip"],
                      "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
                     for w in waiting])
@@ -288,7 +305,7 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
             st = (await s.execute(text("SELECT state FROM friend_shares WHERE id = :i"), {"i": w["id"]})).scalar()
             if left == 0 and st == "moving":
                 await _shares()._end(s, w["id"], "done", reason=None, by=None)
-                log.info("Friend Houses: photos from %s arrived", f.name)
+                log.info("Friend Houses: %s from %s arrived", purpose, f.name)
             elif st == "moving":
                 pause = w["id"] in paused
                 await s.execute(text("UPDATE friend_shares SET state = :st, reason = :r, updated_at = now() "
@@ -346,7 +363,12 @@ def on_helper_event(msg: dict[str, Any]) -> None:
             ctx["flushed"] = time.monotonic()
             _spawn(_flush_have(bytes.fromhex(sid), ctx))
     elif ev == "share-item" and ctx["index"] is not None:
-        _spawn(land(bytes.fromhex(sid), item, ctx))
+        if ctx.get("purpose") == "files":
+            from domovoi.friend_houses import share_files
+
+            _spawn(share_files.land(bytes.fromhex(sid), item, ctx))
+        else:
+            _spawn(land(bytes.fromhex(sid), item, ctx))
 
 
 def _on_sent(msg: dict[str, Any]) -> None:
@@ -515,4 +537,12 @@ async def _store(sid: bytes, idx: int, ctx: dict[str, Any], photo_id: bytes, tak
             "UPDATE friend_share_items SET state = 'done', library_id = 'core:pictures', rel_path = :r, "
             "media_item_id = :i, sha256 = :h WHERE share_id = :s AND idx = :x"),
             {"r": rel, "i": item_id, "h": hashlib.sha256(data).digest(), "s": sid, "x": idx})
+        # The Files mark (V113): it follows the photo through Files' moves,
+        # copies, zips and extracts (F1). Rebuilt here from its pixels, so
+        # the house's own readers may read it.
+        from domovoi.friend_houses import received_files
+
+        await received_files.record(s, "core:pictures", rel, friend_id=ctx["friend_id"],
+                                    house_key=ctx["house_key"], friend_name=ctx["friend_name"], share_id=sid,
+                                    rebuilt=True)
     return True

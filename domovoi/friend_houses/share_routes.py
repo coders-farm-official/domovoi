@@ -1,4 +1,5 @@
-"""The core's routes for photos between friend houses (1.6.0, P2).
+"""The core's routes for photos and files between friend houses (1.6.0, P2
+and P3).
 
 Design note 1.6.0/FRIEND-SHARES.md section 5.2. The dashboard's routes
 (web/backend/api/friend_shares.py) forward to these with the caller's
@@ -361,5 +362,55 @@ async def make_own_copy(item_id: int, request: Request):
 
     try:
         return await shares.make_own_copy(await _actor(request), item_id)
+    except shares.ShareError as e:
+        return _err(e)
+
+
+# ─── files (P3) ───────────────────────────────────────────────────────────
+
+
+def _file_items(raw: Any) -> list[dict[str, str]]:
+    """``items``: 1 to 500 ``{library_id, path}`` as Files names them."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 500:
+        raise HTTPException(status_code=400, detail="items is a list of 1 to 500 files or folders.")
+    out = []
+    for it in raw:
+        if not isinstance(it, dict) or set(it) - {"library_id", "path"} \
+                or not isinstance(it.get("library_id"), str) or not isinstance(it.get("path"), str) \
+                or not 1 <= len(it["library_id"]) <= 200 or not 1 <= len(it["path"]) <= 4096:
+            raise HTTPException(status_code=400, detail="Each item is a library_id and a path.")
+        out.append({"library_id": it["library_id"], "path": it["path"]})
+    return out
+
+
+@router.post("/files/preview", dependencies=WRITE)
+async def files_preview(request: Request):
+    """The Files send sheet: ``{items, friend_id?}``. Each item's size and
+    flags, the total, what is left out and why, the location lines."""
+    from domovoi.friend_houses import share_files, shares
+
+    body = await _json(request, {"items", "friend_id"})
+    items = _file_items(body.get("items"))
+    try:
+        return await share_files.preview(await _actor(request), items,
+                                         friend_id=_friend(body["friend_id"]) if body.get("friend_id") else None)
+    except shares.ShareError as e:
+        return _err(e)
+
+
+@router.post("/files/send", dependencies=WRITE)
+async def files_send(request: Request):
+    """Files ⋮ "Send to a friend": ``{friend_id, items, note?,
+    accept_notice?}``. A linked adult or an admin (owner question 3);
+    files marked as received are left out (409 ``received_item`` when
+    nothing else is left)."""
+    from domovoi.friend_houses import share_files, shares
+
+    body = await _json(request, {"friend_id", "items", "note", "accept_notice"})
+    items = _file_items(body.get("items"))
+    try:
+        return await share_files.send(await _actor(request), _friend(body.get("friend_id")), items,
+                                      note=body.get("note"),
+                                      accept_notice_now=bool(_bool(body, "accept_notice", False)))
     except shares.ShareError as e:
         return _err(e)

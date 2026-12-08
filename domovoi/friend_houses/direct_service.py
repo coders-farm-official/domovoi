@@ -1020,15 +1020,17 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
     house = await load_settings()
     reason = await _local_gate(f, house)
     retry = 0
-    photos = offer.purpose is dw.Purpose.PHOTOS
+    photos = offer.purpose in (dw.Purpose.PHOTOS, dw.Purpose.FILES)
     if reason is None and photos:
-        # Photos (P2): only while a share from this friend is accepted here
-        # and within today's limits (share_transfer.expects).
+        # Photos (P2) and files (P3): only while a share of that kind from
+        # this friend is accepted here and within today's limits
+        # (share_transfer.expects).
         from domovoi.friend_houses import share_transfer
 
-        reason = await share_transfer.expects(f.id)
+        reason = await share_transfer.expects(
+            f.id, "files" if offer.purpose is dw.Purpose.FILES else "photos")
     elif reason is None and offer.purpose is not dw.Purpose.TEST:
-        reason = dw.Reason.VERSION  # files and calls come with P3-P4
+        reason = dw.Reason.VERSION  # calls come with P4
     if reason is None and not photos:
         used = await usage_today(f.id)
         reason = dr.daily_reason(size=dr.TEST_BYTES, friend_in_today=used["friend_in"],

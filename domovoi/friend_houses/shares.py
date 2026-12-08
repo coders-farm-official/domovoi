@@ -306,6 +306,10 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
         "    WHERE fs.direction = 'in' AND fi.library_id = m.library_id AND fi.rel_path IS NOT NULL "
         "    AND split_part(fi.rel_path, '/', 1) = split_part(m.rel_path, '/', 1) "
         "    AND position('/' IN m.rel_path) > 0) "
+        # The received mark Files carries across moves, copies, zips and
+        # extracts (V113, security F1): wherever the photo is now.
+        "  OR EXISTS (SELECT 1 FROM friend_received_files rf WHERE rf.library_id = m.library_id "
+        "    AND rf.rel_path = m.rel_path) "
         "FROM media_items m WHERE m.id = ANY(CAST(:ids AS bigint[])) AND m.kind = 'image' "
         "AND m.missing_since IS NULL ORDER BY m.id"), {"ids": item_ids})).all()
     out, received, heic = [], 0, 0
@@ -320,7 +324,10 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
                 continue
             item_id = int(paired)
             mark = (await s.execute(text(
-                "SELECT 1 FROM friend_shared_photos WHERE item_id = :i AND direction = 'in'"), {"i": item_id})).first()
+                "SELECT 1 FROM friend_shared_photos WHERE item_id = :i AND direction = 'in' "
+                "UNION ALL SELECT 1 FROM friend_received_files rf JOIN media_items m "
+                "ON m.library_id = rf.library_id AND m.rel_path = rf.rel_path WHERE m.id = :i"),
+                {"i": item_id})).first()
             if mark or await _in_received_folder(s, item_id):
                 received += 1
                 continue
@@ -431,10 +438,12 @@ def _inbox() -> Path:
     return _service()._root() / "direct" / "in"
 
 
-async def _gate_send(s: Any, actor: Actor, friend_id: str, *, accept_notice_now: bool) -> Any:
+async def _gate_send(s: Any, actor: Actor, friend_id: str, *, accept_notice_now: bool,
+                     what: str = "photos") -> Any:
     rule = (await read_settings(s))["who_may_share"]
     if not actor.may_share(rule):
-        raise ShareError("This phone or browser can't share photos with friend houses.", 403)
+        verb = "send files to" if what == "files" else "share photos with"
+        raise ShareError(f"This phone or browser can't {verb} friend houses.", 403)
     f, why = await friend_ready(friend_id)
     if f is None:
         raise ShareError("That house isn't a friend any more.", 404)
@@ -609,9 +618,17 @@ async def prepare_pending() -> int:
             "ORDER BY created_at LIMIT 4"))]
     for sid in rows:
         try:
-            await _prepare_one(sid)
+            async with _db() as s:
+                purpose = (await s.execute(text("SELECT purpose FROM friend_shares WHERE id = :i"),
+                                           {"i": sid})).scalar()
+            if purpose == "files":
+                from domovoi.friend_houses import share_files
+
+                await share_files.prepare(sid)
+            else:
+                await _prepare_one(sid)
         except Exception as e:  # noqa: BLE001 — that share fails, the rest go on
-            log.warning("Friend Houses: preparing photos failed (%s)", type(e).__name__)
+            log.warning("Friend Houses: preparing a share failed (%s)", type(e).__name__)
             await _set_state(sid, "failed", reason="damaged")
     return len(rows)
 
@@ -791,7 +808,6 @@ async def on_event(event: dict[str, Any]) -> bool:
 async def _on_offer(friend: Any, env: fe.Envelope, o: sw.Offer) -> bool:
     from domovoi.friend_houses import direct as dr
     from domovoi.friend_houses import direct_service as ds
-    from domovoi.friend_houses import photo_decoder
 
     house = await ds.load_settings()
     async with _LOCK, _db() as s:
@@ -806,10 +822,35 @@ async def _on_offer(friend: Any, env: fe.Envelope, o: sw.Offer) -> bool:
         if recent >= dr.OFFERS_PER_HOUR:
             log.info("Friend Houses: %s sent more share offers this hour than allowed; dropped", friend.local_name)
             return True
-        if o.purpose != "photos":
-            # Files come with P3: a plain refusal, so the sender's page says why.
-            await _record_refusal(s, friend, o, "version", dw.Reason.VERSION)
-            return True
+        if o.purpose == "files":
+            from domovoi.friend_houses import share_files
+
+            auto = await share_files.on_offer(s, friend, env, o)
+        else:
+            auto = None
+    if auto is not None:
+        if auto:
+            log.info("Friend Houses: %s sent %d files (accepted without asking, as an admin set)",
+                     friend.local_name, len(o.items))
+            try:
+                await _accept_in(o.share_id, Actor(admin=True, name="auto"), album_name=None, private=False,
+                                 allow_sender=False, auto=True)
+            except ShareError:
+                pass  # no room after all: it was declined with the reason
+        else:
+            _notify_offer(friend.local_name, o.person, len(o.items))
+        return True
+    return await _on_photos_offer(friend, env, o, house)
+
+
+async def _on_photos_offer(friend: Any, env: fe.Envelope, o: sw.Offer, house: Any) -> bool:
+    from domovoi.friend_houses import direct as dr
+    from domovoi.friend_houses import photo_decoder
+
+    async with _LOCK, _db() as s:
+        seen = (await s.execute(text("SELECT 1 FROM friend_shares WHERE id = :i"), {"i": o.share_id})).first()
+        if seen is not None:
+            return True  # it came in while the lock was let go: the first one stands
         # A photo is decoded in a container that takes at most MAX_INPUT
         # bytes: anything bigger, or past this house's share limits, is
         # refused before anything is stored or moved.
@@ -974,6 +1015,8 @@ async def _accept_in(sid: bytes, actor: Actor, *, album_name: str | None, privat
         if row is None:
             raise ShareError("No such share.", 404)
         friend_id, house_key, fname, handle, sname, space_id, state, total = row
+        files = (await s.execute(text("SELECT purpose FROM friend_shares WHERE id = :i"),
+                                 {"i": sid})).scalar() == "files"
         if state != "offered" or friend_id is None:
             raise ShareError("That share isn't waiting any more.", 409)
         if not await _sender_allowed(s, friend_id, bytes(handle)):
@@ -993,10 +1036,13 @@ async def _accept_in(sid: bytes, actor: Actor, *, album_name: str | None, privat
             await _end(s, sid, "declined", reason="disk_full", by="this house")
             await _queue_state(s, sid, bytes(house_key), "declined", int(dw.Reason.DISK_FULL))
             _flush_soon(bytes(house_key))
-            raise ShareError("This house doesn't have room for these photos.", 409, "disk_full")
+            raise ShareError(f"This house doesn't have room for these {'files' if files else 'photos'}.",
+                             409, "disk_full")
         # Where they land: the followed album, or a new one, or the friend's
-        # standing album for one-off photos.
-        if space_id is not None:
+        # standing album for one-off photos. Files: Documents/From <friend>/.
+        if files:
+            album_id = None
+        elif space_id is not None:
             try:
                 album_id = await shared_albums.accept_space(
                     s, bytes(space_id), friend_id, bytes(house_key), fname, actor,
@@ -1008,15 +1054,23 @@ async def _accept_in(sid: bytes, actor: Actor, *, album_name: str | None, privat
             album_id = await _oneoff_album(s, friend_id, fname)
         await s.execute(text(
             "UPDATE friend_shares SET state = 'waiting', accepted_by = :b, accepted_at = now(), local_album_id = :a, "
-            "album_name = (SELECT name FROM photo_albums WHERE id = :a), updated_at = now(), "
+            "album_name = (SELECT name FROM photo_albums WHERE id = CAST(:a AS bigint)), updated_at = now(), "
             "expires_at = now() + make_interval(days => :d) WHERE id = :i"),
             {"b": actor.label, "a": album_id, "d": EXPIRE_DAYS, "i": sid})
-        have = await _dedupe(s, sid, bytes(house_key), album_id)
+        have = [] if files else await _dedupe(s, sid, bytes(house_key), album_id)
         await _queue_state(s, sid, bytes(house_key), "accepted", 0, tuple(have))
     _flush_soon(bytes(house_key))
     kick()
     log.info("Friend Houses: a share from %s was accepted%s", fname, " (following their album)" if auto else "")
     return {"id": sid.hex(), "state": "waiting", "album_id": album_id, "already_here": len(have)}
+
+
+def _free_line(total: int) -> str:
+    """"Free here after it arrives" on a files offer card (2.3)."""
+    from domovoi.friend_houses import share_files
+
+    left, _floor = share_files._free_after(total)
+    return f"Free here after it arrives: {_size(max(0, left))}."
 
 
 def _inbox_parent() -> Path:
@@ -1257,6 +1311,7 @@ def sentence(r: dict[str, Any]) -> str:
     show it (the server sends the sentence; the apps don't map codes)."""
     friend, n, done = r["friend_name"], r["item_count"], r.get("items_done", 0)
     state, reason = r["state"], r.get("reason")
+    things = "files" if r.get("purpose") == "files" else "photos"
     out = r["direction"] == "out"
     why = None
     if reason:
@@ -1265,7 +1320,10 @@ def sentence(r: dict[str, Any]) -> str:
             why = dw.sentence(code, friend=friend, house="this house")
     if state == "offered":
         if out:
-            return "Getting the photos ready." if not r.get("ready") else f"Waiting for {friend} to accept."
+            return f"Getting the {things} ready." if not r.get("ready") else f"Waiting for {friend} to accept."
+        if things == "files":
+            return (f"{r.get('sender_name') or 'Someone'} at {friend} wants to send you {n} "
+                    f"{'file' if n == 1 else 'files'} ({_size(r['total_bytes'])}).")
         what = "share an album" if r.get("space_id") else "send you photos"
         return f"{r.get('sender_name') or 'Someone'} at {friend} wants to {what}: {n} photos, about {_size(r['total_bytes'])}."
     if state == "checking":
@@ -1273,7 +1331,7 @@ def sentence(r: dict[str, Any]) -> str:
     if state in ("waiting", "accepted"):
         return "Waiting for a direct connection." + (f" {why}" if why else "")
     if state == "moving":
-        return f"{'Sending' if out else 'Arriving'}: {done} of {n} photos."
+        return f"{'Sending' if out else 'Arriving'}: {done} of {n} {things}."
     if state == "paused":
         if out:
             return (f"Paused: today's limit for {friend} is used up. It will continue tomorrow. "
@@ -1282,6 +1340,8 @@ def sentence(r: dict[str, Any]) -> str:
     if state == "done":
         if out:
             return f"Shared. {friend} is up to date." if r.get("space_id") else f"Sent to {friend}."
+        if things == "files":
+            return f"Arrived in Documents → From {friend}."
         return "Arrived."
     if state == "declined":
         return f"{friend} said no." if out else "Declined."
@@ -1365,6 +1425,11 @@ def _row(r: Any, *, sender_known: bool | None = None, left: int | None = None) -
             out["sender_question"] = (f"Allow {d['sender_name']} at {d['friend_name']} to send photos and files "
                                       "here?")
         out["default_album_name"] = None
+        if d["purpose"] == "files":
+            from domovoi.friend_houses import share_files
+
+            out["saved_to"] = share_files.SAVED_TO.format(friend=d["friend_name"])
+            out["checks"] = share_files.CHECKS.format(person=d["sender_name"] or "The sender")
     out["_person_id"] = d["person_id"]
     return out
 
@@ -1434,14 +1499,23 @@ async def one(actor: Actor, share_hex: str) -> dict[str, Any]:
         known = None
         if r._mapping["direction"] == "in" and r._mapping["friend_id"] and r._mapping["sender_handle"]:
             known = await _sender_allowed(s, r._mapping["friend_id"], bytes(r._mapping["sender_handle"]))
+        from domovoi.friend_houses import file_flags
+
         items = [{"index": int(i[0]), "name": i[1], "type": i[2], "size": int(i[3]), "state": i[4],
-                  "taken_at": i[5].isoformat() if i[5] else None}
+                  "taken_at": i[5].isoformat() if i[5] else None,
+                  "flag": i[6] if i[6] != "none" else None, "flag_text": file_flags.FLAG_TEXT.get(i[6])}
                  for i in await s.execute(text(
-                     "SELECT idx, name, type, size_bytes, state, taken_at FROM friend_share_items "
+                     "SELECT idx, name, type, size_bytes, state, taken_at, flag FROM friend_share_items "
                      "WHERE share_id = :i ORDER BY idx"), {"i": sid})]
     left = await month_left() if r._mapping["state"] == "offered" else None
     out = _public(_row(r, sender_known=known, left=left), actor)
     out["items"] = items
+    if out["purpose"] == "files":
+        from domovoi.friend_houses import file_flags
+
+        out["flags"] = file_flags.lines([i["flag"] for i in items if i["flag"]])
+        if out["direction"] == "in" and out["state"] == "offered":
+            out["free_after"] = await asyncio.to_thread(_free_line, int(out["total_bytes"]))
     return out
 
 
@@ -1490,18 +1564,20 @@ async def events() -> list[dict[str, Any]]:
     async with _db() as s:
         rows = (await s.execute(text(
             "SELECT id, state, friend_id, friend_name, sender_name, item_count, space_id IS NOT NULL, "
-            "coalesce(finished_at, created_at) FROM friend_shares WHERE direction = 'in' "
+            "coalesce(finished_at, created_at), purpose FROM friend_shares WHERE direction = 'in' "
             "AND (state = 'offered' OR (state = 'done' AND seen_at IS NULL)) "
             "ORDER BY coalesce(finished_at, created_at) DESC LIMIT :n"), {"n": EVENTS_MAX})).all()
     out = []
-    for sid, state, friend_id, fname, sname, n, album, at in rows:
+    for sid, state, friend_id, fname, sname, n, album, at, purpose in rows:
         offer = state == "offered"
+        things = "files" if purpose == "files" else "photos"
         out.append({
             "kind": "share_offer" if offer else "share_arrived", "id": bytes(sid).hex(), "friend_id": friend_id,
             "friend_name": fname, "sender_name": sname, "count": int(n), "album": bool(album),
             "at": at.isoformat(),
-            "text": (f"{sname or 'Someone'} at {fname} wants to share {n} photos" if offer
-                     else f"{n} photos from {fname} arrived"),
+            "purpose": purpose,
+            "text": (f"{sname or 'Someone'} at {fname} wants to {'send you' if purpose == 'files' else 'share'} "
+                     f"{n} {things}" if offer else f"{n} {things} from {fname} arrived"),
         })
     return out
 
