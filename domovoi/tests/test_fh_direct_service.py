@@ -301,6 +301,42 @@ async def test_a_friends_status_is_kept_without_addresses(house) -> None:
     assert set(__import__("json").loads(raw[0])) == {"flags", "router", "nat", "helper"}
 
 
+async def test_a_status_that_cant_go_is_tried_again_with_backoff(house, monkeypatch) -> None:
+    """r18: right after a restart (Tor not up yet) the STATUS failed
+    "Unreachable" and was never sent again; the friend kept an old "off"."""
+    from domovoi.friend_houses import connect as fc
+
+    await _turn_on()
+    async with ds._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = 3 WHERE id = 'fthem'"))
+    monkeypatch.setattr(ds, "_STATUS_SENT", {})
+    monkeypatch.setattr(ds, "_STATUS_RETRY", {})
+    monkeypatch.setattr(ds, "STATUS_RETRY_SEC", (0.0, 0.0, 0.0))
+    spawned: list = []
+    monkeypatch.setattr(ds, "_spawn", lambda coro, name: spawned.append(coro))
+    tries = {"n": 0}
+
+    class Flaky(FakeSignal):
+        async def open(self):
+            tries["n"] += 1
+            if tries["n"] <= 2:
+                raise fc.Unreachable("Tor isn't up yet")
+
+    monkeypatch.setattr(ds, "_Signal", Flaky)
+    await ds.send_status("fthem", force=True)
+    while spawned:
+        await spawned.pop(0)
+    assert tries["n"] == 3 and _sent(dw.Type.STATUS)      # the third try went
+    assert "fthem" in ds._STATUS_SENT
+    # Never forever: a friend that stays unreachable stops after the last wait.
+    tries["n"] = -100
+    ds._STATUS_SENT.clear()
+    await ds.send_status("fthem", force=True)
+    while spawned:
+        await spawned.pop(0)
+    assert tries["n"] == -100 + 1 + len(ds.STATUS_RETRY_SEC)
+
+
 # ─── Test with a friend ───────────────────────────────────────────────────
 
 

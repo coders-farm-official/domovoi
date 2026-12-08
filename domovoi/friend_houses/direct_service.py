@@ -80,10 +80,11 @@ def _service():
     return service
 
 
-def _spawn(coro, name: str) -> None:
+def _spawn(coro, name: str) -> asyncio.Task:
     task = asyncio.get_running_loop().create_task(coro, name=name)
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
+    return task
 
 
 def is_mac() -> bool:
@@ -837,9 +838,38 @@ class _Signal:
             self.sess = None
 
 
-async def send_status(friend_id: str, *, force: bool = False) -> None:
+#: A STATUS that couldn't go is tried again after these waits (Testing r18:
+#: sent right after a restart, before Tor was up, it failed "Unreachable"
+#: and the friend kept an old "off" for 15+ minutes).
+STATUS_RETRY_SEC: tuple[float, ...] = (15.0, 30.0, 60.0, 120.0, 300.0)
+_STATUS_RETRY: dict[str, asyncio.Task] = {}
+
+
+def _status_retry(friend_id: str, n: int) -> None:
+    """The ``n``th retry of a failed STATUS, unless one is already waiting
+    (the newest send owns the friend's slot)."""
+    if n >= len(STATUS_RETRY_SEC):
+        return
+    old = _STATUS_RETRY.get(friend_id)
+    if old is not None and not old.done() and old is not asyncio.current_task():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(STATUS_RETRY_SEC[n])
+        if _STATUS_RETRY.get(friend_id) is asyncio.current_task():
+            _STATUS_RETRY.pop(friend_id, None)
+        await send_status(friend_id, force=True, _retry=n + 1)
+
+    try:
+        _STATUS_RETRY[friend_id] = _spawn(later(), "fh-direct-status-retry")
+    except RuntimeError:
+        pass
+
+
+async def send_status(friend_id: str, *, force: bool = False, _retry: int = 0) -> None:
     """Tell one friend this house's STATUS (no addresses), when their
-    Domovoi speaks fast transfer, at most once a minute unless it changed."""
+    Domovoi speaks fast transfer, at most once a minute unless it changed.
+    One that can't go is tried again with backoff (:data:`STATUS_RETRY_SEC`)."""
     try:
         f = await friend(friend_id=friend_id)
         if f is None or (f.peer_proto or 0) < 3:
@@ -859,8 +889,9 @@ async def send_status(friend_id: str, *, force: bool = False) -> None:
         finally:
             await sig.close()
         _STATUS_SENT[friend_id] = (body, now)
-    except Exception as e:  # noqa: BLE001 — STATUS is soft state; sent again on the next change
-        log.info("fast transfer: a friend's status couldn't be sent (%s)", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — STATUS is soft state: tried again with backoff
+        log.info("fast transfer: a friend's status couldn't be sent (%s); trying again later", type(e).__name__)
+        _status_retry(friend_id, _retry)
 
 
 #: A friend's "helper down" older than this isn't trusted (Testing r17: a
