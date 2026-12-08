@@ -197,6 +197,12 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         if (paired) ServerNotice(it.prefs.serverUrl.value, UpdateNotices.read(it.api)) else null
     }
     var noticeAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // "Is my house OK?" (1.6.0, GET /api/house-check): a device read, so
+    // only a paired phone asks (web: paired or admin). An older server's 404,
+    // or any failure, is no card.
+    val houseCheck = rememberApi(paired) {
+        if (paired) runCatching { HomeApi.houseCheck(it.api) }.getOrNull() else null
+    }
     // "On this day" (1.6.0, Photos organizing): only when an admin turned on
     // "Show 'On this day' on Home" (GET /api/photos/settings, off by
     // default), and only for the household: never an unpaired phone (a
@@ -271,6 +277,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 health.refresh()
                 cfg.refresh()
                 fhUnread.refresh()
+                houseCheck.refresh()
             }
         }
     }
@@ -280,7 +287,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         val now = System.currentTimeMillis()
         if (now - lastFocus >= HOME_FOCUS_GAP_MS) {
             lastFocus = now
-            cfg.refresh(); health.refresh(); cal.refresh(); fhUnread.refresh(); roomsDoc.refresh()
+            cfg.refresh(); health.refresh(); cal.refresh(); fhUnread.refresh(); roomsDoc.refresh(); houseCheck.refresh()
             if (now - noticeAt > HOME_UPDATE_NOTICE_GAP_MS) {
                 noticeAt = now
                 updateNotice.refresh()
@@ -539,6 +546,10 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             onPair = { navigate(Route.Settings) },
         )
     }
+    val houseCheckShown = paired && houseCheckLine(houseCheck.data, shared) != null
+    val houseCheckSec: @Composable () -> Unit = {
+        HomeHouseCheckCard(houseCheck.data, shared) { openSettingsTab("health") }
+    }
     val attentionSec: @Composable () -> Unit = {
         HomeAttention(attention, checking = checking, compact = compact, onOpen = open)
     }
@@ -647,6 +658,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                             Modifier.weight(1f).widthIn(min = 280.dp),
                             verticalArrangement = Arrangement.spacedBy(gap),
                         ) {
+                            if (houseCheckShown) houseCheckSec()
                             attentionSec()
                             announceSec()
                             if (memoryGroups.isNotEmpty()) memoriesSec()
@@ -656,6 +668,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             } else {
                 // The plan's order. A section with nothing to say gets no
                 // slot at all, so it leaves no gap either.
+                if (houseCheckShown) item(key = "house-check") { houseCheckSec() }
                 if (attentionShown(attention)) item(key = "attention") { attentionSec() }
                 if (timersShown(tv)) item(key = "timers") { timersSec() }
                 item(key = "rooms") { roomsSec() }
