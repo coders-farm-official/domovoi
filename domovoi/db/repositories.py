@@ -2543,19 +2543,51 @@ class DropInCallsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.s = session
 
-    async def start(self, initiator_room: str, target_room: str) -> int:
+    async def start(
+        self, initiator_room: str, target_room: str, *, kind: str | None = None,
+        caller_person_id: int | None = None, caller_device_id: str | None = None,
+    ) -> int:
+        """A call's row as it opens. ``kind`` and the caller (V114, the
+        call log) are written only when given, so a database without V114
+        still takes the row."""
+        if kind is None:
+            row = await self.s.execute(
+                text(
+                    "INSERT INTO dropin_calls (initiator_room, target_room, status) "
+                    "VALUES (:i, :t, 'active') RETURNING id"
+                ),
+                {"i": initiator_room, "t": target_room},
+            )
+            return int(row.scalar_one())
         row = await self.s.execute(
             text(
-                "INSERT INTO dropin_calls (initiator_room, target_room, status) "
-                "VALUES (:i, :t, 'active') RETURNING id"
+                "INSERT INTO dropin_calls (initiator_room, target_room, status, kind, caller_person_id, "
+                "caller_device_id, via, answered_at) VALUES (:i, :t, 'active', :k, :cp, :cd, 'lan', now()) "
+                "RETURNING id"
             ),
-            {"i": initiator_room, "t": target_room},
+            {"i": initiator_room, "t": target_room, "k": kind, "cp": caller_person_id, "cd": caller_device_id},
         )
         return int(row.scalar_one())
 
     async def finish(
         self, call_id: int, *, status: str = "ended", ended_by: str | None = None
     ) -> None:
+        try:
+            async with self.s.begin_nested():
+                # V114: how it ended, and the time from the answer (a rung
+                # call's row starts when the ringing does).
+                await self.s.execute(
+                    text(
+                        "UPDATE dropin_calls SET status = :st, ended_at = NOW(), "
+                        "ended_by = :by, end_reason = COALESCE(end_reason, :st), "
+                        "duration_sec = EXTRACT(EPOCH FROM (NOW() - COALESCE(answered_at, started_at)))::int "
+                        "WHERE id = :id AND ended_at IS NULL"
+                    ),
+                    {"st": status, "by": ended_by, "id": call_id},
+                )
+            return
+        except Exception:  # noqa: BLE001 — a database without V114
+            pass
         await self.s.execute(
             text(
                 "UPDATE dropin_calls SET status = :st, ended_at = NOW(), "

@@ -378,9 +378,14 @@ class Response(BaseModel):
     # prompts. The relay audio itself never routes — it bypasses the router
     # and _persist_turn entirely; only the initiation/accept/hang-up turns are
     # logged (by the router) plus one dropin_calls audit row per call.
-    dropin_action: Literal["request", "accept", "end"] | None = None
+    # "call_person" (1.6.0 calls, domovoi/calls.py): this room rings a
+    # person's phones; ``call_person`` carries who and which phones
+    # ({"person_id", "name", "devices", "kids_room", "room_label",
+    # "caller_person_id"}), as the handler checked them.
+    dropin_action: Literal["request", "accept", "end", "call_person"] | None = None
     dropin_room: str | None = None
     dropin_peer_label: str | None = None
+    call_person: dict[str, Any] | None = None
     # A Q&A answer still being written (domovoi.spoken_answer.StreamedQA),
     # handed to a caller that asked for one (Context.stream_qa). ``text`` is
     # empty until the caller has spoken it and called its ``finish``, which

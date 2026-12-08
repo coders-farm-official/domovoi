@@ -61,3 +61,27 @@ START_CHIME_PCM: bytes = _to_pcm(_START)
 END_CHIME_PCM: bytes = _to_pcm(_END)
 START_CHIME_SEC: float = len(_START) / SAMPLE_RATE
 END_CHIME_SEC: float = len(_END) / SAMPLE_RATE
+
+
+def _ring(dur_s: float) -> list[float]:
+    """One soft ringback burst: two close tones together (440 and 480 Hz,
+    the sound people know as "it's ringing"), faded in and out so it never
+    clicks."""
+    n = int(dur_s * SAMPLE_RATE)
+    fade = int(0.04 * SAMPLE_RATE)
+    out: list[float] = []
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        env = min(1.0, i / fade, (n - 1 - i) / fade) if fade else 1.0
+        out.append(env * (math.sin(2 * math.pi * 440.0 * t) + math.sin(2 * math.pi * 480.0 * t)))
+    return out
+
+
+# Ringback (1.6.0 calls, CALLS.md 6.1): while a room rings a person, it hears
+# this every few seconds (domovoi/calls.py RINGBACK_EVERY_SEC). Quieter than
+# the chimes: it repeats.
+_RINGBACK = _silence(0.02) + _ring(1.0)
+RINGBACK_PCM: bytes = array.array(
+    "h", (int(v * 0.6) for v in array.array("h", _to_pcm(_RINGBACK)))
+).tobytes()
+RINGBACK_SEC: float = len(_RINGBACK) / SAMPLE_RATE

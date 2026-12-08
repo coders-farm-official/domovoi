@@ -63,8 +63,123 @@ _ROOM_TAIL_RE = re.compile(r"[\s,]+(?:please|now|for me)$")
 _END_RE = re.compile(
     r"^(?:hang up(?: the (?:call|phone))?"
     r"|end(?: the)? (?:call|drop[- ]?in)"
-    r"|stop(?: the)? (?:call|drop[- ]?in))$"
+    r"|stop(?: the)? (?:call|drop[- ]?in)"
+    r"|cancel(?: the)? call)$"
 )
+
+# ─── "Call <room>" and "call <person>" (1.6.0, design note CALLS.md 2.4) ──
+#
+# Anchored: "remember to call Mom" (the memory path) and "what's the song
+# called" never reach it. Who X is decides what happens, never a model: a
+# room ("call the kitchen" is "drop in on the kitchen"), then a person of
+# the household (ring their phones), then a friend house (not yet), then
+# anyone else ("I can't call phone numbers"). The pattern takes the turn
+# only for a name the house knows, a phone number, or a short name with
+# nothing else in it, so "call me Bob", "call it a night", "call mom in 10
+# minutes" and "ring a bell" are left to the rest of the router.
+_CALL_HEAD_RE = re.compile(r"^(?:call|ring)(?: up)? (?P<target>\S.*)$")
+_CALL_TAIL_RE = re.compile(r"[\s,]+(?:please|now|for me)$")
+_PHONE_OF_RE = re.compile(r"(?:'s|’s|s)? (?:phone|cell|mobile)$")
+_PHONE_NUMBER_RE = re.compile(r"^\+?[\d][\d\s().-]{2,}$")
+#: Words that make "call X" something other than a call to a name.
+_NOT_A_NAME_WORDS = frozenset({
+    "me", "it", "us", "them", "him", "her", "this", "that", "these", "those", "off", "back", "of", "a", "an",
+    "in", "at", "on", "for", "about", "to", "later", "tomorrow", "tonight", "today", "when", "after",
+    "before", "and", "or", "is", "was", "are", "what", "who", "you", "your", "if", "with", "out", "up",
+    "something", "someone", "somebody", "anyone", "everyone", "everybody", "all", "every", "minutes",
+    "minute", "hours", "hour", "seconds", "o'clock", "night", "day", "bell", "doorbell", "time",
+})
+#: An unknown name is at most this many words ("call grandma", "call aunt sue").
+_UNKNOWN_NAME_MAX_WORDS = 3
+
+
+def _call_phrase(raw: str) -> tuple[str, bool]:
+    """The name in "call <name>", without a polite tail, a leading "my"
+    or "the", or a trailing "'s phone"; and whether a phone was named
+    ("ring Dad's phone": the person, whatever else shares the name)."""
+    phrase = _CALL_TAIL_RE.sub("", raw.strip()).strip()
+    phone = bool(_PHONE_OF_RE.search(phrase))
+    if phone:
+        phrase = _PHONE_OF_RE.sub("", phrase).strip()
+    if phrase.startswith("my "):
+        phrase = phrase[3:].strip()
+    return phrase, phone
+
+
+def _takes_call(raw: str) -> bool:
+    """Whether "call <raw>" is a call this handler answers (DB-free)."""
+    phrase, _ = _call_phrase(raw)
+    if not phrase:
+        return False
+    if _PHONE_NUMBER_RE.match(phrase):
+        return True
+    from domovoi.handlers.shared import house_names
+
+    house_names.refresh_soon()
+    if _call_kinds(phrase):
+        return True
+    words = phrase.lower().split()
+    if words and words[0] == "the":
+        words = words[1:]
+    if not words or len(words) > _UNKNOWN_NAME_MAX_WORDS:
+        return False
+    if any(w.strip(",.!?") in _NOT_A_NAME_WORDS for w in words):
+        return False
+    return all(re.fullmatch(r"[a-z][a-z'’-]*", w) for w in words)
+
+
+def _call_kinds(phrase: str) -> dict[str, object]:
+    """Every kind of thing the house knows by this whole name: ``room``
+    (its room_id), ``person`` ((id, name)), ``friend``."""
+    from domovoi.handlers.shared import house_names
+
+    form = house_names.fold(phrase)
+    if not form:
+        return {}
+    found: dict[str, object] = {}
+    rooms = house_names._room_forms()
+    if form in rooms:
+        found["room"] = rooms[form]
+    people = house_names._NAMES["people"]
+    if form in people:
+        found["person"] = people[form]
+    try:
+        if form in house_names._friend_forms():
+            found["friend"] = phrase
+    except Exception:  # noqa: BLE001 — no friend houses
+        pass
+    return found
+
+
+class _CallPattern:
+    """``^(?:call|ring) <name>``, taken only when :func:`_takes_call`
+    says so. Quacks like the ``re.Pattern`` a FastPath holds (as the
+    intercom's ``_KnownTarget`` does)."""
+
+    pattern = _CALL_HEAD_RE.pattern
+    flags = _CALL_HEAD_RE.flags
+    groupindex = _CALL_HEAD_RE.groupindex
+
+    def _ok(self, m: re.Match[str] | None) -> re.Match[str] | None:
+        return m if m is not None and _takes_call(m.group("target")) else None
+
+    def match(self, string: str, *args) -> re.Match[str] | None:
+        return self._ok(_CALL_HEAD_RE.match(string, *args))
+
+    def fullmatch(self, string: str, *args) -> re.Match[str] | None:
+        return self._ok(_CALL_HEAD_RE.fullmatch(string, *args))
+
+    def search(self, string: str, *args) -> re.Match[str] | None:
+        return self._ok(_CALL_HEAD_RE.search(string, *args))
+
+    def __repr__(self) -> str:
+        return f"_CallPattern({self.pattern!r})"
+
+
+_CALL_RE = _CallPattern()
+
+#: Said when a call is asked for somewhere that has no microphone to bridge.
+CALLS_FROM_A_ROOM = "Calls start from a room or from the app's Rooms screen."
 
 
 class DropInHandler(Handler):
@@ -79,6 +194,7 @@ class DropInHandler(Handler):
     display = HandlerDisplay(label="Drop-In", tone="comms")
     example_phrases = (
         "drop in on the kitchen",
+        "call Mom",
         "hang up",
     )
     confirmation_kinds = ("core.dropin_invite",)
@@ -118,6 +234,7 @@ class DropInHandler(Handler):
     def __init__(self) -> None:
         self.fast_paths = [
             FastPath(_START_RE, DropInHandler._start_from_match),
+            FastPath(_CALL_RE, DropInHandler._call_from_match),
             FastPath(_END_RE, DropInHandler._end_from_match, early_commit="A"),
         ]
 
@@ -131,6 +248,11 @@ class DropInHandler(Handler):
         self, m: re.Match[str], ctx: Context, session: AsyncSession
     ) -> Response:
         return self._end(ctx)
+
+    async def _call_from_match(
+        self, m: re.Match[str], ctx: Context, session: AsyncSession
+    ) -> Response:
+        return await self._call(m.group("target") or "", ctx, session)
 
     # ─── Entry points ─────────────────────────────────────────────────
     async def execute(
@@ -190,12 +312,119 @@ class DropInHandler(Handler):
             matched_handler=self.name,
         )
 
+    # ─── "Call X" (1.6.0) ─────────────────────────────────────────────
+    async def _call(self, raw: str, ctx: Context, session: AsyncSession | None) -> Response:
+        """Who X is decides it: a room (a drop-in), a person (ring their
+        phones), a friend house (not yet), anyone else (no)."""
+        phrase, phone = _call_phrase(raw)
+        if _PHONE_NUMBER_RE.match(phrase):
+            return self._say("I can only call rooms and people in this house. I can't call phone numbers.", ctx)
+        from domovoi.handlers.shared import house_names
+
+        if session is not None:
+            try:
+                await house_names.refresh(session)
+            except Exception as e:  # noqa: BLE001 — the names it has
+                log.debug("calls: names unreadable (%s)", type(e).__name__)
+        kinds = _call_kinds(phrase)
+        if not self._room_can_call(ctx):
+            return self._say(CALLS_FROM_A_ROOM, ctx)
+        if "room" in kinds and "person" in kinds and not phone:
+            pid, name = kinds["person"]  # type: ignore[misc]
+            return self._say(
+                f"There's a room and a person called {name}. Say \"ring {name}'s phone\" for the person, "
+                f"or \"drop in on the {pretty_room(str(kinds['room']))}\" for the room.", ctx)
+        if "person" in kinds:
+            pid, name = kinds["person"]  # type: ignore[misc]
+            return await self._call_person(int(pid), str(name), ctx)
+        if "room" in kinds:
+            return await self._start_checked(str(kinds["room"]), ctx, said_call=True)
+        if "friend" in kinds:
+            return self._say("I can't call other houses yet. You can send them a message instead.", ctx)
+        return self._say("I can only call rooms and people in this house. I can't call phone numbers.", ctx)
+
+    @staticmethod
+    def _room_can_call(ctx: Context) -> bool:
+        """A call needs a room's microphone: a satellite that is
+        connected, not a phone's chat, a typed turn or the dashboard."""
+        if ctx.app is None or getattr(ctx, "device_kind", None) == "phone":
+            return False
+        if getattr(ctx, "trigger", None) == "typed" or getattr(ctx, "fast_paths_only", False):
+            return False
+        sessions = getattr(getattr(ctx.app, "state", None), "active_sessions", None) or {}
+        return (ctx.room_id or "") in sessions
+
+    async def _call_person(self, person_id: int, name: str, ctx: Context) -> Response:
+        """Ring ``person_id``'s phones from this room, after every check
+        that can be said plainly (CALLS.md 2.2, 2.3, 5.1, 6.3, 8.4)."""
+        from domovoi import calls, calls_store, kids_room
+
+        name = (name or "").strip() or "They"
+        if not getattr(settings, "dropin_enabled", True):
+            return self._say(off_answers.with_turn_on(
+                "Calls are turned off right now.", off_answers.DROP_IN, admin=ctx.proven_admin), ctx)
+        room_id = ctx.room_id or ""
+        if not room_may_reach_other_rooms(ctx.app, room_id):
+            log.warning("calls: refused for room=%s, connected without a pairing token", room_id)
+            return self._say("This speaker isn't paired with the house, so it can't call people.", ctx)
+        state = ctx.app.state
+        if not state.satellite_full_duplex.get(room_id, False):
+            return self._say("This room can't take calls. It needs a microphone that cancels echo.", ctx)
+        reg = calls.registry(ctx.app)
+        if room_id in state.active_dropins or reg.room_ringing(room_id) is not None:
+            return self._say("You're already in a call.", ctx)
+        if not reg.room_may_call(room_id) or not reg.person_may_be_rung(person_id):
+            return self._say(calls.TOO_MANY, ctx)
+
+        from domovoi.db.session import session_scope
+
+        caller = getattr(ctx, "person_id", None)
+        try:
+            async with session_scope() as s:
+                prefs = await calls_store.get_prefs(s, person_id)
+                kids = await kids_room.get_kids_room(s, room_id)
+                devices = await calls_store.ringable_phones(
+                    s, person_id, kids_room_id=kids.room_id if kids is not None else None)
+                refusal = calls_store.ring_refusal(prefs)
+                outcome = ("not_rung" if refusal is not None
+                           else "no_confirmed_phone" if kids is not None and not devices
+                           else "unreachable" if not reg.reachable(devices) else None)
+                if outcome is not None:
+                    await calls_store.log_person_call(
+                        s, room_id=room_id, person_id=person_id, caller_person_id=caller,
+                        status=calls_store._STATUS_FOR.get(outcome, "missed"), end_reason=outcome)
+        except Exception as e:  # noqa: BLE001 — can't check: no call
+            log.warning("calls: the checks couldn't run (%s)", type(e).__name__)
+            return self._say(f"I can't ring {name} right now.", ctx)
+        if refusal == "ringing_off":
+            return self._say(f"An admin has turned ringing off for {name}.", ctx)
+        if refusal is not None:
+            return self._say(f"{name} has asked not to be rung right now.", ctx)
+        if outcome == "no_confirmed_phone":
+            return self._say(
+                f"I can't ring {name} from this room. An admin can confirm {name}'s phones in this room's "
+                "kids' room settings.", ctx)
+        if outcome == "unreachable":
+            return self._say(f"{name}'s phone isn't connected to the house right now, so I can't ring it.", ctx)
+        from domovoi.handlers.shared import house_names
+
+        return Response(
+            text=f"Calling {name}.",
+            session_id=ctx.session_id,
+            matched_handler=self.name,
+            dropin_action="call_person",
+            call_person={
+                "person_id": person_id, "name": name, "devices": devices, "kids_room": kids is not None,
+                "room_label": house_names.room_name(room_id), "caller_person_id": caller,
+            },
+        )
+
     # ─── Response construction ────────────────────────────────────────
-    def _start(self, room_phrase: str | None, ctx: Context) -> Response:
+    def _start(self, room_phrase: str | None, ctx: Context, *, said_call: bool = False) -> Response:
         if ctx.app is None:
             # No streaming context (e.g. a direct /v1/intent call) → there's
             # no live mic to open.
-            return self._say("Drop-in only works from a room.", ctx)
+            return self._say(CALLS_FROM_A_ROOM if said_call else "Drop-in only works from a room.", ctx)
         if not getattr(settings, "dropin_enabled", True):
             return self._say(
                 off_answers.with_turn_on(
@@ -240,6 +469,7 @@ class DropInHandler(Handler):
         text = (
             f"Asking the {label} if you can drop in."
             if mode in ("confirm", "ring")
+            else f"Calling the {label}." if said_call
             else f"Dropping in on the {label}."
         )
         return Response(
@@ -251,24 +481,42 @@ class DropInHandler(Handler):
             dropin_peer_label=label,
         )
 
-    async def _start_checked(self, room_phrase: str | None, ctx: Context) -> Response:
-        """:meth:`_start`, then the one check that needs the database: a
+    async def _start_checked(self, room_phrase: str | None, ctx: Context, *, said_call: bool = False) -> Response:
+        """:meth:`_start`, then the checks that need the database: a
         kids' room (1.6.0) is reached only by a parent's or an admin's
-        listen-in from the phone app, never by another room's drop-in."""
-        response = self._start(room_phrase, ctx)
+        listen-in from the phone app, never by another room's drop-in; and
+        a room whose "Ask first for calls from away and in quiet hours" is
+        on asks first in its quiet hours (the streaming layer rings it).
+        ``said_call``: "call the kitchen" (the same drop-in)."""
+        response = self._start(room_phrase, ctx, said_call=said_call)
         target = getattr(response, "dropin_room", None)
         if getattr(response, "dropin_action", None) == "request" and target:
-            from domovoi import kids_room
+            from domovoi import calls, calls_store, kids_room
 
             # Said with the room's own name ("the Nursery"), not its id.
             name = await kids_room.kids_room_name(target)
             if name is not None:
                 return self._say(self._refusal_text("kids_room", name), ctx)
+            if ctx.app is not None:
+                reg = calls.registry(ctx.app)
+                if not reg.room_may_call(ctx.room_id or ""):
+                    return self._say(calls.TOO_MANY, ctx)
+                reg.note_room_call(ctx.room_id or "")
+            if (getattr(settings, "dropin_accept_mode", "auto") not in ("confirm", "ring")
+                    and await calls_store.asks_first_now(target)):
+                response.text = f"Asking the {pretty_room(target)} if you can come in."
         return response
 
     def _end(self, ctx: Context) -> Response:
         initiator_room = ctx.room_id or ""
         active = ctx.app.state.active_dropins if ctx.app is not None else {}
+        if ctx.app is not None and initiator_room not in active:
+            # A room still ringing a person (1.6.0): stop ringing everywhere.
+            from domovoi import calls
+
+            stopped = calls.registry(ctx.app).cancel_room(initiator_room)
+            if stopped is not None:
+                return self._say(f"Okay, I stopped calling {stopped.person_name or 'them'}.", ctx)
         if initiator_room in active:
             return Response(
                 text="Hanging up.",
