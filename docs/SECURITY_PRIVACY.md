@@ -5410,6 +5410,26 @@ count); one room rings one person at most 6 times an hour; a phone calls
 rooms at most 20 times an hour. (Calls from away are a
 later part of 1.6.0.)
 
+**Calls from away** (being built). A phone that is away asks for calls over
+its away chat link (Tor, the same keys and checks as away chat): ringing,
+answering and starting a call are signalling only. **The sound never goes
+over Tor**: it will travel on a direct, encrypted link between the phone
+and the house, and until that is in, every call from away says plainly that
+it can't connect, and the room is never disturbed. Before the house would
+ever send a packet to an address a phone offers, the address must be a
+public internet address that isn't the house's own: never one on the home
+network, a carrier's shared range, or a local or special one, so a phone
+(or a stolen one) can't aim the house at the home network. A call from away
+into a room opens that room's microphone with the light and the chime as
+the only notice, unless the room's "Ask first" is on (an owner decision,
+CALLS.md 10). Android's optional "Ring this phone when I'm away" keeps a
+ring-only link open: it can only ring, answer and end calls, never start a
+call or chat, it is renewed with a fresh handshake every 24 hours (never
+during a call), and nothing records when it was up. While it is on, the
+networks the phone uses can see that it is using Tor all the time, though
+not what for. An admin can turn calls from away off
+(`CALLS_AWAY_ENABLED=false`).
+
 **What it can't do.** Someone holding Mom's unlocked phone is Mom to the
 house. The other end could record the call with another device: software
 can't prevent that. And a phone in room mode is a room, not a person's

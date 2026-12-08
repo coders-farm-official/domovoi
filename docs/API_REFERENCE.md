@@ -3216,6 +3216,63 @@ The log keeps who called, from which room or phone, whom, when and how it
 ended; never audio, an address, a key or a token. It is kept as long as
 voice history.
 
+#### Calls from away (1.6.0, phases C2 and C2b: the signalling)
+
+`domovoi/calls_away.py` (the core's answers), `domovoi/away/wire.py` (the
+schema), `domovoi/away/listener.py` (the ring-only link). New `op`s inside
+the away chat link (AWAY-CHAT-WIRE.md section 4; DAC1 or DAC2, no `proto`
+change). An older house answers them `ERR bad_request` ("unknown op"): hide
+away calling there. **Audio never goes over Tor**: it needs the direct link
+through the fast-transfer helper (phase C3, not in this build). Until then
+`call.listen`'s answer says `"audio": false` and every call from away ends
+with `ERR helper_down`; the apps should show away calling only when
+`audio` is true.
+
+| `REQ` | Body (closed: any other key is `ERR bad_request`) | Answer |
+|---|---|---|
+| `call.listen` | `{"op": "call.listen", "ring_only"?: bool}` | `RESP {"calls": 1, "audio": false, "ring_timeout_sec": 30}`, and the request **stays open**: `EVENT`s `{"type": "ring", "call_id", "from": {"kind": "room", "room_id", "label"}, "ring_until"}` and `{"type": "ring_cancel", "call_id", "reason": "answered_elsewhere" \| "caller_ended" \| "timeout"}`, exactly as on the home line (§3.13d). A newer listen of the same phone (home or away) ends the older one with the last `EVENT` `{"type": "listen_ended", "reason": "replaced"}`. |
+| `call.answer` | `{"op", "call_id"}` | `RESP {}`, or `ERR already_answered` / `not_ringing`. Then send `call.media` within 30 s. |
+| `call.decline` | `{"op", "call_id", "reason"?: "declined" \| "busy"}` | `RESP {}` |
+| `call.start` | `{"op", "room_id", "client_id"}` (a lower-case UUID): a phone calls a room, **from the app's open screen on an unlocked phone only** | `RESP {"call_id", "state": "connecting"}` (nothing reaches the room yet), or `ERR` below. Then send `call.media` within 20 s. |
+| `call.media` | `{"op", "call_id", "pub", "token_half", "pq_half", "candidates"}`: `pub`, `token_half`, `pq_half` 32 bytes each, unpadded base64url (43 characters); `candidates` at most 16 of `{"family": 4 \| 6, "kind": "lan" \| "ipv6" \| "upnp" \| "forward" \| "stun" \| "guess" \| "cached", "address", "port"}` | C3 will answer `RESP {"pub", "token_half", "pq_half", "candidates", "stun", "outside_lookups", "go_delay_ms"}`. In this build: `ERR no_direct_path` when no candidate passes the filter below, else `ERR helper_down`. At most 2 per call (`ERR rate`). |
+| `call.result` | `{"op", "call_id", "connected": true, "step": "dial" \| "ipv6" \| "punch"}` or `{"op", "call_id", "connected": false, "reason": "no_direct_path" \| "link_lost" \| "timeout" \| "udp_blocked" \| "cancelled" \| "failed"}` | `RESP {}` |
+| `call.hangup` | `{"op", "call_id"}` | `RESP {}` |
+
+**The phone's addresses are filtered** before the helper would send a
+single probe (Security's C3): never loopback, multicast, unspecified,
+link-local, reserved, broadcast or IPv4-mapped IPv6 (the friend-house
+rule), and only a **globally routable** address (no 10/8, 172.16/12,
+192.168/16, 100.64/10, fc00::/7), never one of the house's own, the family
+matching the address, each once. Dropped ones are counted, never probed.
+
+**`ERR` codes**, each with `detail` in plain words the app may show as it
+is: `calls_off` ("Calls are turned off in this house."), `calls_away_off`
+("Calls from away are turned off in this house."), `room_offline`,
+`room_no_aec` ("That room can't take calls. It needs a microphone that
+cancels echo."), `room_busy`, `kids_room`, `not_allowed` (the ring-only
+link), `no_direct_path` ("This network doesn't give the phone an address
+the house can reach."), `helper_down` ("This house can't carry calls from
+away yet."), `already_answered`, `not_ringing`, `busy` (one live away call
+per phone, two for the house), `rate` (`retry_after`; 20 calls into rooms
+an hour per phone), `not_a_member` (an unclaimed phone or a shared screen),
+`unavailable`.
+
+**The ring-only link** (Android's "Ring this phone when I'm away", CALLS.md
+5.5): a connection whose **first** request is `{"op": "call.listen",
+"ring_only": true}`. From then on only `call.listen`, `call.answer`,
+`call.decline`, `call.media`, `call.result` and `call.hangup` pass;
+`call.start`, every `chat.*` request and `away.leave` are `ERR
+not_allowed`. A ring-only listen that isn't the connection's first request
+is `ERR not_allowed`. The house closes it after `CALLS_RING_LINK_MAX_AGE_H`
+hours (24) with `BYE {"code": "max_age"}` (a new `BYE` code), never during
+a call; then make a fresh handshake. It never lives past 26 hours. Nothing
+records when a phone's link was up.
+
+**Who is rung away:** a household member's own phone (claimed, not a
+shared screen) holding a current away chat enrolment, while its
+`call.listen` is open. A call from a kids' room rings only phones confirmed
+there, as at home.
+
 #### Phone app work (Android and iPhone, the Mac session)
 
 The exact contract for the apps is in the design note CALLS-PHONE-C1.md;

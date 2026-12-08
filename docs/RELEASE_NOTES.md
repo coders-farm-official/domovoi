@@ -31,7 +31,11 @@ lands.
   kids' room; a call from one rings only phones confirmed there. Calls are
   never recorded; the call list (who, which room, when, how it ended) is
   under each room's drop-in and on each person's page. Phones need the
-  1.6.0 apps to ring.
+  1.6.0 apps to ring. Calls from away: the house now answers the signalling
+  (ringing a phone that's away with the app open, or on Android's opt-in
+  ring-only link, and a phone calling a room), but the sound needs the
+  direct link (a later phase), so until then a call from away says plainly
+  it can't connect and the room is never disturbed.
 * **Is my house OK?** One sentence on Home, in Settings → System → Health
   and by voice or typed chat ("is my house OK?"), from what the house
   already tracks: database, freezes, speech, disk, rooms online, container
@@ -154,6 +158,10 @@ lands.
 
 ### Operator notes
 
+* Calls from away (no migration): seven `call.*` requests on the away chat
+  link, a new `BYE max_age` code for the ring-only link, settings
+  `CALLS_AWAY_ENABLED` (on) and `CALLS_RING_LINK_MAX_AGE_H` (24). The
+  listener's image changes (wire and listener sources).
 * Calls (V114): `devices.ring_key_pub` / `ring_key_at`, the `call_prefs`
   table, `rooms.calls_ask_first`, and the call log's columns on
   `dropin_calls` (`kind`, `caller_person_id`, `callee_person_id`,

@@ -434,6 +434,8 @@ Nobody can call into a kids' room; a child there can call out, and then only
 the phones confirmed for that room ring. Calls are never recorded; a room's
 recent calls show under **drop in** on its Overview, and each person sees
 their own on their page. Calls start from a room: typed chat can't call.
+Calls with a phone that's away from home need a direct link for the sound,
+which comes in a later update; until then the app doesn't offer them.
 
 **Kids' room** *(admin)*: on the dashboard, [Settings → Household → Rooms](#settings/rooms), open the
 room, then **Settings** → **This is a kids' room**, and pick its parents. A parent, or
