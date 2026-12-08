@@ -300,7 +300,7 @@ async def can_share(actor: Actor) -> bool:
 
 @dataclass
 class Picked:
-    ids: list[int]           # media_items to send (JPEG for a paired HEIC)
+    ids: list[int]           # media_items to send (the shown member: edit, else JPEG copy)
     received: int            # left out: came from a friend
     heic: int                # left out: a HEIC without its JPEG copy
     children: list[int]      # of ids: shows someone marked as a child (faces on)
@@ -341,7 +341,9 @@ async def pick(s: Any, item_ids: list[int], *, resize: bool = True) -> Picked:
             received += 1
             continue
         ext = os.path.splitext(str(rel))[1].lower()
-        if ext in (".heic", ".heif"):
+        if paired is not None or ext in (".heic", ".heif"):
+            # A photo goes as the member Photos shows (catalog.pair_photos):
+            # the edit when there is one, else the JPEG copy of a HEIC.
             if paired is None:
                 heic += 1
                 continue

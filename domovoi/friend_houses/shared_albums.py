@@ -183,7 +183,7 @@ async def sync_local() -> int:
                                 {"t": name[:80], "i": space_id})
                 changed += 1
             raw = set(await shares._album_item_ids(s, int(album_id)))
-            # A HEIC with its JPEG copy goes as the JPEG: compare as the JPEG.
+            # A photo goes as its shown member (an edit, else a HEIC's JPEG copy): compare as that.
             swap = {int(r[0]): int(r[1]) for r in await s.execute(text(
                 "SELECT id, paired_jpeg_id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) "
                 "AND paired_jpeg_id IS NOT NULL"), {"ids": sorted(raw)})}

@@ -79,7 +79,11 @@ lands.
   folders to the house (photos to Pictures › Phone backups, videos to
   Videos › Phone backups), visible to the household, never
   deleted by the phone, with a per-person limit an admin can change. The
-  phone apps follow.
+  phone apps follow. Edits are backed up too: the house keeps the original,
+  its JPEG copy and the latest edit (`<name>-edited.jpg`); a new edit
+  replaces the phone's earlier one and Revert removes it, only while it is
+  still exactly what that phone backed up (never an original, a copy or a
+  file changed in Files). Only the latest edit counts toward the limit.
 * **Android app: no precise location.** The app no longer asks for precise
   location; it was used only to read the Wi-Fi network's name, so a phone
   chat now says plainly that it can't see which Wi-Fi it's on.
@@ -103,7 +107,8 @@ lands.
   From <friend>. Photos from a friend aren't offered for sending on;
   "Make my own copy" makes one that is yours. Faces in received photos
   are grouped under "From <friend>" in People, never named automatically.
-  Photos shows a HEIC photo and its JPEG copy as one picture.
+  Photos shows a HEIC photo, its JPEG copy and its edit as one picture
+  (the edit when there is one), understood once.
 * **Files with friend houses:** "Send to a friend" in any Files row's ⋮
   menu (every tab, plugged-in drives and plugin folders included) or on a
   selection; a folder goes as one zip, without links or files that look
@@ -157,6 +162,22 @@ lands.
   registers a new one by itself on the home network. uvicorn's lines for
   `/v1/calls/listen` are no longer logged, and call ids in paths are
   logged as `{call_id}`.
+* Phone backup edits (V116): `phone_backup_uploads.replaces_sha256`,
+  `media_faces.carried_from`, and a new route, `POST
+  /api/phone-backup/remove`. Pairing applies to every Pictures library:
+  `media_items.paired_jpeg_id` now also points a JPEG copy, or an original
+  next to `<name>-edited.jpg` (Google Photos exports and Android editors
+  make these), at the edit Photos shows. On the first walk after the
+  update, only machine results of the members no longer shown (automatic
+  dates, captions, tags, unconfirmed faces) are dropped and made again for
+  the shown file. Nothing people did is lost: hearts, album memberships and
+  album covers move to the shown photo (merged where it already had them),
+  and confirmed, named or rejected faces go with it and land on the
+  matching face once it is understood (one that matches nothing is kept on
+  the file it came from). Revert moves it all back. Friend-share marks stay
+  with the file whose bytes they describe: received marks on the received
+  file, sent marks on the file sent (an album shared with a friend then
+  sends the edit).
 * After a refused update (unsigned commit, wrong origin or branch), when the
   program files are at a commit the update unit never installed (a `git
   pull` by hand), Settings → About & updates says so and an admin can

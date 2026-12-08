@@ -1485,6 +1485,11 @@ Podcasts, Audiobooks, and plugged-in drives.
   photos show in Photos and the videos in Videos. Each person has a limit
   for photos and videos together; an admin changes it in
   [Settings → Household → People](#settings/people) → the person → **Profile**.
+  An edited photo is kept as the original, a JPEG copy and the latest
+  edit (*name*-edited.jpg); Photos shows the edit, Files shows all three.
+  A new edit replaces the phone's earlier one, and undoing the edit on the
+  phone removes it, unless someone changed that file on the house. Only
+  the latest edit counts toward the limit.
 - **Dashboard:** [Photos](#photos) shows every photo, newest first, and
   finds them by what is in them and when: "dog at the beach",
   "christmas 2023", "snow last winter". Videos, the clips a phone saves

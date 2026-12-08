@@ -520,12 +520,13 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
     from domovoi.media_understanding import organize
 
     await organize.relink_parked(s, lib, new, complete=w.complete, bucket=bucket)
-    await pair_heic(s, lib.id)
 
     # Files the runner found missing (a drive away) and that are back.
     await s.execute(text(
         "UPDATE media_items SET state = 'pending', error_code = NULL, updated_at = now() "
         "WHERE library_id = :l AND state = 'skipped' AND error_code = 'media-missing'"), {"l": lib.id})
+    # After that: a member Photos doesn't show stays out of the queue.
+    await pair_photos(s, lib.id)
     await s.execute(text(
         "INSERT INTO media_libraries (library_id, walked_at, present, files, updated_at) "
         "VALUES (:l, now(), true, :f, now()) "
@@ -534,37 +535,205 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
     return stats
 
 
-#: A HEIC photo and its JPEG copy: the same name in the same folder
-#: (owner question 18, V112). Case doesn't matter: IMG_1.HEIC, img_1.jpg.
-HEIC_RE = r"\.(heic|heif)$"
-JPEG_RE = r"\.(jpg|jpeg)$"
-_STEM = "lower(regexp_replace({c}, '\\.[^./]+$', ''))"
+#: The members of one photo, in one folder (V112, owner question 18; V116,
+#: HEIC-ON-PHONE section 6): the original as shot, its JPEG copy and the
+#: latest edit. Case never matters, on any house: IMG_1.HEIC, img_1.jpg,
+#: IMG_1-EDITED.JPG.
+#:
+#: * ``<stem>.<ext>`` + ``<stem>.jpg`` + ``<stem>-edited.jpg``;
+#: * the collision fallback, when ``<stem>.jpg`` was already another photo:
+#:   ``<name>`` + ``<name>.jpg`` + ``<name>-edited.jpg`` (IMG_1.HEIC,
+#:   IMG_1.HEIC.jpg, IMG_1.HEIC-edited.jpg).
+#:
+#: A JPEG copy pairs with a HEIC or HEIF original (what the phones make
+#: copies of); an edit pairs with any picture's original.
+COPY_OF = (".heic", ".heif")
+COPY_EXTS = (".jpg", ".jpeg")
+EDIT_ENDS = ("-edited.jpg", "-edited.jpeg")
 
 
-async def pair_heic(s: Any, library_id: str) -> int:
-    """Pair each HEIC photo of a library with the JPEG copy beside it (the
-    phones upload both), and unpair one whose JPEG was renamed away. Photos
-    then shows one picture, the JPEG, and uses it for thumbnails,
-    understanding and friend shares; a HEIC with no pair stays as it was.
-    A JPEG that goes missing unpairs (the HEIC shows again until it is
-    back); one deleted for good unpairs by its foreign key. Returns how many
-    rows changed."""
-    stem_h, stem_j = _STEM.format(c="h.rel_path"), _STEM.format(c="j.rel_path")
-    r1 = await s.execute(text(
-        "UPDATE media_items h SET paired_jpeg_id = NULL FROM media_items j "
-        "WHERE h.library_id = :l AND h.paired_jpeg_id = j.id "
-        f"AND (j.library_id <> h.library_id OR {stem_h} <> {stem_j} OR lower(j.rel_path) !~ :jpg "
-        "OR j.missing_since IS NOT NULL)"),
-        {"l": library_id, "jpg": JPEG_RE})
-    r2 = await s.execute(text(
-        "UPDATE media_items h SET paired_jpeg_id = p.jid FROM ("
-        f"  SELECT DISTINCT ON (h.id) h.id AS hid, j.id AS jid FROM media_items h JOIN media_items j "
-        f"    ON j.library_id = h.library_id AND {stem_j} = {stem_h} AND j.id <> h.id "
-        "   WHERE h.library_id = :l AND lower(h.rel_path) ~ :heic AND lower(j.rel_path) ~ :jpg "
-        "     AND j.kind = 'image' AND j.missing_since IS NULL ORDER BY h.id, j.id) p "
-        "WHERE h.id = p.hid AND h.paired_jpeg_id IS DISTINCT FROM p.jid"),
-        {"l": library_id, "heic": HEIC_RE, "jpg": JPEG_RE})
-    return int(r1.rowcount or 0) + int(r2.rowcount or 0)
+def _split(rel: str) -> tuple[str, str]:
+    """``(folder with its slash, file name)``, lowered."""
+    low = rel.lower()
+    cut = low.rfind("/") + 1
+    return low[:cut], low[cut:]
+
+
+def _stem(name: str) -> str:
+    dot = name.rfind(".")
+    return name[:dot] if dot > 0 else name
+
+
+def _edit_base(rel: str) -> str | None:
+    """``folder/<base>`` for an edit's path (``-edited.jpg`` cut off), else None."""
+    low = rel.lower()
+    for end in EDIT_ENDS:
+        if low.endswith(end) and len(low.rsplit("/", 1)[-1]) > len(end):
+            return low[: -len(end)]
+    return None
+
+
+def plan_photos(rows: Iterable[tuple[int, str, bool]]) -> dict[int, int]:
+    """Which member of each photo Photos shows, from ``(id, rel_path,
+    present)`` image rows of one library: ``{hidden id: shown id}``. The
+    shown one is the edit when there is one, else the JPEG copy, else the
+    original; only a present file is shown. A row not in the answer is
+    shown as itself."""
+    rows = sorted(rows)
+    by_path: dict[str, list[tuple[int, str, bool]]] = {}
+    by_stem: dict[str, list[tuple[int, str, bool]]] = {}
+    for r in rows:
+        if _edit_base(r[1]) is not None:
+            continue
+        d, name = _split(r[1])
+        by_path.setdefault(d + name, []).append(r)
+        by_stem.setdefault(d + _stem(name), []).append(r)
+    used: set[int] = set()
+    groups: list[dict[str, Any]] = []
+    keyed: dict[str, dict[str, Any]] = {}
+
+    def first(keys: Iterable[str], table: dict[str, list[tuple[int, str, bool]]], skip: int) -> Any:
+        # A file that is there before one gone missing under the same name
+        # (IMG_1.JPEG renamed away and an IMG_1.jpg back: two rows).
+        found = [r for k in keys for r in table.get(k, ()) if r[0] not in used and r[0] != skip]
+        return next((r for r in found if r[2]), found[0] if found else None)
+
+    # The originals that have JPEG copies, and their copies: the name kept
+    # whole first (the fallback names exactly one original), then the stem.
+    for r in rows:
+        d, name = _split(r[1])
+        if not name.endswith(COPY_OF) or r[0] in used:
+            continue
+        whole, stem = d + name, d + _stem(name)
+        copy = first([whole + e for e in COPY_EXTS], by_path, r[0])
+        keys = [whole]
+        if copy is None:
+            copy = first([stem + e for e in COPY_EXTS], by_path, r[0])
+            keys = [stem] if copy is not None else [stem, whole]
+        g = {"original": r, "copy": copy, "edit": None}
+        used.add(r[0])
+        if copy is not None:
+            used.add(copy[0])
+        groups.append(g)
+        for k in keys:
+            keyed.setdefault(k, g)
+    # The edits: to the photo they name, else to a plain original beside
+    # them (its whole name, else its stem).
+    for r in rows:
+        base = _edit_base(r[1])
+        if base is None:
+            continue
+        g = keyed.get(base)
+        if g is not None and g["edit"] is None:
+            g["edit"] = r
+            continue
+        original = first([base], by_path, r[0]) or first([base], by_stem, r[0])
+        if original is not None:
+            used.add(original[0])
+            groups.append({"original": original, "copy": None, "edit": r})
+    out: dict[int, int] = {}
+    for g in groups:
+        members = [m for m in (g["edit"], g["copy"], g["original"]) if m is not None]
+        shown = next((m for m in members if m[2]), None)
+        if shown is None:
+            continue
+        for m in members:
+            if m[0] != shown[0]:
+                out[m[0]] = shown[0]
+    return out
+
+
+async def pair_photos(s: Any, library_id: str) -> int:
+    """Pair the members of each photo of a library (:func:`plan_photos`):
+    every member but the shown one names it in ``paired_jpeg_id``, so
+    Photos shows one picture, and thumbnails, understanding, faces and
+    friend shares use that one. A member that stops being shown loses its
+    understanding and faces (none counted twice); one shown again (the
+    edit removed, say) is understood again. A file that goes missing stops
+    being the shown one; one deleted for good unpairs by its foreign key.
+    Returns how many rows changed."""
+    rows = (await s.execute(text(
+        "SELECT id, rel_path, missing_since IS NULL AS present, paired_jpeg_id FROM media_items "
+        "WHERE library_id = :l AND kind = 'image'"), {"l": library_id})).all()
+    want = plan_photos((int(r[0]), str(r[1]), bool(r[2])) for r in rows)
+    changes = [{"i": int(r[0]), "t": want.get(int(r[0]))} for r in rows
+               if (int(r[3]) if r[3] is not None else None) != want.get(int(r[0]))]
+    if changes:
+        await s.execute(text("UPDATE media_items SET paired_jpeg_id = :t WHERE id = :i"), changes)
+    shown_again = [c["i"] for c in changes if c["t"] is None]
+    if shown_again:
+        await s.execute(text(
+            "UPDATE media_items SET state = 'pending', attempts = 0, error_code = NULL, stage = NULL, "
+            "new_arrival = false, updated_at = now() WHERE id = ANY(:ids) AND missing_since IS NULL"),
+            {"ids": shown_again})
+    if want:
+        await carry_marks(s, library_id)
+        # Hidden members keep no machine-made understanding (and the runner
+        # leaves them alone): also what an older house understood of a
+        # paired HEIC, or what a run finished after its member was hidden.
+        # A face a person confirmed or corrected is never dropped here.
+        stale = [int(r[0]) for r in (await s.execute(text(
+            "SELECT m.id FROM media_items m WHERE m.id = ANY(:ids) AND (m.state <> 'done' "
+            "OR m.search_doc IS NOT NULL OR m.analysed_at IS NOT NULL "
+            "OR EXISTS (SELECT 1 FROM media_item_stages st WHERE st.item_id = m.id) "
+            f"OR EXISTS (SELECT 1 FROM media_faces f WHERE f.item_id = m.id AND NOT {_PERSON_MADE_FACE}))"),
+            {"ids": sorted(want)})).all()]
+        if stale:
+            for t in _RESULT_TABLES:
+                extra = f" AND NOT {_PERSON_MADE_FACE}" if t == "media_faces" else ""
+                await s.execute(text(f"DELETE FROM {t} f WHERE f.item_id = ANY(:ids){extra}"), {"ids": stale})
+            await s.execute(text(
+                "UPDATE media_items SET state = 'done', stage = NULL, attempts = 0, error_code = NULL, "
+                "frame_pass = NULL, analysed_at = NULL, vision_model = NULL, search_doc = NULL, "
+                "updated_at = now() WHERE id = ANY(:ids)"), {"ids": stale})
+    return len(changes)
+
+
+#: A face a person confirmed (named, or "not this group") or corrected.
+_PERSON_MADE_FACE = "(f.confirmed OR cardinality(f.rejected_person_ids) > 0)"
+
+
+async def carry_marks(s: Any, library_id: str) -> None:
+    """What people did to a photo follows the member Photos shows, the same
+    photo, when an edit arrives or goes (V116; coordinator 2026-12-08):
+    hearts and album memberships move to it (merged where it already has
+    them), an album cover follows, and confirmed or corrected faces go
+    with :func:`faces.carry_to_shown` (matched later with the faces found
+    on the shown file). Friend-share marks stay with the file whose bytes
+    they are about: a received mark stays on the received file, and what
+    was sent to a friend stays on the file that was sent (an album shared
+    with a friend then sends the edit, as the album's photo changed)."""
+    from domovoi.media_understanding import faces
+
+    hidden = "m.library_id = :l AND m.kind = 'image' AND m.paired_jpeg_id IS NOT NULL"
+    lib = {"l": library_id}
+    await s.execute(text(
+        "INSERT INTO photo_album_items (album_id, item_id, added_at) SELECT a.album_id, m.paired_jpeg_id, "
+        "a.added_at FROM photo_album_items a JOIN media_items m ON m.id = a.item_id "
+        f"WHERE {hidden} ON CONFLICT (album_id, item_id) DO NOTHING"), lib)
+    await s.execute(text(f"DELETE FROM photo_album_items a USING media_items m WHERE m.id = a.item_id AND {hidden}"),
+                    lib)
+    await s.execute(text(
+        "INSERT INTO photo_favorites (person_id, item_id, added_at) SELECT v.person_id, m.paired_jpeg_id, "
+        "v.added_at FROM photo_favorites v JOIN media_items m ON m.id = v.item_id "
+        f"WHERE {hidden} ON CONFLICT (person_id, item_id) DO NOTHING"), lib)
+    await s.execute(text(f"DELETE FROM photo_favorites v USING media_items m WHERE m.id = v.item_id AND {hidden}"),
+                    lib)
+    await s.execute(text(
+        "UPDATE photo_albums p SET cover_item_id = m.paired_jpeg_id, updated_at = now() FROM media_items m "
+        f"WHERE m.id = p.cover_item_id AND {hidden}"), lib)
+    for shown in await faces.carry_to_shown(s, library_id):
+        # A shown file whose faces are already found matches them now;
+        # otherwise its face stage does, when it runs.
+        if await faces.faces_found_on(s, shown):
+            await faces.match_carried(s, shown, settle=True)
+        from domovoi.media_understanding import search
+
+        await search.refresh_doc(s, shown)
+
+
+#: The name the walker called it by before edits joined (V112).
+pair_heic = pair_photos
 
 
 async def forget_paths(s: Any, library_id: str, rel_paths: Iterable[str]) -> int:

@@ -202,6 +202,12 @@ def unregister_housekeeping(name: str) -> None:
     _HOUSEKEEPING.pop(name, None)
 
 
+#: Only the member of a photo that Photos shows is understood (V112, V116:
+#: a HEIC with its JPEG copy and edit is one photo; catalog.pair_photos):
+#: no face or caption counted twice.
+SHOWN_ONLY = "(kind <> 'image' OR paired_jpeg_id IS NULL)"
+
+
 class TimeCapReached(Exception):
     """The item's processing-time budget is used up."""
 
@@ -734,6 +740,7 @@ class Runner(VoiceFirst):
             row = (await s.execute(text(
                 "SELECT * FROM media_items m WHERE m.state IN ('pending', 'running') "
                 "AND m.missing_since IS NULL AND NOT (m.id = ANY(CAST(:skip AS bigint[]))) "
+                f"AND {SHOWN_ONLY} "
                 f"AND ({' OR '.join(conds)}) ORDER BY m.mtime DESC, m.id DESC LIMIT 1"),
                 {"skip": sorted(self._basic_skip), "names": others})).mappings().first()
         return await self._with_path(Item.from_row(row)) if row is not None else None
@@ -814,7 +821,7 @@ class Runner(VoiceFirst):
         """The next item for ``mode``: one left running by a restart first,
         then the newest pending file; at night with nothing pending, a
         quick-passed video to deepen."""
-        cond = "state IN ('pending', 'running')"
+        cond = f"state IN ('pending', 'running') AND {SHOWN_ONLY}"
         if mode == "day":
             cond += " AND new_arrival AND first_seen_at > now() - make_interval(secs => :new_s)"
         async with session_scope() as s:

@@ -267,10 +267,20 @@ what travels and what never does.
   with that friend's photos, show in People under "From <friend>", are
   never named or linked to this house's people automatically, and are
   deleted with the photos or when the friendship ends.
-* **HEIC:** the phones upload a HEIC photo with a JPEG copy of the same
-  name. Photos pairs them (`IMG_1.HEIC` with `IMG_1.jpg` in one folder),
-  shows one picture, and uses the JPEG for thumbnails, understanding and
-  friend shares. A HEIC with no JPEG copy isn't sent, and the sheet says so.
+* **HEIC and edits:** the phones upload a HEIC photo with a JPEG copy of
+  the same name, and the latest edit of any photo as `<name>-edited.jpg`.
+  Photos pairs them by name in one folder, in any case (`IMG_1.HEIC`,
+  `IMG_1.jpg`, `IMG_1-edited.jpg`; or `IMG_1.HEIC`, `IMG_1.HEIC.jpg`,
+  `IMG_1.HEIC-edited.jpg` when `IMG_1.jpg` was already another photo) and
+  shows one picture: the edit, else the JPEG copy, else the original. Files
+  shows all three. Thumbnails, understanding, faces and friend shares use
+  the picture shown, so a face is counted once; when the edit is removed
+  (Revert on the phone), the JPEG copy is understood again. What people did
+  follows the picture shown: hearts, albums, album covers, and faces
+  someone named, confirmed or said "not this person" about (matched to the
+  same face on the shown file; one that matches nothing is kept, never
+  deleted). A HEIC with no JPEG copy or edit isn't sent, and the sheet
+  says so.
 
 ## What turning each switch off deletes
 
