@@ -176,8 +176,9 @@ beside Lists with the inbox's unread count as its badge
 - **Notifications** follow each friend's alert level (`inbox`: the badge
   only; `sender`: "A message from <name>"; `read`: the name and the text,
   cut to about 200 characters, control characters out). **Only while the app
-  is open:** the iPhone app has no background check (its one background mode
-  is `audio`, and there is no push and nothing hosted), so the check runs at
+  is open:** the iPhone app has no background check (its background modes
+  are `audio` and phone backup's `processing`, and there is no push and
+  nothing hosted), so the check runs at
   each of the gate's reads, and the Friends tab says so. The first look at a
   server is a baseline, not a notification.
 - **Hostile text:** every name, body, title and `last_error` comes from
@@ -185,6 +186,42 @@ beside Lists with the inbox's unread count as its badge
   links, no previews, line breaks kept), never logged, and never in a URL: a
   path carries only the checked 64-hex house key and numbers.
   `FriendHousesPlainTextTests` holds the folder to it.
+
+## Phone backup
+
+Copies this phone's photos and videos, and folders the person picks, to the
+house, one way only (1.6.0; API_REFERENCE §3.13b, `PhoneBackup*.swift` in
+DomovoiKit, `Domovoi/PhoneBackup/`). Photos land in Pictures and videos in
+Videos, under `Phone backups/<person>/<phone>/`.
+
+- **Where:** "Back up this phone" in Files, and a card on Home. Only a paired
+  phone that is a person's own backs up; a shared screen, a phone that is
+  nobody's and a room are told why (`shared_screen`, `no_owner`).
+- **Before the first backup** the screen shows the house's space and the
+  phone's, what there is to back up, the limit used and left, both
+  destinations, and that the household can see what is backed up.
+- **What goes:** the Photos library (folder key `ios-photos`), each asset's
+  original **picked by type** (`.photo` / `.video`, never the first resource),
+  at `<year>/<file name>`; and picked folders as they are. Every file is
+  hashed; `/check` goes in batches of at most 500, at most 4 uploads are open,
+  an upload resumes from `received`, and `finish` puts it in place.
+  `limit_reached` and `house_full` stop the backup with the house's words;
+  `slow_down` and `too_many_uploads` wait for `Retry-After`; `bad_name`,
+  `too_big` and `no_videos_folder` skip the file and list it.
+- **HEIC, HEIF and ProRAW** get a JPEG copy beside the original
+  (`IMG_1.HEIC` + `IMG_1.jpg`; the house pairs them by name): ImageIO, at most
+  4096 px, upright, sRGB, quality 0.85, dates and place kept, nothing else.
+  ProRAW falls back to `CIRAWFilter` if ImageIO can't render it (neither tried
+  on a real ProRAW file yet). One at a time, never during a room's voice turn,
+  never made twice (the phone's ledger). AVIF goes as it is.
+- **Edits:** the latest edit of a photo goes as `<stem>-edited.jpg`, replacing
+  the previous one on the house (`replaces_sha256`); a Revert removes it. An
+  edit is told apart from a favourite by the hash of its edit recipe.
+- **When:** at home only (away it says "paused until home"), when the person
+  asks, when the app comes to the front, and in an opportunistic background
+  task (`processing`, `com.domovoi.app.phone-backup`): "Backed up when the
+  phone lets the app run." Copies are made reliably only while the app is
+  open. Deleting on the phone never deletes on the house.
 
 ## Away chat
 
