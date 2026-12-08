@@ -79,7 +79,11 @@ lands.
   folders to the house (photos to Pictures › Phone backups, videos to
   Videos › Phone backups), visible to the household, never
   deleted by the phone, with a per-person limit an admin can change. The
-  phone apps follow.
+  phone apps follow. Edits are backed up too: the house keeps the original,
+  its JPEG copy and the latest edit (`<name>-edited.jpg`); a new edit
+  replaces the phone's earlier one and Revert removes it, only while it is
+  still exactly what that phone backed up (never an original, a copy or a
+  file changed in Files). Only the latest edit counts toward the limit.
 * **Android app: no precise location.** The app no longer asks for precise
   location; it was used only to read the Wi-Fi network's name, so a phone
   chat now says plainly that it can't see which Wi-Fi it's on.
@@ -103,7 +107,8 @@ lands.
   From <friend>. Photos from a friend aren't offered for sending on;
   "Make my own copy" makes one that is yours. Faces in received photos
   are grouped under "From <friend>" in People, never named automatically.
-  Photos shows a HEIC photo and its JPEG copy as one picture.
+  Photos shows a HEIC photo, its JPEG copy and its edit as one picture
+  (the edit when there is one), understood once.
 * **Files with friend houses:** "Send to a friend" in any Files row's ⋮
   menu (every tab, plugged-in drives and plugin folders included) or on a
   selection; a folder goes as one zip, without links or files that look

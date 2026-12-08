@@ -3675,7 +3675,7 @@
        "only": "app"
       },
       {
-       "text": "**Phone backup** copies the folders you pick to the house, at home only, and never deletes on the house. Photos (and any other files) land in Pictures › Phone backups › *person* › *phone*, videos in Videos › Phone backups › *person* › *phone*. Everyone at home can see them; the photos show in Photos and the videos in Videos. Each person has a limit for photos and videos together; an admin changes it in [Settings → Household → People](route:settings/people) → the person → **Profile**.",
+       "text": "**Phone backup** copies the folders you pick to the house, at home only, and never deletes on the house. Photos (and any other files) land in Pictures › Phone backups › *person* › *phone*, videos in Videos › Phone backups › *person* › *phone*. Everyone at home can see them; the photos show in Photos and the videos in Videos. Each person has a limit for photos and videos together; an admin changes it in [Settings → Household → People](route:settings/people) → the person → **Profile**. An edited photo is kept as the original, a JPEG copy and the latest edit (*name*-edited.jpg); Photos shows the edit, Files shows all three. A new edit replaces the phone's earlier one, and undoing the edit on the phone removes it, unless someone changed that file on the house. Only the latest edit counts toward the limit.",
        "only": "app"
       },
       {

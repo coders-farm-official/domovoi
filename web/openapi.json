@@ -23429,7 +23429,7 @@
           "phone-backup"
         ],
         "summary": "Check",
-        "description": "Which of these files the house still needs. ``linked`` files were\ncopied on the house from this person's own backup of the same bytes.",
+        "description": "Which of these files the house still needs. ``linked`` files were\ncopied on the house from this person's own backup of the same bytes.\nA file with ``replaces_sha256`` (an edit) is ``have``, ``upload`` with\n``\"replaces\": true``, or ``refused`` with ``not_replaceable``.",
         "operationId": "check_api_phone_backup_check_post",
         "requestBody": {
           "content": {
@@ -23473,7 +23473,7 @@
           "phone-backup"
         ],
         "summary": "Begin Upload",
-        "description": "Start (or resume) one file. The same folder, path and sha256 again\nanswers the same upload with how much of it already arrived.",
+        "description": "Start (or resume) one file. The same folder, path and sha256 again\nanswers the same upload with how much of it already arrived (with\n``replaces_sha256`` as sent this time: without it, a resumed edit\nfinishes as a plain upload). An edit's ``replaces_sha256`` is checked\nhere (``409 not_replaceable``) and again by the finish.",
         "operationId": "begin_upload_api_phone_backup_uploads_post",
         "requestBody": {
           "content": {
@@ -23679,6 +23679,50 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Finish Upload Api Phone Backup Uploads  Upload Id  Finish Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/phone-backup/remove": {
+      "post": {
+        "tags": [
+          "phone-backup"
+        ],
+        "summary": "Remove Edit",
+        "description": "Revert: remove this phone's own edit (V115), under the same three\nconditions as a replace (:func:`replaceable`). ``404 no_file`` when\nnothing is there (a repeat call too); ``409 not_replaceable`` when a\ncondition fails. An original, a copy or any other file is never\nremoved; a hard link of the same bytes elsewhere stays.",
+        "operationId": "remove_edit_api_phone_backup_remove_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Remove Edit Api Phone Backup Remove Post"
                 }
               }
             }
@@ -37311,6 +37355,19 @@
             "maxLength": 64,
             "minLength": 64,
             "title": "Sha256"
+          },
+          "replaces_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Sha256"
           }
         },
         "type": "object",
@@ -43424,6 +43481,33 @@
         ],
         "title": "RecipeStep"
       },
+      "RemoveIn": {
+        "properties": {
+          "folder_id": {
+            "type": "integer",
+            "title": "Folder Id"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "sha256": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folder_id",
+          "path",
+          "sha256"
+        ],
+        "title": "RemoveIn"
+      },
       "RenameBody": {
         "properties": {
           "name": {
@@ -46803,6 +46887,19 @@
             "maxLength": 64,
             "minLength": 64,
             "title": "Sha256"
+          },
+          "replaces_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Sha256"
           },
           "folder_id": {
             "type": "integer",

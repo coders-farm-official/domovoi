@@ -5402,7 +5402,7 @@ phone: it can be called as a room.
 ## Phone backup (1.6.0)
 
 A phone copies the folders its owner chose to the house, one way only
-(`web/backend/api/phone_backup.py`, V101, V109; the contract is
+(`web/backend/api/phone_backup.py`, V101, V109, V115; the contract is
 [API_REFERENCE.md §3.13b](API_REFERENCE.md#313b-phone-backup-160)).
 
 **Visible to the household, on purpose** (owner decision). Backups land in
@@ -5428,9 +5428,9 @@ the first backup. Deleting a backup is the Files delete, admin only.
 A guest has no household token and gets nowhere. A phone can only address
 its own folders and its own uploads (another phone's ids are a 404).
 
-**What a phone can't do.** Delete or overwrite anything on the house: a
-changed file keeps its earlier version beside it, a file in the way is
-never replaced. Choose where a file lands: the person, phone and folder
+**What a phone can't do.** Delete or overwrite anything on the house but
+its own edit (below): a changed file keeps its earlier version beside it, a
+file in the way is never replaced. Choose where a file lands: the person, phone and folder
 names are the house's own (made safe once and kept), and every segment of
 a file's path passes the Files upload rules, so `..`, absolute paths,
 drive letters, device names, secret-shaped names (`.ssh`, `.env`) and
@@ -5439,6 +5439,24 @@ re-checked inside Pictures, so a link planted in the tree can't lead out.
 Learn about other people's files: `/check` answers `linked` only from the
 asking person's own backups; the household-wide one-copy-on-disk step runs
 after an upload is checked and is never reported to the phone.
+
+**A phone's own edit** (V115, owner 2026-12-08). The house keeps a
+photo's original, its JPEG copy and the latest edit (`<stem>-edited.jpg`).
+A new edit may take the place of the phone's earlier edit (no "(earlier)"
+copy), and Revert may remove it (`POST /api/phone-backup/remove`), only
+when all three hold: the name's stem ends in `-edited`; this phone's
+backup wrote that file, for this person, in this folder, with exactly the
+SHA-256 the phone names; and nobody changed it on the house since (its
+inode, size and time match what the backup recorded). The check runs when
+the upload starts and again just before the file is put in place, so an
+edit someone changed in Files meanwhile is never overwritten: the house
+refuses (`not_replaceable`) and the phone sends it as a plain upload,
+which keeps the changed file as "(earlier)". So a phone can never replace
+or remove an original, a JPEG copy, another phone's or person's file, or
+anything a person changed; and a copy of the same bytes that dedupe
+hard-linked elsewhere stays when the edit is replaced or removed. Removing
+is the same tier, rate limit and home-network rule as every other backup
+write.
 
 **Integrity.** Each file is checked against the SHA-256 the phone declared
 before it is put in place; a mismatch deletes the upload. A backed-up file
@@ -5455,7 +5473,8 @@ the disk, if more) free and refuses a file, or a chunk, that would eat into
 it. One file is at most 20 GB, one chunk 16 MiB (the transport cap on the
 route refuses a bigger body before reading it), a phone has at most 4
 uploads open and 240 requests a minute; an upload left alone for a week is
-deleted.
+deleted. A replacing edit counts as its size less the edit it replaces, and
+only the latest edit counts afterwards.
 
 **Stored as sent.** Nothing is stripped (location data in a photo stays:
 these are the household's own files) and nothing is opened, run or

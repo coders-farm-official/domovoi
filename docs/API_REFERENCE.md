@@ -2608,7 +2608,7 @@ credentials forwarded; `audiobooks` runs the in-process indexer; `podcasts` /
 
 ### 3.13b Phone backup (1.6.0)
 
-`web/backend/api/phone_backup.py`, V101, V109. A paired phone copies the
+`web/backend/api/phone_backup.py`, V101, V109, V115. A paired phone copies the
 folders it chose to the house, **one way only**: phone → house. **Videos
 land in the Videos library, everything else (photos and any other file) in
 Pictures**, both under `Phone backups/<person>/<phone>/<folder>/<path on
@@ -2618,7 +2618,9 @@ its extension is in `domovoi/media_understanding/catalog.py`
 .ts .mts .m2ts`, any case). The household sees them in Files (Pictures ›
 Phone backups, Videos › Phone backups); photos appear in Photos and videos
 on the Videos page, each once. Deleting on the phone never deletes on the
-house. The limit, the reserve and dedupe work across both folders.
+house, with one exception: the phone's own **edit** of a photo, which a
+new edit replaces and Revert removes (below, "Edits"). The limit, the
+reserve and dedupe work across both folders.
 
 **Who may call.** Every phone route needs all of:
 
@@ -2701,8 +2703,9 @@ too_many_folders`). There is no route to remove a folder: a phone that
 stops backing a folder up just stops sending it; what was backed up stays.
 
 **`POST /api/phone-backup/check`** `{"folder_id", "files": [{"path",
-"size", "mtime_ms", "sha256"}]}` (1-500 files) — what the house still
-needs. Answers `{"files": [{"path", "status", "code"?, "detail"?}],
+"size", "mtime_ms", "sha256", "replaces_sha256"?}]}` (1-500 files) — what
+the house still needs (`replaces_sha256`: an edit only, see "Edits").
+Answers `{"files": [{"path", "status", "replaces"?, "code"?, "detail"?}],
 "used_bytes", "limit_bytes", "house_disk"}`, one entry per file in order,
 `status` one of:
 
@@ -2711,9 +2714,11 @@ needs. Answers `{"files": [{"path", "status", "code"?, "detail"?}],
 * `linked` — the person already backed up the same bytes somewhere else
   (another folder, another phone, an old name): the house put a copy at
   this path itself (a hard link, no extra space). Nothing to upload;
-* `upload` — upload it (below);
+* `upload` — upload it (below); with `"replaces": true` when the file
+  came with `replaces_sha256` and may take the place of the edit there;
 * `refused` with `code` `bad_name` (the path breaks a rule; `detail` says
-  which), `bad_hash`, `too_big` (over 20 GB) or `no_videos_folder` (a video,
+  which), `bad_hash`, `too_big` (over 20 GB), `not_replaceable` (an edit
+  that may not replace what is there: "Edits") or `no_videos_folder` (a video,
   and the house has no Videos folder now: "The house has no Videos folder
   right now, so it can't take backups of videos. An admin can set one in
   Settings → Household → Media folders."). Skip it and show `detail`.
@@ -2723,16 +2728,17 @@ Only the person's own backups are looked at for `linked`; whether anyone
 else in the house has the same file is never said.
 
 **`POST /api/phone-backup/uploads`** `{"folder_id", "path", "size",
-"mtime_ms", "sha256"}` — start one file, or resume it: the same folder,
-path and sha256 again answers the same upload. Answers `{"upload_id",
-"received", "size", "chunk_max_bytes", "resumed"}`; send from `received`.
-Refusals:
+"mtime_ms", "sha256", "replaces_sha256"?}` — start one file, or resume it:
+the same folder, path and sha256 again answers the same upload (with
+`replaces_sha256` as sent this time). Answers `{"upload_id", "received",
+"size", "chunk_max_bytes", "resumed"}`; send from `received`. Refusals:
 
 | Status | `code` | When |
 |---|---|---|
 | 400 | `bad_name` / `bad_hash` | as in `/check` |
 | 413 | `too_big` | over 20 GB (`max_file_bytes`) |
-| 403 | `limit_reached` | the person's backups plus their open uploads plus this file would pass the limit. `detail`: "You've reached your 50 GB phone backup limit. An admin can change it in Settings → Household → People." Also `limit_bytes`, `used_bytes`, `changed_by: "admin"`. Bytes the person already backed up don't count again. |
+| 403 | `limit_reached` | the person's backups plus their open uploads plus this file would pass the limit. `detail`: "You've reached your 50 GB phone backup limit. An admin can change it in Settings → Household → People." Also `limit_bytes`, `used_bytes`, `changed_by: "admin"`. Bytes the person already backed up don't count again. An edit with `replaces_sha256` counts as its size less the edit it replaces (unless the person has those old bytes backed up elsewhere too). |
+| 409 | `not_replaceable` | `replaces_sha256` was sent and a condition in "Edits" fails |
 | 507 | `house_full` | the file would eat into the house's reserve; `available_bytes` |
 | 429 | `too_many_uploads` | the phone already has 4 unfinished uploads (finish or cancel one) |
 | 503 | `no_videos_folder` / `no_pictures_folder` | the folder this file goes to isn't there now (as in `/check`) |
@@ -2753,19 +2759,58 @@ cancelled or dropped: start the file again).
 **`POST /api/phone-backup/uploads/{upload_id}/finish`** — once `received ==
 size`: the house checks the whole file's SHA-256 and puts it in place.
 Answers `{"status": "saved", "stored", "library", "house_path",
-"kept_earlier", "used_bytes", "limit_bytes"}` (`stored` is the path inside
-`library`'s folder: `pictures` or `videos`; `house_path` starts with
-"Pictures" or "Videos"). `409
-not_complete` with `received`; `422 hash_mismatch` (the bytes don't match:
-the upload is deleted, start the file again). Finishing twice is harmless.
+"kept_earlier", "replaced", "used_bytes", "limit_bytes"}` (`stored` is the
+path inside `library`'s folder: `pictures` or `videos`; `house_path` starts
+with "Pictures" or "Videos"; `replaced`: an edit took the place of the
+earlier one). `409 not_complete` with `received`; `422 hash_mismatch` (the
+bytes don't match: the upload is deleted, start the file again); `409
+not_replaceable` (an edit's conditions checked again and failing now: the
+upload stays, whole; start it again with `POST /uploads` **without**
+`replaces_sha256`, which answers the same upload with everything received,
+and finish it: it is then kept as a plain upload, the file there kept as
+`(earlier)`). Finishing twice is harmless.
 
 **`DELETE /api/phone-backup/uploads/{upload_id}`** — give up on one; its
 bytes are deleted.
 
+**Edits** (V115; design note 1.6.0/HEIC-ON-PHONE.md §2b, §6). The house
+keeps the original as shot, its JPEG copy and **the latest edit** of a
+photo, as `<stem>-edited.jpg` beside them (`IMG_0001.HEIC`,
+`IMG_0001.jpg`, `IMG_0001-edited.jpg`; with the collision fallback
+`IMG_0001.HEIC.jpg`, the edit is `IMG_0001.HEIC-edited.jpg`). The first
+edit is a plain upload. A later one is sent to the same path with
+`replaces_sha256`, the sha256 of the edit the phone backed up there (64
+lowercase hex), and takes its place with no `(earlier)` file. Revert
+removes it. Both are allowed only when **all** of these hold:
+
+1. the path's last segment's stem ends in `-edited` (any case);
+2. this phone's backup wrote the file at that path, for this person, in
+   this folder, with exactly the bytes named (`replaces_sha256`, or
+   `sha256` for `/remove`);
+3. nobody changed it on the house since (the house compares the file with
+   what it wrote).
+
+Otherwise `not_replaceable` (`/check`: `refused`; `/uploads`, `/finish`,
+`/remove`: `409`), with a `detail` to show. The house never replaces or
+removes an original, a JPEG copy, another phone's or person's file, or a
+file someone changed in Files. When a replace is refused, send the edit
+again without `replaces_sha256`: it lands as usual (the file there kept as
+`(earlier)`). Only the path changes: if dedupe had hard-linked the old
+bytes elsewhere, that other file stays. From then on only the new edit
+counts toward the limit (use counts each distinct content once).
+
+**`POST /api/phone-backup/remove`** `{"folder_id", "path", "sha256"}` —
+Revert: remove this phone's own edit at `path`, under the three conditions.
+Answers `{"status": "removed", "used_bytes", "limit_bytes"}`. `404 no_file`
+when nothing is there (a repeat call too, or a file already deleted in
+Files); `409 not_replaceable` when a condition fails; `404 no_folder` for a
+folder that isn't this phone's. The same tier and rate limit as the other
+writes; home network only.
+
 **What the house does with files.**
 
-* Never overwrites. A file whose bytes changed on the phone (same path,
-  new sha256) takes the name, and the earlier version stays beside it as
+* Never overwrites (but for the phone's own edit, above). A file whose
+  bytes changed on the phone (same path, new sha256) takes the name, and the earlier version stays beside it as
   `<name> (earlier).<ext>` (`kept_earlier: true`); both count toward the
   limit. A folder or link where a file should go makes the file land as
   `<name> (1).<ext>`.
@@ -2785,7 +2830,9 @@ the home network (the house refuses the away path anyway), hash each file
 before `/check`, batch `/check` in at most 500 files, keep at most 4 uploads
 open, resume from `received` after any failure, stop on `limit_reached` and
 `house_full` and show `detail`, and retry `slow_down` / `too_many_uploads`
-after `Retry-After`. On the iPhone, say plainly: "Backed up when the phone
+after `Retry-After`. Send `replaces_sha256` only for an edit the phone's
+ledger says it backed up, and fall back to a plain upload on
+`not_replaceable`. On the iPhone, say plainly: "Backed up when the phone
 lets the app run."
 
 **The household view and limits.**
