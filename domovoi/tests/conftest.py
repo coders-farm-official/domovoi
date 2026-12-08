@@ -336,6 +336,8 @@ TABLES_TO_TRUNCATE = [
     "kids_listen_log",
     "kids_room_parents",
     "kids_rooms",
+    # Calls (V114): each person's ringing choices.
+    "call_prefs",
 ]
 
 

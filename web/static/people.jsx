@@ -783,6 +783,9 @@ const ProfileTab = ({ person, lastTurn, samples, voiceRooms, voiceMatches, voice
 
       {typeof window.PersonMusicMix === 'function' && <window.PersonMusicMix person={person} fire={fire}/>}
 
+      {/* Calls (1.6.0): whether rooms can ring this person (calls.jsx). */}
+      {typeof window.PersonCalls === 'function' && <window.PersonCalls person={person} fire={fire}/>}
+
       {/* Phone backup (1.6.0): use, limit, phones and folders (phone_backup.jsx). */}
       {typeof window.PersonPhoneBackup === 'function' && <window.PersonPhoneBackup person={person} fire={fire}/>}
 

@@ -85,7 +85,7 @@ def phone_dropin_feasibility(app: Any, phone_id: str, target_room: str) -> str:
         return "target_offline"
     if not state.satellite_full_duplex.get(target_room, False):
         return "target_no_aec"
-    if target_room in state.active_dropins:
+    if target_room in state.active_dropins or target_room in (getattr(state, "calls_ringing", None) or {}):
         return "target_busy"
     if phone_id in state.active_dropins:
         return "initiator_busy"
@@ -99,8 +99,17 @@ class PhoneDropinSession:
     machinery own pairing, chimes, music suppression on the Pi, the
     silence watchdog, and the ``dropin_calls`` audit row."""
 
-    def __init__(self, ws: Any, *, phone_id: str, target_room: str) -> None:
+    def __init__(
+        self, ws: Any, *, phone_id: str, target_room: str, caller_label: str | None = None,
+        call_log_fields: dict[str, Any] | None = None,
+    ) -> None:
         self.ws = ws
+        # Who is calling, as the phone's device key and claim say (1.6.0):
+        # a rung room hears "Sam is calling from a phone", and the call log
+        # row names the phone and its person (``call_log_fields``, read by
+        # ``StreamSession._begin_dropin``). None: an unkeyed phone.
+        self.caller_label = caller_label
+        self.call_log_fields = call_log_fields
         # The bridge and ``active_dropins`` key peers by room_id; the phone's
         # "room" is its client identity (e.g. "phone-a3f2").
         self.room_id = phone_id
@@ -175,15 +184,22 @@ class PhoneDropinSession:
         # _begin_dropin's full_duplex fan-out (and the Pi client's own
         # defense-in-depth re-check) sees both ends as echo-cancelling.
         app.state.satellite_full_duplex[self.room_id] = True
+        from domovoi import calls_store
+
         try:
-            if getattr(settings, "dropin_accept_mode", "auto") == "ring":
+            # Ring mode rings; so does a room whose "Ask first for calls
+            # from away and in quiet hours" is on, in its quiet hours
+            # (1.6.0, off by default).
+            if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
+                    or await calls_store.asks_first_now(self.target_room)):
                 # Ring mode: the room decides. Nothing is bridged until
                 # someone there answers their own satellite, so the phone
                 # hears silence, not the room, while it waits.
                 from domovoi.streaming import ring_target_for_dropin
 
                 app.state.pending_dropins[self.room_id] = self
-                if not await ring_target_for_dropin(self.room_id, target):
+                named = {"caller_label": self.caller_label} if self.caller_label else {}
+                if not await ring_target_for_dropin(self.room_id, target, **named):
                     await self._safe_send_text(
                         {"type": "error", "code": "target_busy"}
                     )

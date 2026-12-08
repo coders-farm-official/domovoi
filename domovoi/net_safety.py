@@ -212,6 +212,28 @@ def is_public_address(address: IPAddress | str) -> bool:
     return not any(ip in net for net in _BLOCKED_V4)
 
 
+def is_home_peer(host: str | None) -> bool:
+    """Whether a caller's address is on the home network, for the routes
+    that are "home network only" (calls at home, 1.6.0): any address
+    :func:`is_public_address` doesn't call public — private ranges,
+    loopback, link-local, and the 100.64.0.0/10 shared range (a Tailscale
+    tailnet counts as home). An address that can't be read is NOT home:
+    the check fails closed. The core and the web both use this one rule.
+
+    Its limit: on a house whose core sits behind a NAT or a port proxy (the
+    Windows install's WSL distro, a Docker port mapping) every caller looks
+    private, so there "home only" rests on the household token, the device
+    key and the ring key, not on the address."""
+    raw = (host or "").strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    return not is_public_address(ip)
+
+
 def url_without_secrets(url: str | None) -> str:
     """``url`` as ``scheme://host[:port]/path``: no user info, query or
     fragment, which is where a private feed carries its per-subscriber

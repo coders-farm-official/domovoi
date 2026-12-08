@@ -24066,6 +24066,391 @@
         }
       }
     },
+    "/api/calls/ring-key": {
+      "post": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Register Ring Key",
+        "description": "Register (or replace) this phone's ring key: the public half of the\nEd25519 key it signs ring-key challenges with (``/v1/calls/listen``,\nthe call audio socket). 43 characters of unpadded base64url. The\nanswer names the device and the house fingerprint the phone signs\nwith (it must match the one the phone pinned).",
+        "operationId": "register_ring_key_api_calls_ring_key_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RingKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Register Ring Key Api Calls Ring Key Post"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "{\"code\": \"bad_key\"}: not 32 bytes of unpadded base64url"
+          },
+          "401": {
+            "description": "{\"code\": \"device_key_required\"}, or the device tier's own answer"
+          },
+          "403": {
+            "description": "{\"code\": \"lan_only\"}: not called from the home network"
+          },
+          "409": {
+            "description": "{\"code\": \"guest\"}: a guest or a shared screen"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Drop Ring Key",
+        "description": "Turn calls off for this phone: its ring key goes, and with it any\nline it holds (the core's 30-second recheck).",
+        "operationId": "drop_ring_key_api_calls_ring_key_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Drop Ring Key Api Calls Ring Key Delete"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/me": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Read Mine",
+        "description": "This phone's person's ringing choices, and \"Phones that ring for\nyou\": each phone they claimed and whether it can ring (whether it is\nconnected right now is the core's, and not kept).",
+        "operationId": "read_mine_api_calls_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Read Mine Api Calls Me Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Save Mine",
+        "description": "Change this phone's person's own choices: ``rooms_can_ring`` and\n``do_not_ring`` (``hour``, ``morning``: until the house's quiet hours\nend, ``until_off``, or ``off``).",
+        "operationId": "save_mine_api_calls_me_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MyCallsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Save Mine Api Calls Me Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/people": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "People",
+        "description": "Every person: their own choices, the admin's switch and how many of\ntheir phones can ring.",
+        "operationId": "people_api_calls_people_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response People Api Calls People Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/people/{person_id}": {
+      "put": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Set Person",
+        "description": "Turn ringing off (or back on) for one person, a young child say.\nRooms then say \"An admin has turned ringing off for <name>.\".",
+        "operationId": "set_person_api_calls_people__person_id__put",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonRingingBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Set Person Api Calls People  Person Id  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/rooms/{room_id}": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Read Room",
+        "description": "The room's \"Ask first for calls from away and in quiet hours\".",
+        "operationId": "read_room_api_calls_rooms__room_id__get",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Read Room Api Calls Rooms  Room Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Save Room",
+        "description": "Turn the room's \"Ask first for calls from away and in quiet hours\"\non or off (off by default). On, a call into the room during its quiet\nhours rings first: \"<caller> wants to drop in. Should I let them in?\".",
+        "operationId": "save_room_api_calls_rooms__room_id__put",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoomAskFirstBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Save Room Api Calls Rooms  Room Id  Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/calls/history": {
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "History",
+        "description": "Newest first: who called whom, from which room, when and how it\nended. Never audio. An admin reads every call; a household member (a\nkeyed phone or browser claimed by a person) the calls they made or\nreceived. ``room`` narrows it to calls with that room on either end.",
+        "operationId": "history_api_calls_history_get",
+        "parameters": [
+          {
+            "name": "room",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Room"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response History Api Calls History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/backup": {
       "get": {
         "tags": [
@@ -39925,6 +40310,40 @@
         ],
         "title": "MpdPorts"
       },
+      "MyCallsBody": {
+        "properties": {
+          "rooms_can_ring": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rooms Can Ring"
+          },
+          "do_not_ring": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hour",
+                  "morning",
+                  "until_off",
+                  "off"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Do Not Ring"
+          }
+        },
+        "type": "object",
+        "title": "MyCallsBody"
+      },
       "NamesBody": {
         "properties": {
           "track_ids": {
@@ -40955,6 +41374,19 @@
           "name"
         ],
         "title": "PersonRename"
+      },
+      "PersonRingingBody": {
+        "properties": {
+          "ringing_off": {
+            "type": "boolean",
+            "title": "Ringing Off"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ringing_off"
+        ],
+        "title": "PersonRingingBody"
       },
       "PhoneCalendar": {
         "properties": {
@@ -43088,6 +43520,28 @@
           "version_id"
         ],
         "title": "RestoreRequest"
+      },
+      "RingKeyBody": {
+        "properties": {
+          "pub": {
+            "title": "Pub"
+          }
+        },
+        "type": "object",
+        "title": "RingKeyBody"
+      },
+      "RoomAskFirstBody": {
+        "properties": {
+          "ask_first": {
+            "type": "boolean",
+            "title": "Ask First"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ask_first"
+        ],
+        "title": "RoomAskFirstBody"
       },
       "RoomBattery": {
         "properties": {

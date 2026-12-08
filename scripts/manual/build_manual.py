@@ -335,6 +335,10 @@ PHRASES: dict[str, tuple] = {
     "let Sam know dinner's ready": ("intercom", "fast", {}),
     "tell everyone a joke": ("intercom", "fast", {}),
     "drop in on the kitchen": ("dropin", "fast", {}),
+    # The fast path takes a name the house knows (its people and rooms), which a
+    # test house hasn't got: marked like "tell the kitchen ...".
+    "call Mom": ("dropin", "llm", {}),
+    "call the kitchen": ("dropin", "llm", {}),
     "any messages": ("friend_houses", "fast", {}),
     "read my messages": ("friend_houses", "fast", {}),
     "hang up": ("dropin", "fast", {}),

@@ -1576,6 +1576,20 @@
        "path": "fast"
       },
       {
+       "text": "call Mom",
+       "handler": "dropin",
+       "path": "llm",
+       "needs": "ai",
+       "note": "rings Mom's phones; the room says who answered"
+      },
+      {
+       "text": "call the kitchen",
+       "handler": "dropin",
+       "path": "llm",
+       "needs": "ai",
+       "note": "the same as a drop-in"
+      },
+      {
        "text": "hang up",
        "handler": "dropin",
        "path": "fast"
@@ -1624,6 +1638,10 @@
      "type": "p",
      "text": "On a room's page, tap **drop in from this phone** to talk to that room.",
      "only": "app"
+    },
+    {
+     "type": "p",
+     "text": "**Calls to people:** \"call Mom\" said in a room rings every phone Mom says is hers that is connected to the house right now; the first one to answer is connected to the room, and the room says who answered. When nobody answers the room says so plainly (\"Mom didn't answer\", \"Mom's phone isn't connected to the house right now\", \"Mom has asked not to be rung right now\"). In the phone app's calls settings each person chooses **Rooms can ring me** and **Don't ring me**; on the dashboard an admin can turn ringing off for anyone ([Settings → Household → People](route:settings/people), the person, **calls**). Each room's **Settings** has **Ask first for calls from away and in quiet hours** *(admin, off by default)*: with it on, a call into that room in its quiet hours asks the room first. Nobody can call into a kids' room; a child there can call out, and then only the phones confirmed for that room ring. Calls are never recorded; a room's recent calls show under **drop in** on its Overview, and each person sees their own on their page. Calls start from a room: typed chat can't call."
     },
     {
      "type": "p",

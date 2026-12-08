@@ -2945,6 +2945,228 @@ same for `kids_room` (Android and iPhone show the raw code today).
   room's screen; hide it on `403`.
 * Home network only: no **Listen in** over the away path.
 
+### 3.13d Calls (1.6.0, phase C1: ringing at home)
+
+`domovoi/calls.py` (the core's ringing and the call sockets),
+`domovoi/calls_store.py` (the stored rules, both processes),
+`web/backend/api/calls.py` (settings, ring key, history), the voice side in
+`domovoi/handlers/dropin.py`, V114. Plain words:
+[SECURITY_PRIVACY.md, "Calls"](SECURITY_PRIVACY.md#calls).
+
+* **"Call <room>"** is another way to say "drop in on <room>": the room's
+  accept mode, the kids' room refusal and every drop-in rule apply. The
+  reply is "Calling the kitchen."
+* **"Call <person>"**, "ring <person>", "ring <person>'s phone" ring every
+  phone that person claimed that holds a line to the house right now
+  (`/v1/calls/listen` below). The first to answer wins; every other phone
+  gets `ring_cancel` `answered_elsewhere`; the room hears "Mom answered."
+  and then the drop-in bridge opens it (the call light, the connected
+  chime, music paused, the call log).
+* Who X is decides it, never a model: a room, then a person of the
+  household, then a friend house ("I can't call other houses yet. You can
+  send them a message instead."); a phone number gets "I can only call rooms
+  and people in this house. I can't call phone numbers." The call path takes
+  only those: anything else ("call the police", "ring the alarm", "call the
+  dog", "call me Bob") goes on through the rest of the router. A room and a
+  person with one name: "There's a room and a person called Dad. Say "ring
+  Dad's phone" for the person, or "drop in on the dad" for the room."
+* Typed chat, a phone's chat and the dashboard: "Calls start from a room or
+  from the app's Rooms screen." No pretend call.
+
+**Who can be rung.** A household member's own phones: claimed by them
+(`devices.owner_person_id`), holding a device key and a ring key, not a
+shared screen. Never a guest, a shared screen or an unclaimed phone. A
+phone in room mode is a room, not a person's phone: the app closes its
+ringing line while it is in room mode. A call started IN a kids' room rings
+only the phones that pass that kids' room's confirmed-device rule (the
+person must be one of its parents, and the phone's claim confirmed there),
+the rule listen-in uses.
+
+**What the room says** (nothing else is offered after any of these):
+
+| When | The room says | Log `end_reason` |
+|---|---|---|
+| ringing | "Calling Mom." then a soft ringback every few seconds | `ringing` (status) |
+| answered | "Mom answered." then the connected chime | `ended` / `timed_out` / `failed` when it ends |
+| every phone declined, or nobody answered in `DROPIN_RING_TIMEOUT_SEC` (30 s) | "Mom didn't answer." (the same words for both) | `no_answer` |
+| every phone that answered said busy | "Mom is on another call." | `busy` |
+| none of her phones holds a line now | "Mom's phone isn't connected to the house right now, so I can't ring it." | `unreachable` |
+| "Rooms can ring me" off, or "Don't ring me" on | "Mom has asked not to be rung right now." | `not_rung` |
+| an admin turned ringing off for her | "An admin has turned ringing off for Mom." | `not_rung` |
+| from a kids' room, no phone confirmed there | "I can't ring Mom from this room. An admin can confirm Mom's phones in this room's kids' room settings." | `no_confirmed_phone` |
+| answered, but the phone's audio never opened | "Mom's phone couldn't open the call." | `not_connected` |
+| the room said "hang up" / "cancel the call" while it rang | "Okay, I stopped calling Mom." | `cancelled` |
+| too many calls | "That's a lot of calls. Try again in a few minutes." | (none) |
+
+Limits: a room starts at most 10 calls (any kind) in 10 minutes, and a
+"call Mom" that was refused or found nobody reachable counts too; one
+person is rung by one room at a time, and at most 6 times an hour from any
+one room (each room has its own budget); a phone starts at most 20 calls
+into rooms an hour (`/v1/dropin` refuses the 21st with `rate`); a room that
+is ringing someone is busy for drop-ins.
+
+**"Home network only"** means the caller's address is not a public one
+(`net_safety.is_home_peer`, one rule for the core and the web): private ranges,
+loopback, link-local and the 100.64.0.0/10 shared range (a Tailscale tailnet counts
+as home); an address that can't be read is refused. **Its limit:** on a house whose
+core sits behind a NAT or a port proxy (the Windows install's WSL distro, a Docker
+port mapping) every caller looks private, so there "home only" rests on the
+household token, the device key and the ring key, not on the address.
+
+
+#### The ring key
+
+When a person first turns calls on for a phone, the app makes an
+**Ed25519** key pair (Android: `net/Ed25519.kt`; iPhone: CryptoKit
+`Curve25519.Signing`), keeps the private half next to the device key, and
+registers the public half with `POST /api/calls/ring-key`, only after
+`IdentityGate` has proved the house on this network:
+
+```
+POST /api/calls/ring-key          (web :6369, home network only)
+X-Device-Token: <household token>
+X-Domovoi-Device-Key: <device key>
+X-Requested-With: <anything>
+{"pub": "<32-byte Ed25519 public key, unpadded base64url, 43 characters>"}
+
+200 {"ok": true, "device_id": "<this device's id>", "claimed": true,
+     "fingerprint": "SHA256:<the house identity fingerprint>"}
+400 {"code": "bad_key"}            not 32 bytes of unpadded base64url (or all zeros)
+401 {"code": "device_key_required"} (or the device tier's own 401)
+403 {"code": "lan_only"}           not from the home network
+409 {"code": "guest"}              a guest or a shared screen
+```
+
+One per device: a new one replaces the old. `DELETE /api/calls/ring-key`
+(device tier + device key) drops it. The key counts only while it is no
+older than the device's key and newer than the household token's last
+change: **a device key reset or a household token change drops it** (the
+app registers again), and so does removing the device. The phone should
+check `fingerprint` equals the one it pinned and use **its pinned value**
+when signing, never this answer's.
+
+#### The proof (both sockets)
+
+Right after the socket is accepted, before anything else, the house sends
+
+```json
+{"type":"challenge","challenge":"<32 random bytes, unpadded base64url, 43 characters>"}
+```
+
+and the phone answers within **10 seconds** with one text frame
+
+```json
+{"sig":"<64-byte Ed25519 signature, unpadded base64url, 86 characters>"}
+```
+
+signed with its ring key over the UTF-8 bytes of four lines joined by a
+single `\n` (no trailing newline, no spaces added):
+
+```
+domovoi-calls-listen-v1          (the audio socket: domovoi-calls-audio-v1)
+<device_id>                      (the audio socket: the call_id)
+<challenge, exactly as received>
+<house identity fingerprint as the phone pinned it, e.g. SHA256:Xx...>
+```
+
+A wrong, late, malformed or missing signature (or a binary frame first)
+closes the socket with code **4401**, reason `ring_key_proof`. A challenge
+is good once. **Five bad signatures in ten minutes** refuse that device for
+ten minutes (`too_many_tries`, before a challenge). Only a `sig` that
+arrived and didn't verify counts: a timeout, a dropped socket, a binary,
+oversize or unreadable frame closes the socket the same way but doesn't
+count toward the lockout.
+
+#### `WS /v1/calls/listen` (core :6370): the ringing line
+
+Headers: `X-Device-Token` (or an admin Bearer) AND `X-Domovoi-Device-Key`.
+Home network only. Refusals are one `{"type":"error","code":…}` frame and
+a `1008` close, before a challenge:
+
+| `code` | When |
+|---|---|
+| `unauthorized` / `setup_required` | no household credential / before setup |
+| `not_home_network` | the caller's address is public, or can't be read |
+| `cross_origin` | a browser page from another origin |
+| `device_key_missing` | no device key, or one the house doesn't know |
+| `shared_screen` | the device is a shared screen |
+| `not_claimed` | nobody has said "This is me" on this phone |
+| `no_ring_key` | no ring key, or one a reset or token change dropped: register it again |
+| `too_many_tries` | locked out after failed proofs (ten minutes) |
+| `identity_unavailable`, `unavailable` | the house can't run the check now: try again later |
+
+After the proof:
+
+| Frame (server → phone) | Meaning |
+|---|---|
+| `{"type":"listening","calls":1,"ring_timeout_sec":30}` | the line is up: this phone can be rung |
+| `{"type":"ring","call_id":"<43 chars>","from":{"kind":"room","room_id":"kitchen","label":"kitchen"},"ring_until":"<ISO 8601 UTC>"}` | ring: show the incoming call ("Kitchen is calling") with Answer and Decline. Never answer by itself |
+| `{"type":"ring_cancel","call_id":…,"reason":"answered_elsewhere" \| "caller_ended" \| "timeout"}` | stop ringing; a missed call for the Calls list |
+| `{"type":"answered","call_id":…,"audio_path":"/v1/calls/<call_id>/audio","open_within_sec":10}` | this phone won: open the audio socket now |
+| `{"type":"error","code":"already_answered" \| "not_ringing","call_id":…}` | the answer lost, or the call is gone |
+| `{"type":"pong"}` | to `ping` |
+
+| Frame (phone → server) | Meaning |
+|---|---|
+| `{"type":"answer","call_id":…}` | a person pressed Answer |
+| `{"type":"decline","call_id":…,"reason":"declined" \| "busy"}` | a person pressed Decline, or the phone is already in a call (Domovoi's or the phone network's): `busy` |
+| `{"type":"ping"}` | optional keepalive |
+
+Text frames over 1 KiB are ignored. One line per phone: a newer line ends
+the older one (close `1000`, reason `replaced`). Every 30 seconds the house
+reads again the household credential, the device key, its claim and its
+ring key; a change closes `1008` (`device_changed`, or the live-microphone
+reason for a lost credential). A phone that drops its line while it rings
+counts as not answering. **The line's coming and going is never written
+anywhere**: not a table, not a log line, not the device's "key last used".
+
+#### `WS /v1/calls/{call_id}/audio` (core :6370): the answering phone's audio
+
+Open it within **10 seconds** of `answered`, from the phone that answered,
+with the same headers as the line. Gates: the line's, then the call id
+must be an answered call for THIS device, still in its 10 seconds, and not
+used before (`no_such_call` otherwise, `bad_call_id` for a malformed id);
+the id is used up when the socket is accepted. Then the proof, with
+`domovoi-calls-audio-v1` and the call id. After it: the `/v1/dropin` wire
+exactly, both ways:
+
+* server → phone: `{"type":"dropin_start","peer_room":"kitchen","peer_label":"kitchen","audio_sample_rate":16000,"full_duplex":true}`, binary 16 kHz mono int16 PCM (the chimes and the room), and `{"type":"dropin_end","reason":…}`;
+* phone → server: binary 16 kHz mono int16 PCM from the voice-communication
+  (echo-cancelled) path, and `{"type":"dropin_end"}` to hang up.
+
+`{"type":"error","code":"call_gone"}` then a close: the room hung up first.
+The call id is 32 random bytes; it never appears in a log (the core logs
+the path as `/v1/calls/{call_id}/audio`). The room's own `dropin_start`
+carries `peer_label` set to the person who answered.
+
+#### Routes (web :6369)
+
+| Method + path | Who | What |
+|---|---|---|
+| `POST` / `DELETE /api/calls/ring-key` | device tier + device key; `POST` home network only, not before setup | above |
+| `GET /api/calls/me` | device tier + the device key of a claimed device (`409 not_claimed`, `409 guest`) | `{"person_id","name","rooms_can_ring","do_not_ring","do_not_ring_until","do_not_ring_until_turned_off","ringing_off_by_admin","can_be_rung","phones":[{"device_id","name","platform","can_ring","why_not"}],"this_device"}`. `why_not`: `no_device_key`, `shared_screen`, `calls_not_set_up`. Whether a phone is connected right now is not here (it isn't kept) |
+| `PUT /api/calls/me` | the same, device tier | Body `{"rooms_can_ring"?: bool, "do_not_ring"?: "hour" \| "morning" \| "until_off" \| "off"}`. `morning` lasts until the house's quiet hours end (07:00 when none). Returns the same as `GET` |
+| `GET /api/calls/people` | admin (Bearer or the dashboard cookie) | `{"people":[{"person_id","name","is_child",…the choices…,"phones_that_can_ring"}]}` |
+| `PUT /api/calls/people/{person_id}` | admin (Bearer) | Body `{"ringing_off": bool}`: turn ringing off for one person. `404 person_not_found` |
+| `GET /api/calls/rooms/{room_id}` | household read | `{"room_id","ask_first"}` |
+| `PUT /api/calls/rooms/{room_id}` | admin (Bearer) | Body `{"ask_first": bool}`: the room's "Ask first for calls from away and in quiet hours", **off by default**. On: during the room's quiet hours a call into it rings the room first ("The kitchen wants to drop in. Should I let them in?", or "Sam is calling from a phone. Should I let them in?"), whatever `DROPIN_ACCEPT_MODE` says. Calls from away (a later phase) ask too |
+| `GET /api/calls/history?room=&limit=&before_id=` | an admin (every call), or a household member (a keyed, non-shared device claimed by a person: the calls they made or received); else `403 not_a_household_member` | `{"calls":[…],"scope":"all" \| "mine"}`, newest first. Call: `id`, `kind` (`room_room`, `phone_room`, `room_person`), `from` (`{"kind":"room","room_id","name","person_id","person_name"}` or `{"kind":"phone","person_id","name","device_name"}`), `to` (`room`, `person` or `phone`), `answered_by` (`{"device_name"}` or null), `status`, `outcome` (the table above), `via` (`lan`), `future_proof`, `started_at`, `answered_at`, `ended_at`, `duration_sec`, `live` |
+
+The log keeps who called, from which room or phone, whom, when and how it
+ended; never audio, an address, a key or a token. It is kept as long as
+voice history.
+
+#### Phone app work (Android and iPhone, the Mac session)
+
+The exact contract for the apps is in the design note CALLS-PHONE-C1.md;
+in short: the ring key (make, store, register, sign); the ringing line
+only after `IdentityGate`; the incoming call screen with Answer and
+Decline, never answering by itself; the audio socket within 10 seconds of
+`answered`; "Rooms can ring me", "Don't ring me" and "Phones that ring for
+you" in Settings → Calls; a Calls list from `/api/calls/history`; a phone
+starts a call only from the open, unlocked app; a phone in room mode closes
+its ringing line.
+
 ### 3.14 Documents (homegrown editors)
 
 **Saving is a household action; deleting is an admin action.** **Reads are

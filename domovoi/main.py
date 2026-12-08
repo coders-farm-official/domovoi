@@ -895,6 +895,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the socket closes; a ringing caller is NOT in active_dropins,
     # because no bridge exists yet.
     app.state.pending_dropins = {}
+    # Calls (1.6.0, domovoi/calls.py): the phones' ringing lines, the rooms
+    # ringing a person, the audio sockets they wait for. Memory only: when
+    # a phone could be rung is never written anywhere.
+    from domovoi import calls as _calls
+
+    _calls.registry(app)
+    # No call survives a restart: a call-log row a crash left open is closed
+    # as failed, so the history never shows a call "live" forever.
+    try:
+        from domovoi import calls_store as _calls_store
+
+        async with session_scope() as _s:
+            _closed = await _calls_store.close_open_calls(_s)
+        if _closed:
+            log.info("calls: closed %d call(s) left open by the last run", _closed)
+    except Exception as _e:  # noqa: BLE001 — the history's tidiness never blocks a start
+        log.warning("calls: open call rows not closed at start (%s)", type(_e).__name__)
 
     # ── Core background work — the declarative worker registry (§4.5) ──
     # Worker start/stop is data, not hand-wired code: every core
@@ -3874,7 +3891,12 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     if initiator is None or target is None:  # raced since feasibility check
         raise HTTPException(status_code=404, detail="room not connected")
 
-    if getattr(settings, "dropin_accept_mode", "auto") == "ring":
+    from domovoi import calls_store
+
+    # Ring mode rings; so does a target room whose "Ask first for calls
+    # from away and in quiet hours" is on, in its quiet hours (1.6.0).
+    if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
+            or await calls_store.asks_first_now(body.target_room)):
         await initiator._prompt_target_for_dropin(target)
         return {
             "status": "ringing",
@@ -11481,6 +11503,28 @@ async def room_audio(ws: WebSocket, satellite_id: str) -> None:
     await RoomAudioSession(ws, satellite_id, get_playout(app)).run()
 
 
+async def _phone_caller(ws: WebSocket) -> tuple[str | None, dict[str, Any]]:
+    """``(person name or None, the call log's fields)`` for a phone that
+    calls a room: its device key's device and that device's claim. Best
+    effort: nothing proven, nothing named."""
+    from domovoi import calls_store
+
+    fields: dict[str, Any] = {"kind": "phone_room"}
+    try:
+        async with session_scope() as s:
+            if not await calls_store.has_tables(s):
+                return None, {}
+            dev = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+    except Exception as e:  # noqa: BLE001 — an unnamed caller
+        log.debug("drop-in: the calling phone couldn't be named (%s)", type(e).__name__)
+        return None, fields
+    if dev is None or dev.shared_screen:
+        return None, fields
+    fields["caller_device_id"] = dev.device_id
+    fields["caller_person_id"] = dev.person_id
+    return dev.person_name, fields
+
+
 @app.websocket("/v1/dropin/{room_id}")
 async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     """Drop-in-only stream for phones — joins the existing intercom bridge
@@ -11556,7 +11600,18 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     if phone_id in ws.app.state.active_sessions:
         await _refuse_ws(ws, "bad_phone_id", f"/v1/dropin/{room_id}: phone_id names a room")
         return
-    session = PhoneDropinSession(ws, phone_id=phone_id, target_room=room_id)
+    # Who is calling (1.6.0): a keyed phone's person, said to a rung room
+    # and kept in the call log. A phone without a key still calls, as before.
+    caller_label, log_fields = await _phone_caller(ws)
+    # At most 20 calls into rooms an hour from one phone (CALLS.md 8.4),
+    # counted by its device when its key names one, else by its phone_id.
+    from domovoi import calls as calls_mod
+
+    if not calls_mod.registry(ws.app).phone_may_call(str(log_fields.get("caller_device_id") or phone_id)):
+        await _refuse_ws(ws, "rate", f"/v1/dropin/{room_id}: too many calls from one phone")
+        return
+    session = PhoneDropinSession(ws, phone_id=phone_id, target_room=room_id,
+                                 caller_label=caller_label, call_log_fields=log_fields)
     # CORE-44: the credential that opened the call is read again every 30 s;
     # a rotated token, a sign-out or an idled-out session ends it (1008).
     await admin_auth_mod.run_while_admitted(
@@ -11651,6 +11706,177 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
 
     await admin_auth_mod.run_while_admitted(
         ws, verdict, session.run(), what=f"kids listen-in {phone_id}->{room_id}", still=_still)
+
+
+# ─── Calls (1.6.0, phase C1: ringing at home) ────────────────────────────
+
+
+async def _calls_gate(ws: WebSocket, what: str) -> tuple[str, Any] | None:
+    """The gates every calls socket shares, in order, each closing 1008
+    before anything opens: ``Origin``; a caller on the public internet
+    (calls at home are for the home network); the live-microphone device
+    tier (household token or admin Bearer, nothing before setup); the
+    device key of a claimed, non-shared device holding a ring key; and the
+    device not being locked out for failed proofs. Returns ``(verdict,
+    device)`` or None when refused. ``what`` is the log's name for the
+    socket: never a device id or a call id."""
+    from domovoi import calls, calls_store, net_safety
+
+    if not origin_allowed(ws.headers.get("origin")):
+        await _refuse_ws(ws, "cross_origin", f"{what} from another Origin")
+        return None
+    # Fails closed: an address that can't be read isn't home. The web's
+    # ring-key route uses the same rule (net_safety.is_home_peer).
+    if not net_safety.is_home_peer(ws.client.host if ws.client else None):
+        await _refuse_ws(ws, "not_home_network", f"{what} not from the home network")
+        return None
+    verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
+    if verdict == "setup_required":
+        await _refuse_ws(ws, "setup_required", f"{what} before first-run admin setup")
+        return None
+    if verdict not in ("ok", "admin"):
+        await _refuse_ws(ws, "unauthorized", f"{what} without a household credential")
+        return None
+    try:
+        async with session_scope() as s:
+            dev = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+    except Exception as e:  # noqa: BLE001 — can't check: refused
+        log.warning("%s: the check couldn't run (%s)", what, type(e).__name__)
+        await _refuse_ws(ws, "unavailable", f"{what}: check failed")
+        return None
+    code = calls_store.listen_refusal(dev)
+    if code is not None:
+        await _refuse_ws(ws, code, f"{what}: {code}")
+        return None
+    assert dev is not None
+    if calls.registry(ws.app).limiter.locked_for(dev.device_id) > 0:
+        await _refuse_ws(ws, "too_many_tries", f"{what}: locked out after failed proofs")
+        return None
+    return verdict, dev
+
+
+@app.websocket("/v1/calls/listen")
+async def calls_listen(ws: WebSocket) -> None:
+    """A phone's line for being rung at home (1.6.0 calls, phase C1). Wire
+    protocol: docs/API_REFERENCE.md, "Calls"; the rules: domovoi/calls.py.
+
+    After the shared gates (:func:`_calls_gate`) the house sends a
+    challenge and the phone signs it with its ring key within 10 seconds;
+    anything else closes 4401 ``ring_key_proof`` and counts toward the
+    lockout. Then ``{"type": "listening"}``, and ``ring`` /
+    ``ring_cancel`` events as rooms call this phone's person; the phone
+    answers with ``answer`` / ``decline`` frames. One line per phone: a
+    newer one ends the older. Every 30 s the credential, the device key,
+    its claim and its ring key are read again; any change ends the line.
+    Nothing records when a line was open."""
+    from domovoi import calls, calls_store
+
+    gate = await _calls_gate(ws, "calls listen")
+    if gate is None:
+        return
+    verdict, dev = gate
+    reg = calls.registry(ws.app)
+    fingerprint = calls.house_fingerprint()
+    if fingerprint is None:
+        await _refuse_ws(ws, "identity_unavailable", "calls listen: no server identity")
+        return
+    await ws.accept()
+    proof = await calls.prove(ws, context=calls.LISTEN_CONTEXT, subject=dev.device_id,
+                              ring_key=dev.ring_key, fingerprint=fingerprint)
+    if proof != calls.PROOF_OK:
+        # Only a signature that arrived and didn't verify counts toward the
+        # lockout; a dropped or late handshake doesn't.
+        if proof == calls.PROOF_BAD:
+            reg.limiter.fail(dev.device_id)
+        try:
+            await ws.close(code=calls.CLOSE_PROOF, reason=calls.PROOF_REASON)
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+        return
+    reg.limiter.ok(dev.device_id)
+    line = calls.ListenLine(device_id=dev.device_id, person_id=int(dev.person_id),
+                            person_name=dev.person_name, ws=ws)
+    old = reg.add_line(line)
+    if old is not None:
+        old.closed = True
+        try:
+            await old.ws.close(code=1000, reason="replaced")
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+    await line.send({"type": "listening", "calls": 1,
+                     "ring_timeout_sec": int(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30)})
+
+    async def _still() -> bool | str:
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            return False
+        # The same key must still name the same device, claimed by the
+        # same person, holding the same ring key.
+        async with session_scope() as s:
+            now = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+        if (now is None or calls_store.listen_refusal(now) is not None or now.device_id != dev.device_id
+                or now.person_id != dev.person_id or now.ring_key != dev.ring_key):
+            return "device_changed"
+        return True
+
+    try:
+        await admin_auth_mod.run_while_admitted(ws, verdict, calls.run_line(reg, line), what="calls listen",
+                                                still=_still)
+    finally:
+        reg.remove_line(line)
+
+
+@app.websocket("/v1/calls/{call_id}/audio")
+async def calls_audio(ws: WebSocket, call_id: str) -> None:
+    """The answering phone's call audio (1.6.0 calls): 16 kHz mono int16
+    PCM both ways, as ``/v1/dropin``. The call id alone never opens it: the
+    shared gates (:func:`_calls_gate`), the device that ANSWERED, within
+    10 seconds of the answer, once, and the ring-key proof over the call id
+    (context ``domovoi-calls-audio-v1``). The id never reaches a log line:
+    this route logs ``/v1/calls/{call_id}/audio`` and uvicorn's line is
+    rewritten (domovoi/calls.py CallIdLogFilter)."""
+    from domovoi import calls
+
+    what = "calls audio /v1/calls/{call_id}/audio"
+    if not calls.valid_call_id(call_id):
+        await _refuse_ws(ws, "bad_call_id", f"{what}: not a call id")
+        return
+    gate = await _calls_gate(ws, what)
+    if gate is None:
+        return
+    verdict, dev = gate
+    reg = calls.registry(ws.app)
+    fingerprint = calls.house_fingerprint()
+    if fingerprint is None:
+        await _refuse_ws(ws, "identity_unavailable", f"{what}: no server identity")
+        return
+    # Used up here, before the proof: one socket per call id, whatever
+    # happens next.
+    call = reg.reserve_audio(call_id, dev.device_id)
+    if call is None:
+        await _refuse_ws(ws, "no_such_call", f"{what}: no answered call for this phone")
+        return
+    await ws.accept()
+    proof = await calls.prove(ws, context=calls.AUDIO_CONTEXT, subject=call_id, ring_key=dev.ring_key,
+                              fingerprint=fingerprint)
+    if proof != calls.PROOF_OK:
+        if proof == calls.PROOF_BAD:
+            reg.limiter.fail(dev.device_id)
+        reg.fail_audio(call)
+        try:
+            await ws.close(code=calls.CLOSE_PROOF, reason=calls.PROOF_REASON)
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+        return
+    reg.limiter.ok(dev.device_id)
+    if not reg.audio_proven(call):
+        try:
+            await ws.send_text(json.dumps({"type": "error", "code": "call_gone"}))
+            await ws.close(code=1008, reason="call_gone")
+        except Exception:  # noqa: BLE001 — already gone
+            pass
+        return
+    session = calls.CallAudioSession(ws, phone_id=calls.phone_leg_id(dev.device_id), call=call)
+    await admin_auth_mod.run_while_admitted(ws, verdict, session.run(), what="call audio")
 
 
 def ws_max_message_bytes() -> int:

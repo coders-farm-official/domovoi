@@ -149,8 +149,10 @@ def dropin_feasibility(app: Any, initiator_room: str, target_room: str) -> str:
         return "initiator_no_aec"
     if not full_duplex.get(target_room, False):
         return "target_no_aec"
-    if initiator_room in active:
+    # A room ringing a person (1.6.0 calls, domovoi/calls.py) is busy too.
+    ringing = getattr(state, "calls_ringing", None) or {}
+    if initiator_room in active or initiator_room in ringing:
         return "initiator_busy"
-    if target_room in active:
+    if target_room in active or target_room in ringing:
         return "target_busy"
     return OK
