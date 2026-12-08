@@ -490,3 +490,103 @@ def test_finish_release_holds_the_tar_to_the_tags_pin() -> None:
                      apks=[], setup_sha256="2" * 64, fh_direct_sha256=sha)
     assert f"{sha}  {dv.ASSET}" in fr.sums_text(rel).splitlines()
     assert f"| {dv.ASSET} |" in fr.body(rel)
+
+
+# ─── building the image: idempotent and race-safe (Testing, 2026-12-07) ──
+
+
+def _fake_docker(images: dict[str, tuple[str, str]], tag: dict[str, str], calls: list, built_id: str = "sha256:new"):
+    """``images``: id -> (build sha, created); ``tag``: what the tag points at."""
+    async def docker(*args, **kw):
+        calls.append(args)
+        if args[:2] == ("image", "inspect"):
+            ref = args[-1]
+            ref = tag.get("t") if ref == drt.IMAGE_TAG else ref
+            if ref not in images:
+                return 1, "", "No such image"
+            sha, created = images[ref]
+            return 0, f"{ref}|{sha}|{created}", ""
+        if args[0] == "build":
+            iid = args[args.index("--iidfile") + 1]
+            Path(iid).write_text(built_id)
+            images[built_id] = (args[args.index("--label") + 1].split("=", 1)[1], "2099-01-01T00:00:00Z")
+            tag["t"] = built_id
+            return 0, "", ""
+        return 0, "", ""
+    return docker
+
+
+async def test_this_houses_image_is_found_by_its_recorded_id_not_the_tag(monkeypatch) -> None:
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    monkeypatch.setattr(drt, "context_tar", lambda: b"ctx")
+    want = drt.build_sha(b"ctx")
+    noted: list = []
+
+    async def recorded():
+        return "sha256:mine"
+
+    async def note(i):
+        noted.append(i)
+
+    monkeypatch.setattr(drt, "_recorded", recorded)
+    monkeypatch.setattr(drt, "_note", note)
+    calls: list = []
+    # Another house on this Docker built the same content a moment later:
+    # the tag now names its image. Ours is still there, by its ID.
+    images = {"sha256:mine": (want, now), "sha256:theirs": (want, now)}
+    monkeypatch.setattr(drt, "_docker", _fake_docker(images, {"t": "sha256:theirs"}, calls))
+    assert await drt.ensure_image() == "sha256:mine"
+    assert not any(c[0] == "build" for c in calls) and noted == []
+
+
+async def test_a_build_records_the_id_docker_built_even_if_the_tag_moved(monkeypatch) -> None:
+    monkeypatch.setattr(drt, "context_tar", lambda: b"ctx")
+    noted: list = []
+
+    async def recorded():
+        return None
+
+    async def note(i):
+        noted.append(i)
+
+    monkeypatch.setattr(drt, "_recorded", recorded)
+    monkeypatch.setattr(drt, "_note", note)
+    calls: list = []
+    images: dict = {}
+    tag: dict = {}
+    docker = _fake_docker(images, tag, calls, built_id="sha256:ours")
+
+    async def racing(*args, **kw):
+        out = await docker(*args, **kw)
+        if args[0] == "build":
+            tag["t"] = "sha256:someone-else"   # another build finished right after ours
+        return out
+
+    monkeypatch.setattr(drt, "_docker", racing)
+    assert await drt.ensure_image() == "sha256:ours"
+    assert noted == ["sha256:ours"]
+    build = next(c for c in calls if c[0] == "build")
+    assert "--iidfile" in build
+
+
+async def test_one_build_at_a_time(monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(drt, "context_tar", lambda: b"ctx")
+    state: dict = {"rec": None}
+
+    async def recorded():
+        return state["rec"]
+
+    async def note(i):
+        state["rec"] = i
+
+    monkeypatch.setattr(drt, "_recorded", recorded)
+    monkeypatch.setattr(drt, "_note", note)
+    calls: list = []
+    monkeypatch.setattr(drt, "_docker", _fake_docker({}, {}, calls))
+    a, b = await asyncio.gather(drt.ensure_image(), drt.ensure_image())
+    assert a == b == "sha256:new"
+    assert sum(1 for c in calls if c[0] == "build") == 1

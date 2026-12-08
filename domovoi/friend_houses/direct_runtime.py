@@ -36,10 +36,12 @@ pinned ones are refused, and nothing is built.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
 import tarfile
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -191,11 +193,12 @@ class ImageInfo:
         return None
 
 
-async def image_info() -> ImageInfo | None:
+async def image_info(ref: str = IMAGE_TAG) -> ImageInfo | None:
+    """The image under ``ref``: the tag, or an image ID."""
     rc, out, _ = await _docker(
         "image", "inspect", "-f",
         "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}",
-        IMAGE_TAG, timeout=15.0,
+        ref, timeout=15.0,
     )
     if rc != 0 or "|" not in out:
         return None
@@ -203,8 +206,11 @@ async def image_info() -> ImageInfo | None:
     return ImageInfo(image_id, sha or None, _parse_created(created))
 
 
-def build_args(sha: str) -> list[str]:
-    return ["build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={sha}", "-"]
+def build_args(sha: str, iidfile: str | None = None) -> list[str]:
+    """``--iidfile``: Docker writes the exact ID it built there, so the core
+    records its own image even when another build moves the tag meanwhile."""
+    extra = ["--iidfile", iidfile] if iidfile else []
+    return ["build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={sha}", *extra, "-"]
 
 
 async def _note(image_id: str) -> None:
@@ -225,33 +231,56 @@ async def _recorded() -> str | None:
         raise RecordUnreadable(str(e) or type(e).__name__) from e
 
 
+_IMAGE_LOCK = asyncio.Lock()
+
+
 async def ensure_image() -> str:
     """The image ID to run, building or rebuilding it when needed. Reused
-    only when it is the image this house built (as the listener's)."""
+    only when it is the image this house built (as the listener's).
+
+    Idempotent and race-safe (Testing, 2026-12-07: two houses on one Docker
+    built at the same moment and one was left on an untagged image): one
+    build at a time in this core (a lock); this house's image is found by
+    the ID it recorded, not by the tag (another house on the same Docker may
+    have moved the tag), and a fresh build's ID comes from Docker itself
+    (``--iidfile``), never from looking the tag up afterwards."""
+    async with _IMAGE_LOCK:
+        return await _ensure_image()
+
+
+async def _ensure_image() -> str:
     context = context_tar()
     want = build_sha(context)
-    info = await image_info()
-    reason = "it isn't built yet" if info is None else info.stale(want=want)
-    if reason is None:
-        assert info is not None
-        try:
-            recorded = await _recorded()
-        except RecordUnreadable:
-            raise DockerFailed("the record of the fast-transfer helper image can't be read, so nothing "
-                               "was started; it is tried again later") from None
-        if recorded == info.image_id:
-            return info.image_id
-        if recorded is None:
+    try:
+        recorded = await _recorded()
+    except RecordUnreadable:
+        raise DockerFailed("the record of the fast-transfer helper image can't be read, so nothing "
+                           "was started; it is tried again later") from None
+    if recorded:
+        mine = await image_info(recorded)
+        if mine is not None and mine.stale(want=want) is None:
+            return mine.image_id  # this house's own build, by its ID, whatever the tag says now
+        reason = str(mine.stale(want=want)) if mine is not None else "this house's image is gone"
+    else:
+        info = await image_info()
+        if info is not None and info.stale(want=want) is None:
+            # No record yet (the guard's first sight): the current image is adopted.
             await _note(info.image_id)
             return info.image_id
-        reason = "the image under its tag isn't the one this house built"
+        reason = "it isn't built yet" if info is None else str(info.stale(want=want))
     log.info("building the fast-transfer helper image: %s", reason)
-    rc, _, err = await _docker(*build_args(want), timeout=BUILD_TIMEOUT_SEC, stdin=context)
-    if rc != 0:
-        last = err.strip().splitlines()[-1:] if err.strip() else []
-        raise DockerFailed("building the fast-transfer helper failed" + (": " + last[0][:200] if last else ""))
-    built = await image_info()
-    if built is None:
+    with tempfile.TemporaryDirectory(prefix="fh-direct-build-") as tmp:
+        iid = Path(tmp) / "iid"
+        rc, _, err = await _docker(*build_args(want, str(iid)), timeout=BUILD_TIMEOUT_SEC, stdin=context)
+        if rc != 0:
+            last = err.strip().splitlines()[-1:] if err.strip() else []
+            raise DockerFailed("building the fast-transfer helper failed" + (": " + last[0][:200] if last else ""))
+        try:
+            image_id = iid.read_text(encoding="ascii").strip()
+        except OSError:
+            image_id = ""
+    built = await image_info(image_id) if image_id else None
+    if built is None or built.build_sha != want:
         raise DockerFailed("the fast-transfer helper was built but can't be found")
     await _note(built.image_id)
     return built.image_id

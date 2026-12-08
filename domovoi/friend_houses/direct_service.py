@@ -134,10 +134,16 @@ async def save_settings(patch: dict[str, Any], *, by: str) -> dr.Settings:
             "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
             "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"),
             {"k": dr.SETTINGS_KEY, "v": json.dumps(dr.to_stored(new))})
+    was_on = _STATE.get("house_on")
     _STATE["house_on"] = new.enabled
     log.info("fast transfer settings changed (on: %s)", new.enabled)
     schedule_reconcile()
-    _spawn(broadcast_status(), "fh-direct-status")
+    if new.enabled and not was_on:
+        # Just turned on: every friend hears at once (seconds, not the next
+        # periodic CAPS minutes later, Testing 2026-12-07).
+        _spawn(announce_on(None), "fh-direct-on")
+    else:
+        _spawn(broadcast_status(), "fh-direct-status")
     return new
 
 
@@ -222,7 +228,10 @@ async def set_friend(friend_id: str, *, enabled: bool | None = None, consent: bo
         for live in list(_LIVE.values()):
             if live.attempt.friend_id == friend_id:
                 live.cancel(dw.Reason.NO_CONSENT if consent is False else dw.Reason.OFF_FOR_FRIEND)
-    _spawn(send_status(friend_id, force=True), "fh-direct-status")
+    if enabled or consent:
+        _spawn(announce_on([friend_id]), "fh-direct-on")
+    else:
+        _spawn(send_status(friend_id, force=True), "fh-direct-status")
     out = await friend(friend_id=friend_id)
     assert out is not None
     return out
@@ -811,6 +820,28 @@ async def send_status(friend_id: str, *, force: bool = False) -> None:
         _STATUS_SENT[friend_id] = (body, now)
     except Exception as e:  # noqa: BLE001 — STATUS is soft state; sent again on the next change
         log.info("fast transfer: a friend's status couldn't be sent (%s)", type(e).__name__)
+
+
+async def announce_on(friend_ids: list[str] | None) -> int:
+    """Fast transfer was just turned on (for the house, or for these
+    friends): tell each friend at once. A friend whose Domovoi is known to
+    speak it gets this house's STATUS; one not heard from yet gets a CAPS
+    saying protocol 3, which its house answers with its own CAPS and STATUS
+    when fast transfer is on there. Returns how many were told."""
+    house = await load_settings()
+    if not house.enabled:
+        return 0
+    told = 0
+    for f in await friends():
+        if friend_ids is not None and f.id not in friend_ids:
+            continue
+        _CAPS_ANSWERED.pop(f.house_key, None)  # their answer is answered at once too
+        if (f.peer_proto or 0) >= 3:
+            await send_status(f.id, force=True)
+        else:
+            await say_caps(f)
+        told += 1
+    return told
 
 
 async def broadcast_status() -> None:

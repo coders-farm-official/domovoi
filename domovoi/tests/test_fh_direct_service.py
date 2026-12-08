@@ -484,3 +484,39 @@ async def test_a_share_that_stops_says_why_and_releases_the_router(house) -> Non
     FakeSignal.on_send = _answering(accept=False, reason=dw.Reason.DAILY_LIMIT)
     out = await ds.run_initiator(f, dw.Purpose.PHOTOS, 10, work)
     assert out == {"ok": False, "reason": "daily_limit"}
+
+
+async def test_turning_fast_transfer_on_tells_friends_at_once(house, monkeypatch) -> None:
+    """Testing 2026-12-07: for minutes after both sides turned it on, Test
+    said the friend's house hadn't said yet. Now turning it on (house or per
+    friend) tells each friend at once: STATUS to one known to speak it, a
+    CAPS to one not heard from yet."""
+    spawned: list = []
+    monkeypatch.setattr(ds, "_spawn", lambda coro, name: spawned.append((name, coro)))
+    told: list = []
+
+    async def say_caps(f):
+        told.append(("caps", f.id))
+
+    async def send_status(fid_, *, force=False):
+        told.append(("status", fid_))
+
+    monkeypatch.setattr(ds, "say_caps", say_caps)
+    monkeypatch.setattr(ds, "send_status", send_status)
+    ds._STATE["house_on"] = False
+    async with ds._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = NULL"))
+    await ds.save_settings({"accept_data_use": True, "enabled": True}, by="admin")
+    assert [n for n, _ in spawned] == ["fh-direct-on"]
+    for _n, coro in spawned:
+        await coro
+    assert told == [("caps", "fthem")]
+    # Per friend, with their protocol known: their STATUS goes at once.
+    spawned.clear()
+    told.clear()
+    async with ds._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = 3"))
+    await ds.set_friend("fthem", enabled=True, by="admin")
+    for _n, coro in spawned:
+        await coro
+    assert told == [("status", "fthem")]
