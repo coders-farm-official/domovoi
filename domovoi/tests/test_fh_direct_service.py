@@ -467,7 +467,10 @@ async def test_a_share_connects_through_the_same_steps_then_runs_its_work(house)
     (offer,) = _sent(dw.Type.OFFER)
     assert offer.msg.purpose is dw.Purpose.PHOTOS and offer.msg.size == 12345
     assert "test-transfer" not in house.helper.ops() and house.helper.ops()[-1] == "upnp-unmap"
-    assert (await ds.usage_today("fthem"))["friend_out"] == 12345
+    # The attempt's log has the bytes; a share's usage is added by the
+    # share itself as bytes move (share_transfer), never a second time here.
+    assert (await _rows("SELECT bytes_out FROM friend_houses_direct_attempts"))[-1] == (12345,)
+    assert (await ds.usage_today("fthem"))["friend_out"] == 0
 
 
 async def test_a_share_that_stops_says_why_and_releases_the_router(house) -> None:
