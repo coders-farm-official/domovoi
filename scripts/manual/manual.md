@@ -438,7 +438,7 @@ their own on their page. Calls start from a room: typed chat can't call.
 A phone that's away from home can call rooms and be rung by them too. The
 ringing goes over the house's private away link; the sound goes directly
 between the phone and the house, so it needs **fast transfer** on in
-[Settings → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
+[Settings → Household → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
 port forward. A call that can't connect says why. Turn it off in
 [Settings → System → Advanced](#settings/advanced), **show the settings**,
 **Drop-in**, **Calls from away** *(admin)*.
