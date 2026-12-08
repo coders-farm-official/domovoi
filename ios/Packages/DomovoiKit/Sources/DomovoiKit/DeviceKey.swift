@@ -57,6 +57,9 @@ public enum DeviceKeyRoutes {
         "/api/away",
         // Claim approval (1.5.0): an approver's answer is proven by its key.
         "/api/claim-requests",
+        // Phone backup (1.6.0): every route needs the phone's own key in
+        // the header (§3.13b, "Who may call").
+        "/api/phone-backup",
     ]
 
     /// The person-scoped reads claim approval proves by the device key:
