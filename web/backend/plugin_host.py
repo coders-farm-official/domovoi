@@ -259,6 +259,15 @@ _WEB_BACKEND_CORE_IMPORTS = (
     "domovoi.kit_builder.wheels",
     "domovoi.satellite_linux",
     "domovoi.kit_rooms",
+    # Files and a file received from a friend house (1.6.0, FRIEND-SHARES
+    # P3): Files keeps the received mark right on every write, the
+    # thumbnails, the editor and printing read it, and "Make my own copy"
+    # checks who is asking (shares.actor_from_request) and copies through
+    # share_files, all lazily, in this process.
+    "domovoi.friend_houses.received_files",
+    "domovoi.friend_houses.file_flags",
+    "domovoi.friend_houses.shares",
+    "domovoi.friend_houses.share_files",
 )
 
 

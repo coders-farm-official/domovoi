@@ -594,8 +594,9 @@ def clean_name(raw: str) -> str:
     """A received file's name, cleaned like a folder name from a friend
     (no paths, no device names, no control or bidi characters, no leading
     dots, at most 100 bytes), keeping its extension."""
-    name = sw.shorten_name(pp.clean_folder_name(raw, "File"))
-    return name or "File"
+    # Shortened first (keeping the extension), then cleaned: the cleaning
+    # only ever drops characters, so it stays within 100 bytes.
+    return pp.clean_folder_name(sw.shorten_name(str(raw or "")), "File")
 
 
 def reserve(folder: Path, name: str) -> Path:
