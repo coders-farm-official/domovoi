@@ -319,3 +319,45 @@ def test_admitting_closes_the_oldest_unfinished_handshake_first() -> None:
     assert fl._admit(1, 8, waiting, 2) and a.closed and not b.closed  # too many waiting
     assert fl._admit(8, 8, waiting, 4) and b.closed                    # every slot taken
     assert not fl._admit(8, 8, deque(), 4)                             # all past the handshake
+
+
+# ─── Testing r19 (r18 note): a stuck Tor client is restarted ─────────────
+
+
+async def test_a_stretch_of_nothing_but_tor_timeouts_restarts_tor_and_an_offline_friend_doesnt(monkeypatch) -> None:
+    import time
+
+    from domovoi.friend_houses import service
+    from domovoi.friend_houses import tor_runtime as rt
+
+    restarts: list[int] = []
+
+    async def restart():
+        restarts.append(1)
+
+    monkeypatch.setattr(rt, "restart", restart)
+    monkeypatch.setattr(service, "_TOR_RESTARTED", {"at": -1e9})
+    monkeypatch.setattr(fc, "_TOR", {"since": None, "failures": 0})
+    t0 = time.monotonic() - fc.TOR_STUCK_AFTER_SEC - 1
+    # An offline friend answers quickly: never counted.
+    for _ in range(10):
+        fc.tor_failed("onion descriptor not found", now=t0)
+    await service._tor_watch()
+    assert not fc.tor_looks_stuck() and restarts == []
+    # Time-outs, but one call got through since: not stuck.
+    for _ in range(5):
+        fc.tor_failed("timed out", now=t0)
+    fc.tor_ok()
+    await service._tor_watch()
+    assert restarts == []
+    # Ten minutes of nothing but time-outs: restarted once, then not again
+    # for half an hour.
+    for _ in range(fc.TOR_STUCK_FAILURES):
+        fc.tor_failed("onion introduction timed out", now=t0)
+    assert fc.tor_looks_stuck()
+    await service._tor_watch()
+    assert restarts == [1] and not fc.tor_looks_stuck()
+    for _ in range(fc.TOR_STUCK_FAILURES):
+        fc.tor_failed("timed out", now=t0)
+    await service._tor_watch()
+    assert restarts == [1]

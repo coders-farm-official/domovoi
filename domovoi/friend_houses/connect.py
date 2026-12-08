@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import struct
 import sys
+import time
 from typing import Any
 from pathlib import Path
 
@@ -40,6 +41,48 @@ _SOCKS_REPLIES = {
 class Unreachable(Exception):
     """The friend house couldn't be reached right now. Plain words for the
     log; the outbox simply tries again later."""
+
+
+# ─── Tor's own health, as the calls see it ────────────────────────────────
+#
+# Testing r18: for about 20 minutes every call between two houses "timed
+# out" while Tor logged its circuits abandoned at the first hop; restarting
+# the cores (which restarted Tor) fixed it. An offline friend answers
+# quickly ("onion descriptor not found"); only the time-outs count here: a
+# stretch of nothing but time-outs, with no call getting through, means
+# this house's Tor client is stuck, and the service restarts it
+# (service._tor_watch).
+
+#: SOCKS answers (and our own wait) that mean "Tor couldn't build the way".
+TOR_TIMEOUTS = frozenset({"timed out", "onion introduction timed out", "general failure",
+                          "timed out reaching the friend house", "timed out reaching the other house"})
+TOR_STUCK_AFTER_SEC = 10 * 60
+TOR_STUCK_FAILURES = 4
+_TOR: dict[str, float | int | None] = {"since": None, "failures": 0}
+
+
+def tor_ok() -> None:
+    """A call got through Tor."""
+    _TOR.update(since=None, failures=0)
+
+
+def tor_failed(why: str, *, now: float | None = None) -> None:
+    """A call failed; only Tor's time-outs count."""
+    if why not in TOR_TIMEOUTS:
+        return
+    now = time.monotonic() if now is None else now
+    if _TOR["since"] is None:
+        _TOR["since"] = now
+    _TOR["failures"] = int(_TOR["failures"] or 0) + 1
+
+
+def tor_looks_stuck(*, now: float | None = None) -> bool:
+    """Nothing but time-outs for :data:`TOR_STUCK_AFTER_SEC`, at least
+    :data:`TOR_STUCK_FAILURES` of them, and no call through since."""
+    now = time.monotonic() if now is None else now
+    since = _TOR["since"]
+    return since is not None and int(_TOR["failures"] or 0) >= TOR_STUCK_FAILURES and \
+        now - float(since) >= TOR_STUCK_AFTER_SEC
 
 
 async def _readexactly(reader: asyncio.StreamReader, n: int) -> bytes:
@@ -98,9 +141,15 @@ async def open_stream(socks_path: Path, *, onion: str,
         return reader, writer
 
     try:
-        return await asyncio.wait_for(_dial(), timeout)
+        out = await asyncio.wait_for(_dial(), timeout)
     except asyncio.TimeoutError as exc:
+        tor_failed("timed out reaching the other house")
         raise Unreachable("timed out reaching the other house") from exc
+    except Unreachable as exc:
+        tor_failed(str(exc))
+        raise
+    tor_ok()
+    return out
 
 
 async def _plan(house_key: bytes):
@@ -181,9 +230,19 @@ async def open_session(
             raise
         return reader, writer
 
+    async def _counted() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        try:
+            stream = await _connect()
+        except Unreachable as exc:
+            tor_failed(str(exc))
+            raise
+        tor_ok()
+        return stream
+
     try:
-        return await asyncio.wait_for(dial(_connect, keys=keys, me=me, friend=friend, plan=plan), timeout)
+        return await asyncio.wait_for(dial(_counted, keys=keys, me=me, friend=friend, plan=plan), timeout)
     except asyncio.TimeoutError as exc:
+        tor_failed("timed out reaching the friend house")
         raise Unreachable("timed out reaching the friend house") from exc
 
 

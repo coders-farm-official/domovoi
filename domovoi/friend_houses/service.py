@@ -1480,6 +1480,29 @@ async def _after_reconcile_then(fn) -> None:
     await _after_reconcile(fn)
 
 
+TOR_RESTART_EVERY_SEC = 30 * 60
+_TOR_RESTARTED = {"at": -1e9}
+
+
+async def _tor_watch() -> None:
+    """Every call has timed out for ten minutes and none got through: this
+    house's Tor client is stuck (Testing r18: ~20 minutes, fixed by a core
+    restart). Restart it, at most every half hour."""
+    from domovoi.friend_houses import connect as fc
+    from domovoi.friend_houses import tor_runtime as rt
+
+    if not fc.tor_looks_stuck() or time.monotonic() - _TOR_RESTARTED["at"] < TOR_RESTART_EVERY_SEC:
+        return
+    _TOR_RESTARTED["at"] = time.monotonic()
+    fc.tor_ok()  # counted afresh after the restart
+    log.warning("Friend Houses: every call to a friend house timed out for 10 minutes; restarting its "
+                "private connection")
+    try:
+        await rt.restart()
+    except Exception as e:  # noqa: BLE001 — the next reconcile or watch tries again
+        log.warning("Friend Houses: restarting the private connection failed (%s)", type(e).__name__)
+
+
 async def _retry_loop() -> None:
     from domovoi.friend_houses import friending, messages, presence
     from domovoi.handlers import friend_houses as voice
@@ -1495,6 +1518,7 @@ async def _retry_loop() -> None:
         from domovoi.friend_houses import goodbye
 
         await _after_reconcile(goodbye.deliver)
+        await _tor_watch()
         # Presence: ping friends not heard from in 10 minutes, and tell any
         # still waiting for this house's new address (after a block).
         await _after_reconcile(presence.check_all)
