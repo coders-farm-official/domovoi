@@ -109,7 +109,7 @@ class AwayConnection private constructor(
 
     val isOpen: Boolean get() = _closed.value == null
 
-    private class Pending(val channel: Channel<HouseReply>) {
+    private class Pending(val channel: Channel<HouseReply>, val lookup: Boolean = false) {
         val respParts = ByteArrayOutputStream()
         @Volatile var refused = false
         @Volatile var done = false
@@ -184,7 +184,7 @@ class AwayConnection private constructor(
                 val body = AwayWire.parseObject(p.respParts.toByteArray()) ?: return end(null)
                 p.respParts.reset()
                 p.channel.trySend(HouseReply.Resp(body))
-                if (!streams(body)) finish(msg.req, p)
+                if (!p.lookup && !streams(body)) finish(msg.req, p)
             }
             AwayWire.EVENT -> {
                 val ev = HouseReply.Event(AwayWire.parseObject(msg.body) ?: return end(null))
@@ -263,7 +263,9 @@ class AwayConnection private constructor(
         if (json.size > AwayWire.MAX_REQ) throw TooLarge()
         open.acquire()
         val req = nextReq.getAndIncrement().let { if (it > 0xFFFF_FFFFL) 1L.also { nextReq.set(2) } else it }
-        val p = Pending(Channel(Channel.UNLIMITED))
+        // A chat.lookup's RESP ({chat_id, message_id}) is always followed
+        // by the reply's events, as a send's is (1.6.0).
+        val p = Pending(Channel(Channel.UNLIMITED), lookup = (request["op"] as? JsonPrimitive)?.contentOrNull == "chat.lookup")
         requests[req] = p
         if (!isOpen) {
             p.channel.trySend(HouseReply.Closed(_closed.value?.code))

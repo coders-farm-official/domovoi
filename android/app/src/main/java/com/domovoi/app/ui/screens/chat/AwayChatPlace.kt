@@ -130,6 +130,11 @@ internal fun awayRow(t: ThreadRow): ChatRow = t.toChatRow().copy(canWrite = fals
 /** How many pictures a message from `chat.history` had (`images: [{"kind": "picture"}]`). */
 internal fun awayPictures(message: JsonObject): Int = (message["images"] as? JsonArray)?.size ?: 0
 
+/** Whether a `chat.history` answer says the house takes `chat.lookup`
+ *  (1.6.0, `lookup_cards: true`); absent on an older house. */
+internal fun awayTakesLookups(history: JsonObject): Boolean =
+    (history["lookup_cards"] as? JsonPrimitive)?.booleanOrNull == true
+
 /** A message row from the house, as the home chat reads one (pictures apart). */
 internal fun awayMessageRow(o: JsonObject): MessageRow =
     DomovoiJson.decodeFromJsonElement(MessageRow.serializer(), JsonObject(o - "images"))
@@ -274,6 +279,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     var preparing by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var line by remember { mutableStateOf<String?>(null) }
+    // The house takes answers to web-lookup cards away (1.6.0: chat.history's
+    // `lookup_cards: true`); an older house leaves it out, and its cards say
+    // they work at home.
+    var lookupCards by remember { mutableStateOf(false) }
     // AI is off on the house: the list's or history's ai_off (core-0107),
     // an ai_off refusal, or a reply marked as the first with AI off.
     val aiOff by session.aiOff.collectAsState()
@@ -317,6 +326,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 writable = it.can_write != false
             }
         }
+        lookupCards = awayTakesLookups(h)
         val told = com.domovoi.app.away.AwayAiOff.of(h) != null
         val page = (h["messages"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { o -> entryOf(o, marked = !told) } }
         more = (h["more"] as? JsonPrimitive)?.booleanOrNull == true
@@ -497,6 +507,66 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         }
     }
 
+    /**
+     * Answer the web-lookup card on [e] (1.6.0, `chat.lookup`): the card
+     * shows the answer at once and the reply streams in under it, as a
+     * send's does. A refusal puts the card back as it was with a line under
+     * it; `already_answered` reads the chat again first, so the card shows
+     * the answer it already has.
+     */
+    fun decideLookup(e: AwayEntry, decision: String) {
+        val id = chatId ?: return
+        val messageId = e.m.id ?: return
+        val before = e.m.stats ?: return
+        if (sending || waiting || before.lookup_card == null) return
+        sending = true
+        line = null
+        e.note = null
+        e.m.stats = before.copy(lookup_card = before.lookup_card.copy(state = AwayText.lookupState(decision)))
+        val reply = LiveMessage("assistant", "", pending = true).also { it.sentAtMs = System.currentTimeMillis() }
+        val replyEntry = AwayEntry(reply).also { entries.add(it) }
+        frame.onSent()
+        scope.launch {
+            var stored = false
+            var last = follow(session.client.lookup(id, messageId, decision), { reply }) { stored = true }
+            // Dropped after the house took the answer: pick the reply up.
+            if (last is SendUpdate.Dropped && stored && last.byeCode == null) {
+                last = runCatching { resume(id) }.getOrNull() ?: last
+                if (last !is SendUpdate.Dropped) last = null
+            }
+            when (val l = last) {
+                is SendUpdate.Refused -> {
+                    entries.remove(replyEntry)
+                    e.m.stats = before
+                    if (l.code == "ai_off") session.noteAiOff(true)
+                    l.retryAfter?.takeIf { it > 0 }?.let { waitUntil = System.currentTimeMillis() + it * 1000 }
+                    val why = AwayText.forLookupErr(l.code, l.detail)
+                    if (l.code == "already_answered" && loadHistory(id)) {
+                        entries.firstOrNull { it.m.id == messageId }?.note = why
+                    } else {
+                        e.note = why
+                    }
+                }
+                is SendUpdate.Dropped -> {
+                    reply.pending = false
+                    if (!stored) {
+                        entries.remove(replyEntry)
+                        e.m.stats = before
+                        e.note = AwayText.forBye(l.byeCode)
+                    } else {
+                        if (reply.content.isEmpty()) entries.remove(replyEntry)
+                        (if (reply.content.isEmpty()) e else replyEntry).note = AwayText.forBye(l.byeCode)
+                    }
+                }
+                // Read back, as the home chat does: the card's own state and the stored reply.
+                is SendUpdate.Done, is SendUpdate.Failed -> loadHistory(id)
+                else -> Unit
+            }
+            reply.pending = false
+            sending = false
+        }
+    }
+
     // A new chat from the list's "Message Domovoi…" box: sent as it opens.
     LaunchedEffect(Unit) { frame.firstMessage?.let { send(it, null) } }
 
@@ -542,8 +612,13 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         if (e.pictures > 0) AwayPictures(e.pictures, e.held)
                         val card = e.m.stats?.lookup_card
                         if (card != null && e.m.role != "user") {
-                            // Its answers can't go over the away link (core-0099).
-                            com.domovoi.app.ui.screens.assistant.LookupCardView(card, enabled = false, unanswerable = AwayText.LOOKUP_AT_HOME) {}
+                            // A house that takes chat.lookup (1.6.0) answers it
+                            // away; an older one only at home (core-0099).
+                            com.domovoi.app.ui.screens.assistant.LookupCardView(
+                                card,
+                                enabled = !sending && !waiting,
+                                unanswerable = AwayText.lookupUnanswerable(lookupCards, writable),
+                            ) { d -> decideLookup(e, d) }
                         } else if (e.m.content.isNotEmpty() || e.m.pending || e.m.error != null || e.pictures == 0) {
                             MessageBubble(e.m, chatId ?: 0L)
                         }
