@@ -432,15 +432,21 @@ def _stage_file(src: Path, dest: Path, *, strip_on: bool) -> None:
         if shutil.disk_usage(dest.parent).free - len(cleaned) < _floor(dest.parent):
             raise OSError("disk_full")
         dest.write_bytes(cleaned)
+        _shares().open_to_helper(dest)
         return
-    try:
-        os.link(src, dest)            # same disk: no extra space (the outbox reaches the helper read-only)
-        return
-    except OSError:
-        pass
+    if src.stat().st_mode & 0o004:
+        # Readable to everyone already, so the helper's user can read the
+        # link; a file only the core may read is copied instead (its mode
+        # is never changed in the library).
+        try:
+            os.link(src, dest)        # same disk: no extra space (the outbox reaches the helper read-only)
+            return
+        except OSError:
+            pass
     if shutil.disk_usage(dest.parent).free - src.stat().st_size < _floor(dest.parent):
         raise OSError("disk_full")
     shutil.copyfile(src, dest)
+    _shares().open_to_helper(dest)
 
 
 def _open_no_link(p: Path, inside: Path):
@@ -525,8 +531,7 @@ async def prepare(sid: bytes) -> None:
     # are one folder with one id; Other's record is left out so the id
     # maps to the Documents record.
     libs = {lib.id: lib for lib in (await libraries()).values() if lib.view != "other"}
-    out = shares._outbox()
-    out.mkdir(parents=True, exist_ok=True)
+    out, _in = shares.ensure_staging()
     entries: list[tuple[int, bytes]] = []
     kept: list[tuple[int, sw.Item]] = []
     for idx, name, lib_id, rel, kind, strip in rows:
@@ -546,6 +551,7 @@ async def prepare(sid: bytes) -> None:
             if x.folder:
                 await asyncio.to_thread(_stage_folder, x.members, dest, x.size,
                                         x.path.resolve(strict=False))
+                shares.open_to_helper(dest)
             else:
                 # The sheet's promise, not today's setting: "Location
                 # removed" goes cleaned or not at all.
@@ -686,8 +692,13 @@ def reserve(folder: Path, name: str) -> Path:
 
 
 def _move_in(part: Path, dest: Path) -> None:
-    """The finished file into its place, never executable. Sync."""
+    """The finished file into its place, never executable. Sync. The helper
+    wrote the part as its own user, so it is copied (the copy is the
+    core's) unless the core owns it; it is moved only then."""
+    ours = not hasattr(os, "getuid") or part.stat().st_uid == os.getuid()
     try:
+        if not ours:
+            raise PermissionError("the helper's file")
         os.replace(part, dest)
     except OSError:
         shutil.copyfile(part, dest)

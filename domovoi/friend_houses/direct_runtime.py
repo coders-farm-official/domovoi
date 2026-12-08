@@ -286,15 +286,20 @@ async def _ensure_image() -> str:
     return built.image_id
 
 
-def run_args(*, image_id: str, outbox: Path, inbox: Path, uid: int, gid: int, port: int) -> list[str]:
+def run_args(*, image_id: str, outbox: Path, inbox: Path, port: int) -> list[str]:
     """The ``docker run`` arguments, helper arguments included. A pure
-    function so tests pin every one of them."""
+    function so tests pin every one of them. The helper runs as the fixed
+    non-root user whatever user the core is (a core run as root once
+    launched it as root); the staging folders are opened to it
+    (:func:`domovoi.friend_houses.shares.ensure_staging`)."""
+    from domovoi.container_guard.model import CORE_LAUNCHED_USER
+
     if not 1024 <= int(port) <= 65535:
         raise ValueError("port")
     return [
         "run", "-i", "--rm", "--name", container(),
         "--network", "host",
-        "--user", f"{uid}:{gid}",
+        "--user", CORE_LAUNCHED_USER,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", MEMORY, "--memory-swap", MEMORY, "--pids-limit", "64", "--cpus", "1",
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m",

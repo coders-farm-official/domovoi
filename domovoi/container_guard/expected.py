@@ -280,12 +280,14 @@ def direct_hardening() -> Any:
     """Exactly what direct_runtime.run_args launches the helper with: the
     host's network (on purpose, TRANSPORT 1.3: UPnP multicast and the
     punched port), a read-only root, every capability dropped, no new
-    privileges, its memory cap, a non-root user, and only its two staging
-    folders (the outbox read-only)."""
-    from domovoi.container_guard.model import Hardening, memory_bytes
+    privileges, its memory cap, the fixed non-root user
+    (:data:`~domovoi.container_guard.model.CORE_LAUNCHED_USER`, whatever
+    user the core is), and only its two staging folders (the outbox
+    read-only)."""
+    from domovoi.container_guard.model import CORE_LAUNCHED_USER, Hardening, memory_bytes
     from domovoi.friend_houses import direct_runtime as drt
 
-    return Hardening(network="host", memory=memory_bytes(drt.MEMORY),
+    return Hardening(network="host", memory=memory_bytes(drt.MEMORY), user=CORE_LAUNCHED_USER,
                      mounts=frozenset({(drt.OUTBOX_MOUNT, True), (drt.INBOX_MOUNT, False)}))
 
 
@@ -326,12 +328,15 @@ def photos_decoder_expectations(*, image_id: str | None, hold: str | None = None
     running rule: STOPPED, meaning whenever one runs it must run the image
     the core built (:func:`domovoi.container_guard.engine.note_photos_image`),
     and nothing else may wear the names."""
-    from domovoi.container_guard.model import PHOTOS_DECODER_PREFIX, PHOTOS_DECODER_SLOTS, Hardening, memory_bytes
+    from domovoi.container_guard.model import (
+        CORE_LAUNCHED_USER, PHOTOS_DECODER_PREFIX, PHOTOS_DECODER_SLOTS, Hardening, memory_bytes,
+    )
     from domovoi.friend_houses import photo_decoder
 
     # Exactly photo_decoder.run_args: no network, read-only, no
     # capabilities, no new privileges, its memory cap, nobody, no mounts.
-    shape = Hardening(network="none", memory=memory_bytes(photo_decoder.MEMORY), mounts=frozenset())
+    shape = Hardening(network="none", memory=memory_bytes(photo_decoder.MEMORY), mounts=frozenset(),
+                      user=CORE_LAUNCHED_USER)
     return [
         Expected(
             name=docker_names.docker_name(f"{PHOTOS_DECODER_PREFIX}{slot}"),

@@ -261,8 +261,7 @@ def test_the_listener_and_fast_transfer_containers_follow_the_group(tmp_path) ->
                         sockets=tmp_path / "s", uid=1, gid=1)
     assert args[args.index("--name") + 1] == f"domovoi-fh-listener-{SFX_A}"
     assert f"org.domovoi.house={SFX_A}" in args
-    args = drt.run_args(image_id="sha256:x", outbox=tmp_path / "o", inbox=tmp_path / "i",
-                        uid=1, gid=1, port=6372)
+    args = drt.run_args(image_id="sha256:x", outbox=tmp_path / "o", inbox=tmp_path / "i", port=6372)
     assert args[args.index("--name") + 1] == f"domovoi-fh-direct-{SFX_A}"
     dn.set_for_tests(HOUSE_A, FH_ADOPTED)
     args = lrt.run_args(image_id="sha256:x", keys=tmp_path / "k", files=tmp_path / "f",

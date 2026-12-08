@@ -89,6 +89,16 @@ class Hardening:
     cap_drop_all: bool = True
     no_new_privileges: bool = True
     non_root: bool = True
+    user: str | None = None                          # exactly this "uid:gid"
+
+
+#: The user every container the core launches runs as, whatever user the
+#: core itself is (Testing r19: a core run as root launched the helper as
+#: root, and the guard froze the house). 65534 is "nobody" on Debian and
+#: Alpine; the containers own nothing on the host.
+CORE_LAUNCHED_UID = 65534
+CORE_LAUNCHED_GID = 65534
+CORE_LAUNCHED_USER = f"{CORE_LAUNCHED_UID}:{CORE_LAUNCHED_GID}"
 
 
 #: The words of a hardening gap, as an incident says them.
@@ -100,6 +110,7 @@ HARDENING_WORDS = {
     "memory": "a different memory cap",
     "mounts": "different folders mounted",
     "root_user": "the root user",
+    "user": "a different user",
 }
 
 
@@ -358,6 +369,8 @@ class Observed:
         user = (self.user or "").split(":")[0].strip()
         if h.non_root and user in ("", "0", "root"):
             out.append("root_user")
+        elif h.user is not None and (self.user or "").strip() != h.user:
+            out.append("user")
         return out
 
     def security(self) -> list[str]:

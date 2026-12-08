@@ -370,7 +370,7 @@ def test_the_helper_reads_the_outbox_read_only_and_writes_only_the_inbox(tmp_pat
     from domovoi.friend_houses import direct_runtime as drt
 
     out, inn = tmp_path / "out", tmp_path / "in"
-    args = drt.run_args(image_id="sha256:" + "a" * 64, outbox=out, inbox=inn, uid=1000, gid=1000, port=6372)
+    args = drt.run_args(image_id="sha256:" + "a" * 64, outbox=out, inbox=inn, port=6372)
     mounts = _mounts(args)
     assert f"{out}:{drt.OUTBOX_MOUNT}:ro" in mounts
     writable = [m for m in mounts if not m.endswith(":ro")]

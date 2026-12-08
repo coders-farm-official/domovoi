@@ -147,11 +147,14 @@ async def _recorded() -> str | None:
 
 
 def run_args(image_id: str, name: str) -> list[str]:
-    """The ``docker run`` arguments. Pure, so tests pin every one."""
+    """The ``docker run`` arguments. Pure, so tests pin every one. The same
+    fixed non-root user as the fast-transfer helper."""
+    from domovoi.container_guard.model import CORE_LAUNCHED_USER
+
     return [
         "run", "-i", "--rm", "--name", name,
         "--network", "none",
-        "--user", "65534:65534",
+        "--user", CORE_LAUNCHED_USER,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", MEMORY, "--memory-swap", MEMORY, "--pids-limit", "8", "--cpus", "1",
         "--log-driver", "none",

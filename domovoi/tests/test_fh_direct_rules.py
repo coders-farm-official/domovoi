@@ -309,11 +309,11 @@ def test_an_event_that_fails_its_second_check_is_dropped(monkeypatch) -> None:
 
 def test_the_helper_container_is_hardened() -> None:
     args = drt.run_args(image_id="sha256:abc", outbox=PurePosixPath("/srv/out"), inbox=PurePosixPath("/srv/in"),
-                        uid=1000, gid=1000, port=6372)
+                        port=6372)
     joined = " ".join(args)
     for want in ("--network host", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
                  "--memory 256m", "--memory-swap 256m", "--pids-limit 64", "--log-driver none",
-                 "--user 1000:1000", "-v /srv/out:/var/lib/fh-direct/out:ro", "-v /srv/in:/var/lib/fh-direct/in"):
+                 "--user 65534:65534", "-v /srv/out:/var/lib/fh-direct/out:ro", "-v /srv/in:/var/lib/fh-direct/in"):
         assert want in joined, want
     assert "--privileged" not in joined and "docker.sock" not in joined and "seccomp=unconfined" not in joined
     assert "--cap-add" not in joined
@@ -321,7 +321,7 @@ def test_the_helper_container_is_hardened() -> None:
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
     assert len(mounts) == 2                                   # the two staging folders only
     with pytest.raises(ValueError):
-        drt.run_args(image_id="x", outbox=Path("/o"), inbox=Path("/i"), uid=1, gid=1, port=80)
+        drt.run_args(image_id="x", outbox=Path("/o"), inbox=Path("/i"), port=80)
 
 
 def test_the_helper_image_shares_the_pinned_base_and_ships_no_npm() -> None:

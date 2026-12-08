@@ -80,7 +80,7 @@ def _observe(args: list[str]):
 
 def _helper_args(tmp_path) -> list[str]:
     return drt.run_args(image_id="sha256:" + "a" * 64, outbox=tmp_path / "out", inbox=tmp_path / "in",
-                        uid=1000, gid=1000, port=6372)
+                        port=6372)
 
 
 def test_the_helper_as_the_core_launches_it_raises_nothing(tmp_path) -> None:
@@ -93,6 +93,9 @@ def test_the_helper_as_the_core_launches_it_raises_nothing(tmp_path) -> None:
     ("swap", "--network", "bridge"),
     ("swap", "--memory", "2g"),
     ("swap", "--user", "0:0"),
+    ("swap", "--user", "root"),
+    ("swap", "--user", "1000:1000"),
+    ("swap", "--user", "65534:0"),
     ("drop_pair", "--cap-drop"),
     ("drop_pair", "--security-opt"),
     ("add_mount", "/:/host"),
@@ -117,6 +120,33 @@ def test_any_other_helper_shape_still_alarms(tmp_path, change) -> None:
     e = direct_expectation(image_id="sha256:" + "a" * 64)
     found = _config_findings(e, _observe(args))
     assert found and all(f.cls == "tamper" for f in found)
+
+
+def test_the_helper_and_the_decoder_never_run_as_root_whatever_user_the_core_is(tmp_path, monkeypatch) -> None:
+    """Testing r19: the harness core runs as root, the helper was launched
+    with the core's own uid (--user 0:0), and the guard froze the house
+    ("the root user"). Both containers now run as one fixed non-root user,
+    and the guard expects exactly that user."""
+    import os
+
+    from domovoi.container_guard.model import CORE_LAUNCHED_USER
+
+    assert CORE_LAUNCHED_USER == "65534:65534"
+    monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 0, raising=False)
+    helper = _helper_args(tmp_path)
+    decoder = photo_decoder.run_args("sha256:" + "b" * 64, photo_decoder.slot_name(0))
+    for args in (helper, decoder):
+        assert args[args.index("--user") + 1] == CORE_LAUNCHED_USER
+        assert args.count("--user") == 1
+    assert _config_findings(direct_expectation(image_id="sha256:" + "a" * 64), _observe(helper)) == []
+    (e, _e1) = photos_decoder_expectations(image_id="sha256:" + "b" * 64)
+    assert _config_findings(e, _observe(decoder)) == []
+    for bad in ("0:0", "1000:1000"):
+        d = list(decoder)
+        d[d.index("--user") + 1] = bad
+        found = _config_findings(e, _observe(d))
+        assert found and all(f.cls == "tamper" for f in found)
 
 
 def test_privileged_helper_still_freezes_even_with_the_host_network_allowed(tmp_path) -> None:

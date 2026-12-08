@@ -470,6 +470,36 @@ def _inbox() -> Path:
     return _service()._root() / "direct" / "in"
 
 
+def ensure_staging() -> tuple[Path, Path]:
+    """The staging folders, made and opened to the helper, which runs as a
+    fixed user that isn't the core's (``CORE_LAUNCHED_USER``): the outbox
+    readable (0755, the files in it 0644, :func:`open_to_helper`), the
+    inbox writable (0777: the helper writes the parts, the core reads them
+    and removes them). Their parent stays 0700, so no one else on the
+    machine reaches either; the helper gets them as its two mounts."""
+    parent = _service()._root() / "direct"
+    parent.mkdir(parents=True, exist_ok=True)
+    out, inbox = _outbox(), _inbox()
+    for p, mode in ((parent, 0o700), (out, 0o755), (inbox, 0o777)):
+        p.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(p, mode)
+        except OSError:
+            pass
+    return out, inbox
+
+
+def open_to_helper(path: Path) -> None:
+    """A staged file readable by the helper (the core's umask, 0027 in the
+    unit, would leave it 0640). Never called on a hard link to a library
+    file: :func:`domovoi.friend_houses.share_files._stage_file` links only
+    files that are already readable to everyone."""
+    try:
+        os.chmod(path, 0o644)
+    except OSError:
+        pass
+
+
 async def _gate_send(s: Any, actor: Actor, friend_id: str, *, accept_notice_now: bool,
                      what: str = "photos") -> Any:
     rule = (await read_settings(s))["who_may_share"]
@@ -681,8 +711,7 @@ async def _prepare_one(sid: bytes) -> None:
             "SELECT idx, media_item_id FROM friend_share_items WHERE share_id = :i ORDER BY idx"), {"i": sid})).all()
         paths = {int(idx): await _source_path(s, int(mid)) if mid is not None else None for idx, mid in items}
     house_key, resize = bytes(share[0]), bool(share[1])
-    out = _outbox()
-    out.mkdir(parents=True, exist_ok=True)
+    out, _in = ensure_staging()
     names: set[str] = set()
     entries, wire_items = [], []
     for idx, mid in items:
@@ -715,6 +744,7 @@ async def _prepare_one(sid: bytes) -> None:
             continue
         staged = f"{sid.hex()}-{int(idx)}.{prepared.ext}"
         (out / staged).write_bytes(prepared.data)
+        open_to_helper(out / staged)
         photo_id = keys.photo_id(house_key, original, resize)
         name = pp.date_name(prepared.taken, prepared.offset_min, prepared.ext, names)
         digest = pp.hashlist_digest(prepared.data)

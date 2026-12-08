@@ -204,6 +204,49 @@ def test_staging_a_picture_writes_it_without_its_location(tmp_path, monkeypatch)
     assert not sf._cleans(fake, fake.stat().st_size)
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX modes")
+def test_staged_files_are_readable_by_the_helpers_user_and_library_modes_never_change(tmp_path, monkeypatch) -> None:
+    """Testing r19: the helper runs as a fixed user that isn't the core's.
+    A staged file is 0644 whatever the core's umask (the unit's 0027 would
+    leave 0640); a library file only the core may read is copied, never
+    linked (a link would share its mode, and the library's mode is never
+    changed)."""
+    monkeypatch.setattr(sf, "_floor", lambda p: 0)
+    (tmp_path / "out").mkdir()
+    old = os.umask(0o027)
+    try:
+        private = tmp_path / "private.txt"
+        private.write_bytes(b"only the core")
+        os.chmod(private, 0o640)
+        dest = tmp_path / "out" / "x-0.bin"
+        sf._stage_file(private, dest, strip_on=False)
+        assert os.stat(dest).st_ino != os.stat(private).st_ino      # a copy, not a link
+        assert os.stat(dest).st_mode & 0o777 == 0o644
+        assert os.stat(private).st_mode & 0o777 == 0o640            # untouched
+        shared = tmp_path / "shared.txt"
+        shared.write_bytes(b"everyone reads")
+        os.chmod(shared, 0o644)
+        dest2 = tmp_path / "out" / "x-1.bin"
+        sf._stage_file(shared, dest2, strip_on=False)
+        assert os.stat(dest2).st_ino == os.stat(shared).st_ino      # linked: no extra space
+    finally:
+        os.umask(old)
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owners")
+def test_a_part_the_helper_wrote_is_copied_in_not_moved(tmp_path, monkeypatch) -> None:
+    """The helper's parts belong to its user: the core copies them into
+    Documents (the copy is the core's, chmod works) and removes the part."""
+    part = tmp_path / "p.part"
+    part.write_bytes(b"data")
+    dest = tmp_path / "d.txt"
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(part).st_uid + 1)
+    sf._move_in(part, dest)
+    assert dest.read_bytes() == b"data" and not part.exists()
+    assert os.stat(dest).st_mode & 0o777 == 0o644
+
+
+
 def test_a_jpeg_ends_at_its_main_picture() -> None:
     """Data after the main picture's end (a second picture of a
     multi-picture file, a motion photo's video, a gain map) doesn't go: it

@@ -326,17 +326,11 @@ class HelperProc:
     async def start(self) -> None:
         from domovoi.friend_houses import direct_runtime as drt
 
+        from domovoi.friend_houses import shares
+
         image_id = await drt.prepare()
-        root = _service()._root() / "direct"
-        outbox, inbox = root / "out", root / "in"
-        for p in (outbox, inbox):
-            p.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(p, 0o700)
-            except OSError:
-                pass
-        uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (10001, 10001)
-        args = drt.run_args(image_id=image_id, outbox=outbox, inbox=inbox, uid=uid, gid=gid, port=self.port)
+        outbox, inbox = shares.ensure_staging()
+        args = drt.run_args(image_id=image_id, outbox=outbox, inbox=inbox, port=self.port)
         self.proc = await asyncio.create_subprocess_exec(
             "docker", *args, env=_service()._listener_env(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
