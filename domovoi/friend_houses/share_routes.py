@@ -273,10 +273,23 @@ async def approve_share(share_id: str, request: Request):
     return await _simple(share_id, request, "approve")
 
 
+@router.get("/direct/friends/{friend_id}/sharing", dependencies=ADMIN_READ)
+async def friend_sharing_read(friend_id: str):
+    """Per friend: auto-accept files up to N GB (null: off) and "Ask
+    before each new batch of photos in a followed album"."""
+    from domovoi.friend_houses import shares
+
+    try:
+        return await shares.get_rules(_friend(friend_id))
+    except shares.ShareError as e:
+        return _err(e)
+
+
 @router.put("/direct/friends/{friend_id}/sharing", dependencies=ADMIN)
 async def friend_sharing(friend_id: str, request: Request):
-    """Per friend: auto-accept files up to N GB (null: off; files are P3)
-    and "Ask before each new batch of photos in a followed album"."""
+    """Per friend: auto-accept files up to N GB (null: off; never for a
+    flagged item or a sender not allowed yet) and "Ask before each new
+    batch of photos in a followed album"."""
     from domovoi.friend_houses import shares
 
     body = await _json(request, {"auto_accept_gb", "ask_each_batch"})

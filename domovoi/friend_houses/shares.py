@@ -1,4 +1,4 @@
-"""Photos (and later files) between friend houses: the share records and
+"""Photos (P2) and files (P3) between friend houses: the share records and
 their rules (1.6.0, P2; design note 1.6.0/FRIEND-SHARES.md).
 
 The offer is a small signed ``KIND_SHARE`` envelope over Tor
@@ -204,6 +204,16 @@ async def set_rules(friend_id: str, *, auto_accept_gb: int | None, ask_each_batc
             "ON CONFLICT (friend_id) DO UPDATE SET auto_accept_gb = :g, ask_each_batch = :a, updated_at = now()"),
             {"f": friend_id, "g": auto_accept_gb, "a": ask_each_batch})
     return {"friend_id": friend_id, "auto_accept_gb": auto_accept_gb, "ask_each_batch": ask_each_batch}
+
+
+async def get_rules(friend_id: str) -> dict[str, Any]:
+    """One friend's sharing rules, for the admin's page."""
+    async with _db() as s:
+        if (await s.execute(text("SELECT 1 FROM friend_houses_friends WHERE id = :f"),
+                            {"f": friend_id})).first() is None:
+            raise ShareError("There's no such friend.", 404)
+        r = await _rules(s, friend_id)
+    return {"friend_id": friend_id, "auto_accept_gb": r["auto_accept_gb"], "ask_each_batch": r["ask_each_batch"]}
 
 
 async def _rules(s: Any, friend_id: str) -> dict[str, Any]:

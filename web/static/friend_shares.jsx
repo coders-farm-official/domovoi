@@ -289,6 +289,84 @@ const fhShareFilesOwnCopy = async (libraryId, entry, deviceId) => {
   return apiPost('/api/files/make-own-copy', { library_id: libraryId, path: entry.rel, to_path: dir, device_id: deviceId });
 };
 
+/* An admin's sharing rules for one friend (FRIEND-SHARES 3.2, owner
+ * question 4): files without asking up to N GB a share (off by default,
+ * 1 GB when first turned on), and "Ask before each new batch". */
+const FhShareFriendRules = ({ friendId, name, fire }) => {
+  const url = `/api/friend-houses/direct/friends/${encodeURIComponent(friendId)}/sharing`;
+  const got = useApiObject(url, { quiet: true });
+  const [gb, setGb] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const d = got.data;
+  if (!d) return null;
+  const save = async (body, said) => {
+    setBusy(true);
+    try {
+      await apiPut(url, { auto_accept_gb: d.auto_accept_gb, ask_each_batch: d.ask_each_batch, ...body });
+      if (fire) fire(said, { tone: 'ok' });
+      if (got.refresh) got.refresh();
+    } catch (e) { if (fire) fire(fhShareErr(e), { tone: 'warn' }); } finally { setBusy(false); }
+  };
+  const on = d.auto_accept_gb != null;
+  const shown = gb != null ? gb : String(d.auto_accept_gb || 1);
+  const n = parseInt(shown, 10);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }} data-testid="fh-share-rules">
+      <label>
+        <input type="checkbox" checked={on} disabled={busy}
+               onChange={(e) => save({ auto_accept_gb: e.target.checked ? 1 : null },
+                                     e.target.checked ? `files from ${name} up to 1 GB come in without asking` : 'files ask first again')}/>
+        {' '}Accept files from {name} without asking, up to{' '}
+        <input type="number" min="1" max="10000" value={shown} disabled={busy || !on} style={{ width: 70 }}
+               aria-label="GB a share" onChange={(e) => setGb(e.target.value)}/> GB a share
+        {on && Number.isFinite(n) && n !== d.auto_accept_gb && (
+          <Button disabled={busy} onClick={() => { setGb(null); save({ auto_accept_gb: n }, 'saved'); }}>Save</Button>
+        )}
+      </label>
+      <div className="photos-muted">Never for a program, a locked zip, a zip inside a zip or an old Office file, and never from a person you haven’t allowed yet.</div>
+      <label>
+        <input type="checkbox" checked={!!d.ask_each_batch} disabled={busy}
+               onChange={(e) => save({ ask_each_batch: e.target.checked }, 'saved')}/>
+        {' '}Ask before each new batch of photos in an album that follows {name}’s
+      </label>
+    </div>
+  );
+};
+
+/* The house's own sharing settings an admin changes (3.6, owner question
+ * 13): remove the location from pictures sent as files. */
+const FhShareHouseRules = ({ fire }) => {
+  const got = useApiObject('/api/friend-houses/shares/settings', { quiet: true });
+  const [busy, setBusy] = React.useState(false);
+  const d = got.data;
+  if (!d) return null;
+  const put = async (body) => {
+    setBusy(true);
+    try {
+      await apiPut('/api/friend-houses/shares/settings', body);
+      if (fire) fire('saved', { tone: 'ok' });
+      if (got.refresh) got.refresh();
+    } catch (e) { if (fire) fire(fhShareErr(e), { tone: 'warn' }); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }} data-testid="fh-share-house-rules">
+      <strong>Sharing</strong>
+      <label>
+        <input type="checkbox" checked={!!d.strip_location_in_files} disabled={busy}
+               onChange={(e) => put({ strip_location_in_files: e.target.checked })}/>
+        {' '}Remove the location from pictures sent as files (JPEG, PNG and WebP)
+      </label>
+      <label>
+        <input type="checkbox" checked={d.who_may_share === 'admins'} disabled={busy}
+               onChange={(e) => put({ who_may_share: e.target.checked ? 'admins' : 'people' })}/>
+        {' '}Only admins may share photos and send files
+      </label>
+    </div>
+  );
+};
+
+window.FhShareFriendRules = FhShareFriendRules;
+window.FhShareHouseRules = FhShareHouseRules;
 window.FhShareFilesSheet = FhShareFilesSheet;
 window.fhShareFilesOwnCopy = fhShareFilesOwnCopy;
 window.FHSHARE_FILE_OWN_COPY = FHSHARE_FILE_OWN_COPY;

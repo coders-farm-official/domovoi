@@ -212,6 +212,13 @@ async def share_approve(share_id: str, request: Request):
     return await _post(request, f"{CORE}/shares/{_sid(share_id)}/approve")
 
 
+@router.get("/api/friend-houses/direct/friends/{friend_id}/sharing", dependencies=ADMIN_READ)
+async def friend_sharing_read(friend_id: str, request: Request):
+    """``{auto_accept_gb, ask_each_batch}`` for one friend."""
+    return bridge_response(*await get_admin(f"{CORE}/direct/friends/{_fid(friend_id)}/sharing",
+                                            headers=_headers(request)))
+
+
 @router.put("/api/friend-houses/direct/friends/{friend_id}/sharing", dependencies=ADMIN)
 async def friend_sharing(friend_id: str, request: Request):
     """``{auto_accept_gb, ask_each_batch}`` for one friend."""
