@@ -801,6 +801,52 @@ async def test_ask_first_fails_closed_when_quiet_hours_cant_be_read(db_session, 
 
 
 @requires_db
+async def test_ask_first_fails_closed_on_a_real_unreadable_room_quiet_setting(db_session, monkeypatch):
+    """Testing F-1: the REAL is_quiet, against a rooms table whose quiet
+    column is gone (renamed inside a transaction that is rolled back). The
+    room's own hours can't be read and the house's don't cover now: the call
+    must still ask. Other callers keep the house's-hours fallback."""
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timezone
+
+    from domovoi import quiet_hours
+
+    await _house(db_session)
+    async with session_scope() as s:
+        await calls_store.set_asks_first(s, "office", True)
+        await quiet_hours.set_room_choice(s, "office", quiet_hours.RoomChoice("custom", "00:00", "23:59"))
+    house = SimpleNamespace(quiet_hours_start="03:00", quiet_hours_end="03:30")
+    noon = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(settings, "quiet_hours_start", "03:00", raising=False)
+    monkeypatch.setattr(settings, "quiet_hours_end", "03:30", raising=False)
+    async with session_scope() as s:
+        @asynccontextmanager
+        async def same():
+            yield s
+
+        assert await calls_store.asks_first_now("office", now=noon, scope=same) is True    # readable: quiet now
+        async with s.begin_nested():
+            await s.execute(text("ALTER TABLE rooms RENAME COLUMN quiet_mode TO quiet_mode_gone"))
+            sp = await s.begin_nested()
+            # Strict raises; the plain read falls back to the house's hours (not quiet at noon).
+            with pytest.raises(Exception):
+                await quiet_hours.is_quiet("office", now=noon, settings=house, scope=same, strict=True)
+            await sp.rollback()
+            sp = await s.begin_nested()
+            assert await quiet_hours.is_quiet("office", now=noon, settings=house, scope=same) is False
+            await sp.rollback()
+            # The call asks first anyway.
+            sp = await s.begin_nested()
+            assert await calls_store.asks_first_now("office", now=noon, scope=same) is True
+            await sp.rollback()
+        await s.rollback()
+    async with session_scope() as s:
+        cols = set((await s.execute(text(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'rooms'"))).scalars().all())
+    assert "quiet_mode" in cols and "quiet_mode_gone" not in cols
+
+
+@requires_db
 async def test_ask_first_is_off_by_default_and_rings_first_in_quiet_hours(db_session, monkeypatch):
     from datetime import datetime, timezone
 

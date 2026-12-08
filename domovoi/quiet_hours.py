@@ -154,16 +154,20 @@ def _local_now() -> datetime:
 
 
 async def is_quiet(room_id: str, *, now: datetime | None = None, settings: Any = None,
-                   scope: Any = None) -> bool:
+                   scope: Any = None, strict: bool = False) -> bool:
     """Whether ``room_id`` is in quiet hours now. A database that can't be
-    read (no V040) counts as the house's hours."""
+    read (no V040) counts as the house's hours, unless ``strict``: then the
+    read error is raised, for a caller that must not guess (a call's "Ask
+    first", domovoi/calls_store.py, which then asks)."""
     choice = RoomChoice()
+    if scope is None:
+        from domovoi.db.session import session_scope as scope
     try:
-        if scope is None:
-            from domovoi.db.session import session_scope as scope
         async with scope() as s:
             choice = await room_choice(s, room_id)
     except Exception as e:  # noqa: BLE001
+        if strict:
+            raise
         log.debug("quiet hours for %s: room choice unreadable (%s); the house's", room_id, e)
     hours = hours_for(choice, settings)
     if hours is None:

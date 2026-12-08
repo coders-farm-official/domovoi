@@ -438,7 +438,8 @@ async def set_asks_first(s: Any, room_id: str, on: bool) -> None:
     )
 
 
-async def asks_first_now(room_id: str | None, *, away: bool = False, now: datetime | None = None) -> bool:
+async def asks_first_now(room_id: str | None, *, away: bool = False, now: datetime | None = None,
+                         scope: Any = None) -> bool:
     """Whether a call into ``room_id`` must ring the room first, whatever
     its accept mode: the room's "Ask first for calls from away and in quiet
     hours" is on, and the call is from away (a later phase) or the room is
@@ -451,10 +452,11 @@ async def asks_first_now(room_id: str | None, *, away: bool = False, now: dateti
     if not room_id:
         return False
     from domovoi import quiet_hours
-    from domovoi.db.session import session_scope
 
+    if scope is None:
+        from domovoi.db.session import session_scope as scope
     try:
-        async with session_scope() as s:
+        async with scope() as s:
             on = await asks_first(s, room_id)
     except Exception as e:  # noqa: BLE001 — unreadable: ask first
         log.warning("calls: ask-first for %r unreadable (%s); asking first", room_id, type(e).__name__)
@@ -464,7 +466,9 @@ async def asks_first_now(room_id: str | None, *, away: bool = False, now: dateti
     if away:
         return True
     try:
-        return bool(await quiet_hours.is_quiet(room_id, now=now))
+        # strict: the room's own quiet hours unreadable is an error here,
+        # never a quiet fallback to the house's hours (testing F-1).
+        return bool(await quiet_hours.is_quiet(room_id, now=now, scope=scope, strict=True))
     except Exception as e:  # noqa: BLE001 — unreadable quiet hours: ask first
         log.warning("calls: quiet hours for %r unreadable (%s); asking first", room_id, type(e).__name__)
         return True
