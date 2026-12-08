@@ -724,6 +724,31 @@ async def db_session():
     async with SessionLocal() as s:
         yield s
         await s.rollback()
+    await _back_to_pre_setup()
+
+
+async def _back_to_pre_setup() -> None:
+    """Leave the house as it was found: no admin. Every other table a test
+    wrote waits for the next ``db_session`` to empty it, but an admin row
+    changes what the NEXT test may do even when that test never asks for
+    the database: it ends the pre-setup grace, so every device-tier route
+    (``/api/devices/register`` first) answers 401. The chat tests that
+    register their own device (chat_devices.DeviceTestClient) take no
+    db_session and failed together, "X-Device-Token or admin session
+    required", whenever test_calls' or test_kids_room's web-route test (or
+    test_house_facts' recordings test) was the last db_session test their
+    xdist worker ran before them (CI #160). The same three deletes as
+    admin_auth.reset_admin, and only when there is something to delete
+    (most tests leave no admin; a DELETE of nothing still writes WAL)."""
+    async with engine.begin() as conn:
+        claimed = (await conn.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM admin_auth) OR EXISTS (SELECT 1 FROM admin_sessions) "
+            "OR EXISTS (SELECT 1 FROM admin_phone_grants)"
+        ))).scalar_one()
+        if claimed:
+            await conn.execute(text("DELETE FROM admin_sessions"))
+            await conn.execute(text("DELETE FROM admin_phone_grants"))
+            await conn.execute(text("DELETE FROM admin_auth"))
 
 
 # ─── pytest -n (pytest-xdist) and the known-failures summary ────────────────

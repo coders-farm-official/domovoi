@@ -181,21 +181,54 @@ async def test_a_friend_whose_house_is_too_old_isnt_offered(fh) -> None:
 # ─── preparing and offering ───────────────────────────────────────────────
 
 
-async def test_preparing_queues_a_clean_offer_with_per_friend_ids(fh) -> None:
+@pytest.fixture(params=["as_listed", "reversed"])
+def walk_order(request, monkeypatch):
+    """The catalogue numbers files in the order the folder lists them
+    (catalog.walk_full, os.scandir), and on Linux that is the filesystem's
+    hash order, not the names': on some CI runners b.jpg got the lower id,
+    went first in the offer (shares.pick orders by id), and a test that
+    took row 0 for a.jpg failed (#160). Both orders run here, so a test of
+    this file that assumes one fails on every machine, not one runner in a
+    few. Requested before ``fh``, whose sync it reorders."""
+    from domovoi.media_understanding import catalog
+
+    real = catalog.walk_full
+
+    def walk(*a, **kw):
+        w = real(*a, **kw)
+        keys = list(w.found)
+        if request.param == "reversed":
+            keys.reverse()
+        reordered = {k: w.found[k] for k in keys}
+        w.found.clear()
+        w.found.update(reordered)
+        return w
+
+    monkeypatch.setattr(catalog, "walk_full", walk)
+    return request.param
+
+
+async def test_preparing_queues_a_clean_offer_with_per_friend_ids(walk_order, fh) -> None:
     out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
     await shares.prepare_pending()
     sid = bytes.fromhex(out["id"])
-    rows = await _q("SELECT idx, name, staged, photo_id, size_bytes FROM friend_share_items WHERE share_id = :i "
-                    "ORDER BY idx", i=sid)
+    rows = await _q("SELECT idx, name, staged, photo_id, size_bytes, media_item_id FROM friend_share_items "
+                    "WHERE share_id = :i ORDER BY idx", i=sid)
     assert [r[1] for r in rows] == ["2025-07-04 1015.jpg", "2025-07-04 1015 (2).jpg"]
     for r in rows:
         data = (fh.tmp / "fh" / "direct" / "out" / r[2]).read_bytes()
         assert b"SecretCam" not in data and len(data) == r[4]
-    # The id is keyed per friend, never the original's hash.
+    # The id is keyed per friend, never the original's hash. Each row is
+    # matched to its own photo: which of the two goes first is the
+    # catalogue's id order, not the order they were picked in.
     import hashlib
 
-    orig = hashlib.sha256((fh.lib.root / "trip/a.jpg").read_bytes()).digest()
-    assert bytes(rows[0][3]) == fh.us.photo_id(fh.them.house_key, orig, True)
+    rel_of = {v: k for k, v in fh.ids.items()}
+    assert sorted(rel_of[int(r[5])] for r in rows) == ["trip/a.jpg", "trip/b.jpg"]
+    for r in rows:
+        orig = hashlib.sha256((fh.lib.root / rel_of[int(r[5])]).read_bytes()).digest()
+        assert bytes(r[3]) == fh.us.photo_id(fh.them.house_key, orig, True)
+        assert bytes(r[3]) != orig[:16]
     env = (await _q("SELECT envelope FROM friend_share_envelopes WHERE share_id = :i", i=sid))[0][0]
     parsed = fe.parse(bytes(env), sender=fh.us.house_key, recipient=fh.them.house_key)
     offer = sw.parse_offer(parsed.body)
