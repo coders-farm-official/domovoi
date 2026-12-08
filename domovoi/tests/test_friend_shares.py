@@ -1037,3 +1037,11 @@ async def test_r17_the_sender_is_up_to_date_only_when_the_friend_says_everything
     await state("done")
     assert (await _state_of(sid))[0] == "done"
     assert (await _q("SELECT state FROM friend_share_items WHERE share_id = :i AND idx = 1", i=sid))[0][0] == "done"
+
+
+async def test_r17_a_share_moving_when_the_core_stopped_moves_again_after_boot(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    await _q("UPDATE friend_shares SET state = 'moving' WHERE id = :i", i=sid)
+    await shares.startup_clean()
+    assert (await _state_of(sid))[0] == "waiting"

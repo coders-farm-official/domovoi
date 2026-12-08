@@ -1747,8 +1747,13 @@ async def stop_for_gone_friends() -> int:
 
 
 async def startup_clean() -> None:
-    """Staging left by a crash: files of no live share go."""
+    """At boot: a share that was moving when the core stopped waits to move
+    again (Testing r17: after both cores restarted mid-transfer the share
+    stayed "moving" for ever, and only waiting or paused shares are
+    started); staging left by a crash for no live share goes."""
     async with _db() as s:
+        await s.execute(text(
+            "UPDATE friend_shares SET state = 'waiting', updated_at = now() WHERE state = 'moving'"))
         live = {bytes(r[0]).hex() for r in await s.execute(text(
             "SELECT id FROM friend_shares WHERE state = ANY(:live)"), {"live": list(LIVE)})}
     for d in (_outbox(), _inbox()):

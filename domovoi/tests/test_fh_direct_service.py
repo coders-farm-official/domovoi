@@ -520,3 +520,70 @@ async def test_turning_fast_transfer_on_tells_friends_at_once(house, monkeypatch
     for _n, coro in spawned:
         await coro
     assert told == [("status", "fthem")]
+
+
+async def test_a_helper_that_dies_by_itself_is_started_again_with_backoff(monkeypatch) -> None:
+    """Testing r17 step 3: a killed receiving helper never came back
+    ("running": false) until fast transfer was toggled."""
+    import asyncio
+
+    monkeypatch.setattr(ds, "_STATE", dict(ds._STATE, helper=None, problem=None, map_users=0))
+    monkeypatch.setattr(ds, "_LIVE", {})
+    monkeypatch.setattr(ds, "_RESTARTS", {"n": 0, "task": None})
+    monkeypatch.setattr(ds, "RESTART_BACKOFF_SEC", (0.0, 0.05, 0.1))
+    reconciled: list = []
+    monkeypatch.setattr(ds, "schedule_reconcile", lambda: reconciled.append(1))
+
+    class _Out:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration  # the container went away
+
+    h = ds.HelperProc(6372)
+    h.proc = type("P", (), {"stdout": _Out(), "returncode": 137})()
+    ds._STATE["helper"] = h
+    await h._read()
+    assert ds._STATE["helper"] is None and ds._STATE["problem"] == "helper_down"
+    await asyncio.sleep(0.02)
+    assert reconciled == [1]
+    # A crash loop waits longer each time; a stop the core asked for is not a death.
+    h2 = ds.HelperProc(6372)
+    h2.proc = type("P", (), {"stdout": _Out(), "returncode": 1})()
+    ds._STATE["helper"] = h2
+    await h2._read()
+    assert ds._RESTARTS["n"] == 2
+    h3 = ds.HelperProc(6372)
+    h3.stopping = True
+    h3.proc = type("P", (), {"stdout": _Out(), "returncode": 0})()
+    ds._STATE["helper"] = h3
+    await h3._read()
+    assert ds._STATE["helper"] is h3 and ds._RESTARTS["n"] == 2
+    task = ds._RESTARTS["task"]
+    if task is not None:
+        await task
+
+
+async def test_a_stale_helper_down_isnt_trusted_and_waiting_shares_ask_again(house, monkeypatch) -> None:
+    """Testing r17 step 4: a friend's "helper down" from 12 minutes before
+    kept a share waiting until a Test was started from the other side."""
+    from datetime import datetime, timedelta, timezone
+
+    f = await ds.friend(friend_id="fthem")
+    down = dw.Status(FULL & ~dw.F_HELPER_UP, dw.Router.NONE, dw.Nat.KEEPS_PORT, 1)
+    fresh = SimpleNamespace(**{**f.__dict__, "peer_status": down, "peer_status_at": datetime.now(timezone.utc)})
+    old = SimpleNamespace(**{**f.__dict__, "peer_status": down,
+                             "peer_status_at": datetime.now(timezone.utc) - timedelta(minutes=12)})
+    assert not ds.trusted_status(fresh).has(dw.F_HELPER_UP)
+    assert ds.trusted_status(old).has(dw.F_HELPER_UP)
+    asked: list = []
+
+    async def say_caps(fr):
+        asked.append(fr.id)
+
+    monkeypatch.setattr(ds, "say_caps", say_caps)
+    monkeypatch.setattr(ds, "_REFRESHED", {})
+    await ds.refresh_waiting(["fthem"])
+    await ds.refresh_waiting(["fthem"])          # at most every few minutes
+    assert asked == ["fthem"]

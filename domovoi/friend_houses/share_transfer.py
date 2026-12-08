@@ -114,6 +114,11 @@ async def start_ready() -> int:
             "AND state IN ('waiting', 'paused') "
             "AND hashlist_sha256 IS NOT NULL AND friend_id IS NOT NULL ORDER BY accepted_at, created_at"))).all()
     started = 0
+    # Friends whose shares wait on them: ask for their fresh status (a stale
+    # "helper down" mustn't keep a share waiting, Testing r17).
+    waiting_on = sorted({str(r[1]) for r in rows})
+    if waiting_on:
+        ds._spawn(ds.refresh_waiting(waiting_on), "fh-share-refresh")
     busy = {t_.get_name() for t_ in _OUT.values() if not t_.done()}
     for sid, friend_id, purpose in rows:
         sid = bytes(sid)
