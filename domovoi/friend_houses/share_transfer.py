@@ -133,6 +133,28 @@ async def start_ready() -> int:
     return started
 
 
+#: A failed attempt for one of these is tried again after RETRY_SOON_SEC.
+RETRY_SOON = frozenset({"no_packets", "busy", "helper_down"})
+RETRY_SOON_SEC = 10.0
+RETRY_SOON_MAX = 2     # in a row per share; then the 30-second passes
+_SOON: dict[bytes, int] = {}
+
+
+def _retry_soon(sid: bytes) -> None:
+    _SOON[sid] = _SOON.get(sid, 0) + 1
+    if _SOON[sid] > RETRY_SOON_MAX:
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(RETRY_SOON_SEC)
+        await start_ready()
+
+    try:
+        _shares()._service().spawn(later(), "friend-shares-retry")
+    except RuntimeError:
+        pass
+
+
 def purpose_of(name: str) -> dw.Purpose:
     return dw.Purpose.FILES if name == "files" else dw.Purpose.PHOTOS
 
@@ -178,7 +200,7 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
         got = await ds.run_initiator(f, purpose_of(purpose), total, work)
         sent_ctx = _SENT.pop(sid, {})
         if sent_ctx:
-            _record_sent(sent_ctx, all_of_it=True)
+            await _record_sent_now(sent_ctx)
         paused = bool(sent_ctx.get("paused"))
         if got.get("ok"):
             async with _db() as s:
@@ -190,6 +212,7 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
                 await s.execute(text("UPDATE friend_shares SET state = 'accepted', reason = NULL, "
                                      "updated_at = now() WHERE id = :i AND state <> ALL(:ended)"),
                                 {"i": sid, "ended": list(shares.ENDED)})
+            _SOON.pop(sid, None)
             log.info("Friend Houses: %s sent to %s", purpose, f.name)
             return
         reason = "daily_limit" if paused else str(got.get("reason") or "no_packets")
@@ -197,6 +220,11 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
             await shares._set_state(sid, "failed", reason=reason)
         else:
             await shares._set_state(sid, "paused" if reason == "daily_limit" else "waiting", reason=reason)
+            if reason in RETRY_SOON:
+                # Nothing got through this time (a cold path, the other
+                # house's helper still starting): tried again shortly, not
+                # at the next pass (Testing r18: 2-3 minutes after accept).
+                _retry_soon(sid)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — tried again on the next pass
@@ -205,7 +233,10 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
         _OUT.pop(sid, None)
         left = _SENT.pop(sid, None)
         if left:
-            _record_sent(left, all_of_it=True)  # moved before a cancel or a crash: it counts
+            # Moved before a cancel or a stop: it counts, written before
+            # this task ends (Testing r18: a task spawned here during a
+            # core restart never ran, and the sender undercounted).
+            await _record_sent_now(left)
 
 
 # ─── the receiver ─────────────────────────────────────────────────────────
@@ -281,7 +312,8 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
             # this house's "From <friend>: ..." album name (Testing r17).
             meta[w["id"].hex()] = {"friend_name": r[0], "album_name": r[1], "album_id": r[2],
                                    "space_id": bytes(r[3]) if r[3] else None, "resize": bool(r[4]),
-                                   "house_key": bytes(r[5]), "purpose": purpose}
+                                   "house_key": bytes(r[5]), "purpose": purpose,
+                                   "album_folder": await album_folder_of(s, bytes(r[3])) if r[3] else None}
     for w in waiting:
         _IN[w["id"].hex()] = {"friend_id": f.id, "hashlist": w["hashlist"], "count": w["count"],
                               "have": {i: bytearray(b) for i, b in w["have"].items()}, "index": None,
@@ -418,6 +450,27 @@ def _record_sent(ctx: dict[str, Any], *, all_of_it: bool = False) -> None:
         _spawn(add_usage(ctx["friend_id"], "out", n))
         if ctx.get("sid"):
             _spawn(_sent_progress(ctx["sid"], n))
+
+
+async def _record_sent_now(ctx: dict[str, Any]) -> None:
+    """What is still unrecorded, written now (awaited, shielded from the
+    task's own cancel), not spawned."""
+    n = ctx.get("unrecorded", 0)
+    if not n:
+        return
+    ctx["unrecorded"] = 0
+
+    async def both() -> None:
+        await add_usage(ctx["friend_id"], "out", n)
+        if ctx.get("sid"):
+            await _sent_progress(ctx["sid"], n)
+
+    try:
+        await asyncio.shield(both())
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 — usage is best effort; the share goes on
+        log.info("Friend Houses: recording a share's usage failed (%s)", type(e).__name__)
 
 
 async def _sent_progress(sid: bytes, n: int) -> None:
@@ -598,6 +651,36 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
                 pass
 
 
+async def album_folder_of(s: Any, space_id: bytes) -> str | None:
+    """The folder a shared album's photos already land in, keyed by the
+    album (its space id), never by its title: renamed at the friend's
+    house, the album keeps its first folder (FRIEND-SHARES 2.4 step 4,
+    Testing r18: "Summer 200/" then "Summer 2024/"). None before the first
+    photo arrived. Relative to Pictures."""
+    rel = (await s.execute(text(
+        "SELECT mi.rel_path FROM friend_shared_photos p JOIN media_items mi ON mi.id = p.item_id "
+        "WHERE p.direction = 'in' AND p.space_id = :sp AND mi.library_id = 'core:pictures' "
+        "ORDER BY p.id LIMIT 1"), {"sp": space_id})).scalar()
+    if not rel or "/" not in str(rel):
+        return None
+    return str(rel).rsplit("/", 1)[0]
+
+
+def _kept_folder(root: Path, rel: str | None) -> Path | None:
+    """``rel`` (from :func:`album_folder_of`) under ``root``, only if it
+    stays inside it."""
+    if not rel:
+        return None
+    folder = root / rel
+    try:
+        folder.resolve(strict=False).relative_to(root.resolve(strict=False))
+    except ValueError:
+        return None
+    if ".." in Path(rel).parts:
+        return None
+    return folder
+
+
 def album_folder_name(title: str | None, friend_name: str) -> str:
     """``Pictures/From <friend>/<this>/``: the friend's title for the album
     (one-off photos: "Photos"), cleaned like a file name, without a "From
@@ -636,7 +719,7 @@ async def _store(sid: bytes, idx: int, ctx: dict[str, Any], photo_id: bytes, tak
         raise ValueError("no Pictures folder")
     friend_dir = pp.clean_folder_name(f"From {ctx['friend_name']}", "From a friend")
     album_dir = album_folder_name(ctx.get("album_name"), ctx["friend_name"])
-    folder = root / friend_dir / album_dir
+    folder = _kept_folder(root, ctx.get("album_folder")) or root / friend_dir / album_dir
     async with _db() as s:
         removed = (await s.execute(text(
             "SELECT 1 FROM friend_shared_photos WHERE direction = 'in' AND house_key = :h AND photo_id = :p "

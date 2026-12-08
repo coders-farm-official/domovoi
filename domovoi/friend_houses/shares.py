@@ -462,6 +462,11 @@ async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[i
 # ─── making a share (out) ─────────────────────────────────────────────────
 
 
+#: ``cancelled_by`` when a share ended because the friendship did: a
+#: reason, said "Cancelled: the friendship ended."
+FRIENDSHIP_ENDED = "the friendship ended"
+
+
 def _outbox() -> Path:
     return _service()._root() / "direct" / "out"
 
@@ -1491,7 +1496,10 @@ def sentence(r: dict[str, Any]) -> str:
         by = r.get("declined_by")
         return f"Declined by {by}." if by else "Declined."
     if state == "cancelled":
-        return f"Cancelled by {r.get('cancelled_by') or 'someone'}."
+        by = r.get("cancelled_by") or "someone"
+        # A reason rather than a person reads "Cancelled: the friendship
+        # ended." (Testing r18), never "Cancelled by the friendship ended."
+        return f"Cancelled: {by}." if by == FRIENDSHIP_ENDED else f"Cancelled by {by}."
     if state == "expired":
         return "Expired: couldn't connect for 14 days." if out else "Expired."
     return why or "It didn't work."
@@ -1761,22 +1769,34 @@ def kick() -> None:
 
 
 _TICKING = asyncio.Lock()
+#: A kick that came while a tick ran: that tick runs once more at its end
+#: (Testing r18: a friend's accept that landed mid-tick waited for the next
+#: 30-second pass, or longer behind a big album's preparing).
+_AGAIN = {"tick": False}
 
 
 async def tick() -> None:
-    """Expiry, ended friendships, album changes, preparing, moving."""
+    """Moving first (an accepted share starts at once, never behind other
+    shares' preparing), then expiry, ended friendships, album changes,
+    preparing, and moving again for what was just prepared."""
     if _TICKING.locked():
+        _AGAIN["tick"] = True
         return
+    from domovoi.friend_houses import share_transfer
+
     async with _TICKING:
-        await expire()
-        await stop_for_gone_friends()
-        from domovoi.friend_houses import shared_albums
+        while True:
+            _AGAIN["tick"] = False
+            await share_transfer.start_ready()
+            await expire()
+            await stop_for_gone_friends()
+            from domovoi.friend_houses import shared_albums
 
-        await shared_albums.sync_local()
-        await prepare_pending()
-        from domovoi.friend_houses import share_transfer
-
-        await share_transfer.start_ready()
+            await shared_albums.sync_local()
+            await prepare_pending()
+            await share_transfer.start_ready()
+            if not _AGAIN["tick"]:
+                break
 
 
 async def expire() -> int:
@@ -1820,7 +1840,7 @@ async def before_unfriend(friend_id: str, *, tell: bool = True) -> int:
             "SELECT id FROM friend_shares WHERE friend_id = :f AND state = ANY(:live)"),
             {"f": friend_id, "live": list(LIVE)})]
         for sid in live:
-            await _end(s, sid, "cancelled", reason="cancelled", by="the friendship ended")
+            await _end(s, sid, "cancelled", reason="cancelled", by=FRIENDSHIP_ENDED)
             if tell:
                 await _queue_state(s, sid, house, "cancelled", int(dw.Reason.CANCELLED))
             _stop_transfer(sid)
@@ -1853,7 +1873,7 @@ async def stop_for_gone_friends() -> int:
             "WHERE sh.state = ANY(:live) AND (sh.friend_id IS NULL OR f.state <> 'active')"),
             {"live": list(LIVE)})).all()
         for (sid,) in rows:
-            await _end(s, bytes(sid), "cancelled", reason="cancelled", by="the friendship ended")
+            await _end(s, bytes(sid), "cancelled", reason="cancelled", by=FRIENDSHIP_ENDED)
             _stop_transfer(bytes(sid))
         # The face data of what they sent goes with the friendship (owner
         # question 17, guardrail d); the photos themselves stay (question 9).

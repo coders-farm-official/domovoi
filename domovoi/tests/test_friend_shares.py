@@ -1002,6 +1002,9 @@ def test_counted_sentences_say_one_and_many_right() -> None:
     assert shares.sentence({**base, "direction": "out", "state": "moving", "items_done": 0}) == \
         "Sending: 0 of 1 photo."
     assert shares.sentence({**base, "state": "checking", "held": 1}) == "Waiting for an adult to check 1 photo."
+    # r18: a reason reads as one; a person still reads "by".
+    assert shares.sentence({**base, "state": "cancelled", "cancelled_by": shares.FRIENDSHIP_ENDED}) ==         "Cancelled: the friendship ended."
+    assert shares.sentence({**base, "state": "cancelled", "cancelled_by": "an admin"}) == "Cancelled by an admin."
 
 
 # ─── Testing r17 ─────────────────────────────────────────────────────────
@@ -1217,3 +1220,117 @@ def test_r17_the_album_folder_is_the_friends_title_not_cut_short() -> None:
     assert st.album_folder_name(long, "Maple House") == long          # 80 characters: whole
     assert st.album_folder_name("a/b: c", "Maple House") == "a b c"
     assert st.album_folder_name("From Maple Houses Trip", "Maple House") == "From Maple Houses Trip"
+
+
+# ─── Testing r19 ─────────────────────────────────────────────────────────
+
+
+async def test_r19_an_accept_moves_first_and_a_kick_during_a_tick_is_never_lost(monkeypatch) -> None:
+    """r18: shares waited 2-3 minutes after accept. Moving runs first in a
+    tick (never behind other shares' preparing), and a kick that lands while
+    a tick runs runs that tick once more."""
+    import asyncio
+
+    calls: list[str] = []
+    gate = asyncio.Event()
+
+    async def start_ready():
+        calls.append("move")
+        return 0
+
+    async def slow_prepare():
+        calls.append("prepare")
+        await gate.wait()
+
+    async def nothing():
+        calls.append("x")
+
+    monkeypatch.setattr(st, "start_ready", start_ready)
+    monkeypatch.setattr(shares, "prepare_pending", slow_prepare)
+    monkeypatch.setattr(shares, "expire", nothing)
+    monkeypatch.setattr(shares, "stop_for_gone_friends", nothing)
+    monkeypatch.setattr(shared_albums, "sync_local", nothing)
+    first = asyncio.create_task(shares.tick())
+    await asyncio.sleep(0.05)
+    assert calls[0] == "move"                          # before anything slower
+    await shares.tick()                                # the accept's kick, mid-tick: noted
+    gate.set()
+    await first
+    assert calls.count("prepare") == 2 and calls.count("move") == 4   # it ran once more
+
+
+async def test_r19_a_failed_attempt_is_tried_again_soon_but_not_forever(monkeypatch) -> None:
+    spawned: list = []
+    monkeypatch.setattr(shares, "_service", lambda: SimpleNamespace(spawn=lambda c, n: spawned.append(c)))
+    monkeypatch.setattr(st, "_SOON", {})
+    sid = b"\x01" * 16
+    for _ in range(st.RETRY_SOON_MAX + 2):
+        st._retry_soon(sid)
+    assert len(spawned) == st.RETRY_SOON_MAX
+    for c in spawned:
+        c.close()
+    assert {"no_packets", "busy", "helper_down"} <= st.RETRY_SOON
+
+
+async def test_r19_a_renamed_album_keeps_its_first_folder(tmp_path) -> None:
+    """r18: after a rename at the friend's house, new photos went to a second
+    folder ("Summer 2024/" beside "Summer 200/"). The folder is the one the
+    album's photos already land in, keyed by the album, not its title."""
+    class _S:
+        def __init__(self, rel):
+            self.rel = rel
+
+        async def execute(self, *_a, **_k):
+            return SimpleNamespace(scalar=lambda: self.rel)
+
+    assert await st.album_folder_of(_S("From Maple House/Summer 200/2024-07-23 0810.jpg"), b"\x01" * 16) == \
+        "From Maple House/Summer 200"
+    assert await st.album_folder_of(_S(None), b"\x01" * 16) is None      # nothing arrived yet: its title
+    root = tmp_path / "Pictures"
+    root.mkdir()
+    assert st._kept_folder(root, "From Maple House/Summer 200") == root / "From Maple House" / "Summer 200"
+    assert st._kept_folder(root, "../outside") is None
+    assert st._kept_folder(root, None) is None
+
+
+async def test_r19_bytes_sent_before_a_stop_still_count_at_the_sender(fh, monkeypatch) -> None:
+    """r18: across a core restart the sender's 'out' usage came up short by
+    what moved since the last report: the write was spawned while the task
+    was being cancelled, and never ran. It is awaited now."""
+    import asyncio
+
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    outbox, _in = shares.ensure_staging()
+    name = f"{sid.hex()}-0.jpg"
+    (outbox / name).write_bytes(b"x" * 10)
+    await _q("UPDATE friend_share_items SET staged = :n, size_bytes = 10 WHERE share_id = :i", n=name, i=sid)
+    started = asyncio.Event()
+
+    async def run_initiator(f, purpose, total, work):
+        for _ in range(3):
+            st.on_helper_event({"ev": "share-sent", "share": sid.hex(), "bytes": pp.CHUNK})
+        started.set()
+        await asyncio.sleep(3600)
+
+    async def friend(**_k):
+        return SimpleNamespace(id="fthem", name="The Smiths")
+
+    async def settings():
+        return dr.Settings()
+
+    async def usage(_f):
+        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+
+    monkeypatch.setattr(ds, "friend", friend)
+    monkeypatch.setattr(ds, "load_settings", settings)
+    monkeypatch.setattr(ds, "usage_today", usage)
+    monkeypatch.setattr(ds, "run_initiator", run_initiator)
+    task = asyncio.create_task(st._run_out(sid, "fthem"))
+    await asyncio.wait_for(started.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    r = await _q("SELECT coalesce(sum(bytes), 0) FROM friend_houses_direct_usage WHERE day = current_date "
+                 "AND friend_id = 'fthem' AND direction = 'out'")
+    assert int(r[0][0]) == 3 * pp.CHUNK
