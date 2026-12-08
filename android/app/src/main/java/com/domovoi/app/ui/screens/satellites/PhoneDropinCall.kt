@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
  * Rendered inside the satellite detail's drop-in section.
  */
 @Composable
-fun PhoneDropinRow(s: Satellite) {
+fun PhoneDropinRow(s: Satellite, roomName: String? = null) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val context = LocalContext.current
@@ -69,7 +69,7 @@ fun PhoneDropinRow(s: Satellite) {
 
     fun begin() {
         showCall = true
-        scope.launch { client.start(s.room_id) }
+        scope.launch { client.start(s.room_id, roomName) }
     }
 
     val permission = rememberLauncherForActivityResult(

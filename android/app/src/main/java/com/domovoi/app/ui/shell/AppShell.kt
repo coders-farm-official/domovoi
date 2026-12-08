@@ -586,6 +586,9 @@ private fun ShellContent(
         // status re-check when home again after the away link went quiet.
         // The workspace shows only while the server answers here: home.
         com.domovoi.app.ui.screens.settings.AwayHomeHost(atHome = true)
+        // A kids' room listen-in (1.6.0): its screen over everything while
+        // it runs, wherever the person is in the app.
+        com.domovoi.app.ui.screens.satellites.KidsListenHost()
     }
 }
 

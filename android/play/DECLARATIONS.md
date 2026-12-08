@@ -75,6 +75,17 @@ on Google's video site); paste the link.
   "voice assistant / always-on listening" entry or "Other" with the
   description above.
 - **Video:** `domovoi-fgs-demo-2-room-mode.mp4`.
+- **1.6.0 adds a second use of the same type, to add to this entry before
+  the next submission:** a kids' room listen-in (`dropin/KidsListenService.kt`,
+  `microphone|mediaPlayback`). A parent or an admin of the household opens
+  Settings → Rooms → Listen in, unlocks the phone (its screen lock or
+  biometrics, every time), and hears that room of their own house through
+  their own Domovoi server on the home network, with a talk-back switch
+  (off until turned on). It lasts 30 minutes unless renewed by a tap; an
+  ongoing "Listening to <room>" notification with End shows the whole
+  time; the room shows who is listening; nothing is recorded. Without the
+  foreground service the room's sound and the talk-back would stop the
+  moment the parent locked the phone. *(No demo video recorded yet.)*
 
 ### mediaPlayback (music: `player/PlaybackService.kt`; room mode's replies and music: `roommode/RoomService.kt`)
 
