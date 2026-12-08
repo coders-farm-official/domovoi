@@ -524,3 +524,16 @@ async def test_the_ring_only_sweep_never_cuts_a_call_without_a_line(db_session, 
     calls_away_media._LIVE.clear()
     assert await calls_away.sweep(app, now + 25 * 3600) == [9]
 
+
+def test_the_helper_image_carries_libopus_notice():
+    import json as _json
+
+    from domovoi.friend_houses import direct_runtime as drt
+
+    assert "THIRD_PARTY_NOTICES.txt" in drt.SOURCES
+    notice = (drt.HELPER_ROOT / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
+    assert "Copyright 2001-2011 Xiph.Org" in notice and "Redistributions in binary form" in notice
+    lock = _json.loads((drt.HELPER_ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    entry = lock["packages"]["node_modules/opusscript"]
+    assert entry["version"] == "0.1.1" and entry["license"] == "MIT"
+    assert "opusscript" in notice and entry["version"] in notice
