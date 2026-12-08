@@ -222,7 +222,7 @@ struct PhonePhotosSource: PhoneMediaReading {
     /// back to a name built from its identifier and its kind, because a row
     /// with no name at all is a row nobody can tell from the next one.
     private static func filename(of asset: PHAsset) -> String {
-        if let original = PHAssetResource.assetResources(for: asset).first?.originalFilename,
+        if let original = PhoneAssetResourcePick.resource(of: asset, version: .original)?.originalFilename,
            !original.isEmpty {
             return original
         }
@@ -244,8 +244,12 @@ struct PhonePhotosSource: PhoneMediaReading {
             throw PhoneMediaError.unreadable(name: item.name)
         }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+        // The original as shot, picked BY TYPE (`.photo` / `.video`): the
+        // order of `assetResources(for:)` is not documented, and `.first`
+        // could be a Live Photo's movie or an edit's render (HEIC-ON-PHONE
+        // I.7).
         guard let asset = assets.firstObject,
-              let resource = PHAssetResource.assetResources(for: asset).first
+              let resource = PhoneAssetResourcePick.resource(of: asset, version: .original)
         else { throw PhoneMediaError.unreadable(name: item.name) }
 
         let options = PHAssetResourceRequestOptions()
@@ -293,8 +297,12 @@ struct PhonePhotosSource: PhoneMediaReading {
             throw PhoneMediaError.unreadable(name: item.name)
         }
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
+        // The original as shot, picked BY TYPE (`.photo` / `.video`): the
+        // order of `assetResources(for:)` is not documented, and `.first`
+        // could be a Live Photo's movie or an edit's render (HEIC-ON-PHONE
+        // I.7).
         guard let asset = assets.firstObject,
-              let resource = PHAssetResource.assetResources(for: asset).first
+              let resource = PhoneAssetResourcePick.resource(of: asset, version: .original)
         else { throw PhoneMediaError.unreadable(name: item.name) }
 
         let options = PHAssetResourceRequestOptions()
