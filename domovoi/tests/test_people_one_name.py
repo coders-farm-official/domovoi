@@ -154,3 +154,22 @@ async def test_my_name_is_as_speech_says_it_finds_the_household_spelling(db_sess
     assert await h._known_spelling("Joe Junior", s) == "Joe Jr"
     assert await h._known_spelling("Wren", s) == "Wren"
     assert [n for _, n in await repo.find_spoken("amber b.")] == ["Amber B"]
+
+
+@requires_db
+async def test_my_name_is_uses_the_stored_name_for_someone_known_and_keeps_a_new_name(db_session):
+    """Testing 2026-12-07: "My name is Amber Bee" greets Amber B (the stored
+    name) when she exists; a name nobody has stays as said."""
+    from domovoi.handlers.voice_profile import VoiceProfileHandler
+
+    s = db_session
+    repo = PeopleRepository(s)
+    await repo.create(name="Amber B")
+    await repo.create(name="Joe Jr")
+    h = VoiceProfileHandler()
+    assert await h._stored_form("Amber Bee", s) == "Amber B"
+    assert await h._stored_form("Amberby", s) == "Amber B"
+    assert await h._stored_form("Joe Junior", s) == "Joe Jr"
+    assert await h._stored_form("Jojr", s) == "Joe Jr"
+    assert await h._stored_form("Wren Bee", s) == "Wren Bee"       # new: as said
+    assert await h._stored_form("Amber Bee", None) == "Amber Bee"

@@ -1434,3 +1434,65 @@ async def test_call_amber_asks_which_and_the_answer_picks(db_session):
     r = await h._call("joe junior", ctx, None)
     assert r.text == "Joe Jr's phone isn't connected to the house right now, so I can't ring it."
     assert len({b, c, joe, jr}) == 4
+
+
+# ─── What real speech-to-text wrote (testing, 2026-12-07) ────────────────
+
+
+def test_a_last_part_speech_glued_on_is_undone_and_nothing_more():
+    from domovoi.person_names import glued_people as g
+
+    people = [(1, "Amber B"), (2, "Amber C"), (3, "Joe"), (4, "Joe Jr"), (5, "Kim"), (6, "Robin Smith"),
+              (7, "Dee B")]
+    # The transcripts Whisper gave ("Call Amber B." → "Call Amberby.", "Call
+    # Joe J R." → "Call JoJR.", "Joe J. R." → "JoJ or").
+    for heard, who in (("Amberby", 1), ("amberbee", 1), ("Ambersee", 2), ("amberc", 2), ("JoJR", 4),
+                       ("Jojr", 4), ("JoJ or", 4), ("Jo J. R.", 4), ("joejr", 4), ("jo jay are", 4),
+                       ("deeby", 7)):
+        assert [pid for pid, _ in g(heard, people)] == [who], heard
+    # Never a part the person doesn't have, another person's whole name, a
+    # bare first name, or a word that only starts like one.
+    for heard in ("Amber", "Amberd", "Joe", "Joey", "Kimb", "Robins", "Robinsmith", "Amberbyy", "Jojrs", "by"):
+        assert g(heard, people) == [], heard
+    # Two people it could be: both (the caller asks which).
+    assert [pid for pid, _ in g("amberby", [(1, "Amber B"), (8, "AMBER  B.")])] == [1, 8]
+
+
+@requires_db
+async def test_call_amberby_and_jojr_ring_the_right_person_by_their_stored_name(db_session):
+    from domovoi.db.repositories import PeopleRepository
+
+    await _house(db_session)
+    repo = PeopleRepository(db_session)
+    for n in ("Amber B", "Amber C", "Joe", "Joe Jr"):
+        await repo.create(name=n)
+    await db_session.commit()
+    async with session_scope() as s:
+        await house_names.refresh(s)
+    house_names._NAMES["at"] = float("inf")
+    app = _app()
+    _room(app)
+    h = DropInHandler()
+    for said in ("call amberby", "call jojr", "call joj or"):
+        assert _CALL_RE.match(said), said
+    r = await h._call("amberby", _ctx(app), None)
+    assert r.text == "Amber B's phone isn't connected to the house right now, so I can't ring it."
+    r = await h._call("jojr", _ctx(app), None)
+    assert r.text == "Joe Jr's phone isn't connected to the house right now, so I can't ring it."
+    r = await h._call("joj or", _ctx(app), None)
+    assert r.text.startswith("Joe Jr's phone")
+    # "Tell Amberby …" finds Amber B too (the intercom's names).
+    found = house_names.split_known("amberby dinner is ready")
+    assert found.kind == "person" and found.key[1] == "Amber B"
+
+
+def test_a_read_back_names_the_person_as_the_household_writes_them():
+    from domovoi.handlers.intercom import _person_as_said
+
+    house_names.remember([], [(1, "Joe Jr"), (2, "Amber B"), (3, "Sam Smith")])
+    assert _person_as_said("Joe Junior", "Joe Jr") == "Joe Jr"
+    assert _person_as_said("Amber Bee", "Amber B") == "Amber B"
+    assert _person_as_said("Amberby", "Amber B") == "Amber B"
+    assert _person_as_said("joe jr", "Joe Jr") == "Joe Jr"
+    assert _person_as_said("Sam", "Sam Smith") == "Sam"           # a first name: as the speaker said it
+    assert _person_as_said("sam", "Sam Smith") == "Sam"

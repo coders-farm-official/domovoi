@@ -707,13 +707,19 @@ async def _speaker_name(ctx: Context, session: AsyncSession | None) -> str | Non
 
 
 def _person_as_said(name: str | None, stored: str) -> str:
-    """A person's name said back, and put in front of the message, as the
-    speaker named them ("Sam", for Sam Smith; "Alex" for "alex")."""
-    if name and name != name.lower():
-        return name
-    if house_names.fold(stored) == house_names.fold(name or ""):
+    """A person's name said back, and put in front of the message: the
+    first name as the speaker used it ("Sam", for Sam Smith), else the
+    STORED name. Speech forms of the full name ("Joe Junior", "Amber Bee",
+    a glued "Amberby") are read back as the household writes it ("Joe Jr",
+    "Amber B"), never as heard (testing, 2026-12-07)."""
+    said_key, stored_key = house_names.person_form(name or ""), house_names.person_form(stored)
+    if not said_key or said_key == stored_key:
         return stored
-    return (name or stored).title()
+    said_words, stored_words = said_key.split(), stored_key.split()
+    if len(said_words) < len(stored_words) and stored_words[:len(said_words)] == said_words:
+        # The leading words of the name: as the speaker said them.
+        return name if name and name != name.lower() else (name or stored).title()
+    return stored
 
 
 def _addressed(person: str, message: str | None, is_to: bool) -> str | None:

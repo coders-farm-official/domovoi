@@ -1847,6 +1847,29 @@ class VoiceProfileHandler(Handler):
             return known
         return name
 
+    async def _stored_form(self, name: str, session: AsyncSession | None) -> str:
+        """``name`` as the household stores it when exactly one person is
+        meant by it as speech writes it (``find_spoken``, or a glued last
+        part); else ``name`` as said."""
+        if session is None or not name:
+            return name
+        try:
+            repo = PeopleRepository(session)
+            if await repo.find_by_name(name):
+                return name
+            spoken = await repo.find_spoken(name)
+            if len(spoken) == 1:
+                return spoken[0][1]
+            if len(name.split()) <= 3:
+                from domovoi.person_names import glued_people
+
+                stuck = glued_people(name, await repo.names())
+                if len(stuck) == 1:
+                    return stuck[0][1]
+        except Exception as e:  # noqa: BLE001 — the name as said
+            log.debug("stored form of %r unreadable (%s)", name, type(e).__name__)
+        return name
+
     # ─── Core actions ─────────────────────────────────────────────────
     async def _start_self_intro(
         self, name: str, ctx: Context, session: AsyncSession, *, spelled: bool = False,
@@ -1863,6 +1886,11 @@ class VoiceProfileHandler(Handler):
           speaker model isn't on the server at all, saying it again won't
           help, and the answer says so instead.
         """
+        # A name the household already has, said as speech writes it
+        # ("Amber Bee", "Joe Junior", a glued "Amberby"), is that person, in
+        # the household's spelling ("Amber B"); a new person keeps what they
+        # said (testing, 2026-12-07).
+        name = await self._stored_form(name, session)
         if (
             ctx.session_id is None
             or ctx.embedding_bytes is None

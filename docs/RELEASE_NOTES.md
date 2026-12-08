@@ -20,7 +20,8 @@ lands.
   Joe; it no longer does, and pairs from before keep working with the People
   page's note. Said aloud, the exact full name wins ("call Joe" is Joe), a
   shared first name is asked ("Amber B or Amber C?"), and names are matched as
-  speech writes them ("Amber Bee", "Joe Junior").
+  speech writes them ("Amber Bee", "Joe Junior", and a last part run into
+  the first name, "Amberby", "JoJR"); replies use the name as stored.
 * **Calls at home:** "Domovoi, call Mom" rings every phone Mom said is hers
   that is connected to the house; the first to answer is connected to the room,
   and the room says who answered. "Call the kitchen" is a drop-in. Each person

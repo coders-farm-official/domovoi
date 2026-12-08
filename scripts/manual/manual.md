@@ -2547,6 +2547,9 @@ are personal.
   first name several people share is asked: "call Amber" gets "Amber B or
   Amber C?"; say "Amber B" (or just "B"). A one-letter part can be said as
   the letter ("Amber Bee"), and "Jr", "Sr", "the Second" as you'd say them.
+  When speech runs a last initial or a suffix into the first name
+  ("Amberby", "JoJR"), Domovoi still finds the household's Amber B or Joe
+  Jr. Replies always use the name as it's written on People ("Joe Jr").
 - Make this phone or browser yours: open your name there and press
   **this is me** (or pick your name in **Who's using this browser?** on
   Home). What you play on it then counts as your listening, your private

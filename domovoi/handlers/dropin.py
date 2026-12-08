@@ -156,6 +156,14 @@ def _call_kinds(phrase: str) -> dict[str, object]:
         found["people"] = multi[pform]          # more than one person: never a guess
     elif pform in people:
         found["person"] = people[pform]
+    elif "room" not in found:
+        # Speech glued the last part on ("Amberby", "JoJR"): only a
+        # household person's first name with their own extra part.
+        stuck = house_names.glued(phrase)
+        if len(stuck) == 1:
+            found["person"] = stuck[0]
+        elif len(stuck) > 1:
+            found["people"] = stuck
     try:
         if form in house_names._friend_forms():
             found["friend"] = phrase

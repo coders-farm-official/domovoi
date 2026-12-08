@@ -401,6 +401,36 @@
       "note": "1.6.0 names: a first name several people share asks 'Amber B or Amber C?'"
     },
     {
+      "utterance": "Call Amberby.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT 2026-12-07: 'Call Amber B.' was transcribed glued; it is Amber B"
+    },
+    {
+      "utterance": "Call JoJR.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe J R.'; it is Joe Jr"
+    },
+    {
+      "utterance": "Call JoJ or",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe J. R.'; it is Joe Jr"
+    },
+    {
+      "utterance": "Call Amber Bee, please.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Amber B, please.' with a pause; it is Amber B"
+    },
+    {
+      "utterance": "Call Joe Jr.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe Junior.'"
+    },
+    {
       "utterance": "call the police",
       "handler": null,
       "tags": ["action"],

@@ -34,7 +34,8 @@ PRESENCE_WINDOW_SEC = 15 * 60.0
 #: The most words a name is taken to have ("the big upstairs guest room").
 NAME_MAX_WORDS = 5
 
-_NAMES: dict[str, Any] = {"rooms": {}, "people": {}, "people_multi": {}, "at": float("-inf"), "task": None}
+_NAMES: dict[str, Any] = {"rooms": {}, "people": {}, "people_multi": {}, "people_all": [], "at": float("-inf"),
+                          "task": None}
 
 
 def fold(phrase: str) -> str:
@@ -93,6 +94,15 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     _NAMES["rooms"] = room_forms
     _NAMES["people"] = people_forms
     _NAMES["people_multi"] = multi
+    _NAMES["people_all"] = [(int(pid), (name or "").strip()) for pid, name in people if (name or "").strip()]
+
+
+def glued(heard: str) -> list[tuple[int, str]]:
+    """The household people a heard word is with a last part speech glued
+    on ("Amberby" is Amber B): :func:`domovoi.person_names.glued_people`."""
+    from domovoi.person_names import glued_people
+
+    return glued_people(heard, _NAMES.get("people_all") or [])
     _NAMES["at"] = time.monotonic()
 
 
@@ -193,6 +203,12 @@ def split_known(rest: str) -> Target | None:
         pform = person_form(bare)
         if pform in people:
             found.append(("person", people[pform]))
+        if not found and n == 1:
+            # One word speech glued together ("tell Amberby dinner's
+            # ready"): Amber B, when she is the only one it can be.
+            stuck = glued(bare)
+            if len(stuck) == 1:
+                found.append(("person", stuck[0]))
         for kind, key in found:
             cand = (n, -_KIND_ORDER[kind], Target(kind, key, bare, tail))
             if best is None or cand[:2] > best[:2]:
