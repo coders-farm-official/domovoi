@@ -165,7 +165,7 @@ async def test_a_folder_sends_the_rest_and_says_what_stayed(ff) -> None:
     pre = await sf.preview(ff.adult, _items("Trip"))
     assert pre["count"] == 1 and pre["items"][0]["label"] == "Trip.zip (made when you send)"
     assert pre["received"] == 1 and pre["secrets"] == 1
-    assert "Left out: 1 files that look like passwords or keys." in pre["left_out"]
+    assert "Left out: 1 file that looks like passwords or keys." in pre["left_out"]
 
 
 async def test_a_whole_library_or_a_secret_cant_be_sent(ff) -> None:

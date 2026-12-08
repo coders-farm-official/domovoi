@@ -131,7 +131,11 @@ async def note_skip(s: Any, space_id: bytes, item_id: int, why: str) -> None:
 async def _why_skipped(s: Any, item_id: int) -> str:
     received = (await s.execute(text(
         "SELECT 1 FROM friend_shared_photos WHERE item_id = :i AND direction = 'in'"), {"i": item_id})).first()
-    return "received" if received else "heic"
+    if received:
+        return "received"
+    heic = (await s.execute(text(
+        "SELECT 1 FROM media_items WHERE id = :i AND lower(rel_path) ~ '[.]hei[cf]$'"), {"i": item_id})).first()
+    return "heic" if heic else "refused"  # too big at full size counts as refused
 
 
 async def leave(s: Any, space_id: bytes) -> None:
@@ -211,7 +215,10 @@ async def sync_local() -> int:
                 changed += 1
             fresh = sorted(in_album - set(sent) - pending - skipped)
             if fresh:
-                picked = await shares.pick(s, fresh)
+                first_resize = (await s.execute(text(
+                    "SELECT resize FROM friend_shares WHERE space_id = :sp AND direction = 'out' "
+                    "ORDER BY created_at LIMIT 1"), {"sp": space_id})).scalar()
+                picked = await shares.pick(s, fresh, resize=first_resize is not False)
                 # What pick leaves out (received, a HEIC with no copy) is
                 # remembered, so it isn't looked at again every pass.
                 for gone_id in sorted(set(fresh) - set(picked.ids)):

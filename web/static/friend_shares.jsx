@@ -49,13 +49,13 @@ const FhShareSheet = ({ albumId = null, itemIds = null, onClose }) => {
   const pick = friendId || (friends[0] && friends[0].id) || '';
   React.useEffect(() => {
     let live = true;
-    const body = albumId ? { album_id: albumId } : { item_ids: itemIds };
+    const body = albumId ? { album_id: albumId, resize: smaller } : { item_ids: itemIds, resize: smaller };
     if (pick) body.friend_id = pick;
     apiPost('/api/photos/share-preview', body)
       .then((r) => { if (live) setPre(r); })
       .catch((e) => { if (live) setMsg(fhShareErr(e)); });
     return () => { live = false; };
-  }, [albumId, pick, (itemIds || []).join(',')]);
+  }, [albumId, pick, smaller, (itemIds || []).join(',')]);
   const friend = friends.find((f) => f.id === pick);
   const send = async () => {
     setBusy(true);
@@ -66,7 +66,8 @@ const FhShareSheet = ({ albumId = null, itemIds = null, onClose }) => {
         ? await apiPost(`/api/photos/albums/${albumId}/share`, body)
         : await apiPost('/api/photos/send-to-friend', { ...body, item_ids: itemIds });
       const left = (r.left_out || []).join(' ');
-      onClose(`${albumId ? 'Shared' : 'Sent'}: ${r.count} photos.${r.checking ? ` ${r.checking} wait for an adult to check them.` : ''}${left ? ` ${left}` : ''}`);
+      const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+      onClose(`${albumId ? 'Shared' : 'Sent'}: ${n(r.count, 'photo', 'photos')}.${r.checking ? ` ${n(r.checking, 'waits', 'wait')} for an adult to check ${r.checking === 1 ? 'it' : 'them'}.` : ''}${left ? ` ${left}` : ''}`);
     } catch (e) {
       setMsg(fhShareErr(e));
     } finally { setBusy(false); }
@@ -86,7 +87,7 @@ const FhShareSheet = ({ albumId = null, itemIds = null, onClose }) => {
         )}
         {friend && friend.connect_note && <div className="photos-muted">{friend.connect_note} The photos wait until it can connect.</div>}
         <label><input type="checkbox" checked={smaller} onChange={(e) => setSmaller(e.target.checked)}/> Make photos smaller (about 2048 px)</label>
-        {pre && <div>{pre.count.toLocaleString()} photos{mb ? `, ${mb}` : ''}.</div>}
+        {pre && <div>{pre.count.toLocaleString()} {pre.count === 1 ? 'photo' : 'photos'}{mb ? `, ${mb}` : ''}.</div>}
         {pre && <div className="photos-muted">{pre.what_leaves}</div>}
         {pre && (pre.left_out || []).map((l) => <div key={l} className="photos-muted">{l}</div>)}
         {pre && pre.children_line && <div className="photos-muted">{pre.children_line}</div>}

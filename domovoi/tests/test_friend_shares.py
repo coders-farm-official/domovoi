@@ -216,7 +216,7 @@ async def test_received_photos_are_never_sent_on(fh) -> None:
     await _mark_received(fh.ids["trip/a.jpg"], fh)
     out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
     assert out["count"] == 1
-    assert out["left_out"] == ["1 photos came from a friend's house, so they won't be sent."]
+    assert out["left_out"] == ["1 photo came from a friend's house, so it won't be sent."]
     with pytest.raises(shares.ShareError) as e:
         await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
     assert e.value.code == 409 and e.value.reason == "received_item"
@@ -315,7 +315,7 @@ async def test_a_first_sender_needs_an_admin_and_children_cant_accept(fh) -> Non
     listing = await shares.listing(fh.adult, direction="in")
     card = listing["shares"][0]
     assert card["needs_sender_ok"] and card["sender_question"].startswith("Allow Ana at The Smiths")
-    assert card["text"].startswith("Ana at The Smiths wants to send you photos: 1 photos")
+    assert card["text"].startswith("Ana at The Smiths wants to send you photos: 1 photo,")
     for who in (fh.kid, fh.shared, fh.unlinked):
         with pytest.raises(shares.ShareError) as e:
             await shares.accept(who, offer.share_id.hex())
@@ -597,13 +597,13 @@ async def test_share_events_and_the_unread_count(fh) -> None:
     assert await shares.unread() == {"offers": 1, "arrived": 0, "total": 1}
     (ev,) = await shares.events()
     assert ev["kind"] == "share_offer" and ev["friend_name"] == "The Smiths" and ev["sender_name"] == "Ana"
-    assert ev["text"] == "Ana at The Smiths wants to share 1 photos"
+    assert ev["text"] == "Ana at The Smiths wants to share 1 photo"
     await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
     await _land(fh, offer, [data])
     async with session_scope() as s:
         await shares._end(s, offer.share_id, "done", reason=None, by=None)
     (ev,) = await shares.events()
-    assert ev["kind"] == "share_arrived" and ev["text"] == "1 photos from The Smiths arrived"
+    assert ev["kind"] == "share_arrived" and ev["text"] == "1 photo from The Smiths arrived"
     card = (await shares.listing(fh.adult, direction="in"))["shares"][0]
     assert card["new"] is True
     assert await shares.mark_seen(fh.shared, None) == 0        # a shared screen doesn't clear it
@@ -894,3 +894,59 @@ async def test_low_the_house_out_limit_pauses_a_share_mid_way() -> None:
         assert st._SENT[sid]["paused"]
     finally:
         st._SENT.pop(sid, None)
+
+
+# ─── Testing's two-house run (2026-12-07) ────────────────────────────────
+
+
+async def test_a_full_size_photo_over_what_the_friend_takes_is_refused_here(fh, monkeypatch) -> None:
+    monkeypatch.setattr(photo_decoder, "MAX_INPUT", 100)     # every fixture photo is bigger
+    pre = await shares.preview(fh.admin, item_ids=[fh.ids["trip/a.jpg"]], resize=False)
+    assert pre["count"] == 0 and pre["too_big"] == 1
+    assert pre["left_out"] == ["1 photo is too big to send at full size. "
+                               "Tick \u201cMake photos smaller\u201d to send it."]
+    assert (await shares.preview(fh.admin, item_ids=[fh.ids["trip/a.jpg"]], resize=True))["too_big"] == 0
+    with pytest.raises(shares.ShareError) as e:
+        await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]], resize=False)
+    assert e.value.reason == "too_big" and str(e.value).startswith("2 photos are too big")
+    # Made smaller, they go.
+    assert (await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]], resize=True))["count"] == 1
+
+
+async def test_the_friends_reason_for_saying_no_is_kept_and_shown(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    body = sw.encode_state(sw.State(sid, "declined", int(dw.Reason.TOO_BIG)))
+    env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key, body=body, epoch=b"\x09" * 8, seq=2,
+                    sent_at=int(time.time()))
+    await _deliver(fh, env)
+    assert await _state_of(sid) == ("declined", "too_big")
+    card = next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"] if c["id"] == out["id"])
+    assert card["text"] == "This is bigger than The Smiths's limit for one share."
+    # A plain no stays a plain no.
+    out2 = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/b.jpg"]])
+    sid2 = bytes.fromhex(out2["id"])
+    env2 = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key,
+                     body=sw.encode_state(sw.State(sid2, "declined", int(dw.Reason.DECLINED))),
+                     epoch=b"\x09" * 8, seq=3, sent_at=int(time.time()))
+    await _deliver(fh, env2)
+    card2 = next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"] if c["id"] == out2["id"])
+    assert card2["text"] == "The Smiths said no."
+
+
+def test_counted_sentences_say_one_and_many_right() -> None:
+    assert pp.received_left_out(1) == "1 photo came from a friend's house, so it won't be sent."
+    assert pp.received_left_out(3) == "3 photos came from a friend's house, so they won't be sent."
+    assert pp.heic_left_out(1) == "1 photo is in a format that can't be sent yet."
+    assert pp.heic_left_out(4) == "4 photos are in a format that can't be sent yet."
+    assert pp.received_left_out(1, "file", "files") == "1 file came from a friend's house, so it won't be sent."
+    from domovoi.friend_houses import share_files
+
+    assert share_files.secrets_left_out(1) == "Left out: 1 file that looks like passwords or keys."
+    assert share_files.secrets_left_out(2) == "Left out: 2 files that look like passwords or keys."
+    base = {"friend_name": "Birch House", "direction": "in", "state": "offered", "item_count": 1,
+            "total_bytes": 10, "sender_name": "Ana"}
+    assert shares.sentence(base).startswith("Ana at Birch House wants to send you photos: 1 photo,")
+    assert shares.sentence({**base, "direction": "out", "state": "moving", "items_done": 0}) == \
+        "Sending: 0 of 1 photo."
+    assert shares.sentence({**base, "state": "checking", "held": 1}) == "Waiting for an adult to check 1 photo."

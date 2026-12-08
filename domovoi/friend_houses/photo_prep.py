@@ -49,9 +49,27 @@ YEAR_MIN = 1900
 _EXIF_IFD = 0x8769
 _DTO = 36867
 _OTO = 36881
-#: Why a photo is left out of a share, in the sheet's words.
-HEIC_LEFT_OUT = "{n} photos are in a format that can't be sent yet."
-RECEIVED_LEFT_OUT = "{n} photos came from a friend's house, so they won't be sent."
+def count(n: int, one: str, many: str) -> str:
+    """``1 photo``, ``3 photos``: every sentence that counts says it right."""
+    return f"{n} {one if n == 1 else many}"
+
+
+#: Why a photo is left out of a share, in the sheet's words (singular and
+#: plural: "1 photo came ... so it won't", "3 photos came ... so they won't").
+def received_left_out(n: int, one: str = "photo", many: str = "photos") -> str:
+    return (f"{count(n, one, many)} came from a friend's house, so "
+            f"{'it' if n == 1 else 'they'} won't be sent.")
+
+
+def heic_left_out(n: int) -> str:
+    return f"{count(n, 'photo', 'photos')} {'is' if n == 1 else 'are'} in a format that can't be sent yet."
+
+
+def too_big_left_out(n: int) -> str:
+    """Over what a friend's house can take at full size (its decoder's
+    64 MiB): "Make photos smaller" sends them."""
+    return (f"{count(n, 'photo', 'photos')} {'is' if n == 1 else 'are'} too big to send at full size. "
+            f"Tick \u201cMake photos smaller\u201d to send {'it' if n == 1 else 'them'}.")
 
 
 class PhotoRefused(ValueError):

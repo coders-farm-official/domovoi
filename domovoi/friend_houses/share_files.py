@@ -60,8 +60,14 @@ from domovoi.friend_houses import share_wire as sw
 
 log = logging.getLogger("domovoi.friend_houses.shares")
 
-RECEIVED_LEFT_OUT = "{n} files came from a friend's house, so they won't be sent."
-SECRETS_LEFT_OUT = "Left out: {n} files that look like passwords or keys."
+def received_left_out(n: int) -> str:
+    from domovoi.friend_houses import photo_prep as pp
+
+    return pp.received_left_out(n, "file", "files")
+
+
+def secrets_left_out(n: int) -> str:
+    return f"Left out: {n} {'file that looks' if n == 1 else 'files that look'} like passwords or keys."
 TOO_MANY = "Too many files at once. Send fewer, or put them in a folder (it goes as one zip)."
 NOTHING = "There's nothing in that to send."
 CHECKS = "Domovoi checks the size and the type, not what's inside. {person} is responsible for what they send."
@@ -158,9 +164,9 @@ class Picked:
     def left_out(self) -> list[str]:
         out = []
         if self.received:
-            out.append(RECEIVED_LEFT_OUT.format(n=self.received))
+            out.append(received_left_out(self.received))
         if self.secrets:
-            out.append(SECRETS_LEFT_OUT.format(n=self.secrets))
+            out.append(secrets_left_out(self.secrets))
         return out
 
 
@@ -380,7 +386,7 @@ async def send(actor: Any, friend_id: str, items: list[dict[str, Any]], *, note:
         p = await pick(s, items, strip_on=settings["strip_location_in_files"])
         if not p.items:
             if p.received:
-                raise _err(RECEIVED_LEFT_OUT.format(n=p.received), 409, shares.RECEIVED_ITEM)
+                raise _err(received_left_out(p.received), 409, shares.RECEIVED_ITEM)
             raise _err(NOTHING, 409)
         _fits(p, note)
         house = await ds.load_settings()

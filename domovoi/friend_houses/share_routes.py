@@ -309,7 +309,7 @@ async def photos_preview(request: Request):
     left out and why, the photos of children, the size, the lines to show."""
     from domovoi.friend_houses import shares
 
-    body = await _json(request, {"album_id", "item_ids", "friend_id"})
+    body = await _json(request, {"album_id", "item_ids", "friend_id", "resize"})
     album = body.get("album_id")
     if album is not None and (not isinstance(album, int) or isinstance(album, bool) or album < 1):
         raise HTTPException(status_code=400, detail="album_id is an album's id.")
@@ -318,7 +318,8 @@ async def photos_preview(request: Request):
     items = _ids(body.get("item_ids")) if album is None else None
     try:
         return await shares.preview(await _actor(request), album_id=album, item_ids=items,
-                                    friend_id=_friend(body["friend_id"]) if body.get("friend_id") else None)
+                                    friend_id=_friend(body["friend_id"]) if body.get("friend_id") else None,
+                                    resize=_bool(body, "resize", True) is not False)
     except shares.ShareError as e:
         return _err(e)
 
