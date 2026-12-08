@@ -12,6 +12,15 @@ lands.
 
 ### In short
 
+* **One full name, one person:** adding or renaming someone (on People, by
+  "my name is", from a phone or a face) refuses a full name someone already
+  has, whatever its capitals: "There's already someone called Joe. Add a last
+  initial or a nickname to tell them apart." "Joe" and "Joe Jr", "Amber B" and
+  "Amber C" are fine. Before 1.6.0 a "no" to "Is that you?" added a second
+  Joe; it no longer does, and pairs from before keep working with the People
+  page's note. Said aloud, the exact full name wins ("call Joe" is Joe), a
+  shared first name is asked ("Amber B or Amber C?"), and names are matched as
+  speech writes them ("Amber Bee", "Joe Junior").
 * **Calls at home:** "Domovoi, call Mom" rings every phone Mom said is hers
   that is connected to the house; the first to answer is connected to the room,
   and the room says who answered. "Call the kitchen" is a drop-in. Each person

@@ -681,7 +681,8 @@ def test_rename_refuses_a_name_someone_else_has_and_sorts_out_a_pair() -> None:
     with _web() as c:
         taken = c.patch(f"/api/people/{sam}", json={"name": "  ALEX "})
         assert taken.status_code == 409, taken.text
-        assert taken.json()["detail"] == "There's already someone called Alex. Use a different name, or add a last name."
+        assert taken.json()["detail"] == (
+            "There's already someone called Alex. Add a last initial or a nickname to tell them apart.")
         assert c.get(f"/api/people/{sam}").json()["name"] == "Sam"
 
         # Two Alexes: renaming one tells them apart, for the roster and voice.

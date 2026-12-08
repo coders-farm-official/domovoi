@@ -107,9 +107,7 @@ async def list_people() -> list[Person]:
                 """
                 SELECT p.id, p.name, p.created_at, p.last_seen_at, p.notes,
                        COALESCE(vc.profile_count, 0) AS profile_count,
-                       (SELECT COUNT(*) FROM people o
-                         WHERE o.id <> p.id
-                           AND lower(btrim(o.name)) = lower(btrim(p.name))) AS namesakes,
+                       0 AS namesakes,
                        (SELECT COUNT(*) FROM devices d
                          WHERE d.owner_person_id = p.id) AS device_count,
                        p.voice_relearn_since
@@ -124,7 +122,9 @@ async def list_people() -> list[Person]:
             ),
             {"model": VoiceProfilesRepository.EMBEDDING_MODEL_TAG},
         )
-        return [_row_to_person(r) for r in rows.all()]
+        rows = rows.all()
+        counts = await _namesake_counts(s)
+        return [_row_to_person(r, namesakes=counts.get(int(r[0]), 0)) for r in rows]
 
 
 @router.get("/voice-id", response_model=VoiceIdStatus, dependencies=READ)
@@ -165,9 +165,7 @@ async def get_person(person_id: int) -> Person:
                 """
                 SELECT p.id, p.name, p.created_at, p.last_seen_at, p.notes,
                        COALESCE(vc.profile_count, 0) AS profile_count,
-                       (SELECT COUNT(*) FROM people o
-                         WHERE o.id <> p.id
-                           AND lower(btrim(o.name)) = lower(btrim(p.name))) AS namesakes,
+                       0 AS namesakes,
                        (SELECT COUNT(*) FROM devices d
                          WHERE d.owner_person_id = p.id) AS device_count,
                        p.voice_relearn_since
@@ -183,9 +181,10 @@ async def get_person(person_id: int) -> Person:
             {"id": person_id, "model": VoiceProfilesRepository.EMBEDDING_MODEL_TAG},
         )
         result = row.first()
+        counts = await _namesake_counts(s)
     if result is None:
         raise HTTPException(status_code=404, detail=f"person {person_id} not found")
-    return _row_to_person(result)
+    return _row_to_person(result, namesakes=counts.get(person_id, 0))
 
 
 @router.patch(
@@ -895,7 +894,18 @@ async def _ensure_person_exists(s, person_id: int) -> None:
 # ─── Helpers ───────────────────────────────────────────────────────────────
 
 
-def _row_to_person(r: Any) -> Person:
+async def _namesake_counts(s: Any) -> dict[int, int]:
+    """How many OTHER people have each person's full name, compared as the
+    one-name rule compares (``PeopleRepository.name_key``: case, Unicode
+    case folding, NFC, spacing). Only pairs from before the rule exist."""
+    names = (await s.execute(text("SELECT id, name FROM people"))).all()
+    by_key: dict[str, list[int]] = {}
+    for pid, name in names:
+        by_key.setdefault(PeopleRepository.name_key(name), []).append(int(pid))
+    return {pid: len(ids) - 1 for ids in by_key.values() for pid in ids}
+
+
+def _row_to_person(r: Any, *, namesakes: int | None = None) -> Person:
     return Person(
         id=int(r[0]),
         name=r[1],
@@ -904,7 +914,7 @@ def _row_to_person(r: Any) -> Person:
         notes=r[4],
         voice_profile_count=int(r[5]),
         presence_tier=_presence_tier_for(r[3]),
-        namesakes=int(r[6]) if len(r) > 6 else 0,
+        namesakes=namesakes if namesakes is not None else (int(r[6]) if len(r) > 6 else 0),
         device_count=int(r[7] or 0) if len(r) > 7 else 0,
         voice_relearn=len(r) > 8 and r[8] is not None and int(r[5]) == 0,
     )

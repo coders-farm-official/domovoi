@@ -225,6 +225,7 @@ def test_choice_kinds_are_confirmation_kinds_with_a_reply_handler() -> None:
     }
     assert core_choices == {
         "music": {"core.music_choice"},
+        "dropin": {"core.call_which"},
         "music_alias": {"core.alias_target"},
         "voice_profile": {
             "core.phone_voice_add", "core.room_voice_add", "core.forget_me",
@@ -266,7 +267,7 @@ def test_declared_confirmation_kinds_cover_known_flows() -> None:
         "music": {"core.music_choice", "core.music_room_or_title"},
         "playlist": {"core.playlist_choice", "core.playlist_add_choice"},
         "news": {"core.news_fetch", "core.news_fetch_topics", "core.news_read_article"},
-        "dropin": {"core.dropin_invite"},
+        "dropin": {"core.dropin_invite", "core.call_which"},
         "house_facts": {"core.house_check_details"},
         "friend_houses": {"core.friend_houses_send", "core.friend_houses_body"},
         "music_alias": {"core.alias_replace", "core.alias_target"},

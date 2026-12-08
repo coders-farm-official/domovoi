@@ -185,11 +185,17 @@ prose:
    set). Phone samples are only added on purpose ("my name is …" said into
    the chat mic), never learned. One name, one person: no enrolment path
    (a satellite's or the chat mic's "my name is …", a "this is my friend
-   …" introduction, the People page's rename) makes a second person with
-   a name someone already has without asking; at a satellite "my name is
-   X" for an existing X asks "Is that you?" — yes adds this voice to X, no
-   adds a new X — and two people who share a name are never guessed
-   between (`domovoi/handlers/voice_profile.py`).
+   …" introduction, the People page's rename, face naming) makes a second
+   person with a full name someone already has (1.6.0: case, Unicode case
+   folding, NFC and spacing aside; `PeopleRepository.create`/`rename`); at
+   a satellite "my name is X" for an existing X asks "Is that you?" — yes
+   adds this voice to X, no is told to add a last initial or a nickname —
+   and two people who share a name are never guessed between
+   (`domovoi/handlers/voice_profile.py`). A name said aloud is matched as
+   speech writes it (`person_names.person_key`: "Amber Bee" is Amber B,
+   "Joe Junior" is Joe Jr); an exact full name wins ("Joe" is Joe, not Joe
+   Jr), and a first name several people share is asked ("Amber B or Amber
+   C?").
 4. **Chat-mode bypass.** If the session is in conversational chat mode, the
    turn skips the command router entirely and goes to the Letta agent (or ends
    the chat on an exit phrase). Command mode pays only one session-context

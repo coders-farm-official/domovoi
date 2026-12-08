@@ -1178,12 +1178,17 @@ async def test_names_nobody_has_and_names_several_people_have_are_said_plainly(d
                          [(1, "Mom"), (2, "Joe"), (3, "joe"), (4, "Alex Test"), (5, "Alex Test"), (6, "Alex Other"),
                           (7, "Sam Fisher")])
     house_names._NAMES["at"] = float("inf")
+    same = ("There are two people called {}, so I can't tell which one you mean. "
+            "An admin can rename one of them in Settings, under People.")
+    # A pair from before the one-name rule: never a guess.
     r = await h._call("joe", _ctx(app), None)
-    assert r.text == "There are two people called Joe. Say their full name." and not r.dropin_action
-    r = await h._call("alex", _ctx(app), None)
-    assert r.text == "There are three people called Alex. Say their full name."
+    assert r.text == same.format("Joe") and not r.dropin_action
     r = await h._call("alex test", _ctx(app), None)
-    assert r.text == "There are two people called Alex Test. Say their full name."
+    assert r.text == same.format("Alex Test")
+    # A first name several full names share: which one (no session here, so
+    # the plain line; the parked question is tested below).
+    r = await h._call("alex", _ctx(app), None)
+    assert r.text == "There's Alex Test and Alex Other. Say which one." and not r.dropin_action
     r = await h._call("victor", _ctx(app), None)
     assert r.text == "I don't know anyone called Victor here." and not r.dropin_action
     # A first name only one person has still finds them.
@@ -1344,3 +1349,88 @@ async def test_a_phone_call_into_a_room_is_logged_the_right_way_round_and_a_no_e
     r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "phone-android-x9", "ask_id": ask,
                                     "phone": True, "caller_label": None}, True, _ctx(app, "office"), None)
     assert r.text == "Okay, connecting you with a phone."
+
+
+# ─── One full name, one person; names as speech says them (owner, 2026-12-07)
+
+
+def test_a_spoken_name_and_the_stored_one_share_a_key():
+    from domovoi.person_names import person_key as k
+
+    assert k("Amber B") == k("amber b.") == k("Amber Bee") == k("AMBER  B") == "amber b"
+    assert k("Amber C") == k("amber see") == k("Amber Sea")
+    assert k("Joe Jr.") == k("joe junior") == k("Joe Jr") == "joe jr"
+    assert k("Joe Sr") == k("joe senior")
+    assert k("Joe II") == k("Joe the Second") == k("joe 2nd") == "joe ii"
+    assert k("Joe III") == k("joe the third")
+    assert k("Kay Dee") == "kay d"           # the first word is a name, never a letter
+    assert k("Amber W") == k("amber double you")
+    assert k("Joe") != k("Joe Jr") and k("Amber B") != k("Amber C")
+
+
+def test_an_exact_full_name_wins_and_speech_forms_find_people():
+    house_names.remember([("kitchen", "Kitchen")],
+                         [(1, "Joe"), (2, "Joe Jr"), (3, "Amber B"), (4, "Amber C"), (5, "Robin Smith")])
+    house_names._NAMES["at"] = float("inf")
+    people = house_names._NAMES["people"]
+    assert people[house_names.person_form("joe")][0] == 1              # "call Joe" is Joe
+    for said in ("joe jr", "joe junior", "joe jr."):
+        assert people[house_names.person_form(said)][0] == 2, said
+    assert people[house_names.person_form("amber bee")][0] == 3
+    assert people[house_names.person_form("amber c")][0] == 4
+    assert people[house_names.person_form("robin")][0] == 5            # a first name only one has
+    assert [pid for pid, _ in house_names._NAMES["people_multi"]["amber"]] == [3, 4]
+    assert "joe" not in house_names._NAMES["people_multi"]
+    # "Tell Joe Junior dinner's ready", "tell Amber Bee …" (the intercom's names).
+    found = house_names.split_known("joe junior dinner's ready")
+    assert found.kind == "person" and found.key[0] == 2 and found.rest == "dinner's ready"
+    found = house_names.split_known("amber bee i'm home")
+    assert found.kind == "person" and found.key[0] == 3
+    found = house_names.split_known("joe dinner's ready")
+    assert found.key[0] == 1
+
+
+@requires_db
+async def test_call_amber_asks_which_and_the_answer_picks(db_session):
+    from domovoi.handlers.dropin import CALL_WHICH
+    from domovoi.db.repositories import PeopleRepository
+
+    await _house(db_session)
+    repo = PeopleRepository(db_session)
+    b = await repo.create(name="Amber B")
+    c = await repo.create(name="Amber C")
+    joe = await repo.create(name="Joe")
+    jr = await repo.create(name="Joe Jr")
+    await db_session.commit()
+    async with session_scope() as s:
+        await house_names.refresh(s)
+    house_names._NAMES["at"] = float("inf")
+    app = _app()
+    _room(app)
+    h = DropInHandler()
+    ctx = _ctx(app)
+    from domovoi.db.repositories import SessionRepository
+
+    async with session_scope() as s:
+        ctx.session_id = await SessionRepository(s).get_or_create(None, "kitchen")
+    async with session_scope() as s:
+        asked = await h._call("amber", ctx, s)
+    assert asked.text == "Amber B or Amber C? Say which one, like Amber B." and asked.expect_followup
+    async with session_scope() as s:
+        parked = (await SessionRepository(s).get_context(ctx.session_id)).get("pending_confirmation")
+    assert parked["kind"] == CALL_WHICH and [o[1] for o in parked["options"]] == ["Amber B", "Amber C"]
+    # The answer, as speech may write it, picks one: she is looked up and,
+    # with no phone connected, the room says so about HER.
+    for said, who in (("Amber Bee.", "Amber B"), ("see", "Amber C"), ("call amber c please", "Amber C"),
+                      ("the first one", "Amber B")):
+        r = await h.handle_choice_reply(CALL_WHICH, parked, said, ctx, None)
+        assert r is not None and r.text == f"{who}'s phone isn't connected to the house right now, so I can't ring it.", said
+    # Something else is an ordinary turn (None), and a stale question too.
+    assert await h.handle_choice_reply(CALL_WHICH, parked, "what time is it", ctx, None) is None
+    assert await h.handle_choice_reply(CALL_WHICH, {**parked, "expires_at": 1}, "amber b", ctx, None) is None
+    # An exact full name never asks: "call Joe" is Joe, "Joe Junior" is Joe Jr.
+    r = await h._call("joe", ctx, None)
+    assert r.text == "Joe's phone isn't connected to the house right now, so I can't ring it."
+    r = await h._call("joe junior", ctx, None)
+    assert r.text == "Joe Jr's phone isn't connected to the house right now, so I can't ring it."
+    assert len({b, c, joe, jr}) == 4

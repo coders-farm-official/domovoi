@@ -1827,8 +1827,15 @@ class VoiceProfileHandler(Handler):
         """``name``, or the one household name it sounds like when nobody is
         called ``name`` itself and exactly one name sounds like it."""
         try:
-            if await PeopleRepository(session).find_by_name(name):
+            repo = PeopleRepository(session)
+            if await repo.find_by_name(name):
                 return name
+            # As speech says it: "Amber Bee" is the household's Amber B,
+            # "Joe Junior" its Joe Jr (person_names.person_key, 1.6.0).
+            spoken = await repo.find_spoken(name)
+            if len(spoken) == 1:
+                log.info("heard name %r taken as the household's %r", name, spoken[0][1])
+                return spoken[0][1]
         except Exception as e:
             log.warning("PeopleRepository.find_by_name failed: %s", e)
             return name

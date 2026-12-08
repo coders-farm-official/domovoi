@@ -2538,10 +2538,15 @@ are personal.
   memories.
 - *(admin)* **rename**, **forget person**, or delete one wrong voice
   sample.
-- One name is one person: a name someone else already has, even with other
-  capitals ("Joe" and "joe"), is refused when adding or renaming someone, by
-  voice too: "There's already someone called Joe. Use a different name, or
-  add a last name."
+- One full name is one person: a full name someone else already has, even
+  with other capitals ("Joe" and "joe"), is refused when adding or renaming
+  someone, by voice too: "There's already someone called Joe. Add a last
+  initial or a nickname to tell them apart." "Joe" and "Joe Jr", or "Amber
+  B" and "Amber C", are fine.
+- Said aloud, the exact full name wins: "call Joe" is Joe, not Joe Jr. A
+  first name several people share is asked: "call Amber" gets "Amber B or
+  Amber C?"; say "Amber B" (or just "B"). A one-letter part can be said as
+  the letter ("Amber Bee"), and "Jr", "Sr", "the Second" as you'd say them.
 - Make this phone or browser yours: open your name there and press
   **this is me** (or pick your name in **Who's using this browser?** on
   Home). What you play on it then counts as your listening, your private

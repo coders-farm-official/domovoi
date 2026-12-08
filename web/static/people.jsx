@@ -286,8 +286,8 @@ const PersonNamesakes = ({ person }) => (
       When someone says “my name is {person.name}”, Domovoi won’t guess which one they are.
       If these are the same person, forget the extra one (below); they can then say
       “my name is {person.name}” wherever Domovoi doesn’t know their voice yet.
-      If they are different people, rename one of them (add a last name): until then
-      neither can be called by voice (“call {person.name}”).
+      If they are different people, rename one of them (add a last initial or a nickname):
+      until then neither can be called by voice (“call {person.name}”).
     </div>
   </div>
 );

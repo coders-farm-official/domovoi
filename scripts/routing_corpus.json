@@ -371,6 +371,36 @@
       "note": "1.6.0 calls bait: a call with a time is a reminder's words, never a call now"
     },
     {
+      "utterance": "call amber b",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a last initial; 'Amber B' as STT writes it (person_names.person_key)"
+    },
+    {
+      "utterance": "call amber bee",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: STT writes the letter's name; it is Amber B"
+    },
+    {
+      "utterance": "call joe jr",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a suffix (Jr, Sr, II); the exact full name wins over plain Joe"
+    },
+    {
+      "utterance": "ring joe junior's phone",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a suffix said in full"
+    },
+    {
+      "utterance": "call amber",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names: a first name several people share asks 'Amber B or Amber C?'"
+    },
+    {
       "utterance": "call the police",
       "handler": null,
       "tags": ["action"],

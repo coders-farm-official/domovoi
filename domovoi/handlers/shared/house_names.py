@@ -45,6 +45,14 @@ def fold(phrase: str) -> str:
     return n[4:] if n.startswith("the ") else n
 
 
+def person_form(name: str) -> str:
+    """How a person's name compares (1.6.0): :func:`domovoi.person_names.person_key`
+    ("Amber Bee" = "Amber B", "Joe Junior" = "Joe Jr")."""
+    from domovoi.person_names import person_key
+
+    return person_key(name)
+
+
 def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> None:
     """Keep ``rooms`` (room_id, name) and ``people`` (id, name) as the
     names the patterns know. A person answers to their whole name and to
@@ -57,9 +65,10 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     people_forms: dict[str, tuple[int, str]] = {}
     firsts: dict[str, list[tuple[int, str]]] = {}
     for pid, name in people:
-        whole = fold(name or "")
+        whole = person_form(name or "")
         if not whole:
             continue
+        # An exact full name first: "Joe" is Joe, not Joe Jr.
         people_forms.setdefault(whole, (int(pid), name.strip()))
         firsts.setdefault(whole.split()[0], []).append((int(pid), name.strip()))
     for first, who in firsts.items():
@@ -72,7 +81,7 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     multi: dict[str, list[tuple[int, str]]] = {}
     wholes: dict[str, list[tuple[int, str]]] = {}
     for pid, name in people:
-        whole = fold(name or "")
+        whole = person_form(name or "")
         if whole:
             wholes.setdefault(whole, []).append((int(pid), name.strip()))
     for form, who in wholes.items():
@@ -181,8 +190,9 @@ def split_known(rest: str) -> Target | None:
             found.append(("friend", bare))
         if form in rooms:
             found.append(("room", rooms[form]))
-        if form in people:
-            found.append(("person", people[form]))
+        pform = person_form(bare)
+        if pform in people:
+            found.append(("person", people[pform]))
         for kind, key in found:
             cand = (n, -_KIND_ORDER[kind], Target(kind, key, bare, tail))
             if best is None or cand[:2] > best[:2]:

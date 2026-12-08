@@ -466,7 +466,7 @@ class NameTaken(ValueError):
 
 def name_taken_text(existing: str) -> str:
     """The one plain refusal every path that names a person says."""
-    return f"There's already someone called {existing}. Use a different name, or add a last name."
+    return f"There's already someone called {existing}. Add a last initial or a nickname to tell them apart."
 
 
 class PeopleRepository:
@@ -558,6 +558,18 @@ class PeopleRepository:
         for sound-alikes (domovoi/person_names.py)."""
         rows = await self.s.execute(text("SELECT id, name FROM people ORDER BY id"))
         return [(int(r[0]), str(r[1])) for r in rows.all()]
+
+    async def find_spoken(self, name: str) -> list[tuple[int, str]]:
+        """Everyone a SPOKEN name means (``person_names.person_key``: "Amber
+        Bee" is Amber B, "Joe Junior" is Joe Jr), oldest first, at most two.
+        For finding who was meant, never for the one-name rule."""
+        from domovoi.person_names import person_key
+
+        want = person_key(name)
+        if not want:
+            return []
+        rows = (await self.s.execute(text("SELECT id, name FROM people ORDER BY id"))).all()
+        return [(int(r[0]), r[1]) for r in rows if person_key(r[1]) == want][:2]
 
     async def find_by_name(self, name: str) -> list[tuple[int, str]]:
         """Everyone called ``name`` (case and surrounding space aside), as

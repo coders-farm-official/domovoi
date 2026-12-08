@@ -47,6 +47,57 @@ _LETTER_WORDS = {
     "zee": "z", "zed": "z",
 }
 
+# ─── A person's name as speech says it (1.6.0) ───────────────────────────
+#
+# "Call Amber B", "tell Joe Junior …", "my name is Amber Bee": speech writes
+# a one-letter part as the letter's name ("bee", "b.") and a suffix several
+# ways ("Jr", "junior", "the second"). person_key gives the spoken form and
+# the stored name one key: NFC, case folding, punctuation and spacing aside;
+# a letter's name AFTER the first word is that letter; a suffix is its one
+# form. The first word is never read as a letter ("Jay", "Dee" are names).
+# Uniqueness of stored names is stricter (PeopleRepository.name_key: an
+# identical full name only); this is for finding who was MEANT.
+
+_SUFFIXES = {
+    "jr": "jr", "junior": "jr", "sr": "sr", "senior": "sr",
+    "ii": "ii", "2nd": "ii", "iii": "iii", "3rd": "iii", "iv": "iv", "4th": "iv",
+}
+_ORDINAL_SUFFIX = {"second": "ii", "third": "iii", "fourth": "iv"}
+
+
+def person_key(name: str | None) -> str:
+    """The key a person's name and a spoken form of it share: "Amber B",
+    "amber b.", "Amber Bee" → "amber b"; "Joe Jr.", "joe junior" → "joe jr";
+    "Joe the Second", "Joe II" → "joe ii"."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFC", name or "").casefold()
+    text = text.replace("’", "'").replace("'", "")
+    words = re.sub(r"[^\w ]+", " ", text).split()
+    if not words:
+        return ""
+    out = [words[0]]
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "the" and i + 1 < len(words) and words[i + 1] in _ORDINAL_SUFFIX:
+            out.append(_ORDINAL_SUFFIX[words[i + 1]])
+            i += 2
+            continue
+        if w == "double" and i + 1 < len(words) and words[i + 1] in ("you", "u"):
+            out.append("w")
+            i += 2
+            continue
+        if w in _SUFFIXES:
+            out.append(_SUFFIXES[w])
+        elif w in _LETTER_WORDS:
+            out.append(_LETTER_WORDS[w])
+        else:
+            out.append(w)
+        i += 1
+    return unicodedata.normalize("NFC", " ".join(out))
+
+
 #: A name has at least this many letters to count as spelled.
 MIN_SPELLED_LETTERS = 2
 #: The longest name taken from a reply, in words.

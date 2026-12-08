@@ -147,12 +147,15 @@ def _call_kinds(phrase: str) -> dict[str, object]:
     rooms = house_names._room_forms()
     if form in rooms:
         found["room"] = rooms[form]
+    # People compare as speech says names ("Amber Bee" is Amber B, "Joe
+    # Junior" is Joe Jr): person_names.person_key. An exact full name wins.
+    pform = house_names.person_form(phrase)
     multi = house_names._NAMES.get("people_multi") or {}
     people = house_names._NAMES["people"]
-    if form in multi:
-        found["people"] = multi[form]          # more than one person: never a guess
-    elif form in people:
-        found["person"] = people[form]
+    if pform in multi:
+        found["people"] = multi[pform]          # more than one person: never a guess
+    elif pform in people:
+        found["person"] = people[pform]
     try:
         if form in house_names._friend_forms():
             found["friend"] = phrase
@@ -188,6 +191,51 @@ class _CallPattern:
 
 _CALL_RE = _CallPattern()
 
+#: The parked "Amber B or Amber C?" (a choice: the reply is a name).
+CALL_WHICH = "core.call_which"
+#: How long that question waits for its answer.
+CALL_WHICH_TTL_SEC = 60.0
+_ORDINALS = {"first": 0, "the first": 0, "first one": 0, "the first one": 0,
+             "second": 1, "the second": 1, "second one": 1, "the second one": 1,
+             "third": 2, "the third": 2, "third one": 2, "the third one": 2}
+_WHICH_LEAD_RE = re.compile(r"^(?:(?:call|ring|it's|its|it is|i mean|i meant|the one called|um|uh|oh)\s+)+")
+_WHICH_TAIL_RE = re.compile(r"(?:,?\s+(?:please|thanks|thank you))+$")
+
+
+def _or_list(names: list[str]) -> str:
+    """"Amber B or Amber C", "Amber B, Amber C or Amber D"."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+
+
+def _pick_person(said: str, options: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """The option a reply to "Amber B or Amber C?" names: the full name as
+    speech says it ("Amber Bee", "amber b."), the part after the shared
+    first name ("B", "bee"), or its place among the distinct names ("the
+    second one"). Every person with that full name (more than one only for
+    a pair from before the one-name rule); empty when it names none of them
+    (the reply is then an ordinary turn)."""
+    from domovoi.handlers.shared.house_names import person_form
+
+    t = " ".join(re.sub(r"[.!?]+", " ", (said or "").lower()).split())
+    t = _WHICH_TAIL_RE.sub("", _WHICH_LEAD_RE.sub("", t)).strip(" ,")
+    if not t or not options:
+        return []
+    first = person_form(options[0][1]).split()[0]
+    for spoken in (t, f"{first} {t}"):
+        key = person_form(spoken)
+        hits = [o for o in options if person_form(o[1]) == key]
+        if hits:
+            return hits
+    distinct: list[str] = []
+    for _, name in options:
+        if person_form(name) not in distinct:
+            distinct.append(person_form(name))
+    idx = _ORDINALS.get(t)
+    if idx is not None and idx < len(distinct):
+        return [o for o in options if person_form(o[1]) == distinct[idx]]
+    return []
+
+
 #: Said when a call is asked for somewhere that has no microphone to bridge.
 CALLS_FROM_A_ROOM = "Calls start from a room or from the app's Rooms screen."
 
@@ -206,7 +254,9 @@ class DropInHandler(Handler):
         "drop in on the kitchen",
         "hang up",
     )
-    confirmation_kinds = ("core.dropin_invite",)
+    confirmation_kinds = ("core.dropin_invite", CALL_WHICH)
+    # "Amber B or Amber C?": the reply is a name, not a yes or no.
+    choice_kinds = (CALL_WHICH,)
     requires_network = "no"
 
     tool_schema = {
@@ -358,9 +408,7 @@ class DropInHandler(Handler):
         if not self._room_can_call(ctx):
             return self._say(CALLS_FROM_A_ROOM, ctx)
         if "people" in kinds and not ("room" in kinds and not phone):
-            n = len(kinds["people"])  # type: ignore[arg-type]
-            count = {2: "two", 3: "three", 4: "four", 5: "five"}.get(n, str(n))
-            return self._say(f"There are {count} people called {_capwords(phrase)}. Say their full name.", ctx)
+            return await self._ask_which(phrase, list(kinds["people"]), ctx, session)  # type: ignore[arg-type]
         if "room" in kinds and ("person" in kinds or "people" in kinds) and not phone:
             if "people" in kinds:
                 return self._say(
@@ -380,6 +428,73 @@ class DropInHandler(Handler):
         if _one_unknown_name(phrase) is not None:
             return self._say(f"I don't know anyone called {_capwords(phrase)} here.", ctx)
         return self._say("I can only call rooms and people in this house. I can't call phone numbers.", ctx)
+
+    async def _ask_which(self, phrase: str, people: list[tuple[int, str]], ctx: Context,
+                         session: AsyncSession | None) -> Response:
+        """Several people this name could mean. Two with one identical full
+        name (from before 1.6.0's one-name rule) can't be told apart by
+        voice at all; a first name several full names share ("Amber" for
+        Amber B and Amber C) is asked: "Amber B or Amber C?", and the next
+        turn's answer picks (:meth:`handle_choice_reply`)."""
+        from domovoi import asking
+        from domovoi.handlers.shared.house_names import person_form
+
+        names: list[str] = []
+        for _, n in people:
+            if person_form(n) not in {person_form(x) for x in names}:
+                names.append(n)
+        if len(names) == 1:
+            return self._say(self._same_full_name(names[0], len(people)), ctx)
+        question = f"{_or_list(names)}?"
+        if session is not None and ctx.session_id is not None:
+            import time
+
+            from domovoi.confirmations import request_confirmation
+
+            try:
+                await request_confirmation(
+                    session, ctx.session_id, kind=CALL_WHICH, handler=self.name, prompt=question[:200],
+                    data={"options": [[int(pid), n] for pid, n in people],
+                          "expires_at": time.time() + CALL_WHICH_TTL_SEC},
+                )
+                return Response(text=asking.ask(ctx, question, f"Say which one, like {names[0]}."), session_id=ctx.session_id,
+                                matched_handler=self.name, expect_followup=True)
+            except Exception as e:  # noqa: BLE001 — the plain line below
+                log.warning("calls: the 'which one' question couldn't be parked (%s)", type(e).__name__)
+        listed = " and ".join([", ".join(names[:-1]), names[-1]]) if len(names) > 1 else names[0]
+        return self._say(f"There's {listed}. Say which one.", ctx)
+
+    @staticmethod
+    def _same_full_name(name: str, n: int) -> str:
+        """Two people with one identical full name (from before the rule)."""
+        count = {2: "two", 3: "three", 4: "four"}.get(n, str(n))
+        return (f"There are {count} people called {name}, so I can't tell which one you mean. "
+                "An admin can rename one of them in Settings, under People.")
+
+    async def handle_choice_reply(self, kind, data, transcript, ctx, session) -> Response | None:
+        """The answer to "Amber B or Amber C?": the one it names is rung,
+        exactly as "call Amber B" would. None when it names neither (the
+        turn is then routed as usual)."""
+        import time
+
+        if kind != CALL_WHICH:
+            return None
+        if float(data.get("expires_at") or 0) < time.time():
+            return None
+        options = []
+        for item in data.get("options") or []:
+            try:
+                options.append((int(item[0]), str(item[1])))
+            except (TypeError, ValueError, IndexError):
+                continue
+        picked = _pick_person(transcript, options)
+        if not picked:
+            return None
+        if len(picked) > 1:
+            return self._say(self._same_full_name(picked[0][1], len(picked)), ctx)
+        if not self._room_can_call(ctx):
+            return self._say(CALLS_FROM_A_ROOM, ctx)
+        return await self._call_person(picked[0][0], picked[0][1], ctx)
 
     @staticmethod
     def _room_can_call(ctx: Context) -> bool:
