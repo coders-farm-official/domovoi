@@ -1496,3 +1496,24 @@ def test_a_read_back_names_the_person_as_the_household_writes_them():
     assert _person_as_said("joe jr", "Joe Jr") == "Joe Jr"
     assert _person_as_said("Sam", "Sam Smith") == "Sam"           # a first name: as the speaker said it
     assert _person_as_said("sam", "Sam Smith") == "Sam"
+
+
+
+def test_real_stt_shapes_that_must_stay_no_match_and_names_said_without_a_dot():
+    from domovoi.handlers.intercom import _person_as_said
+    from domovoi.person_names import glued_people, spoken_name
+
+    people = [(1, "Amber B"), (2, "Amber C"), (3, "Joe"), (4, "Joe Jr.")]
+    # "Ambly" and "dojr" (a first letter STT confused): nobody.
+    assert glued_people("Ambly", people) == [] and glued_people("dojr", people) == []
+    assert [p for p, _ in glued_people("JoJ or...", people)] == [4]
+    assert _CALL_RE.match("call ambly") and not _CALL_RE.match("call and proceed")
+    assert not _CALL_RE.match("call and receive")
+    # A stored "Joe Jr." is said without its dot (TTS read it as a pause).
+    assert spoken_name("Joe Jr.") == "Joe Jr" and spoken_name("Amber B.") == "Amber B"
+    house_names.remember([], people)
+    assert house_names._NAMES["people"][house_names.person_form("joe junior")][1] == "Joe Jr"
+    assert _person_as_said("Joe Junior", "Joe Jr.") == "Joe Jr"
+    from domovoi.calls import _said_name
+
+    assert _said_name("Joe Jr.") == "Joe Jr"

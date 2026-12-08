@@ -46,6 +46,12 @@ def fold(phrase: str) -> str:
     return n[4:] if n.startswith("the ") else n
 
 
+def spoken_name(name: str | None) -> str:
+    from domovoi.person_names import spoken_name as _spoken
+
+    return _spoken(name)
+
+
 def person_form(name: str) -> str:
     """How a person's name compares (1.6.0): :func:`domovoi.person_names.person_key`
     ("Amber Bee" = "Amber B", "Joe Junior" = "Joe Jr")."""
@@ -70,8 +76,10 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
         if not whole:
             continue
         # An exact full name first: "Joe" is Joe, not Joe Jr.
-        people_forms.setdefault(whole, (int(pid), name.strip()))
-        firsts.setdefault(whole.split()[0], []).append((int(pid), name.strip()))
+        # The name as replies say it ("Joe Jr", never "Joe Jr.").
+        said = spoken_name(name)
+        people_forms.setdefault(whole, (int(pid), said))
+        firsts.setdefault(whole.split()[0], []).append((int(pid), said))
     for first, who in firsts.items():
         if len(who) == 1:
             people_forms.setdefault(first, who[0])
@@ -84,7 +92,7 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     for pid, name in people:
         whole = person_form(name or "")
         if whole:
-            wholes.setdefault(whole, []).append((int(pid), name.strip()))
+            wholes.setdefault(whole, []).append((int(pid), spoken_name(name)))
     for form, who in wholes.items():
         if len(who) > 1:
             multi[form] = who
@@ -95,6 +103,8 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     _NAMES["people"] = people_forms
     _NAMES["people_multi"] = multi
     _NAMES["people_all"] = [(int(pid), (name or "").strip()) for pid, name in people if (name or "").strip()]
+    # The rooms as Settings names them, for the speech hint (domovoi/stt_hints.py).
+    _NAMES["room_names"] = [(name or "").strip() or str(room_id).replace("_", " ") for room_id, name in rooms]
 
 
 def glued(heard: str) -> list[tuple[int, str]]:

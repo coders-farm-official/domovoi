@@ -511,7 +511,10 @@ over the greeting aren't heard.
 - It wakes on the TV: raise **Wake sensitivity**, or set **Wake
   confirmation** to 3.
 - It misheard a name: introduce yourself again ("my name is …"), or fix
-  how it *says* a word in [Domovoi's voice](#node:voice).
+  how it *says* a word in [Domovoi's voice](#node:voice). Domovoi gives
+  speech recognition the household's people and room names as words to
+  expect on every command, which helps with names like "Amber C" or "Joe
+  Jr"; a new person or room is included within a minute.
 
 [More detail](docs/TROUBLESHOOTING.md#wake-word-not-triggering)
 
@@ -2988,6 +2991,10 @@ off](#node:ai-off).
   [When AI is off](#node:ai-off).
 - **The dashboard looks old after an update**: reload the page once.
 - **A word is said wrong**: [Say it like](#node:voice).
+- **It hears a person's or room's name when nobody spoke**: the names
+  Domovoi gives speech recognition as a hint came back on their own. That
+  is dropped when the room was quiet; if it still happens, an admin can set
+  `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart.
 - **Chat says pictures need the vision model**: [Models](#node:models).
 - **Something is greyed with "needs internet"**, or Chat can't look
   something up: [Internet](#node:internet).

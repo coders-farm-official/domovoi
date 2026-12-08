@@ -98,6 +98,16 @@ def person_key(name: str | None) -> str:
     return unicodedata.normalize("NFC", " ".join(out))
 
 
+_SUFFIX_DOT_RE = re.compile(r"\b(jr|sr|[a-z])\.(?=[\s,]|$)", re.IGNORECASE)
+
+
+def spoken_name(name: str | None) -> str:
+    """A stored name as a reply says it: the dot after a suffix or an
+    initial goes ("Joe Jr." → "Joe Jr", "Amber B." → "Amber B"), so
+    text-to-speech says no stray dot or pause in "Joe Jr, dinner's ready"."""
+    return _SUFFIX_DOT_RE.sub(r"\1", " ".join((name or "").split()))
+
+
 # ─── A name speech glued together (testing, 2026-12-07) ──────────────────
 #
 # Whisper runs a short last part into the first name: "Amber B" is heard

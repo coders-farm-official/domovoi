@@ -247,6 +247,15 @@ class RemoteWhisperClient:
             "audio_ctx": str(SHORT_AUDIO_CTX if short else 0),
             "no_timestamps": "true" if short else "false",
         }
+        from domovoi import stt_hints
+
+        hint = stt_hints.current()
+        if hint:
+            # A voice command's decode: whisper.cpp's server takes words to
+            # expect as its initial "prompt" (it has no hotwords). A prompt
+            # coming back on silence is dropped by the caller
+            # (clients.whisper._drop_hint_echo).
+            fields["prompt"] = hint
         files = {"file": ("capture.wav", pcm_to_wav(pcm_bytes), "audio/wav")}
         try:
             async with self._client(self.request_timeout(pcm_bytes)) as http:
