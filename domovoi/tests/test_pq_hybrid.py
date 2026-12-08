@@ -1115,3 +1115,59 @@ def dw_offer_repr():
     from domovoi.friend_houses import direct_wire as dw
 
     return dw.Offer(dw.Purpose.TEST, 1, b"k" * 32, b"t" * 32, 3, (), b"s" * 32)
+
+
+# ─── Testing r19: friending again after a removal ─────────────────────────
+
+
+async def _ask_listener(tmp_path, state: fl.State, f, asker) -> object:
+    server = await asyncio.start_server(lambda r, w: fl.handle_pairing(r, w, state), "127.0.0.1", 0)
+    async with server:
+        r, w = await asyncio.open_connection("127.0.0.1", _port(server))
+        try:
+            return await fp.ask(r, w, file=f, keys=asker.keys, statement=asker.h2.statement,
+                                reach_private=b"\x03" * 32, name="B")
+        except fp.PairingRefused as e:
+            return e
+
+
+async def test_a_house_with_no_friends_answers_v3_friend_requests(tmp_path, monkeypatch, capsys) -> None:
+    """Testing r19 (BLOCKER): after a house removed its last friend (or on a
+    fresh house that never had one), every new friend request was refused
+    with "unknown protocol" for 42 minutes. With no friend the main onion
+    isn't up, so the core writes no hello and no hello2.bin; the listener
+    answered DFP3 only while hello2.bin existed, while the core went on
+    handing out v3 friend files. Now the listener answers DFP3 on its own
+    ML-KEM check. Friend, remove (no friends left: the hellos go), friend
+    again, and friend a third house."""
+    import time as _time
+
+    from domovoi.friend_houses import service
+
+    us = _house(tmp_path, "inviter")
+    folder = tmp_path / "l"
+    monkeypatch.setattr(service, "_listener_folder", lambda: folder)
+    state = fl.State(folder, us.keys, pq_ok=True)
+    for name in ("asker1", "asker2", "third"):
+        # The house's state as the core leaves it after a removal of its
+        # last friend: hellos gone (the main onion is down), a v3 friend file open.
+        folder.mkdir(exist_ok=True)
+        (folder / fl.HELLO_FILE).unlink(missing_ok=True)
+        (folder / fl.HELLO2_FILE).unlink(missing_ok=True)
+        invite_id = os.urandom(16)
+        f = ff.parse(ff.make(us.keys, pairing_onion=bytes(32), invite_id=invite_id, expires_day=99999,
+                             name="A", version=ff.VERSION_PQ).to_text())
+        service._write_invites({invite_id.hex(): _time.time() + 86400}, {invite_id.hex(): ff.VERSION_PQ})
+        asker = _house(tmp_path, name)
+        code = await _ask_listener(tmp_path, state, f, asker)
+        assert isinstance(code, str), (name, code)
+    events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    assert [e["event"] for e in events].count("request") == 3
+    assert all(e["pairing"] == "3" for e in events if e["event"] == "request")
+    # A listener whose own ML-KEM check failed still never answers DFP3.
+    state_off = fl.State(folder, us.keys, pq_ok=False)
+    invite_id = os.urandom(16)
+    f = ff.parse(ff.make(us.keys, pairing_onion=bytes(32), invite_id=invite_id, expires_day=99999,
+                         name="A", version=ff.VERSION_PQ).to_text())
+    service._write_invites({invite_id.hex(): _time.time() + 86400}, {invite_id.hex(): ff.VERSION_PQ})
+    assert isinstance(await _ask_listener(tmp_path, state_off, f, _house(tmp_path, "x")), fp.PairingRefused)

@@ -721,8 +721,15 @@ async def handle_pairing(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             return True
 
         req = await asyncio.wait_for(
+            # DFP3 is answered when THIS listener passed its ML-KEM check;
+            # the core hands out v3 friend files only when it passed its
+            # own too, and invite_version answers a v3 file only on DFP3.
+            # Not tied to hello2.bin: that is the DFH2 hello of the house's
+            # main onion, which exists only while it has a friend. A house
+            # with no friends (a fresh one, or one that removed its last)
+            # refused every v3 request: "unknown protocol" (Testing r19).
             fp.answer(reader, writer, keys=state.keys, invite_open=invite_open,
-                      nonce_sent=nonce_sent, hybrid=state.hello2() is not None,
+                      nonce_sent=nonce_sent, hybrid=state.pq_ok,
                       invite_version=state.invite_version),
             PAIRING_DEADLINE_SEC)
         done = True
