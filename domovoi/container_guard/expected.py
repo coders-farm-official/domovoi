@@ -276,6 +276,19 @@ DIRECT_CONTAINER = "domovoi-fh-direct"
 DIRECT_IMAGE_TAG = "domovoi-fh-direct:latest"
 
 
+def direct_hardening() -> Any:
+    """Exactly what direct_runtime.run_args launches the helper with: the
+    host's network (on purpose, TRANSPORT 1.3: UPnP multicast and the
+    punched port), a read-only root, every capability dropped, no new
+    privileges, its memory cap, a non-root user, and only its two staging
+    folders (the outbox read-only)."""
+    from domovoi.container_guard.model import Hardening, memory_bytes
+    from domovoi.friend_houses import direct_runtime as drt
+
+    return Hardening(network="host", memory=memory_bytes(drt.MEMORY),
+                     mounts=frozenset({(drt.OUTBOX_MOUNT, True), (drt.INBOX_MOUNT, False)}))
+
+
 def direct_expectation(*, image_id: str | None, hold: str | None = None) -> Expected:
     """The fast-transfer helper ("faster direct connections between friend
     houses", domovoi/friend_houses/direct_runtime.py). Like the listener,
@@ -294,6 +307,11 @@ def direct_expectation(*, image_id: str | None, hold: str | None = None) -> Expe
         image_id=image_id,
         recorded_only=True,
         hold=hold,
+        # The host's network is given on purpose; everything else must be
+        # exactly as launched (Testing r17: the guard froze every house
+        # about a minute after fast transfer was turned on).
+        allow=frozenset({"host_network"}),
+        hardening=direct_hardening(),
     )
 
 
@@ -308,8 +326,12 @@ def photos_decoder_expectations(*, image_id: str | None, hold: str | None = None
     running rule: STOPPED, meaning whenever one runs it must run the image
     the core built (:func:`domovoi.container_guard.engine.note_photos_image`),
     and nothing else may wear the names."""
-    from domovoi.container_guard.model import PHOTOS_DECODER_PREFIX, PHOTOS_DECODER_SLOTS
+    from domovoi.container_guard.model import PHOTOS_DECODER_PREFIX, PHOTOS_DECODER_SLOTS, Hardening, memory_bytes
+    from domovoi.friend_houses import photo_decoder
 
+    # Exactly photo_decoder.run_args: no network, read-only, no
+    # capabilities, no new privileges, its memory cap, nobody, no mounts.
+    shape = Hardening(network="none", memory=memory_bytes(photo_decoder.MEMORY), mounts=frozenset())
     return [
         Expected(
             name=docker_names.docker_name(f"{PHOTOS_DECODER_PREFIX}{slot}"),
@@ -322,6 +344,7 @@ def photos_decoder_expectations(*, image_id: str | None, hold: str | None = None
             image_id=image_id,
             recorded_only=True,
             hold=hold,
+            hardening=shape,
         )
         for slot in range(PHOTOS_DECODER_SLOTS)
     ]

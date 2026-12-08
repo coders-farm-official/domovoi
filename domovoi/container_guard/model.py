@@ -68,6 +68,41 @@ DOCKER_DEFAULT_CAPS = frozenset({
 FREEZING_ALLOWANCES = frozenset({"privileged", "host_network", "host_pid", "docker_socket", "root_mount"})
 
 
+def memory_bytes(value: str) -> int:
+    """``256m`` / ``640m`` / ``1g`` (docker's --memory) in bytes."""
+    v = str(value).strip().lower()
+    mult = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}.get(v[-1:], 1)
+    return int(float(v[:-1] if v[-1:] in "kmg" else v) * mult)
+
+
+@dataclass(frozen=True)
+class Hardening:
+    """How a container the core launches itself must run: exactly what its
+    ``run_args`` give it (the fast-transfer helper, the friend photos
+    decoder). Anything else is tampering. ``network`` and ``mounts`` None:
+    not checked."""
+
+    network: str | None = None                       # "host", "none"
+    memory: int | None = None                        # bytes
+    mounts: frozenset[tuple[str, bool]] | None = None  # (destination, read-only), the exact set
+    read_only: bool = True
+    cap_drop_all: bool = True
+    no_new_privileges: bool = True
+    non_root: bool = True
+
+
+#: The words of a hardening gap, as an incident says them.
+HARDENING_WORDS = {
+    "network": "a different network",
+    "writable_root": "a writable root",
+    "capabilities": "its capabilities kept",
+    "new_privileges": "new privileges allowed",
+    "memory": "a different memory cap",
+    "mounts": "different folders mounted",
+    "root_user": "the root user",
+}
+
+
 def _cap_name(cap: Any) -> str:
     name = str(cap).strip().upper()
     return name[4:] if name.startswith("CAP_") else name
@@ -218,6 +253,11 @@ class Expected:
     # disabled plugin's container, whose applied tag Domovoi can't know
     # while the plugin's code isn't loaded.
     repo_only: bool = False
+    # A container the core launches itself (the fast-transfer helper, the
+    # friend photos decoder): it must run exactly as launched (Hardening);
+    # ``allow`` names what it is given on purpose (the helper: the host's
+    # network, TRANSPORT 1.3).
+    hardening: Hardening | None = None
     # Only the recorded ``image_id`` (the image the core built) passes: with
     # none on record yet the image is "no data" (never passed by its tag)
     # (Friend Houses' Tor and listener: a same-named image loaded from a kit
@@ -290,6 +330,35 @@ class Observed:
     uts_mode: str = ""
     userns_mode: str = ""
     binds: tuple[str, ...] = ()         # sources of the "bind" mounts only
+    # What Hardening reads (HostConfig.ReadonlyRootfs, CapDrop, Memory;
+    # Config.User; each mount's destination and whether it is read-only).
+    read_only: bool = False
+    cap_drop: tuple[str, ...] = ()
+    memory: int = 0
+    user: str = ""
+    mount_modes: tuple[tuple[str, bool], ...] = ()
+
+    def hardening_gaps(self, h: Hardening) -> list[str]:
+        """How this container differs from what the core launched it with."""
+        out: list[str] = []
+        if h.network is not None and (self.network_mode or "").lower() != h.network:
+            out.append("network")
+        if h.read_only and not self.read_only:
+            out.append("writable_root")
+        if h.cap_drop_all and "ALL" not in {_cap_name(c) for c in self.cap_drop}:
+            out.append("capabilities")
+        if h.no_new_privileges and not any(str(o).replace("=", ":").split(":")[0].strip().lower()
+                                           == "no-new-privileges" and not str(o).lower().endswith("false")
+                                           for o in self.security_opt):
+            out.append("new_privileges")
+        if h.memory is not None and self.memory != h.memory:
+            out.append("memory")
+        if h.mounts is not None and frozenset(self.mount_modes) != h.mounts:
+            out.append("mounts")
+        user = (self.user or "").split(":")[0].strip()
+        if h.non_root and user in ("", "0", "root"):
+            out.append("root_user")
+        return out
 
     def security(self) -> list[str]:
         """The security-relevant settings this container runs with, in the
