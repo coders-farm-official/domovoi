@@ -1195,6 +1195,10 @@ def test_kept_data_brought_back_is_never_deleted():
     uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
     assert "public static int Run(Output o, bool dry, bool keep, bool setupUndo)" in uninstall
     assert "keep = UninstallDisk.KeepData(keep, adopted, setupUndo);" in uninstall
+    # No install record, or an unreadable one: counts as brought back.
+    assert "bool adopted = UninstallDisk.Adopted(ledger);" in uninstall
+    adopted = (WIN / "common" / "UninstallPlan.cs").read_text(encoding="ascii")
+    assert "return record == null || record.AdoptedKept;" in adopted
     disk = uninstall[uninstall.index("static string KeepOrDropDisk("):]
     disk = disk[: disk.index("\n        }\n")]
     assert "UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo)" in disk

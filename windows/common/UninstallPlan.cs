@@ -424,6 +424,14 @@ namespace Domovoi.Windows
         // Setup's own undo of an install that brought kept data back keeps
         // it (the distro stopped, not unregistered, and its disk moved
         // aside), even when the import finished.
+        // Whether the install brought kept data back, by its install
+        // record: one that is missing or unreadable counts as yes (keep the
+        // disk), never as "nothing brought back".
+        public static bool Adopted(Ledger record)
+        {
+            return record == null || record.AdoptedKept;
+        }
+
         public static bool KeepData(bool askedKeep, bool adopted, bool setupUndo)
         {
             return askedKeep || (adopted && setupUndo);

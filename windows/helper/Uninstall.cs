@@ -53,7 +53,7 @@ namespace Domovoi.Windows.Helper
             Ledger ledger = null;
             try { ledger = Steps.LoadLedger(); }
             catch (FormatException e) { o.Say("the install record is unreadable (" + e.Message + "); going by what is on the PC"); }
-            bool adopted = ledger != null && ledger.AdoptedKept;
+            bool adopted = UninstallDisk.Adopted(ledger);
             if (!keep && UninstallDisk.KeepData(keep, adopted, setupUndo))
                 o.Say("this install brought back kept data, so Setup's undo keeps it");
             keep = UninstallDisk.KeepData(keep, adopted, setupUndo);

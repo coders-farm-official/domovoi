@@ -487,7 +487,13 @@ what is already gone.
   kept from the last install records it in the install record
   (`adopted_kept`) before it moves the disk, and from then on every
   uninstall keeps that disk; Setup's undo of such an install runs as
-  **Keep my data**.
+  **Keep my data** (and so does an undo that finds no readable install
+  record).
+- **Remove everything and a disk WSL no longer lists:** if WSL no longer
+  lists the distro but its disk is still there, a disk that was never
+  imported, or that came back from kept data, is moved to a
+  `Domovoi-kept-*` folder even under **Remove everything**, and the
+  uninstall says where.
 
 **Keep my data, or remove everything** (1.5.0). The uninstaller asks first:
 

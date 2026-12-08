@@ -1512,6 +1512,12 @@ static partial class Tests
             True(!UninstallDisk.KeepData(false, true, false), "adopted, the household's own Remove everything: as asked");
             True(!UninstallDisk.KeepData(false, false, true), "a fresh first install's undo: remove");
             True(UninstallDisk.KeepData(true, false, false), "keep asked: keep");
+            // No install record, or one that can't be read: adopted, so
+            // Setup's undo keeps the disk.
+            True(UninstallDisk.Adopted(null), "no record: counts as brought back");
+            True(!UninstallDisk.Adopted(FullLedger()), "a record without it: nothing brought back");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: kept");
+            True(UninstallDisk.KeepData(false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: keep data");
         });
         Run("install record: adopted_kept survives a round trip, and an old record has none", delegate
         {
