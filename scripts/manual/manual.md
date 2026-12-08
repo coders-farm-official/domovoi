@@ -341,6 +341,8 @@ two-way call into a room.
   heard; the reply names Sam, never the room)
 - "tell everyone a joke" (Domovoi asks first, and needs AI features on)
 - "drop in on the kitchen"
+- "call Mom" (rings Mom's phones; the room says who answered)
+- "call the kitchen" (the same as a drop-in)
 - "hang up"
 - "any messages"
 - "read my messages"
@@ -393,6 +395,21 @@ automatically.
 
 **App:** on a room's page, tap **drop in from this phone** to talk to that
 room.
+
+**Calls to people:** "call Mom" said in a room rings every phone Mom says is
+hers that is connected to the house right now; the first one to answer is
+connected to the room, and the room says who answered. When nobody answers
+the room says so plainly ("Mom didn't answer", "Mom's phone isn't connected
+to the house right now", "Mom has asked not to be rung right now"). In the
+phone app's calls settings each person chooses **Rooms can ring me** and
+**Don't ring me**; on the dashboard an admin can turn ringing off for anyone
+([Settings → Household → People](#settings/people), the person, **calls**). Each room's
+**Settings** has **Ask first for calls from away and in quiet hours** *(admin, off by
+default)*: with it on, a call into that room in its quiet hours asks the room first.
+Nobody can call into a kids' room; a child there can call out, and then only
+the phones confirmed for that room ring. Calls are never recorded; a room's
+recent calls show under **drop in** on its Overview, and each person sees
+their own on their page. Calls start from a room: typed chat can't call.
 
 **Kids' room** *(admin)*: on the dashboard, [Settings → Household → Rooms](#settings/rooms), open the
 room, then **Settings** → **This is a kids' room**, and pick its parents. A parent, or

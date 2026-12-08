@@ -5221,6 +5221,89 @@ Whoever controls the server or a satellite's code controls everything, the
 light included. A VPN into the home network looks like home. And nothing
 stops a listener's phone from being recorded by another device.
 
+## Calls
+
+From 1.6.0 a room can ring a person: "Domovoi, call Mom" rings every phone
+Mom said is hers that is connected to the house right now, and the first one
+to answer is connected to the room. "Call the kitchen" is another way to say
+"drop in on the kitchen". This first part works on the home network only
+(`domovoi/calls.py`, `domovoi/calls_store.py`; the contract is
+[API_REFERENCE.md §3.13d](API_REFERENCE.md#313d-calls-160-phase-c1-ringing-at-home)).
+
+**Nothing is recorded.** A call is live audio passed from the room to the
+phone and back, never written down. The call list keeps who called whom,
+from which room, when, which phone answered and how it ended, for as long as
+voice history. Never sound, an internet address, a key or a token. Each
+person sees the calls they made or received; admins see every call.
+
+**Who can be rung.** A household member, on a phone that is theirs ("This
+is me"), children included. Never a guest, a shared screen (the kitchen
+tablet) or a phone nobody claimed. Each person chooses in the app whether
+**rooms can ring** them, and can turn on **Don't ring me** for an hour, until
+morning, or until they turn it off. An admin can turn ringing off for anyone
+(a young child, say). A speaker that connected without pairing can't call
+anyone.
+
+**A kids' room.** Nobody can call into a kids' room: only listen-in reaches
+its microphone. A child in a kids' room can call out ("call Mom"). Then only
+the phones confirmed for that kids' room ring (the same rule listen-in uses),
+because the phone that answers hears the child's room.
+
+**What the room hears.** "Calling Mom", a soft ringback, then "Mom answered"
+and the connected chime, or how it ended: "Mom didn't answer" (a decline
+and no answer sound the same), "Mom is on another call", "Mom's phone isn't
+connected to the house right now", "Mom has asked not to be rung right
+now". Nothing else is offered. These answers tell whoever is in the room
+something about Mom: that her phone is off or away, or that she asked not
+to be rung. That is what a household expects from a call; the alternative,
+a room that pretends to ring, would be a control that lies. Speakers that
+connected without pairing can't call a person, and no record is kept of when
+anyone's phone could be rung.
+
+**The light and the chime, always.** Every call that opens a room's
+microphone has the call's red light and the connected and disconnected
+chimes, as a drop-in does. Ringing doesn't open the microphone. A phone
+never answers by itself: a person presses Answer.
+
+**How a phone proves it is that phone.** Every phone already has a device
+key, a secret the house checks against a hash. For calls each phone also
+makes a **ring key**, a signing key whose private half never leaves the
+phone. It is registered once, on the home network, with the device key.
+Before the house lets a phone wait for calls, or opens a call's sound to
+it, the house sends a fresh random challenge and the phone signs it,
+together with its device (or the call) and the house's own fingerprint, the
+one the phone saved when it paired. So a copied device key alone can't
+answer Mom's calls, an old signature can't be replayed, and a look-alike
+house can't use the signature. Five wrong signatures in ten minutes lock the
+phone out for ten minutes. A new household token, a reset device key or
+removing the phone drops its ring key.
+
+**The phone checks the house first.** The app proves the house with its
+saved key (the same check away chat uses) before it sends the household
+token, the device key or a signature on the line that waits for calls, so a
+network that only looks like home learns nothing.
+
+**A call's own id.** The answering phone opens the call's sound with an id
+of 32 random bytes that works once, for that phone only, within 10 seconds
+of answering, and never alone (the phone's keys and a signature are needed
+too). It is kept out of the logs.
+
+**When a phone could be rung is never written down.** The house knows a
+phone can ring only while its line is open, in memory. No table, no log line
+and no page records when a phone's line came or went, because that would be
+a record of when someone was home.
+
+**Ask first.** Each room has **Ask first for calls from away and in quiet
+hours**, off by default. With it on, a call into that room during its quiet
+hours rings the room first ("Sam is calling from a phone. Should I let them
+in?") and opens only when someone there says yes. (Calls from away are a
+later part of 1.6.0.)
+
+**What it can't do.** Someone holding Mom's unlocked phone is Mom to the
+house. The other end could record the call with another device: software
+can't prevent that. And a phone in room mode is a room, not a person's
+phone: it can be called as a room.
+
 ## Phone backup (1.6.0)
 
 A phone copies the folders its owner chose to the house, one way only

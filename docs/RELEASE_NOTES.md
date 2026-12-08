@@ -12,6 +12,16 @@ lands.
 
 ### In short
 
+* **Calls at home:** "Domovoi, call Mom" rings every phone Mom said is hers
+  that is connected to the house; the first to answer is connected to the room,
+  and the room says who answered. "Call the kitchen" is a drop-in. Each person
+  chooses "Rooms can ring me" and "Don't ring me"; an admin can turn ringing
+  off for anyone; a room's "Ask first for calls from away and in quiet hours"
+  (off by default) makes it ask in its quiet hours. Nobody can call into a
+  kids' room; a call from one rings only phones confirmed there. Calls are
+  never recorded; the call list (who, which room, when, how it ended) is
+  under each room's drop-in and on each person's page. Phones need the
+  1.6.0 apps to ring.
 * **Is my house OK?** One sentence on Home, in Settings → System → Health
   and by voice or typed chat ("is my house OK?"), from what the house
   already tracks: database, freezes, speech, disk, rooms online, container
@@ -108,6 +118,18 @@ lands.
 
 ### Operator notes
 
+* Calls (V114): `devices.ring_key_pub` / `ring_key_at`, the `call_prefs`
+  table, `rooms.calls_ask_first`, and the call log's columns on
+  `dropin_calls` (`kind`, `caller_person_id`, `callee_person_id`,
+  `caller_device_id`, `answered_device_id`, `via`, `future_proof`,
+  `answered_at`, `end_reason`; new statuses `ringing`, `missed`,
+  `refused`, `cancelled`). New core sockets `/v1/calls/listen` and
+  `/v1/calls/{call_id}/audio` (home network only), new routes under
+  `/api/calls`. The call log is now pruned with voice history. A new
+  household token or a device key reset drops a phone's ring key: the app
+  registers a new one by itself on the home network. uvicorn's lines for
+  `/v1/calls/listen` are no longer logged, and call ids in paths are
+  logged as `{call_id}`.
 * After a refused update (unsigned commit, wrong origin or branch), when the
   program files are at a commit the update unit never installed (a `git
   pull` by hand), Settings → About & updates says so and an admin can
