@@ -79,8 +79,11 @@ PROOF_REASON = "ring_key_proof"
 #: Calls a room may start (any kind) in the window (CALLS.md 8.4).
 ROOM_CALLS_MAX = 10
 ROOM_CALLS_WINDOW_SEC = 600.0
-#: Room → person rings to one person an hour, from all rooms.
+#: Room → person rings from one room to one person an hour (per room and
+#: person, so one room can't use up the others' budget).
 PERSON_RINGS_PER_HOUR = 6
+#: Phone → room calls one phone may start an hour (CALLS.md 8.4).
+PHONE_CALLS_PER_HOUR = 20
 #: The ringback plays this often while the room rings someone.
 RINGBACK_EVERY_SEC = 4.0
 #: The biggest text frame a ringing line takes.
@@ -90,6 +93,11 @@ TOO_MANY = "That's a lot of calls. Try again in a few minutes."
 
 #: Why a ringing phone stopped ringing (``ring_cancel``'s ``reason``).
 CANCEL_REASONS = ("answered_elsewhere", "caller_ended", "timeout")
+
+#: What :func:`prove` found: a good signature; a signature that arrived
+#: and didn't verify (the only one the lockout counts); or no signature at
+#: all (a timeout, a dropped socket, a binary, oversize or unreadable frame).
+PROOF_OK, PROOF_BAD, PROOF_NONE = "ok", "bad", "none"
 
 
 def new_call_id() -> str:
@@ -167,42 +175,48 @@ class ProofLimiter:
 
 
 async def prove(ws: Any, *, context: str, subject: str, ring_key: bytes, fingerprint: str,
-                window: float | None = None) -> bool:
+                window: float | None = None) -> str:
     """Send a fresh challenge on an accepted socket and wait for the
-    phone's signature over it. True only for a good signature within
-    ``window`` seconds. The challenge is made here, used once and
-    forgotten."""
+    phone's signature over it: :data:`PROOF_OK` for a good signature within
+    ``window`` seconds, :data:`PROOF_BAD` for a ``sig`` that arrived and
+    didn't verify, :data:`PROOF_NONE` when no signature came (late, gone,
+    or a frame that isn't one). Only ``PROOF_BAD`` counts toward the
+    lockout: a phone whose Wi-Fi drops mid-handshake isn't an attacker.
+    The challenge is made here, used once and forgotten."""
     window = PROOF_WINDOW_SEC if window is None else window
     challenge = new_challenge()
     try:
         await ws.send_text(json.dumps({"type": "challenge", "challenge": challenge}))
     except Exception:  # noqa: BLE001 — gone already
-        return False
+        return PROOF_NONE
     loop = asyncio.get_running_loop()
     deadline = loop.time() + window
     while True:
         left = deadline - loop.time()
         if left <= 0:
-            return False
+            return PROOF_NONE
         try:
             msg = await asyncio.wait_for(ws.receive(), timeout=left)
         except (asyncio.TimeoutError, Exception):  # noqa: BLE001 — late or gone
-            return False
+            return PROOF_NONE
         if msg.get("type") == "websocket.disconnect":
-            return False
+            return PROOF_NONE
         raw = msg.get("text")
         if raw is None:
             if msg.get("bytes") is not None:
-                return False   # audio before the proof: refused
+                return PROOF_NONE   # audio before the proof: refused, not counted
             continue
         if len(raw) > LINE_FRAME_MAX:
-            return False
+            return PROOF_NONE
         try:
             frame = json.loads(raw)
         except ValueError:
-            return False
+            return PROOF_NONE
         sig = frame.get("sig") if isinstance(frame, dict) else None
-        return check_signature(ring_key, proof_message(context, subject, challenge, fingerprint), sig)
+        if not isinstance(sig, str):
+            return PROOF_NONE
+        ok = check_signature(ring_key, proof_message(context, subject, challenge, fingerprint), sig)
+        return PROOF_OK if ok else PROOF_BAD
 
 
 # ─── Keeping call ids out of the access log ──────────────────────────────
@@ -280,6 +294,8 @@ class PersonCall:
     busy: set[str] = field(default_factory=set)
     outcome: str | None = None
     audio_deadline: float = 0.0
+    #: The answering phone's audio leg once its socket proved itself.
+    leg: Any = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     audio: asyncio.Future | None = None
 
@@ -303,7 +319,8 @@ class CallRegistry:
         self._person_ringing: dict[int, str] = {}
         self.limiter = ProofLimiter()
         self._room_starts: dict[str, deque[float]] = {}
-        self._person_rings: dict[int, deque[float]] = {}
+        self._person_rings: dict[tuple[str, int], deque[float]] = {}
+        self._phone_calls: dict[str, deque[float]] = {}
 
     # ── lines ──────────────────────────────────────────────────────────
 
@@ -344,12 +361,26 @@ class CallRegistry:
         now = time.monotonic() if now is None else now
         self._room_starts.setdefault(room_id, deque()).append(now)
 
-    def person_may_be_rung(self, person_id: int, now: float | None = None) -> bool:
+    def person_may_be_rung(self, person_id: int, room_id: str, now: float | None = None) -> bool:
+        """One ringing call per person at a time (from any room), and at
+        most :data:`PERSON_RINGS_PER_HOUR` an hour from THIS room."""
         now = time.monotonic() if now is None else now
         if person_id in self._person_ringing:
             return False
-        q = self._person_rings.setdefault(person_id, deque())
+        q = self._person_rings.setdefault((room_id, person_id), deque())
         return self._within(q, 3600.0, now) < PERSON_RINGS_PER_HOUR
+
+    def phone_may_call(self, phone: str, now: float | None = None) -> bool:
+        """A phone's calls into rooms: at most :data:`PHONE_CALLS_PER_HOUR`
+        an hour. Counts the call when it may go."""
+        now = time.monotonic() if now is None else now
+        q = self._phone_calls.setdefault(phone, deque())
+        if self._within(q, 3600.0, now) >= PHONE_CALLS_PER_HOUR:
+            return False
+        q.append(now)
+        if len(self._phone_calls) > 10_000:
+            self._phone_calls.clear()
+        return True
 
     def room_ringing(self, room_id: str) -> PersonCall | None:
         cid = self.ringing_rooms.get(room_id)
@@ -370,7 +401,7 @@ class CallRegistry:
         self._person_ringing[person_id] = call.call_id
         now = time.monotonic()
         self.note_room_call(room_id, now)
-        self._person_rings.setdefault(person_id, deque()).append(now)
+        self._person_rings.setdefault((room_id, person_id), deque()).append(now)
         return call
 
     def close_call(self, call: PersonCall) -> None:
@@ -421,16 +452,22 @@ class CallRegistry:
         return True
 
     def cancel_room(self, room_id: str) -> PersonCall | None:
-        """The room hung up while it rang (or before the answering phone's
-        audio opened). Returns the call it stopped."""
+        """The room hung up while it rang, or after the answer but before
+        the bridge opened (``open``: the phone's audio socket is up and
+        proven, the room's microphone not yet bridged). Returns the call it
+        stopped. The ring task checks ``outcome`` right before it bridges,
+        so the microphone never opens after a hang-up."""
         call = self.room_ringing(room_id)
-        if call is None or call.state not in ("ringing", "answered", "opening"):
+        if call is None or call.state not in ("ringing", "answered", "opening", "open"):
             return None
         call.state = "ended"
         call.outcome = "cancelled"
         call.done.set()
         if call.audio is not None and not call.audio.done():
             call.audio.set_result(None)
+        leg = call.leg
+        if leg is not None:
+            leg.give_up()
         return call
 
     def pending_audio(self, call_id: str, device_id: str) -> PersonCall | None:
@@ -681,6 +718,9 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             if peer is None:
                 if call.outcome != "cancelled":
                     call.outcome = "not_connected"
+            elif call.outcome == "cancelled":
+                # The room hung up after the answer: never bridge.
+                peer.give_up()
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who
@@ -768,6 +808,7 @@ class CallAudioSession(PhoneDropinSession):
             if self.call.audio is None or self.call.audio.done():
                 await self._safe_send_text({"type": "error", "code": "call_gone"})
                 return
+            self.call.leg = self
             self.call.audio.set_result(self)
             try:
                 await asyncio.wait_for(self.bridged.wait(), timeout=AUDIO_OPEN_SEC + 20.0)

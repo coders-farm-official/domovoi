@@ -35,7 +35,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
-from domovoi import admin_auth, calls_store, chat_access, room_ids, server_identity
+from domovoi import admin_auth, calls_store, chat_access, net_safety, room_ids, server_identity
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -44,7 +44,6 @@ from domovoi.admin_auth import (
     require_device_read,
 )
 from domovoi.room_devices import require_id_paths
-from web.backend.api.away import lan_caller
 from web.backend.db import session_scope
 
 log = logging.getLogger(__name__)
@@ -106,7 +105,9 @@ async def register_ring_key(body: RingKeyBody, request: Request) -> Any:
     the call audio socket). 43 characters of unpadded base64url. The
     answer names the device and the house fingerprint the phone signs
     with (it must match the one the phone pinned)."""
-    if not lan_caller(request):
+    # The core's rule for "home network" (net_safety.is_home_peer): fails
+    # closed on an address it can't read; 100.64/10 (a tailnet) is home.
+    if not net_safety.is_home_peer(admin_auth.request_source(request)):
         return _refused(403, "lan_only", "calls are set up on the home network only")
     if calls_store.valid_ring_key(body.pub) is None:
         return _refused(400, "bad_key", "a ring key is 32 bytes of unpadded base64url (43 characters)")

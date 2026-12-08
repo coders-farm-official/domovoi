@@ -232,6 +232,8 @@ async def ringable_phones(s: Any, person_id: int, *, kids_room_id: str | None = 
             text(
                 "SELECT d.device_id FROM kids_room_parents p "
                 "JOIN devices d ON d.owner_person_id = p.person_id "
+                # As kids_room.authorize: a parent later marked a child counts for nothing.
+                "JOIN people pp ON pp.id = p.person_id AND NOT COALESCE(pp.is_child, false) "
                 "WHERE p.room_id = :r AND p.person_id = :p "
                 "AND d.device_key_hash IS NOT NULL AND NOT COALESCE(d.shared_screen, false) "
                 f"AND {RING_KEY_VALID_SQL} AND {TRUSTED_CLAIM_SQL} ORDER BY d.device_id"
@@ -442,6 +444,9 @@ async def asks_first_now(room_id: str | None, *, away: bool = False, now: dateti
     hours" is on, and the call is from away (a later phase) or the room is
     in its quiet hours. Off by default (owner, 2026-12-07). A database that
     can't answer leaves the room's accept mode to decide, as before 1.6.0."""
+    # TODO(owner decision pending, review of 670d2e8ab fix 7): whether a
+    # database that can't be read should fail OPEN here (the accept mode
+    # decides, today) or CLOSED (the room rings first). Asked 2026-12-07.
     if not room_id:
         return False
     from domovoi import quiet_hours
@@ -497,6 +502,24 @@ async def log_not_opened(s: Any, call_log_id: int, outcome: str) -> None:
              "WHERE id = :id AND ended_at IS NULL"),
         {"id": call_log_id, "st": status, "why": outcome if outcome in OUTCOMES else "failed"},
     )
+
+
+async def close_open_calls(s: Any) -> int:
+    """At the core's start: every call row still open is closed as
+    ``failed``. No call survives a restart (the bridge lived in memory), so
+    a row left open by a crash or a kill would otherwise read "live"
+    forever. Returns how many were closed."""
+    if not await has_tables(s):
+        return 0
+    result = await s.execute(
+        text(
+            "UPDATE dropin_calls SET status = 'failed', end_reason = 'failed', ended_at = now(), "
+            "ended_by = COALESCE(ended_by, 'restart'), "
+            "duration_sec = GREATEST(0, EXTRACT(EPOCH FROM (now() - COALESCE(answered_at, started_at)))::int) "
+            "WHERE ended_at IS NULL"
+        )
+    )
+    return int(result.rowcount or 0)
 
 
 # ─── Who reads the log ──────────────────────────────────────────────────

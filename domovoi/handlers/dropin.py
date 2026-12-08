@@ -74,23 +74,14 @@ _END_RE = re.compile(
 # room ("call the kitchen" is "drop in on the kitchen"), then a person of
 # the household (ring their phones), then a friend house (not yet), then
 # anyone else ("I can't call phone numbers"). The pattern takes the turn
-# only for a name the house knows, a phone number, or a short name with
-# nothing else in it, so "call me Bob", "call it a night", "call mom in 10
-# minutes" and "ring a bell" are left to the rest of the router.
+# only for a room, person or friend house the house knows by that whole
+# name, or a phone number. Everything else ("call the police", "ring the
+# alarm", "call the dog", "call mom names", "call me Bob", "call mom in 10
+# minutes") is left to the rest of the router.
 _CALL_HEAD_RE = re.compile(r"^(?:call|ring)(?: up)? (?P<target>\S.*)$")
 _CALL_TAIL_RE = re.compile(r"[\s,]+(?:please|now|for me)$")
 _PHONE_OF_RE = re.compile(r"(?:'s|’s|s)? (?:phone|cell|mobile)$")
 _PHONE_NUMBER_RE = re.compile(r"^\+?[\d][\d\s().-]{2,}$")
-#: Words that make "call X" something other than a call to a name.
-_NOT_A_NAME_WORDS = frozenset({
-    "me", "it", "us", "them", "him", "her", "this", "that", "these", "those", "off", "back", "of", "a", "an",
-    "in", "at", "on", "for", "about", "to", "later", "tomorrow", "tonight", "today", "when", "after",
-    "before", "and", "or", "is", "was", "are", "what", "who", "you", "your", "if", "with", "out", "up",
-    "something", "someone", "somebody", "anyone", "everyone", "everybody", "all", "every", "minutes",
-    "minute", "hours", "hour", "seconds", "o'clock", "night", "day", "bell", "doorbell", "time",
-})
-#: An unknown name is at most this many words ("call grandma", "call aunt sue").
-_UNKNOWN_NAME_MAX_WORDS = 3
 
 
 def _call_phrase(raw: str) -> tuple[str, bool]:
@@ -116,16 +107,7 @@ def _takes_call(raw: str) -> bool:
     from domovoi.handlers.shared import house_names
 
     house_names.refresh_soon()
-    if _call_kinds(phrase):
-        return True
-    words = phrase.lower().split()
-    if words and words[0] == "the":
-        words = words[1:]
-    if not words or len(words) > _UNKNOWN_NAME_MAX_WORDS:
-        return False
-    if any(w.strip(",.!?") in _NOT_A_NAME_WORDS for w in words):
-        return False
-    return all(re.fullmatch(r"[a-z][a-z'’-]*", w) for w in words)
+    return bool(_call_kinds(phrase))
 
 
 def _call_kinds(phrase: str) -> dict[str, object]:
@@ -194,7 +176,6 @@ class DropInHandler(Handler):
     display = HandlerDisplay(label="Drop-In", tone="comms")
     example_phrases = (
         "drop in on the kitchen",
-        "call Mom",
         "hang up",
     )
     confirmation_kinds = ("core.dropin_invite",)
@@ -373,7 +354,7 @@ class DropInHandler(Handler):
         reg = calls.registry(ctx.app)
         if room_id in state.active_dropins or reg.room_ringing(room_id) is not None:
             return self._say("You're already in a call.", ctx)
-        if not reg.room_may_call(room_id) or not reg.person_may_be_rung(person_id):
+        if not reg.room_may_call(room_id) or not reg.person_may_be_rung(person_id, room_id):
             return self._say(calls.TOO_MANY, ctx)
 
         from domovoi.db.session import session_scope
@@ -396,6 +377,10 @@ class DropInHandler(Handler):
         except Exception as e:  # noqa: BLE001 — can't check: no call
             log.warning("calls: the checks couldn't run (%s)", type(e).__name__)
             return self._say(f"I can't ring {name} right now.", ctx)
+        if outcome is not None:
+            # A refused or unreachable attempt is still a call the room
+            # started: it counts toward the room's limit.
+            reg.note_room_call(room_id)
         if refusal == "ringing_off":
             return self._say(f"An admin has turned ringing off for {name}.", ctx)
         if refusal is not None:

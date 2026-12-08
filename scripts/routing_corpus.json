@@ -336,21 +336,18 @@
     {
       "utterance": "call the kitchen",
       "handler": "dropin",
-      "path": "fast",
       "tags": ["action"],
-      "note": "1.6.0 calls (CALLS.md 2.4): 'call <room>' is another way to say 'drop in on <room>'"
+      "note": "1.6.0 calls (CALLS.md 2.4): 'call <room>' is another way to say 'drop in on <room>' (the fast path, when the house has a kitchen)"
     },
     {
       "utterance": "call mom",
       "handler": "dropin",
-      "path": "fast",
       "tags": ["action"],
       "note": "1.6.0 calls: 'call <person>' rings their phones; who X is decides it, never a model"
     },
     {
       "utterance": "ring dad's phone",
       "handler": "dropin",
-      "path": "fast",
       "tags": ["action"],
       "note": "1.6.0 calls: 'ring <person>'s phone' is the person, whatever else shares the name"
     },
@@ -372,6 +369,30 @@
       "handler": "reminder",
       "tags": ["action"],
       "note": "1.6.0 calls bait: a call with a time is a reminder's words, never a call now"
+    },
+    {
+      "utterance": "call the police",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: not a room or person of the house: the call path leaves it to the rest of the router"
+    },
+    {
+      "utterance": "ring the alarm",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: not a room or person of the house (a song, an alarm): never a call"
+    },
+    {
+      "utterance": "call the dog",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: not a room or person of the house: never a call"
+    },
+    {
+      "utterance": "call mom names",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 calls review: more than a name after 'call': never a call"
     },
     {
       "utterance": "how is the wifi doing",

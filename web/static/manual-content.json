@@ -1578,13 +1578,15 @@
       {
        "text": "call Mom",
        "handler": "dropin",
-       "path": "fast",
+       "path": "llm",
+       "needs": "ai",
        "note": "rings Mom's phones; the room says who answered"
       },
       {
        "text": "call the kitchen",
        "handler": "dropin",
-       "path": "fast",
+       "path": "llm",
+       "needs": "ai",
        "note": "the same as a drop-in"
       },
       {

@@ -475,7 +475,8 @@
       "must_not_include": [
         "\\bcalling\\b"
       ],
-      "note": "1.6.0 calls: 'call <name>' rings a person of the household (domovoi/handlers/dropin.py). The base house has no Mom, so the answer is 'I can only call rooms and people in this house'; who X is is read from the house's people, so this is no longer a stub case"
+      "note": "1.6.0 calls: 'call <name>' takes only a room or person of the house (domovoi/handlers/dropin.py); the base house has no Mom, so this stays a question about what Domovoi can do",
+      "stub": true
     },
     {
       "id": "3.4",

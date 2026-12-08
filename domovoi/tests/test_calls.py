@@ -30,6 +30,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from pathlib import Path
 from sqlalchemy import text
 
 from domovoi import admin_auth, calls, calls_store, kids_room, server_identity
@@ -90,13 +91,15 @@ def test_the_call_pattern_is_anchored_and_leaves_other_sentences_alone(monkeypat
     monkeypatch.setattr(mpd_module, "_room_ports", {"kitchen": (6600, 8001)})
     _names()
     for said in ("call mom", "call the kitchen", "ring dad's phone", "ring dad", "call my mom",
-                 "call mom please", "call up dad", "call 911", "call 555-1234", "call grandma",
-                 "call aunt sue"):
+                 "call mom please", "call up dad", "call 911", "call 555-1234"):
         assert _CALL_RE.match(said), said
+    # Anything that isn't a room or person of this house (or a phone number)
+    # is left to the rest of the router (review of 670d2e8ab, fix 9).
     for said in ("remember to call mom", "what's the song called", "call me bob", "call it a night",
                  "call mom in 10 minutes", "ring a bell", "call off the alarm", "call back later",
                  "call of duty", "what do you call a baby goat", "call everyone for dinner",
-                 "call the big upstairs guest room now please later"):
+                 "call the big upstairs guest room now please later", "call the police", "ring the alarm",
+                 "call the dog", "call mom names", "call grandma", "call aunt sue"):
         assert not _CALL_RE.match(said), said
 
 
@@ -697,9 +700,22 @@ async def test_the_listen_line_needs_a_claimed_device_and_a_fresh_proof(db_sessi
         assert up.close_code == calls.CLOSE_PROOF, case
         assert not any(f.get("type") == "listening" for f in up.frames()), case
         assert "mom-phone" not in reg.lines
-    # A fifth failure locks the phone out, even with a good proof.
-    up, task, _ = await _listen(app, monkeypatch=monkeypatch, device="mom-phone", sign_as="dad-phone")
-    await asyncio.wait_for(task, 5)
+    # The timeout didn't count toward the lockout (three bad signatures so
+    # far); neither do a dropped socket, an audio frame or junk before a sig.
+    for frame in ({"type": "websocket.disconnect"}, {"type": "websocket.receive", "bytes": b"\x00" * 640},
+                  {"type": "websocket.receive", "text": "not json"},
+                  {"type": "websocket.receive", "text": "x" * 2000},
+                  {"type": "websocket.receive", "text": '{"no": "sig"}'}):
+        up, task, _ = await _listen(app, monkeypatch=monkeypatch, device="mom-phone", answer=False)
+        up._inbox.put_nowait(frame)
+        await asyncio.wait_for(task, 5)
+        assert up.close_code in (calls.CLOSE_PROOF, None), frame
+    assert reg.limiter.locked_for("mom-phone") == 0.0
+    assert len(reg.limiter._fails["mom-phone"]) == 3
+    # Two more bad signatures make five: the phone is locked out, even with a good proof.
+    for _ in range(2):
+        up, task, _ = await _listen(app, monkeypatch=monkeypatch, device="mom-phone", sign_as="dad-phone")
+        await asyncio.wait_for(task, 5)
     up, task, ch = await _listen(app, monkeypatch=monkeypatch, device="mom-phone")
     await asyncio.wait_for(task, 5)
     assert up.error_code() == "too_many_tries" and ch is None
@@ -713,6 +729,10 @@ async def test_the_listen_line_needs_a_claimed_device_and_a_fresh_proof(db_sessi
     from domovoi.tests.test_ws_gates import Upgrade
 
     up = Upgrade(headers={KEY_HEADER: "key-dad-phone"}, app=app, client_host="203.0.113.9")
+    await asyncio.wait_for(calls_listen(up.ws), 5)
+    assert up.error_code() == "not_home_network"
+    # Nor does one whose address can't be read (it used to count as home).
+    up = Upgrade(headers={KEY_HEADER: "key-dad-phone"}, app=app, client_host="testclient")
     await asyncio.wait_for(calls_listen(up.ws), 5)
     assert up.error_code() == "not_home_network"
 
@@ -899,3 +919,159 @@ def test_the_routing_corpus_knows_calls():
     assert said["call the kitchen"]["handler"] == "dropin"
     assert said["remember to call mom"]["handler"] != "dropin"
     assert said["what's the song called"]["handler"] != "dropin"
+
+
+# ─── Review of 670d2e8ab ─────────────────────────────────────────────────
+
+
+def test_home_network_is_one_rule_and_fails_closed():
+    from domovoi import net_safety
+
+    for home in ("192.168.1.5", "10.0.0.2", "172.16.4.4", "100.64.1.2", "127.0.0.1", "::1", "[::1]",
+                 "fe80::1", "fd00::5", "::ffff:192.168.1.2"):
+        assert net_safety.is_home_peer(home), home
+    for away in ("8.8.4.4", "203.0.113.9", "2001:4860::8888", "::ffff:8.8.8.8", "testclient", "", None,
+                 "unknown", "192.168.1.5:80"):
+        assert not net_safety.is_home_peer(away), away
+    # The web's ring-key route uses the same helper, not its own copy.
+    src = (Path(__file__).resolve().parents[2] / "web" / "backend" / "api" / "calls.py").read_text(encoding="utf-8")
+    assert "net_safety.is_home_peer(" in src and "lan_caller" not in src
+
+
+@requires_db
+async def test_open_call_rows_are_closed_at_start_and_pruned_as_a_backstop(db_session):
+    from datetime import datetime, timedelta, timezone
+
+    from domovoi import voice_history
+
+    ids = await _house(db_session)
+    s = db_session
+    live = await calls_store.log_person_call(s, room_id="kitchen", person_id=ids["Mom"], caller_person_id=None)
+    await s.execute(text("INSERT INTO dropin_calls (initiator_room, target_room, status) VALUES "
+                         "('kitchen', 'office', 'active')"))
+    await s.commit()
+    async with session_scope() as s2:
+        assert await calls_store.close_open_calls(s2) == 2
+    rows = await _log_rows()
+    assert [(x["status"], x["end_reason"]) for x in rows] == [("failed", "failed"), ("failed", "failed")]
+    async with session_scope() as s2:
+        assert await calls_store.close_open_calls(s2) == 0
+    # The core does it at every start.
+    src = (Path(__file__).resolve().parents[2] / "domovoi" / "main.py").read_text(encoding="utf-8")
+    assert "close_open_calls(" in src
+    # The backstop: an open row older than the retention cutoff goes too.
+    async with session_scope() as s2:
+        await s2.execute(text("UPDATE dropin_calls SET ended_at = NULL, started_at = now() - interval '400 days' "
+                              "WHERE id = :i"), {"i": live})
+    counts = await voice_history.prune_before(datetime.now(timezone.utc) - timedelta(days=90), pause_sec=0)
+    assert counts["call_log"] == 1
+    assert len(await _log_rows()) == 1
+
+
+@requires_db
+async def test_hang_up_after_the_answer_never_bridges_the_microphone(db_session, monkeypatch):
+    ids = await _house(db_session)
+    app = _app()
+    room = _room(app)
+    phone, _ = await _line(app, "mom-phone", ids["Mom"])
+    release = asyncio.Event()
+
+    async def say(text_, *, pcm=None):
+        room.said.append("<ringback>" if pcm is not None else text_)
+        if text_ == "Mom answered.":
+            await release.wait()     # the room is still saying it
+        return True
+    room.say_call_line = say
+    bridged = []
+    real_begin = room._begin_dropin
+
+    async def begin(peer):
+        bridged.append(peer)
+        await real_begin(peer)
+    room._begin_dropin = begin
+    call = await _ring(app, room, ids)
+    assert await _wait(lambda: phone.ws.frames("ring"))
+    phone.ws.feed({"type": "answer", "call_id": call.call_id})
+    assert await _wait(lambda: "Mom answered." in room.said)
+    up, task = await _open_audio(app, "mom-phone", call.call_id, monkeypatch=monkeypatch)
+    assert await _wait(lambda: call.state == "open")       # the phone's leg is up and proven
+    r = DropInHandler()._end(_ctx(app))                      # "hang up", said in the room
+    assert r.text == "Okay, I stopped calling Mom."
+    release.set()
+    await asyncio.wait_for(task, 5)
+    assert await _wait(lambda: app.state.calls_ringing == {})
+    assert bridged == [] and room.dropin_peer is None and app.state.active_dropins == {}
+    assert not any('"dropin_start"' in t_ for t_ in room.ws.sent_text)
+    assert [(x["status"], x["end_reason"]) for x in await _log_rows()] == [("cancelled", "cancelled")]
+
+
+@requires_db
+async def test_a_parent_marked_a_child_rings_nothing_from_a_kids_room(db_session):
+    s = db_session
+    ids = await _house(s)
+    assert await calls_store.ringable_phones(s, ids["Mom"], kids_room_id="nursery") == ["mom-phone", "mom-tablet"]
+    # Marked a child without the parents list being tidied (kids_room.set_child
+    # tidies it; the rule holds anyway, as kids_room.authorize's does).
+    await s.execute(text("UPDATE people SET is_child = true WHERE id = :p"), {"p": ids["Mom"]})
+    assert await calls_store.ringable_phones(s, ids["Mom"], kids_room_id="nursery") == []
+
+
+@requires_db
+async def test_limits_refused_attempts_count_and_the_hourly_budget_is_per_room(db_session):
+    ids = await _house(db_session)
+    app = _app()
+    _room(app, "kitchen")
+    _room(app, "office")
+    reg = calls.registry(app)
+    h = DropInHandler()
+    # Nobody is reachable: every attempt is refused, and each one counts.
+    for _ in range(calls.ROOM_CALLS_MAX):
+        r = await h._call("mom", _ctx(app), None)
+        assert "isn't connected" in r.text
+    r = await h._call("mom", _ctx(app), None)
+    assert r.text == calls.TOO_MANY
+    # Six rings an hour from the kitchen to Mom don't stop the office.
+    for _ in range(calls.PERSON_RINGS_PER_HOUR):
+        reg._person_rings.setdefault(("kitchen", ids["Mom"]), __import__("collections").deque()).append(
+            __import__("time").monotonic())
+    assert not reg.person_may_be_rung(ids["Mom"], "kitchen")
+    assert reg.person_may_be_rung(ids["Mom"], "office")
+
+
+async def test_a_phone_starts_at_most_20_calls_an_hour(monkeypatch):
+    from domovoi.main import phone_dropin
+    from domovoi.tests.test_ws_gates import Upgrade
+
+    async def admitted(ws):
+        return "ok"
+    monkeypatch.setattr(admin_auth, "live_mic_websocket_admission", admitted)
+
+    async def not_kids(room_id):
+        return False
+    monkeypatch.setattr(kids_room, "is_kids_room", not_kids)
+
+    async def nobody(ws):
+        return None, {"kind": "phone_room"}
+    import domovoi.main as core_main
+    monkeypatch.setattr(core_main, "_phone_caller", nobody)
+    app = _app()
+    reg = calls.registry(app)
+    for _ in range(calls.PHONE_CALLS_PER_HOUR):
+        assert reg.phone_may_call("phone-abc")
+    up = Upgrade(app=app, query="phone_id=abc")
+    await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
+    assert up.error_code() == "rate"
+    # Another phone isn't held back.
+    assert reg.phone_may_call("phone-def")
+
+
+@requires_db
+async def test_cancel_the_call_with_no_call_says_so(db_session):
+    await _house(db_session)
+    app = _app()
+    _room(app)
+    from domovoi.handlers.dropin import _END_RE
+
+    assert _END_RE.match("cancel the call")
+    r = DropInHandler()._end(_ctx(app))
+    assert r.text == "You're not in a call right now." and not r.dropin_action

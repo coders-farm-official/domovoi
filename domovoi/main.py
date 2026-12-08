@@ -901,6 +901,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi import calls as _calls
 
     _calls.registry(app)
+    # No call survives a restart: a call-log row a crash left open is closed
+    # as failed, so the history never shows a call "live" forever.
+    try:
+        from domovoi import calls_store as _calls_store
+
+        async with session_scope() as _s:
+            _closed = await _calls_store.close_open_calls(_s)
+        if _closed:
+            log.info("calls: closed %d call(s) left open by the last run", _closed)
+    except Exception as _e:  # noqa: BLE001 — the history's tidiness never blocks a start
+        log.warning("calls: open call rows not closed at start (%s)", type(_e).__name__)
 
     # ── Core background work — the declarative worker registry (§4.5) ──
     # Worker start/stop is data, not hand-wired code: every core
@@ -11592,6 +11603,13 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     # Who is calling (1.6.0): a keyed phone's person, said to a rung room
     # and kept in the call log. A phone without a key still calls, as before.
     caller_label, log_fields = await _phone_caller(ws)
+    # At most 20 calls into rooms an hour from one phone (CALLS.md 8.4),
+    # counted by its device when its key names one, else by its phone_id.
+    from domovoi import calls as calls_mod
+
+    if not calls_mod.registry(ws.app).phone_may_call(str(log_fields.get("caller_device_id") or phone_id)):
+        await _refuse_ws(ws, "rate", f"/v1/dropin/{room_id}: too many calls from one phone")
+        return
     session = PhoneDropinSession(ws, phone_id=phone_id, target_room=room_id,
                                  caller_label=caller_label, call_log_fields=log_fields)
     # CORE-44: the credential that opened the call is read again every 30 s;
@@ -11707,13 +11725,10 @@ async def _calls_gate(ws: WebSocket, what: str) -> tuple[str, Any] | None:
     if not origin_allowed(ws.headers.get("origin")):
         await _refuse_ws(ws, "cross_origin", f"{what} from another Origin")
         return None
-    peer = ws.client.host if ws.client else ""
-    try:
-        public = net_safety.is_public_address(peer)
-    except ValueError:
-        public = False
-    if public:
-        await _refuse_ws(ws, "not_home_network", f"{what} from a public address")
+    # Fails closed: an address that can't be read isn't home. The web's
+    # ring-key route uses the same rule (net_safety.is_home_peer).
+    if not net_safety.is_home_peer(ws.client.host if ws.client else None):
+        await _refuse_ws(ws, "not_home_network", f"{what} not from the home network")
         return None
     verdict = await admin_auth_mod.live_mic_websocket_admission(ws)
     if verdict == "setup_required":
@@ -11766,9 +11781,13 @@ async def calls_listen(ws: WebSocket) -> None:
         await _refuse_ws(ws, "identity_unavailable", "calls listen: no server identity")
         return
     await ws.accept()
-    if not await calls.prove(ws, context=calls.LISTEN_CONTEXT, subject=dev.device_id,
-                             ring_key=dev.ring_key, fingerprint=fingerprint):
-        reg.limiter.fail(dev.device_id)
+    proof = await calls.prove(ws, context=calls.LISTEN_CONTEXT, subject=dev.device_id,
+                              ring_key=dev.ring_key, fingerprint=fingerprint)
+    if proof != calls.PROOF_OK:
+        # Only a signature that arrived and didn't verify counts toward the
+        # lockout; a dropped or late handshake doesn't.
+        if proof == calls.PROOF_BAD:
+            reg.limiter.fail(dev.device_id)
         try:
             await ws.close(code=calls.CLOSE_PROOF, reason=calls.PROOF_REASON)
         except Exception:  # noqa: BLE001 — already gone
@@ -11837,9 +11856,11 @@ async def calls_audio(ws: WebSocket, call_id: str) -> None:
         await _refuse_ws(ws, "no_such_call", f"{what}: no answered call for this phone")
         return
     await ws.accept()
-    if not await calls.prove(ws, context=calls.AUDIO_CONTEXT, subject=call_id, ring_key=dev.ring_key,
-                             fingerprint=fingerprint):
-        reg.limiter.fail(dev.device_id)
+    proof = await calls.prove(ws, context=calls.AUDIO_CONTEXT, subject=call_id, ring_key=dev.ring_key,
+                              fingerprint=fingerprint)
+    if proof != calls.PROOF_OK:
+        if proof == calls.PROOF_BAD:
+            reg.limiter.fail(dev.device_id)
         reg.fail_audio(call)
         try:
             await ws.close(code=calls.CLOSE_PROOF, reason=calls.PROOF_REASON)

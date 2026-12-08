@@ -2961,8 +2961,10 @@ same for `kids_room` (Android and iPhone show the raw code today).
   chime, music paused, the call log).
 * Who X is decides it, never a model: a room, then a person of the
   household, then a friend house ("I can't call other houses yet. You can
-  send them a message instead."), then anyone else ("I can only call rooms
-  and people in this house. I can't call phone numbers."). A room and a
+  send them a message instead."); a phone number gets "I can only call rooms
+  and people in this house. I can't call phone numbers." The call path takes
+  only those: anything else ("call the police", "ring the alarm", "call the
+  dog", "call me Bob") goes on through the rest of the router. A room and a
   person with one name: "There's a room and a person called Dad. Say "ring
   Dad's phone" for the person, or "drop in on the dad" for the room."
 * Typed chat, a phone's chat and the dashboard: "Calls start from a room or
@@ -2993,9 +2995,21 @@ the rule listen-in uses.
 | the room said "hang up" / "cancel the call" while it rang | "Okay, I stopped calling Mom." | `cancelled` |
 | too many calls | "That's a lot of calls. Try again in a few minutes." | (none) |
 
-Limits: a room starts at most 10 calls (any kind) in 10 minutes; one
-person is rung by one room at a time and at most 6 times an hour; a room
-that is ringing someone is busy for drop-ins.
+Limits: a room starts at most 10 calls (any kind) in 10 minutes, and a
+"call Mom" that was refused or found nobody reachable counts too; one
+person is rung by one room at a time, and at most 6 times an hour from any
+one room (each room has its own budget); a phone starts at most 20 calls
+into rooms an hour (`/v1/dropin` refuses the 21st with `rate`); a room that
+is ringing someone is busy for drop-ins.
+
+**"Home network only"** means the caller's address is not a public one
+(`net_safety.is_home_peer`, one rule for the core and the web): private ranges,
+loopback, link-local and the 100.64.0.0/10 shared range (a Tailscale tailnet counts
+as home); an address that can't be read is refused. **Its limit:** on a house whose
+core sits behind a NAT or a port proxy (the Windows install's WSL distro, a Docker
+port mapping) every caller looks private, so there "home only" rests on the
+household token, the device key and the ring key, not on the address.
+
 
 #### The ring key
 
@@ -3054,8 +3068,11 @@ domovoi-calls-listen-v1          (the audio socket: domovoi-calls-audio-v1)
 
 A wrong, late, malformed or missing signature (or a binary frame first)
 closes the socket with code **4401**, reason `ring_key_proof`. A challenge
-is good once. **Five failed proofs in ten minutes** refuse that device for
-ten minutes (`too_many_tries`, before a challenge).
+is good once. **Five bad signatures in ten minutes** refuse that device for
+ten minutes (`too_many_tries`, before a challenge). Only a `sig` that
+arrived and didn't verify counts: a timeout, a dropped socket, a binary,
+oversize or unreadable frame closes the socket the same way but doesn't
+count toward the lockout.
 
 #### `WS /v1/calls/listen` (core :6370): the ringing line
 
@@ -3066,7 +3083,7 @@ a `1008` close, before a challenge:
 | `code` | When |
 |---|---|
 | `unauthorized` / `setup_required` | no household credential / before setup |
-| `not_home_network` | the caller is on the public internet |
+| `not_home_network` | the caller's address is public, or can't be read |
 | `cross_origin` | a browser page from another origin |
 | `device_key_missing` | no device key, or one the house doesn't know |
 | `shared_screen` | the device is a shared screen |

@@ -184,11 +184,12 @@ _DELETE_BATCH = {
     # older, and so is anything a turn parked in it. conversation_log rows
     # still pointing at it lose the pointer (ON DELETE SET NULL). V030
     # indexes last_activity for this.
-    # The call log (V001, grown by V114): a finished call older than the
-    # cutoff. One still going (no end) stays.
+    # The call log (V001, grown by V114): every call that started before the
+    # cutoff. An open row that old is one a restart left behind (the core
+    # closes those at its start; this is the backstop), never a live call.
     "call_log": text(
         "DELETE FROM dropin_calls WHERE id = ANY(ARRAY("
-        "SELECT id FROM dropin_calls WHERE started_at < :cutoff AND ended_at IS NOT NULL "
+        "SELECT id FROM dropin_calls WHERE started_at < :cutoff "
         "ORDER BY started_at LIMIT :n))"
     ),
     "sessions_deleted": text(

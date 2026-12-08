@@ -5275,13 +5275,20 @@ together with its device (or the call) and the house's own fingerprint, the
 one the phone saved when it paired. So a copied device key alone can't
 answer Mom's calls, an old signature can't be replayed, and a look-alike
 house can't use the signature. Five wrong signatures in ten minutes lock the
-phone out for ten minutes. A new household token, a reset device key or
+phone out for ten minutes (a dropped or slow connection doesn't count). A new household token, a reset device key or
 removing the phone drops its ring key.
 
 **The phone checks the house first.** The app proves the house with its
 saved key (the same check away chat uses) before it sends the household
 token, the device key or a signature on the line that waits for calls, so a
 network that only looks like home learns nothing.
+
+**"Home network only"** means the phone's address isn't a public one:
+home ranges, and a Tailscale tailnet's addresses, count; an address that
+can't be read doesn't. On a house whose server sits behind a NAT or a port
+proxy (the Windows install, which runs the house in WSL, or a Docker port
+mapping) every caller looks like it's at home, so there "home only" rests
+on the household token, the phone's device key and its ring key.
 
 **A call's own id.** The answering phone opens the call's sound with an id
 of 32 random bytes that works once, for that phone only, within 10 seconds
@@ -5296,7 +5303,11 @@ a record of when someone was home.
 **Ask first.** Each room has **Ask first for calls from away and in quiet
 hours**, off by default. With it on, a call into that room during its quiet
 hours rings the room first ("Sam is calling from a phone. Should I let them
-in?") and opens only when someone there says yes. (Calls from away are a
+in?") and opens only when someone there says yes.
+
+**Limits.** A room starts at most 10 calls in 10 minutes (refused ones
+count); one room rings one person at most 6 times an hour; a phone calls
+rooms at most 20 times an hour. (Calls from away are a
 later part of 1.6.0.)
 
 **What it can't do.** Someone holding Mom's unlocked phone is Mom to the
