@@ -5423,9 +5423,14 @@ Future-proof. A call that can't connect says why, and the room is never
 disturbed. Before the house would ever send a packet to an address a phone
 offers, the address must be a public internet address that isn't the
 house's own: never one on the home network, a carrier's shared range, or a
-local or special one, so a phone (or a stolen one) can't aim the house at
-the home network. The core checks this, again after it learns its own
-public addresses, and the helper checks it a third time. The house opens
+local or special one, nor an IPv6 tunnel or translator address (Teredo,
+6to4, NAT64) that could carry a home-network address inside, so a phone
+(or a stolen one) can't aim the house at the home network. The core checks this, again after it learns its own
+public addresses, and the helper checks it a third time, refusing any of
+the house's own addresses on any port. Hanging up, or switching calls from
+away off, while a call connects stops it before the room is reached; a
+room that asks first stops ringing at once. A room never rings an away
+phone when the house can't carry the sound. The house opens
 its router mapping (UPnP) for the call only.
 
 **The sound from the internet is decoded in the helper**, never in the

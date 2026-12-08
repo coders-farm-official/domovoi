@@ -3240,18 +3240,21 @@ never does).
 | `call.answer` | `{"op", "call_id"}` | `RESP {}`, or `ERR already_answered` / `not_ringing`. Then send `call.media`; the room's call must be connected within 45 s. |
 | `call.decline` | `{"op", "call_id", "reason"?: "declined" \| "busy"}` | `RESP {}` |
 | `call.start` | `{"op", "room_id", "client_id"}` (a lower-case UUID): a phone calls a room, **from the app's open screen on an unlocked phone only** | `RESP {"call_id", "state": "connecting"}` (nothing reaches the room yet), or `ERR` below. Then send `call.media` within 20 s. |
-| `call.media` | `{"op", "call_id", "pub", "token_half", "pq_half", "candidates"}`: `pub`, `token_half`, `pq_half` 32 bytes each, unpadded base64url (43 characters); `candidates` at most 16 of `{"family": 4 \| 6, "kind": "lan" \| "ipv6" \| "upnp" \| "forward" \| "stun" \| "guess" \| "cached", "address", "port"}` | `RESP {"pub", "token_half", "pq_half", "candidates", "stun": [{"host", "port"}], "outside_lookups": bool, "go_delay_ms", "step": "punch" \| "dial"}` (the house's key, token half and `pq_half`, the same encoding; its internet-facing candidates, never its LAN addresses), and the request **stays open** for the call: `EVENT`s `{"type": "connected", "future_proof": bool}`, `{"type": "room_ringing", "label"}` (an ask-first room is being asked), `{"type": "open", "label"}` (the room is in the call), and last `{"type": "ended", "reason"}`, which ends it. `reason`: `ended`, `link_lost`, `damaged`, `no_direct_path`, `helper_down`, `calls_off`, `calls_away_off`, `declined`, `no_answer`, `target_busy`, `failed`. Before the `RESP`: `ERR no_direct_path` when no candidate passes the filter below, `ERR helper_down`, `ERR busy` (this call is already connecting). At most 2 per call (`ERR rate`). |
-| `call.result` | `{"op", "call_id", "connected": true, "step": "dial" \| "ipv6" \| "punch"}` or `{"op", "call_id", "connected": false, "reason": "no_direct_path" \| "link_lost" \| "timeout" \| "udp_blocked" \| "cancelled" \| "failed"}` | `RESP {}` |
+| `call.media` | `{"op", "call_id", "pub", "token_half", "pq_half", "candidates"}`: `pub`, `token_half`, `pq_half` 32 bytes each, unpadded base64url (43 characters); `candidates` at most 16 of `{"family": 4 \| 6, "kind": "lan" \| "ipv6" \| "upnp" \| "forward" \| "stun" \| "guess" \| "cached", "address", "port"}` | `RESP {"pub", "token_half", "pq_half", "candidates", "stun": [{"host", "port"}], "outside_lookups": bool, "go_delay_ms", "step": "punch" \| "dial"}` (the house's key, token half and `pq_half`, the same encoding; its internet-facing candidates, never its LAN addresses), and the request **stays open** for the call: `EVENT`s `{"type": "connected", "future_proof": bool}`, `{"type": "room_ringing", "label"}` (an ask-first room is being asked), `{"type": "open", "label"}` (the room is in the call), and last `{"type": "ended", "reason"}`, which ends it. `reason`: `ended`, `link_lost`, `damaged`, `no_direct_path`, `helper_down`, `calls_off`, `calls_away_off`, `declined`, `no_answer`, `target_busy`, `failed`. Before the `RESP`: `ERR no_direct_path` when no candidate passes the filter below, `ERR helper_down`, `ERR busy` (this call is already connecting), `ERR cancelled` (hung up, or the away connection closed, while it connected), `ERR calls_off` / `calls_away_off` (switched off meanwhile). A call stopped while it connects never reaches the room, and an ask-first room's ringing stops at once. At most 2 per call (`ERR rate`). |
+| `call.result` | `{"op", "call_id", "connected": true, "step": "dial" \| "ipv6" \| "punch"}` or `{"op", "call_id", "connected": false, "reason": "no_direct_path" \| "link_lost" \| "timeout" \| "udp_blocked" \| "cancelled" \| "failed"}` | `RESP {}`; `ERR not_ringing` from a phone that isn't the call's |
 | `call.hangup` | `{"op", "call_id"}` | `RESP {}` |
 
 **The phone's addresses are filtered** before the helper would send a
 single probe (Security's C3): never loopback, multicast, unspecified,
 link-local, reserved, broadcast or IPv4-mapped IPv6 (the friend-house
 rule), and only a **globally routable** address (no 10/8, 172.16/12,
-192.168/16, 100.64/10, fc00::/7), never one of the house's own, the family
+192.168/16, 100.64/10, fc00::/7, and no Teredo 2001::/32, 6to4 2002::/16
+or NAT64 64:ff9b::/96 and 64:ff9b:1::/48, which can carry a private IPv4
+address), never one of the house's own, the family
 matching the address, each once. Dropped ones are counted, never probed.
 After the house's NAT probe the list is filtered again with its public and
-mapped addresses, and the helper checks every address once more itself.
+mapped addresses, and the helper checks every address once more itself, refusing too any of the house's
+own addresses (LAN, IPv6, public, mapped) on any port.
 
 **The direct link** (CALLS.md 4): the phone is the initiator, the house
 the responder. The attempt id is the call id's first 16 bytes (the call
@@ -3281,9 +3284,9 @@ cancels echo."), `room_busy`, `kids_room`, `not_allowed` (the ring-only
 link), `no_direct_path` ("This network doesn't give the phone an address
 the house can reach."), `helper_down` ("This house can't carry calls from
 away right now."), `already_answered`, `not_ringing`, `busy` (one live away call
-per phone, two for the house), `rate` (`retry_after`; 20 calls into rooms
+per phone, two for the house, counting rooms' calls an away phone answered), `rate` (`retry_after`; 20 calls into rooms
 an hour per phone), `not_a_member` (an unclaimed phone or a shared screen),
-`unavailable`.
+`unavailable`, `cancelled` ("The call was ended before it connected.").
 
 **The ring-only link** (Android's "Ring this phone when I'm away", CALLS.md
 5.5): a connection whose **first** request is `{"op": "call.listen",
@@ -3293,7 +3296,8 @@ an hour per phone), `not_a_member` (an unclaimed phone or a shared screen),
 not_allowed`. A ring-only listen that isn't the connection's first request
 is `ERR not_allowed`. The house closes it after `CALLS_RING_LINK_MAX_AGE_H`
 hours (24) with `BYE {"code": "max_age"}` (a new `BYE` code), never during
-a call; then make a fresh handshake. It never lives past 26 hours. Nothing
+a call; then make a fresh handshake. It never lives past 26 hours (38
+while a call's `call.media` is open on it). Nothing
 records when a phone's link was up.
 
 **Who is rung away:** a household member's own phone (claimed, not a
