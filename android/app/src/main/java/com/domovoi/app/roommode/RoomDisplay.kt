@@ -183,13 +183,47 @@ fun RoomDisplay(
             // A result's thumbnail, from the room's own server, no credential.
             loadImage = { path -> source?.art(path)?.let { decodeArt(it) } },
         )
-        val inner = Modifier.fillMaxSize().offset(drift.x.dp, drift.y.dp).padding(if (s.compact) 16.dp else 24.dp)
-        when (s.layout) {
-            Layout.PORTRAIT -> Portrait(inner, label, where, status, running, s, c, art, update, actions)
-            Layout.LANDSCAPE -> Landscape(inner, label, where, status, running, s, c, art, update, actions)
+        Column(Modifier.fillMaxSize()) {
+            // A kids' room listen-in (1.6.0): first, outside everything that
+            // scrolls, drifts or dims, so no card, reply or night hour can
+            // cover or fade it, and nothing on it can be tapped away.
+            s.listening?.let { ListeningBanner(it, s.compact) }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val inner = Modifier.fillMaxSize().offset(drift.x.dp, drift.y.dp).padding(if (s.compact) 16.dp else 24.dp)
+                when (s.layout) {
+                    Layout.PORTRAIT -> Portrait(inner, label, where, status, running, s, c, art, update, actions)
+                    Layout.LANDSCAPE -> Landscape(inner, label, where, status, running, s, c, art, update, actions)
+                }
+            }
         }
     }
 }
+
+/** "Sam is listening": solid red with white words at full brightness, day
+ *  or night (not from [roomColors], which dims at night). Read out at once
+ *  by a screen reader. */
+@Composable
+private fun ListeningBanner(text: String, compact: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().background(ListeningRed).padding(horizontal = 20.dp, vertical = if (compact) 12.dp else 18.dp)
+            .clearAndSetSemantics {
+                contentDescription = text
+                liveRegion = LiveRegionMode.Assertive
+            },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(12.dp).clip(CircleShape).background(Color.White))
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text, color = Color.White, fontSize = if (compact) 22.sp else 28.sp, fontWeight = FontWeight.Bold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** The listen-in line's red: the same at night as by day. */
+internal val ListeningRed = Color(0xFFD32F2F)
 
 private class DisplayActions(
     val onMute: () -> Unit,

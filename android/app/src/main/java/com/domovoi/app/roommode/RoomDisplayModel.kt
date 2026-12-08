@@ -72,6 +72,10 @@ object RoomDisplayModel {
         val lockHint: String? = null,
         /** Photo and video results asked for here (1.5.0); null: none. */
         val media: Media? = null,
+        /** "Sam is listening" (a kids' room listen-in, 1.6.0): drawn in red
+         *  above everything, never dimmed, never covered by a card; null
+         *  while nobody listens. */
+        val listening: String? = null,
     ) {
         /** Anything for the second column of a landscape screen. */
         val hasCards: Boolean get() =
@@ -173,7 +177,7 @@ object RoomDisplayModel {
             amPm = if (i.use24h) null else DateTimeFormatter.ofPattern("a", i.locale).format(local),
             date = dayAndDate(local, i.locale),
             ring = ring,
-            voiceLabel = RoomStatusText.label(ring),
+            voiceLabel = if (i.status?.listenIn != null && ring == RoomStatusText.Ring.CALL) RoomStatusText.LISTENING_IN else RoomStatusText.label(ring),
             detail = if (i.needsLock) RoomStatusText.NEEDS_LOCK else RoomStatusText.detail(i.status, i.running, i.wakeWord),
             approvalCode = i.approvalCode?.takeIf { i.running },
             primary = when {
@@ -200,6 +204,9 @@ object RoomDisplayModel {
             timersFirst = timers.firstOrNull()?.let { it.second < URGENT_TIMER_MS } == true,
             lockHint = RoomStatusText.LOCK_HINT.takeIf { i.lockHint && !i.needsLock },
             media = feed?.media?.takeIf { since < it.expiresInMs }?.let { media(it, i.locale) },
+            // Whatever else is on the screen, at any hour: never gated on
+            // the feed, the night or the cards.
+            listening = RoomStatusText.listeningBanner(i.status),
         )
     }
 
