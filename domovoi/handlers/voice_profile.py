@@ -1832,10 +1832,10 @@ class VoiceProfileHandler(Handler):
                 return name
             # As speech says it: "Amber Bee" is the household's Amber B,
             # "Joe Junior" its Joe Jr (person_names.person_key, 1.6.0).
-            spoken = await repo.find_spoken(name)
-            if len(spoken) == 1:
-                log.info("heard name %r taken as the household's %r", said(name), spoken[0][1])
-                return spoken[0][1]
+            matches = await repo.find_spoken(name)
+            if len(matches) == 1:
+                log.info("heard name %r taken as the household's %r", said(name), matches[0][1])
+                return matches[0][1]
         except Exception as e:
             log.warning("PeopleRepository.find_by_name failed: %s", e)
             return name
