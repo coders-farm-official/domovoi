@@ -707,6 +707,23 @@ async def test_2_photos_an_album_cant_send_are_not_offered_again_and_again(fh) -
     assert (ids["trip/broken.jpg"], "refused") in skips
 
 
+async def test_2_a_photo_with_an_edit_goes_as_the_edit(fh) -> None:
+    """HEIC-ON-PHONE section 6 (V115): a photo goes as the member Photos
+    shows, the edit when there is one (else the JPEG copy), once."""
+    lib = fh.lib
+    (lib.root / "trip/IMG_7.HEIC").write_bytes(b"\x00" * 50)
+    (lib.root / "trip/IMG_7.jpg").write_bytes(_jpeg(color=(1, 2, 3)))
+    (lib.root / "trip/IMG_7-Edited.JPG").write_bytes(_jpeg(color=(9, 9, 9)))
+    (lib.root / "trip/DSC_1.jpg").write_bytes(_jpeg(color=(4, 5, 6)))        # an original JPEG
+    (lib.root / "trip/dsc_1-edited.jpg").write_bytes(_jpeg(color=(7, 8, 9)))  # and its edit
+    await _sync(lib)
+    ids = {r[1]: int(r[0]) for r in await _q("SELECT id, rel_path FROM media_items")}
+    edit, jpeg_edit = ids["trip/IMG_7-Edited.JPG"], ids["trip/dsc_1-edited.jpg"]
+    async with session_scope() as s:
+        got = await shares.pick(s, [ids["trip/IMG_7.HEIC"], ids["trip/IMG_7.jpg"], edit, ids["trip/DSC_1.jpg"]])
+    assert sorted(got.ids) == sorted([edit, jpeg_edit]) and got.heic == 0
+
+
 async def test_3_an_offer_cant_target_this_houses_own_album_or_a_list(fh) -> None:
     async with session_scope() as s:
         aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
