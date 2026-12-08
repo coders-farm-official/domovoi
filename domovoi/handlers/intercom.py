@@ -712,6 +712,7 @@ def _person_as_said(name: str | None, stored: str) -> str:
     STORED name. Speech forms of the full name ("Joe Junior", "Amber Bee",
     a glued "Amberby") are read back as the household writes it ("Joe Jr",
     "Amber B"), never as heard (testing, 2026-12-07)."""
+    stored = house_names.spoken_name(stored)        # "Joe Jr", never "Joe Jr." (TTS)
     said_key, stored_key = house_names.person_form(name or ""), house_names.person_form(stored)
     if not said_key or said_key == stored_key:
         return stored

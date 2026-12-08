@@ -419,6 +419,42 @@
       "note": "1.6.0 names, real STT: 'Call Joe J. R.'; it is Joe Jr"
     },
     {
+      "utterance": "Call dojr.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT (slow 'Call Joe J R.'): one word nobody is called; answered plainly, never guessed as Joe Jr (the name hint should stop this transcript)"
+    },
+    {
+      "utterance": "Call JoJ or...",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Joe J. R.' trailing off; it is Joe Jr"
+    },
+    {
+      "utterance": "Call Amber be.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: 'Call Amber B.'; it is Amber B"
+    },
+    {
+      "utterance": "Call Ambly.",
+      "handler": "dropin",
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT: one word nobody is called; never Amber B or Amber C (answered plainly)"
+    },
+    {
+      "utterance": "Call and proceed.",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT dropped 'Amber' from 'Call Amber C.': no name, never a call"
+    },
+    {
+      "utterance": "Call and receive.",
+      "handler": null,
+      "tags": ["action"],
+      "note": "1.6.0 names, real STT dropped 'Amber' from 'Call Amber C.': no name, never a call"
+    },
+    {
       "utterance": "Call Amber Bee, please.",
       "handler": "dropin",
       "tags": ["action"],

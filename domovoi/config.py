@@ -955,6 +955,11 @@ class Settings(BaseSettings):
     # path as before. false = the 30 s path always. Applies on the next
     # transcription.
     whisper_short_window_enabled: bool = True
+    # The household's names as a hint to speech-to-text on voice commands
+    # (domovoi/stt_hints.py, 1.6.0): people's full names and room names,
+    # so "Call Amber C." isn't heard as "Call and proceed.". Never on other
+    # audio; a hint that comes back on silence is dropped. false = no hint.
+    stt_name_hints_enabled: bool = True
     # The second hearing: a short-window transcript that would go to the
     # tool router (no fast path, not a yes/no, not a plain question) is
     # decoded again on the 30 s path and that text is routed — it is

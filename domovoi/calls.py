@@ -566,7 +566,9 @@ async def run_line(reg: CallRegistry, line: ListenLine) -> None:
 
 
 def _said_name(name: str | None) -> str:
-    n = (name or "").strip()
+    from domovoi.person_names import spoken_name
+
+    n = spoken_name(name)          # "Joe Jr", never "Joe Jr." (TTS says the dot)
     return n[:80] if n else "They"
 
 
