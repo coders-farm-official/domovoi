@@ -81,12 +81,14 @@
          one-line reason, all optional (refused: the chat says it can't and
          never asks again): approximate location for "where am I" (the
          last fix Android has; never in the background, never sent
-         anywhere), precise location only for the Wi-Fi network's name, contacts for calling or texting someone by
+         anywhere), contacts for calling or texting someone by
          name (the contact picker works without it), the phone's own
          calendar to read it. Never SMS, the call log, notifications,
-         usage stats or accessibility. -->
+         usage stats or accessibility. Approximate location only: the app
+         never asks for precise location, so the chat can't read the
+         Wi-Fi network's name (ManifestPermissionsTest checks the merged
+         manifest). -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- A phone chat's timers and alarms go to the Clock app

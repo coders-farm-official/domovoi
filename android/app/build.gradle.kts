@@ -924,6 +924,16 @@ androidComponents {
             report.set(layout.buildDirectory.file("reports/native-alignment/${variant.name}.txt"))
         }
         tasks.matching { it.name == "assemble$cap" }.configureEach { dependsOn(alignment) }
+        // The variant's merged manifest (the app's own plus every library's),
+        // as the APK carries it: ManifestPermissionsTest holds its
+        // permissions, so a library can't add a location permission unseen.
+        val mergedManifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
+        tasks.withType<Test>().matching { it.name == "test${cap}UnitTest" }.configureEach {
+            inputs.file(mergedManifest).withPathSensitivity(PathSensitivity.NONE).withPropertyName("mergedManifest")
+            jvmArgumentProviders.add(CommandLineArgumentProvider {
+                listOf("-Ddomovoi.merged_manifest=${mergedManifest.get().asFile.absolutePath}")
+            })
+        }
     }
 }
 
