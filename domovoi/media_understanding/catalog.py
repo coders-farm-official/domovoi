@@ -380,6 +380,20 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
     if not w.root_ok:
         await _mark_absent(s, lib)
         return stats
+    # A file received from a friend house whose bytes are the friend's is
+    # never catalogued, wherever it was moved (FRIEND-SHARES 2.4 step 3,
+    # security F2): no photo understanding, no poster, no faces open it in
+    # the house. A row it had before it was marked goes at once.
+    from domovoi.friend_houses import received_files
+
+    raw = await received_files.raw_rels(s, lib.id)
+    if raw:
+        found = {rel: v for rel, v in found.items() if rel not in raw}
+        had = (await s.execute(text(
+            "SELECT rel_path FROM media_items WHERE library_id = :l AND rel_path = ANY(:r)"),
+            {"l": lib.id, "r": sorted(raw)})).scalars().all()
+        for rel in had:
+            stats["excluded"] += await delete_under(s, lib.id, rel, park=True)
     stats["files"] = len(found)
     walked_before = (await s.execute(text(
         "SELECT walked_at IS NOT NULL FROM media_libraries WHERE library_id = :l"), {"l": lib.id})).scalar()

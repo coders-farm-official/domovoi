@@ -350,10 +350,28 @@ def _meta(raw: str) -> dict[str, Any]:
     return meta
 
 
+async def _not_from_friend(m: dict[str, Any]) -> None:
+    """A print that names a Files file marked as received from a friend
+    house is refused: the house doesn't render a friend's file (security
+    F2). Files hides Print on one; this is the server's own check."""
+    lib, path = str(m.get("library_id") or ""), str(m.get("path") or "")
+    if not lib or not path:
+        return
+    from domovoi.friend_houses import received_files
+
+    real = "core:documents" if lib == "core:other" else lib
+    if await received_files.raw_now(real, path.replace("\\", "/").strip("/")):
+        raise HTTPException(status_code=409, detail={
+            "code": "received_item",
+            "message": "This file came from a friend's house, so Domovoi doesn't print it. "
+                       "Make your own copy first."})
+
+
 @router.post("/v1/print/preview", dependencies=DEVICE)
 async def print_preview(request: Request, file: UploadFile = File(...), meta: str = Form("{}")) -> dict[str, Any]:
     _budget(PREVIEW_LIMITER, request, "print previews")
     m = _meta(meta)
+    await _not_from_friend(m)
     src = await _spool(file)
     try:
         return await jobs.preview(src, filename=m["filename"] or file.filename or "", title=m["title"],
@@ -367,6 +385,7 @@ async def print_preview(request: Request, file: UploadFile = File(...), meta: st
 @router.post("/v1/print/jobs", dependencies=DEVICE, status_code=202)
 async def print_submit(request: Request, file: UploadFile = File(...), meta: str = Form("{}")) -> dict[str, Any]:
     m = _meta(meta)
+    await _not_from_friend(m)
     src = await _spool(file)
     try:
         return await jobs.submit(

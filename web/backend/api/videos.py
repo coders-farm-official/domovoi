@@ -406,6 +406,12 @@ def _poster_cache_key(library_id: str, rel: str, st_size: int, st_mtime_ns: int)
     return h
 
 
+async def _received_guard(lib: Any, target: Path, make: Any) -> media_thumbs.Outcome:
+    from domovoi.friend_houses import received_files
+
+    return await received_files.unless_received(lib.id, lib.root_path, target, make)
+
+
 async def _extract_poster(src: Path, dest: Path) -> media_thumbs.Outcome:
     """One scaled poster frame via ffmpeg, one open: a fixed seek of
     :data:`POSTER_SEEK_SEC` (past a black lead-in), then the first frame
@@ -519,8 +525,10 @@ async def poster(
     resp = media_thumbs.answer(
         key=key, kind="poster", out=jpg, sentinel=sentinel, media_type="image/jpeg",
         request_v=v if isinstance(v, str) else None, if_none_match=inm,
-        make=(lambda: _make_walked_poster(lib, path, jpg)) if walked is not None
-        else (lambda: _extract_poster(target, jpg)),
+        # A video received from a friend house gets no poster made here (F2).
+        make=(lambda: _received_guard(lib, target, lambda: _make_walked_poster(lib, path, jpg)))
+        if walked is not None
+        else (lambda: _received_guard(lib, target, lambda: _extract_poster(target, jpg))),
         ident={"kind": "poster", "library_id": library_id, "path": path},
         est_bytes=min(size, media_thumbs.POSTER_READ_EST) if size else media_thumbs.POSTER_READ_EST,
     )
