@@ -64,12 +64,17 @@ MAX_AGE_DAYS = 30
 BUILD_TIMEOUT_SEC = 900.0
 
 SOURCES = (
+    # The notices for code compiled inside a module (libopus, BSD-3-Clause):
+    # in the image at /opt/fh-direct/THIRD_PARTY_NOTICES.txt.
+    "THIRD_PARTY_NOTICES.txt",
     "package.json",
     "package-lock.json",
+    "src/call.js",
     "src/control.js",
     "src/link.js",
     "src/main.js",
     "src/nat.js",
+    "src/opus.js",
     "src/pq.js",
     "src/probe.js",
     "src/stun.js",

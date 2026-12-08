@@ -46,6 +46,35 @@ function usable (address, { loopbackOk = false } = {}) {
   return false
 }
 
+// A PHONE's candidate for a call from away (CALLS.md 8.2, Security's C3),
+// checked here again after core: `usable`, and globally routable only: no
+// private or shared IPv4 (RFC 1918, 100.64/10), no documentation or
+// benchmarking range, IPv6 only from 2000::/3, never 2001:db8::/32 and
+// never a tunnel or translator (Teredo, 6to4, NAT64) that can hide one.
+// `loopbackOk` is for tests.
+function usablePhone (address, { loopbackOk = false } = {}) {
+  if (!usable(address, { loopbackOk })) return false
+  if (net.isIPv4(address)) {
+    const [a, b, c] = v4(address)
+    if (a === 127) return loopbackOk
+    if (isPrivate4(address) || isCarrierNat(address)) return false
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return false // 192.0.0/24, 192.0.2/24
+    if (a === 198 && (b === 18 || b === 19)) return false // benchmarking
+    if (a === 198 && b === 51 && c === 100) return false
+    if (a === 203 && b === 0 && c === 113) return false
+    return true
+  }
+  if (!isGlobal6(address)) return false
+  const raw = ipv6Bytes(address)
+  if (raw[0] === 0x20 && raw[1] === 0x01 && raw[2] === 0x0d && raw[3] === 0xb8) return false // documentation
+  // Tunnels and translators that can carry a private IPv4 address inside:
+  // Teredo 2001::/32, 6to4 2002::/16, NAT64 64:ff9b::/96 and 64:ff9b:1::/48.
+  if (raw[0] === 0x20 && raw[1] === 0x01 && raw[2] === 0x00 && raw[3] === 0x00) return false
+  if (raw[0] === 0x20 && raw[1] === 0x02) return false
+  if (raw[0] === 0x00 && raw[1] === 0x64 && raw[2] === 0xff && raw[3] === 0x9b) return false
+  return true
+}
+
 function isGlobal6 (address) {
   if (!net.isIPv6(address) || address.includes('.') || address.includes('%')) return false
   const raw = ipv6Bytes(address)
@@ -105,4 +134,4 @@ function routerSituation (externalFromRouter, stunAddress) {
   return out
 }
 
-module.exports = { usable, isCarrierNat, isPrivate4, isGlobal6, localAddresses, classify, routerSituation }
+module.exports = { usable, usablePhone, isCarrierNat, isPrivate4, isGlobal6, localAddresses, classify, routerSituation }

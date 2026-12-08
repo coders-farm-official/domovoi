@@ -119,6 +119,9 @@ class PhoneDropinSession:
         # Peer surface StreamSession's drop-in code touches:
         self.dropin_peer: Any = None
         self.dropin_call_id: int | None = None
+        # A phone's call from away (domovoi/calls_away_media.py) says so:
+        # the room's "Ask first for calls from away" then applies.
+        self.away = bool(getattr(type(self), "away", False))
         self._dropin_last_audio: float = 0.0
         self._dropin_silence_task: asyncio.Task[None] | None = None
 
@@ -174,6 +177,10 @@ class PhoneDropinSession:
         while loop.time() < deadline:
             if self.dropin_peer is not None:
                 return True
+            if getattr(self.ws, "closed", False) is True:
+                # The caller is gone (an away call hung up, or its switch
+                # went off): stop ringing the room now.
+                break
             if ask_id is not None:
                 now = dropin_common.ask_for(app, self.target_room)
                 if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:
@@ -225,7 +232,7 @@ class PhoneDropinSession:
             # from away and in quiet hours" is on, in its quiet hours
             # (1.6.0, off by default).
             if (getattr(settings, "dropin_accept_mode", "auto") == "ring"
-                    or await calls_store.asks_first_now(self.target_room)):
+                    or await calls_store.asks_first_now(self.target_room, away=self.away)):
                 # Ring mode: the room decides. Nothing is bridged until
                 # someone there answers their own satellite, so the phone
                 # hears silence, not the room, while it waits.

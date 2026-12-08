@@ -65,5 +65,13 @@ async def away_state(device: str | None = Query(None, max_length=64)) -> dict[st
 
     # ``pq``: the house speaks DAC2 (core and listener passed the ML-KEM
     # check, PQ-HYBRID M2), so the web signs v2 documents.
+    # ``calls``: this house carries calls from away right now (CALLS.md
+    # 8.2): the switches on and the helper running with its codec; the web
+    # then puts ``"calls": 1`` in the signed status document.
+    from domovoi import calls_away
+    from domovoi.config import settings
+
+    calls = bool(getattr(settings, "dropin_enabled", True) and getattr(settings, "calls_away_enabled", True)
+                 and calls_away.audio_ready())
     return {"state": service.away_status(device), "seconds_left": service.away_seconds_left(device),
-            "pq": service.away_pq_ready()}
+            "pq": service.away_pq_ready(), "calls": calls}

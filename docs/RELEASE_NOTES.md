@@ -31,7 +31,14 @@ lands.
   kids' room; a call from one rings only phones confirmed there. Calls are
   never recorded; the call list (who, which room, when, how it ended) is
   under each room's drop-in and on each person's page. Phones need the
-  1.6.0 apps to ring.
+  1.6.0 apps to ring. Calls from away: ringing a phone that's away with
+  the app open, or on Android's opt-in ring-only link, and a phone calling a
+  room. The ringing goes over the away chat link; the sound goes on a
+  direct, encrypted link through fast transfer (Friend Houses), shown as
+  "Future-proof" on the phone when it is. Works best when the router has
+  UPnP on or a port forward; a call that can't connect says why, and the
+  room is never disturbed. Settings → Drop-in → "Calls from away" turns it
+  off.
 * **Is my house OK?** One sentence on Home, in Settings → System → Health
   and by voice or typed chat ("is my house OK?"), from what the house
   already tracks: database, freezes, speech, disk, rooms online, container
@@ -154,6 +161,14 @@ lands.
 
 ### Operator notes
 
+* Calls from away (no migration): seven `call.*` requests on the away chat
+  link, a new `BYE max_age` code for the ring-only link, settings
+  `CALLS_AWAY_ENABLED` (on, now also a dashboard switch) and
+  `CALLS_RING_LINK_MAX_AGE_H` (24). The listener's image changes (wire and
+  listener sources). The fast-transfer helper gains a call mode and a new
+  piece, libopus 1.5.2, built from xiph's release to WebAssembly during
+  vendoring (no new npm package): its vendored files and pin change. A live call slows fast
+  transfers to 4 Mbit/s while it lasts.
 * Calls (V114): `devices.ring_key_pub` / `ring_key_at`, the `call_prefs`
   table, `rooms.calls_ask_first`, and the call log's columns on
   `dropin_calls` (`kind`, `caller_person_id`, `callee_person_id`,

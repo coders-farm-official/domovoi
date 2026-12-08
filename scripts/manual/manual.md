@@ -429,11 +429,19 @@ phone app's calls settings each person chooses **Rooms can ring me** and
 **Don't ring me**; on the dashboard an admin can turn ringing off for anyone
 ([Settings → Household → People](#settings/people), the person, **calls**). Each room's
 **Settings** has **Ask first for calls from away and in quiet hours** *(admin, off by
-default)*: with it on, a call into that room in its quiet hours asks the room first.
+default)*: with it on, a call into that room in its quiet hours, or any call from a phone
+that's away, asks the room first.
 Nobody can call into a kids' room; a child there can call out, and then only
 the phones confirmed for that room ring. Calls are never recorded; a room's
 recent calls show under **drop in** on its Overview, and each person sees
 their own on their page. Calls start from a room: typed chat can't call.
+A phone that's away from home can call rooms and be rung by them too. The
+ringing goes over the house's private away link; the sound goes directly
+between the phone and the house, so it needs **fast transfer** on in
+[Settings → Household → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
+port forward. A call that can't connect says why. Turn it off in
+[Settings → System → Advanced](#settings/advanced), **show the settings**,
+**Drop-in**, **Calls from away** *(admin)*.
 
 **Kids' room** *(admin)*: on the dashboard, [Settings → Household → Rooms](#settings/rooms), open the
 room, then **Settings** → **This is a kids' room**, and pick its parents. A parent, or

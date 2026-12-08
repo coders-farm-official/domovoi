@@ -854,8 +854,10 @@ async def test_a_guest_phone_cant_listen_along(house, monkeypatch) -> None:
 
 
 def test_away_chat_has_no_listen_op() -> None:
-    """Home network only in 1.5.0: the away REQ op list has no listen op
-    (and the stream is a LAN address anyway)."""
+    """Home network only in 1.5.0: the away REQ op list has no music
+    listen op (and the stream is a LAN address anyway). Calls from away
+    (1.6.0) have their own ``call.listen``: waiting to be rung, not music."""
     from domovoi.away import wire
 
-    assert not [op for op in wire.OPS if "listen" in op or "music" in op]
+    assert not [op for op in wire.OPS
+                if not op.startswith("call.") and ("listen" in op or "music" in op)]

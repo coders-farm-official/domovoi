@@ -266,13 +266,13 @@ async def test_the_state_route_says_what_the_core_knows(monkeypatch) -> None:
     monkeypatch.setitem(svc._AWAY, "state", "ready")
     monkeypatch.setitem(svc._AWAY, "authorized", frozenset({_phone(1).file_id, _phone(2).file_id}))
     monkeypatch.setitem(svc._AWAY, "publishing", {_phone(2).file_id: (svc.time.monotonic() + 60, "")})
-    assert await routes.away_state("android-1") == {"state": "ready", "seconds_left": None, "pq": False}
+    assert await routes.away_state("android-1") == {"state": "ready", "seconds_left": None, "pq": False, "calls": False}
     said = await routes.away_state("android-2")
     assert said["state"] == "publishing" and type(said["seconds_left"]) is int and 59 <= said["seconds_left"] <= 60
-    assert await routes.away_state("android-9") == {"state": "starting", "seconds_left": None, "pq": False}  # waits for a reload
+    assert await routes.away_state("android-9") == {"state": "starting", "seconds_left": None, "pq": False, "calls": False}  # waits for a reload
     monkeypatch.setitem(svc._AWAY, "state", None)
-    assert await routes.away_state("android-1") == {"state": None, "seconds_left": None, "pq": False}
-    assert await routes.away_state(None) == {"state": None, "seconds_left": None, "pq": False}
+    assert await routes.away_state("android-1") == {"state": None, "seconds_left": None, "pq": False, "calls": False}
+    assert await routes.away_state(None) == {"state": None, "seconds_left": None, "pq": False, "calls": False}
 
 
 

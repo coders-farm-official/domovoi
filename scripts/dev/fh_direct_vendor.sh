@@ -17,7 +17,9 @@
 #   2. npm ci --ignore-scripts: exactly the lockfile, integrity hashes
 #      checked, no package's own scripts run;
 #   3. nothing banned in node_modules at any depth (hyperswarm, hyperdht,
-#      dht-rpc, blind-relay, @hyperswarm/dht: TRANSPORT.md 1.2);
+#      dht-rpc, blind-relay, @hyperswarm/dht: TRANSPORT.md 1.2), and no
+#      codec package; then the call codec, libopus built from its release
+#      (scripts/dev/fh_direct_opus.sh), into node_modules/.libopus/;
 #   4. a byte-for-byte reproducible tar: names sorted, one fixed time, owner
 #      and group 0, modes normalised, and npm's own bookkeeping file
 #      (node_modules/.package-lock.json, which differs between npm
@@ -40,16 +42,39 @@ python3 -I "$ROOT/scripts/dev/fh_direct_lockcheck.py"
 (cd "$HELPER" && npm ci --ignore-scripts --no-audit --no-fund)
 
 for p in hyperswarm hyperdht dht-rpc blind-relay @hyperswarm/dht; do
-  if find "$HELPER/node_modules" -type d -path "*/node_modules/$p" | grep -q .; then
+  if [ -n "$(find "$HELPER/node_modules" -type d -path "*/node_modules/$p")" ]; then
     echo "::error::$p is in node_modules"
     exit 1
   fi
 done
+
+# The call codec: libopus built from its release by our own script (no
+# package carries it), into node_modules/.libopus/, so the tar and its pin
+# cover it. No codec package may be in the tree.
+for codec in opusscript @evan/opus @discordjs/opus; do
+  if [ -e "$HELPER/node_modules/$codec" ]; then
+    echo "::error::$codec is in node_modules: the codec is our own libopus build"
+    exit 1
+  fi
+done
+rm -rf "$HELPER/node_modules/.libopus"
+bash "$ROOT/scripts/dev/fh_direct_opus.sh" "$HELPER/node_modules/.libopus/opus.wasm"
 
 rm -f "$HELPER/node_modules/.package-lock.json"
 tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \
   --mode='u+rwX,go+rX,go-w' --format=gnu \
   -C "$HELPER" -cf "$OUT" node_modules
 sha256sum "$OUT"
+# The tar carries our opus.wasm, and no codec package. The listing is read
+# whole first: `tar -tf | grep -q` stops reading at the first match, tar
+# then dies on the closed pipe ("stdout: write error"), and pipefail turns
+# a found file into a failure.
+listing=$(tar -tf "$OUT")
+grep -qx 'node_modules/.libopus/opus.wasm' <<<"$listing" \
+  || { echo "::error::the tar has no node_modules/.libopus/opus.wasm"; exit 1; }
+if grep -Eq '^node_modules/(opusscript|@evan/opus|@discordjs/opus)/' <<<"$listing"; then
+  echo "::error::a codec package is in the tar"
+  exit 1
+fi
 
 python3 -I "$ROOT/domovoi/friend_houses/direct_vendor.py" check "$OUT"

@@ -16,6 +16,8 @@ const SecretStream = require('@hyperswarm/secret-stream')
 const control = require('./control')
 const nat = require('./nat')
 const transfer = require('./transfer')
+const call = require('./call')
+const opus = require('./opus')
 const { Endpoint } = require('./link')
 const { Router } = require('./upnp')
 
@@ -26,9 +28,14 @@ const DEFAULT_PORT = 6372
 const OUTBOX = '/var/lib/fh-direct/out'
 const INBOX = '/var/lib/fh-direct/in'
 const ATTEMPT_TTL_MS = 5 * 60 * 1000
+// While a call is live, a share is paced to this (Mbit/s), so the call's
+// ~50 kbit/s each way always has room (CALLS.md 4.6).
+const CALL_SHARE_MBIT = 4
+// At most this many calls at once (CALLS.md 8.4: two for the house).
+const CALLS_MAX = 2
 
 class Helper {
-  constructor ({ port = DEFAULT_PORT, write, log, router, endpoint, loopbackOk = false, localAddresses, outbox = OUTBOX, inbox = INBOX } = {}) {
+  constructor ({ port = DEFAULT_PORT, write, log, router, endpoint, loopbackOk = false, localAddresses, outbox = OUTBOX, inbox = INBOX, codec } = {}) {
     this.port = port
     this.outbox = outbox
     this.inbox = inbox
@@ -41,6 +48,12 @@ class Helper {
     this.prepared = new Map() // attempt hex -> { keyPair, token, at }
     this.live = new Map() // attempt hex -> { attempt, stream, mux }
     this.bound = false
+    // Calls from away (1.6.0): call hex -> { session, attempt hex, codec }.
+    // `codec` (tests) makes one codec per call; else Opus, when it loads.
+    this.calls = new Map()
+    this.publicAddresses = new Set() // from the last NAT probe
+    this.newCodec = codec || (() => new opus.OpusCodec())
+    this.callsAvailable = codec ? true : opus.available()
   }
 
   _own () {
@@ -76,7 +89,7 @@ class Helper {
   }
 
   async _hello () {
-    return { ev: 'hello', version: VERSION, port: this.port, bound: this.bound }
+    return { ev: 'hello', version: VERSION, port: this.port, bound: this.bound, calls: this.callsAvailable }
   }
 
   async _probe_nat (o) {
@@ -117,6 +130,8 @@ class Helper {
       if (a) answers.push(a)
     })
     report.mapped = answers[0] ? { address: answers[0].address, port: answers[0].port } : null
+    // The house's public faces, kept for a call's phone check (any port).
+    this.publicAddresses = new Set([report.external, report.mapped && report.mapped.address].filter(Boolean))
     // Two servers asked and neither answered: outgoing UDP is blocked here
     // (TRANSPORT.md 5, "This network doesn't allow direct connections"),
     // unless the router took a mapping, which says otherwise.
@@ -155,6 +170,14 @@ class Helper {
     const p = this.prepared.get(k)
     if (!p) throw Object.assign(new Error('unknown attempt'), { code: 'cancelled' })
     if (!this.bound) throw Object.assign(new Error('port'), { code: 'helper_down' })
+    if (o.purpose === 'call') {
+      // A phone's candidates (CALLS.md 8.2): never this house, on any port
+      // (its LAN and IPv6 addresses, its public and mapped ones). Core
+      // checked this; here again. Nothing left: no step at all.
+      const own = new Set([...this._own(), ...this.publicAddresses])
+      o.remote = o.remote.filter(c => !own.has(c.address))
+      if (!o.remote.length) return { ev: 'step', ok: false, step: o.step, reason: 'no_packets' }
+    }
     let live = this.live.get(k)
     if (!live) {
       const attempt = this.ep.attempt({
@@ -231,7 +254,8 @@ class Helper {
     const items = o.files.map(f => ({ source: transfer.fileSource(path.join(this.outbox, f.name), f.size) }))
     const sid = o.share.toString('hex')
     const sender = new transfer.ShareSender(live.mux, { send: b => live.stream.write(b) }, o.share, items, {
-      mbit: o.mbit,
+      // A live call caps the share while it lasts (CALLS.md 4.6).
+      mbit: () => (this.calls.size ? Math.min(o.mbit || Infinity, CALL_SHARE_MBIT) : o.mbit),
       // What went out, chunk by chunk: core pauses the share at today's limit.
       onSent: n => this.write({ ev: 'share-sent', share: sid, bytes: n })
     })
@@ -266,6 +290,48 @@ class Helper {
     return { ev: 'received', ...got }
   }
 
+  // A call's audio on a connected link (CALLS.md 4.5): from core, 640-byte
+  // PCM frames (call-audio) encoded and sent; from the phone, decoded
+  // frames back to core as call-pcm events. call-closed says why it ended.
+  async _call_open (o) {
+    const live = this._linked(o)
+    const cid = o.call.toString('hex')
+    if (!this.callsAvailable) throw Object.assign(new Error('no codec'), { code: 'codec_missing' })
+    if (this.calls.has(cid)) throw Object.assign(new Error('open'), { code: 'busy' })
+    if (this.calls.size >= CALLS_MAX) throw Object.assign(new Error('busy'), { code: 'busy' })
+    const codec = this.newCodec()
+    const k = o.attempt.toString('hex')
+    const session = new call.CallSession(live.stream, codec, {
+      onPcm: frame => this.write({ ev: 'call-pcm', call: cid, pcm: frame.toString('base64') }),
+      onReport: r => this.write({ ev: 'call-report', call: cid, loss: r.loss, late: r.late, jitter_ms: r.jitterMs, buffer_ms: r.bufferMs }),
+      onEnd: reason => {
+        this.calls.delete(cid)
+        try { codec.delete && codec.delete() } catch {}
+        this.write({ ev: 'call-closed', call: cid, reason, bad: session.counts.bad, decode_errors: session.counts.decodeErrors })
+        this._end(k)
+      }
+    })
+    this.calls.set(cid, { session, attempt: k })
+    live.stream.on('close', () => session.end('link_lost', { tellFar: false }))
+    this.log(`call open (${live.attempt.pq ? 'psk mixed in' : 'classical'})`)
+    // pq: the call's datagram keys come from the stream's handshake hash, which
+    // has core's psk mixed in exactly when this is true (src/pq.js streamKeys;
+    // secret-stream derives send() keys from that hash).
+    return { ev: 'call-opened', call: cid, pq: live.attempt.pq }
+  }
+
+  async _call_audio (o) {
+    const c = this.calls.get(o.call.toString('hex'))
+    if (c) c.session.pushPcm(o.pcm)
+    return null
+  }
+
+  async _call_close (o) {
+    const c = this.calls.get(o.call.toString('hex'))
+    if (c) c.session.end('ended')
+    return { ev: 'call-closing', call: o.call.toString('hex') }
+  }
+
   _linked (o) {
     const live = this.live.get(o.attempt.toString('hex'))
     if (!live || !live.stream) throw Object.assign(new Error('not connected'), { code: 'no_packets' })
@@ -281,6 +347,8 @@ class Helper {
     const live = this.live.get(k)
     if (live) {
       this.live.delete(k)
+      // A call on this link ends with it, telling the far end first.
+      for (const c of [...this.calls.values()]) if (c.attempt === k) c.session.end('ended')
       live.attempt.cancel()
       // A share on this link stops with it (its order answers "cancelled";
       // the have-list keeps what arrived).
@@ -320,7 +388,7 @@ function main (argv = process.argv.slice(2)) {
     await helper.shutdown()
     process.exit(0)
   })
-  helper.write({ ev: 'ready', version: VERSION, port: helper.port, bound: helper.bound })
+  helper.write({ ev: 'ready', version: VERSION, port: helper.port, bound: helper.bound, calls: helper.callsAvailable })
 }
 
 if (require.main === module) main()

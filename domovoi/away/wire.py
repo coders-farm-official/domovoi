@@ -124,13 +124,37 @@ MAX_VERSION = 32
 
 #: The closed request set. ``away.leave`` (the phone turns away chat off for
 #: itself, from away) is answered by the core, never the chat code.
-OPS = ("chat.list", "chat.history", "chat.send", "chat.stream", "chat.cancel", "chat.lookup", "away.leave")
+OPS = ("chat.list", "chat.history", "chat.send", "chat.stream", "chat.cancel", "chat.lookup", "away.leave",
+       "call.listen", "call.start", "call.answer", "call.decline", "call.media", "call.result", "call.hangup")
 LEAVE = "away.leave"
 #: The answer to a web-lookup permission card (1.6.0): ``chat.lookup``.
 LOOKUP = "chat.lookup"
 #: Its decisions, the home route's (``POST /api/chat/threads/{id}/lookups/{message_id}``).
 LOOKUP_DECISIONS = ("once", "chat", "no")
 PICTURE_TYPES = ("jpeg", "webp")
+
+# ─── Calls from away (1.6.0, design note CALLS.md 8.2) ────────────────────
+#: The call requests. Answered by the core (domovoi/calls_away.py), never
+#: the chat code. No proto change: an older house answers them
+#: ``ERR bad_request`` (unknown op) and the app hides away calling.
+CALL_OPS = ("call.listen", "call.start", "call.answer", "call.decline", "call.media", "call.result",
+            "call.hangup")
+#: What a ring-only connection (the always-on away ringing link, CALLS.md
+#: 5.5, Security's C4) may ask: never call.start, never a chat op.
+RING_ONLY_OPS = frozenset({"call.listen", "call.answer", "call.decline", "call.media", "call.result",
+                           "call.hangup"})
+#: A call id: 32 random bytes, unpadded base64url (domovoi/calls.py).
+_CALL_ID = re.compile(r"^[A-Za-z0-9_\-]{43}\Z")
+#: 32 bytes, unpadded base64url: a key, a token half, a pq half.
+_B64_32 = re.compile(r"^[A-Za-z0-9_\-]{43}\Z")
+_ROOM_ID = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,63}\Z")
+MAX_CALL_CANDIDATES = 16
+CANDIDATE_KINDS = ("lan", "ipv6", "upnp", "forward", "stun", "guess", "cached")
+DECLINE_REASONS = ("declined", "busy")
+#: call.result's ``step`` (how it connected) or ``reason`` (why not).
+RESULT_STEPS = ("dial", "ipv6", "punch")
+RESULT_REASONS = ("no_direct_path", "link_lost", "timeout", "udp_blocked", "cancelled", "failed")
+_IPISH = re.compile(r"^[0-9A-Fa-f:.]{2,45}\Z")
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
@@ -406,6 +430,12 @@ class Request:
     admin_grant: str | None = None
     message_id: int | None = None
     decision: str | None = None
+    # call.* (1.6.0): the request's own fields, validated, as core is told them.
+    call: tuple[tuple[str, Any], ...] = ()
+
+    @property
+    def call_fields(self) -> dict[str, Any]:
+        return {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.call}
 
     def to_json(self) -> dict[str, Any]:
         """The request as core is told it (and :func:`parse_request` reads
@@ -426,6 +456,8 @@ class Request:
             out["chat_id"] = self.chat_id
         elif self.op == LOOKUP:
             out |= {"chat_id": self.chat_id, "message_id": self.message_id, "decision": self.decision}
+        elif self.op in CALL_OPS:
+            out |= {k: ([dict(c) for c in v] if k == "candidates" else v) for k, v in self.call}
         return out
 
 
@@ -437,6 +469,13 @@ _KEYS: dict[str, frozenset[str]] = {
     "chat.cancel": frozenset({"op", "chat_id"}),
     LOOKUP: frozenset({"op", "chat_id", "message_id", "decision"}),
     LEAVE: frozenset({"op"}),
+    "call.listen": frozenset({"op", "ring_only"}),
+    "call.start": frozenset({"op", "room_id", "client_id"}),
+    "call.answer": frozenset({"op", "call_id"}),
+    "call.decline": frozenset({"op", "call_id", "reason"}),
+    "call.media": frozenset({"op", "call_id", "pub", "token_half", "pq_half", "candidates"}),
+    "call.result": frozenset({"op", "call_id", "connected", "step", "reason"}),
+    "call.hangup": frozenset({"op", "call_id"}),
 }
 _REQUIRED: dict[str, frozenset[str]] = {
     "chat.list": frozenset({"op"}),
@@ -446,6 +485,13 @@ _REQUIRED: dict[str, frozenset[str]] = {
     "chat.cancel": frozenset({"op", "chat_id"}),
     LOOKUP: frozenset({"op", "chat_id", "message_id", "decision"}),
     LEAVE: frozenset({"op"}),
+    "call.listen": frozenset({"op"}),
+    "call.start": frozenset({"op", "room_id", "client_id"}),
+    "call.answer": frozenset({"op", "call_id"}),
+    "call.decline": frozenset({"op", "call_id"}),
+    "call.media": frozenset({"op", "call_id", "pub", "token_half", "pq_half", "candidates"}),
+    "call.result": frozenset({"op", "call_id", "connected"}),
+    "call.hangup": frozenset({"op", "call_id"}),
 }
 assert set(_KEYS) == set(_REQUIRED) == set(OPS)
 _PICTURE_KEYS = frozenset({"type", "size", "sha256"})
@@ -495,6 +541,8 @@ def parse_request(doc: dict[str, Any]) -> Request:
         raise _bad("a required key is missing")
     if op == LEAVE:
         return Request(op)
+    if op in CALL_OPS:
+        return Request(op, call=_parse_call(op, doc))
     if op == "chat.list":
         archived = doc.get("archived", False)
         if not isinstance(archived, bool):
@@ -539,6 +587,82 @@ def parse_request(doc: dict[str, Any]) -> Request:
         raise _bad("bad admin_grant")
     return Request(op, chat_id=chat_id, client_id=client_id, text=text, picture=picture,
                    admin_grant=grant)
+
+
+def _call_id(doc: dict[str, Any]) -> str:
+    value = doc.get("call_id")
+    if not isinstance(value, str) or not _CALL_ID.match(value):
+        raise _bad("call_id is 43 characters of base64url")
+    return value
+
+
+def _b64_32(doc: dict[str, Any], key: str) -> str:
+    value = doc.get(key)
+    if not isinstance(value, str) or not _B64_32.match(value):
+        raise _bad(f"{key} is 32 bytes of unpadded base64url")
+    return value
+
+
+def _parse_candidate(raw: Any) -> tuple[tuple[str, Any], ...]:
+    """One offered address: ``{"family": 4|6, "kind", "address", "port"}``.
+    Only its SHAPE here; whether the house may ever probe it is the
+    core's filter (domovoi/calls_away.py ``usable_phone_candidates``)."""
+    if not isinstance(raw, dict) or set(raw) != {"family", "kind", "address", "port"}:
+        raise _bad("a candidate is {family, kind, address, port}")
+    family, kind, address, port = raw["family"], raw["kind"], raw["address"], raw["port"]
+    if family not in (4, 6) or isinstance(family, bool):
+        raise _bad("candidate family is 4 or 6")
+    if not isinstance(kind, str) or kind not in CANDIDATE_KINDS:
+        raise _bad("unknown candidate kind")
+    if not isinstance(address, str) or not _IPISH.match(address):
+        raise _bad("candidate address is an IP address")
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 0xFFFF:
+        raise _bad("candidate port is out of range")
+    return (("family", family), ("kind", kind), ("address", address), ("port", port))
+
+
+def _parse_call(op: str, doc: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    """A call request's fields, checked (CALLS.md 8.2)."""
+    if op == "call.listen":
+        ring_only = doc.get("ring_only", False)
+        if not isinstance(ring_only, bool):
+            raise _bad("ring_only is a boolean")
+        return (("ring_only", ring_only),)
+    if op == "call.start":
+        room = doc["room_id"]
+        if not isinstance(room, str) or not _ROOM_ID.match(room):
+            raise _bad("room_id is a room id")
+        client_id = doc["client_id"]
+        if not isinstance(client_id, str) or not _UUID.match(client_id):
+            raise _bad("client_id is a lower-case UUID")
+        return (("room_id", room), ("client_id", client_id))
+    call_id = _call_id(doc)
+    if op in ("call.answer", "call.hangup"):
+        return (("call_id", call_id),)
+    if op == "call.decline":
+        reason = doc.get("reason", "declined")
+        if not isinstance(reason, str) or reason not in DECLINE_REASONS:
+            raise _bad("reason is declined or busy")
+        return (("call_id", call_id), ("reason", reason))
+    if op == "call.media":
+        raw = doc["candidates"]
+        if not isinstance(raw, list) or len(raw) > MAX_CALL_CANDIDATES:
+            raise _bad(f"candidates is a list of at most {MAX_CALL_CANDIDATES}")
+        cands = tuple(_parse_candidate(c) for c in raw)
+        return (("call_id", call_id), ("pub", _b64_32(doc, "pub")), ("token_half", _b64_32(doc, "token_half")),
+                ("pq_half", _b64_32(doc, "pq_half")), ("candidates", cands))
+    # call.result
+    connected = doc["connected"]
+    if not isinstance(connected, bool):
+        raise _bad("connected is a boolean")
+    step, reason = doc.get("step"), doc.get("reason")
+    if connected:
+        if reason is not None or not isinstance(step, str) or step not in RESULT_STEPS:
+            raise _bad("a connected result names its step")
+        return (("call_id", call_id), ("connected", True), ("step", step))
+    if step is not None or not isinstance(reason, str) or reason not in RESULT_REASONS:
+        raise _bad("a failed result names its reason")
+    return (("call_id", call_id), ("connected", False), ("reason", reason))
 
 
 def _parse_picture(raw: Any) -> Picture:

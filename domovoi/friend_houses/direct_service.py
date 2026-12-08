@@ -48,6 +48,8 @@ ATTEMPT_KEEP_DAYS = 90
 INBOX_FRAMES = 16
 #: The helper's events that are not answers to an order (P2 shares).
 SHARE_EVENTS = frozenset({"share-index", "share-chunk", "share-item", "share-sent"})
+#: The helper's events for a call from away (1.6.0, C3).
+CALL_EVENTS = frozenset({"call-pcm", "call-report", "call-closed"})
 
 _STATE: dict[str, Any] = {
     "helper": None,      # HelperProc
@@ -317,6 +319,9 @@ class HelperProc:
         self.ready = asyncio.get_running_loop().create_future()
         self.version: int | None = None
         self.bound = False
+        # Calls from away (1.6.0, C3): the helper can carry a call's audio
+        # (its Opus codec loaded). Said in its "ready".
+        self.calls = False
         self.stopping = False
         self.started_at = time.monotonic()
 
@@ -352,6 +357,7 @@ class HelperProc:
                 if msg.get("ev") == "ready":
                     self.version = msg.get("version") if isinstance(msg.get("version"), int) else None
                     self.bound = msg.get("bound") is True
+                    self.calls = msg.get("calls") is True
                     if not self.ready.done():
                         self.ready.set_result(True)
                     continue
@@ -361,6 +367,12 @@ class HelperProc:
                     from domovoi.friend_houses import share_transfer
 
                     share_transfer.on_helper_event(msg)
+                    continue
+                if msg.get("ev") in CALL_EVENTS and "id" not in msg:
+                    # A call's audio and its end (calls from away, C3).
+                    from domovoi import calls_away_media
+
+                    calls_away_media.on_helper_event(msg)
                     continue
                 fut = self._waiting.pop(msg.get("id"), None) if isinstance(msg.get("id"), int) else None
                 if fut is not None and not fut.done():
@@ -400,6 +412,17 @@ class HelperProc:
             raise HelperDown() from exc
         finally:
             self._waiting.pop(n, None)
+
+    async def post(self, op: str, **fields: Any) -> None:
+        """An order with no answer (a call's audio frame): written, not
+        waited for."""
+        if not self.running or self.proc is None or self.proc.stdin is None:
+            raise HelperDown()
+        try:
+            self.proc.stdin.write((json.dumps({"id": 0, "op": op, **fields}) + "\n").encode("ascii"))
+            await asyncio.wait_for(self.proc.stdin.drain(), 2.0)
+        except (ConnectionError, RuntimeError, asyncio.TimeoutError) as exc:
+            raise HelperDown() from exc
 
     async def stop(self) -> None:
         self.stopping = True
@@ -447,6 +470,12 @@ def helper_died() -> None:
         _RESTARTS["n"] = 0
     for live in list(_LIVE.values()):
         live.cancel(dw.Reason.HELPER_DOWN)
+    try:
+        from domovoi import calls_away_media
+
+        calls_away_media.helper_gone()
+    except Exception:  # noqa: BLE001
+        pass
     _STATE["helper"] = None
     _STATE["map_users"] = 0
     _STATE["problem"] = "helper_down"

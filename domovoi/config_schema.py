@@ -871,6 +871,17 @@ EDITABLE_FIELDS: list[FieldSpec] = [
         "float", min=-120.0, max=0.0, unit="dBFS", step=1, widget="slider",
         slider_labels=("relays everything", "relays only loud sound"),
     ),
+    FieldSpec(
+        "calls_away_enabled", "Calls from away", "Drop-in",
+        "Household members' phones can call rooms, and be rung by them, "
+        "while they're away from home. The ringing goes through the "
+        "house's private away chat link; the sound goes directly between "
+        "the phone and the house, and needs fast transfer in Friend Houses. "
+        "Works best when the router has UPnP on or a port forward. Off = "
+        "away phones can't call or be rung, and calls going on now end. "
+        "Calls at home are unaffected.",
+        "bool", needs_internet=True,
+    ),
 
     # ─── Rooms ─────────────────────────────────────────────────────────
     FieldSpec(

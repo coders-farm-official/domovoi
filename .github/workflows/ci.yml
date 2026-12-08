@@ -568,7 +568,7 @@ jobs:
       # release's fh-direct job runs this same script, so the tar CI builds
       # the image from is the one the release attaches, and both are held to
       # the SHA-256 in domovoi/fh_direct/vendor.json that houses trust.
-      - name: Vendor node_modules.tar, as the release does (lockfile check, npm ci --ignore-scripts, nothing banned, the pin)
+      - name: Vendor node_modules.tar, as the release does (lockfile check, npm ci --ignore-scripts, nothing banned, libopus built, the pin)
         run: bash scripts/dev/fh_direct_vendor.sh domovoi/fh_direct/node_modules.tar
       - name: The helper's tests (real UDP sockets on loopback)
         working-directory: domovoi/fh_direct
@@ -587,11 +587,19 @@ jobs:
             --tmpfs /tmp:rw,noexec,nosuid,nodev,size=8m domovoi-fh-direct:ci --port 6372)
           echo "$out"
           echo "$out" | grep -q '"ev":"hello"' || { echo "::error::the helper didn't answer hello"; exit 1; }
+      # call.test.js includes Opus under the entrypoint's own
+      # --disallow-code-generation-from-strings (a child node started so);
+      # it must not skip here, where our libopus build is vendored.
       - name: The helper's tests inside the image (Debian's Node.js, the vendored modules)
         run: |
-          docker run --rm --network none --memory 1g --memory-swap 1g \
+          out=$(docker run --rm --network none --memory 1g --memory-swap 1g \
             -v "$PWD/domovoi/fh_direct/test:/opt/fh-direct/test:ro" --entrypoint node domovoi-fh-direct:ci \
-            --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js /opt/fh-direct/test/pq.test.js
+            --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js /opt/fh-direct/test/pq.test.js /opt/fh-direct/test/call.test.js 2>&1) \
+            || { echo "$out"; exit 1; }
+          echo "$out"
+          if echo "$out" | grep -q "opus is not vendored here"; then
+            echo "::error::the Opus tests skipped inside the image: node_modules/.libopus/opus.wasm is missing"; exit 1
+          fi
 
   # TRANSPORT.md 13 (P1): two houses behind two simulated NATs connect, or
   # fail with the right reason, in every row of section 5 that can be
