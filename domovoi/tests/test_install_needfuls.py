@@ -103,17 +103,27 @@ def test_under_never_the_snippets_preamble_leaves_the_hub_online(tmp_path):
         ln for ln in lines
         if not ln.startswith(("print(download_model", "import_faster_whisper()",
                               "from faster_whisper")))
+    # huggingface_hub reads HF_HUB_OFFLINE once, at import: the variable
+    # after domovoi.config's apply_process_env is what decides. Where the
+    # library is installed (not in CI's test environment), its own reading
+    # is checked too; elsewhere it prints "-".
     probe = preamble + (
-        "\nimport domovoi.config, huggingface_hub.constants as c"
+        "\nimport domovoi.config"
         "\nfrom domovoi import egress"
         "\nassert egress.policy() == 'never', egress.policy()"
-        "\nprint(os.environ.get('HF_HUB_OFFLINE'), c.HF_HUB_OFFLINE)\n")
+        "\ntry:"
+        "\n    import huggingface_hub.constants as c"
+        "\n    hub = str(c.HF_HUB_OFFLINE)"
+        "\nexcept ImportError:"
+        "\n    hub = '-'"
+        "\nprint(os.environ.get('HF_HUB_OFFLINE'), hub)\n")
     env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"}
     env.update(INTERNET_ACCESS="never", HF_HOME=str(tmp_path / "hf"), PYTHONPATH=str(REPO))
     out = subprocess.run([sys.executable, "-c", probe, "small.en", "rev"], cwd=REPO, env=env,
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr[-2000:]
-    assert out.stdout.split()[-2:] == ["0", "False"], out.stdout
+    assert out.stdout.split()[-2] == "0", out.stdout
+    assert out.stdout.split()[-1] in ("False", "-"), out.stdout
     assert not (tmp_path / "hf").exists(), "nothing downloaded"
 
     # The control: without the snippet's line, never turns the hub offline.
@@ -121,7 +131,8 @@ def test_under_never_the_snippets_preamble_leaves_the_hub_online(tmp_path):
     out = subprocess.run([sys.executable, "-c", control, "small.en", "rev"], cwd=REPO, env=env,
                          capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr[-2000:]
-    assert out.stdout.split()[-2:] == ["1", "True"], out.stdout
+    assert out.stdout.split()[-2] == "1", out.stdout
+    assert out.stdout.split()[-1] in ("True", "-"), out.stdout
 
 
 def test_whisper_snippet_runs_online_only():
