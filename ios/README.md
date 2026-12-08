@@ -333,7 +333,10 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   retry reuses its `client_id`. `retry_after` and HOUSE_HELLO's
   `max_picture` are honoured. With the house's AI off, chat keeps its box
   and says so at the top; Yes / No buttons go under a reply that asks
-  (`stats.yes_no`).
+  (`stats.yes_no`). A "May I look this up online?" card gets its Allow
+  once / Allow in this chat / Not now from away on a house whose history
+  says `lookup_cards` (1.6.0, `chat.lookup`, its reply streamed like a
+  send's); on an older house it says that looking things up works at home.
 - **The engine** is Arti 2.9.0, from the shared Rust crate
   `native/domovoi-tor` (Android's too), linked in as
   `DomovoiTor.xcframework` (its `build-ios.sh` builds it, reproducibly;

@@ -57,6 +57,22 @@ final class ChatModelAwayTests: XCTestCase {
             note("cancel \(chatID)")
             return true
         }
+
+        var lookupError: (any Error)?
+        var lookupEvents: [ServerEvent] = [
+            ServerEvent(name: "delta", data: #"{"type":"delta","text":"Lentils are"}"#),
+            ServerEvent(name: "done", data: #"{"id":13,"role":"assistant","content":"Lentils are legumes."}"#),
+        ]
+
+        func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
+            note("lookup \(chatID) \(messageID) \(decision)")
+            if let lookupError { throw lookupError }
+            let events = lookupEvents
+            return AwaySendStart(chatID: chatID, messageID: messageID, events: AsyncThrowingStream { c in
+                for e in events { c.yield(e) }
+                c.finish()
+            })
+        }
     }
 
     private func model() -> ChatModel {
