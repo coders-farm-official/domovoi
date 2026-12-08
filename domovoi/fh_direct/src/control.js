@@ -10,8 +10,9 @@ const nat = require('./nat')
 const LINE_MAX = 64 * 1024
 const OPS = new Set(['hello', 'probe-nat', 'upnp-unmap', 'prepare', 'attempt', 'test-transfer', 'send-share',
   'receive-share', 'cancel', 'stop'])
-// A prepared item in the outbox: <share hex>-<index>.<jpg|png> (P3 adds files).
-const STAGED = /^([0-9a-f]{32})-([0-9]{1,3})\.(jpg|png)$/
+// A prepared item in the outbox: <share hex>-<index>.<jpg|png> for photos,
+// <share hex>-<index>.bin for files (P3).
+const STAGED = /^([0-9a-f]{32})-([0-9]{1,3})\.(jpg|png|bin)$/
 const SHARE_ITEMS_MAX = 500
 const RECEIVE_SHARES_MAX = 8
 const ITEM_BYTES_MAX = 50 * 1024 ** 3

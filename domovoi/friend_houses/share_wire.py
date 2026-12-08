@@ -28,7 +28,8 @@ Two body types, both big-endian and consumed to the exact length:
       name_len  1   1..100, then the name (UTF-8)
       type_len  1   1..100, then the type (ASCII, like image/jpeg)
       size      8
-      flag      1   (0 none, 1 program, 2 locked zip, 3 zip inside a zip)
+      flag      1   (0 none, 1 program, 2 locked zip, 3 zip inside a zip,
+                    4 old-format Office file: P3)
       photo_id  16  photos: the per-friend photo id (zeros for files)
       taken     8   photos: date taken, unix seconds (0: none)
       offset    2   its UTC offset in minutes, signed (-900..900)
@@ -66,7 +67,7 @@ PURPOSES = {"photos": 1, "files": 2}
 PURPOSE_NAMES = {v: k for k, v in PURPOSES.items()}
 STATES = {"accepted": 1, "declined": 2, "later": 3, "cancelled": 4, "expired": 5, "failed": 6, "done": 7}
 STATE_NAMES = {v: k for k, v in STATES.items()}
-FLAGS = {"none": 0, "program": 1, "locked": 2, "nested": 3}
+FLAGS = {"none": 0, "program": 1, "locked": 2, "nested": 3, "old_office": 4}
 FLAG_NAMES = {v: k for k, v in FLAGS.items()}
 F_RESIZED = 0x01
 

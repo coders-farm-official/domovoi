@@ -182,13 +182,15 @@ test('send-share names only this share\'s own staged files, in order', () => {
   const share = 'ab'.repeat(16)
   const attempt = 'cd'.repeat(16)
   const ok = ctl.parse(JSON.stringify({ id: 1, op: 'send-share', attempt, share,
-    files: [{ name: `${share}-0.jpg`, size: 10 }, { name: `${share}-1.png`, size: 0 }] }))
-  assert.equal(ok.files.length, 2)
+    files: [{ name: `${share}-0.jpg`, size: 10 }, { name: `${share}-1.png`, size: 0 }, { name: `${share}-2.bin`, size: 5 }] }))
+  assert.equal(ok.files.length, 3)
   for (const files of [
     [{ name: '../etc/passwd', size: 1 }],
     [{ name: `${'ef'.repeat(16)}-0.jpg`, size: 1 }],          // another share's file
     [{ name: `${share}-1.jpg`, size: 1 }],                    // out of order
     [{ name: `${share}-0.exe`, size: 1 }],
+    [{ name: `${share}-0.bin.exe`, size: 1 }],
+    [{ name: `${share}-0.BIN`, size: 1 }],
     [{ name: `${share}-0.jpg`, size: -1 }],
     []
   ]) {
