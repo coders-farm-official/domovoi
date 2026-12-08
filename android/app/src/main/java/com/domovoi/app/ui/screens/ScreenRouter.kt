@@ -87,6 +87,8 @@ private fun RouteContent(route: Route, navigate: (Route) -> Unit, counts: Sideba
         Route.Calendar -> CalendarScreen()
         Route.Lists -> ListsScreen()
         Route.FriendHouses -> com.domovoi.app.ui.screens.friendhouses.FriendHousesScreen(navigate)
+        Route.Routines -> com.domovoi.app.ui.screens.routines.RoutinesScreen()
+        Route.Recipes -> com.domovoi.app.ui.screens.recipes.RecipesScreen()
         Route.Stations -> PluginScreenFrame(CAP_STATIONS, route.icon) { StationsScreen() }
         Route.Files -> SourceSwitchPage(DevicePage.Files, server = { FilesScreen() }, device = { YourDeviceFiles() })
         Route.Settings -> SettingsScreen(navigate)

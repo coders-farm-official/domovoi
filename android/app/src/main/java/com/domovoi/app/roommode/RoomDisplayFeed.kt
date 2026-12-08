@@ -144,6 +144,23 @@ data class FeedGuestWifi(
     val expiresInMs: Long,
 )
 
+/**
+ * The step this room is cooking (1.6.0, the `cooking` part of
+ * `room_display`, domovoi/recipes/cooking.py): while someone cooks a saved
+ * recipe by voice ("let's cook banana bread", then "next"). The words are a
+ * saved recipe's, maybe from a web page: drawn as text, never markup.
+ */
+data class FeedCooking(
+    val recipeId: Long,
+    val title: String?,
+    /** From 1. */
+    val step: Int,
+    /** How many steps, never fewer than [step]. */
+    val of: Int,
+    val text: String,
+    val section: String?,
+)
+
 data class RoomFeed(
     val nowPlaying: FeedNowPlaying?,
     val timers: List<FeedTimer>,
@@ -159,6 +176,8 @@ data class RoomFeed(
     val media: FeedMedia? = null,
     /** The guest Wi-Fi card (1.6.0); null: none, or an older core. */
     val guestWifi: FeedGuestWifi? = null,
+    /** The step this room is cooking (1.6.0); null: none, or an older core. */
+    val cooking: FeedCooking? = null,
 )
 
 sealed class RoomControl {
@@ -184,7 +203,8 @@ sealed class RoomControl {
  *                       "items":[{"kind":"image"|"video","thumb":"/v1/room-media/{token}",
  *                                 "caption":..,"date":"YYYY-MM-DD","at_s":N}]},
  *      "guest_wifi": null | {"ssid":..,"password":..|null,"security":..,"security_label":..,   (1.6.0)
- *                             "qr_text":..,"qr":["#.#…",…],"expires_in_ms":N}}
+ *                             "qr_text":..,"qr":["#.#…",…],"expires_in_ms":N},
+ *      "cooking": null | {"recipe_id":N,"title":..,"step":N,"of":N,"text":..,"section":..|null}}   (1.6.0)
  *
  * `media` ([FeedMedia]): the results of "show me photos of the beach" said
  * here, at most six, for `expires_in_ms`; null otherwise, and gone with the
@@ -223,6 +243,24 @@ object RoomDisplayFeed {
             // never a frame that fails.
             media = runCatching { (o["media"] as? JsonObject)?.let(::media) }.getOrNull(),
             guestWifi = runCatching { (o["guest_wifi"] as? JsonObject)?.let(::guestWifi) }.getOrNull(),
+            cooking = runCatching { (o["cooking"] as? JsonObject)?.let(::cooking) }.getOrNull(),
+        )
+    }
+
+    /** A step's longest text kept (a recipe's step is a paragraph at most). */
+    private const val MAX_STEP_TEXT = 2_000
+
+    private fun cooking(o: JsonObject): FeedCooking? {
+        val text = o.str("text")?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_STEP_TEXT) ?: return null
+        val step = o.long("step")?.takeIf { it in 1..9_999 }?.toInt() ?: return null
+        val of = (o.long("of")?.takeIf { it in 1..9_999 }?.toInt() ?: step).coerceAtLeast(step)
+        return FeedCooking(
+            recipeId = o.long("recipe_id") ?: 0L,
+            title = o.text("title"),
+            step = step,
+            of = of,
+            text = text,
+            section = o.text("section"),
         )
     }
 

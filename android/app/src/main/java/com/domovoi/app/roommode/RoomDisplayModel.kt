@@ -74,12 +74,25 @@ object RoomDisplayModel {
         val media: Media? = null,
         /** The guest Wi-Fi card shown here by voice (1.6.0); null: none. */
         val guestWifi: GuestWifi? = null,
+        /** The step this room is cooking (1.6.0); null: none. */
+        val cooking: Cooking? = null,
     ) {
         /** Anything for the second column of a landscape screen. */
         val hasCards: Boolean get() =
             ringing != null || nowPlaying != null || timers.isNotEmpty() || nextAlarm != null || media != null ||
-                guestWifi != null
+                guestWifi != null || cooking != null
     }
+
+    /** The step being cooked, in large text (the kiosk's DpCooking at
+     *  phone size): "Banana bread · Step 3 of 7 · Bake" over the step. */
+    data class Cooking(val heading: String, val text: String)
+
+    /** What the cook can say, under the step (the kiosk's words). */
+    const val COOKING_HINT = "Say \"next\", \"repeat\", \"go back\" or \"stop cooking\"."
+
+    /** "Banana bread · Step 3 of 7 · Bake" (the title and section when known). */
+    fun cookingHeading(c: FeedCooking): String =
+        listOfNotNull(c.title, "Step ${c.step} of ${c.of}", c.section).joinToString(" · ")
 
     /** The guest Wi-Fi card (the kiosk's DpWifi at phone size): the code,
      *  the network's name and its password in words. */
@@ -221,6 +234,7 @@ object RoomDisplayModel {
             timersFirst = timers.firstOrNull()?.let { it.second < URGENT_TIMER_MS } == true,
             lockHint = RoomStatusText.LOCK_HINT.takeIf { i.lockHint && !i.needsLock },
             media = feed?.media?.takeIf { since < it.expiresInMs }?.let { media(it, i.locale) },
+            cooking = feed?.cooking?.let { c -> Cooking(cookingHeading(c), c.text) },
             guestWifi = feed?.guestWifi?.takeIf { since < it.expiresInMs }?.let { w ->
                 GuestWifi(w.ssid, w.password ?: WIFI_NO_PASSWORD, w.password != null, w.qr)
             },

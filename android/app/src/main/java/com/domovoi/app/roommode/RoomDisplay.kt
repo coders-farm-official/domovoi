@@ -273,6 +273,8 @@ private fun Cards(s: RoomDisplayModel.State, c: RoomColors, art: ImageBitmap?, a
     if (withRinging) s.ringing?.let { Box(gapBefore()) { RingingCard(it, s.compact, c, a) } }
     // The guest Wi-Fi card someone just asked for here, then their results.
     s.guestWifi?.let { w -> Box(gapBefore()) { GuestWifiCard(w, s.compact, c) } }
+    // The step being cooked here: the thing the cook is looking at.
+    s.cooking?.let { k -> Box(gapBefore()) { CookingCard(k, s.compact, c) } }
     // Results someone just asked for come first after a ringing timer.
     s.media?.let { m -> Box(gapBefore()) { MediaCard(m, s.compact, c, a) } }
     if (s.timersFirst && hasTimers) Box(gapBefore()) { TimersCard(s, c) }
@@ -530,6 +532,24 @@ private fun GuestWifiCard(w: RoomDisplayModel.GuestWifi, compact: Boolean, c: Ro
                 }
             }
         }
+    }
+}
+
+/** The step this room is cooking (1.6.0; the dashboard kiosk's DpCooking
+ *  at phone size): the recipe, "Step 3 of 7" and its section, then the
+ *  step in large text, and what the cook can say. Plain text only: the
+ *  words are a saved recipe's. */
+@Composable
+private fun CookingCard(k: RoomDisplayModel.Cooking, compact: Boolean, c: RoomColors) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card).border(1.dp, c.border, RoundedCornerShape(12.dp))
+            .padding(if (compact) 16.dp else 20.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+    ) {
+        Text(k.heading, color = c.text2, fontSize = if (compact) 16.sp else 20.sp, modifier = Modifier.semantics { heading() })
+        Text(k.text, color = c.text1, fontSize = if (compact) 30.sp else 40.sp, lineHeight = if (compact) 38.sp else 50.sp, fontWeight = FontWeight.SemiBold)
+        Text(RoomDisplayModel.COOKING_HINT, color = c.text2, fontSize = if (compact) 14.sp else 16.sp)
     }
 }
 
