@@ -486,6 +486,15 @@ def ensure_staging() -> tuple[Path, Path]:
             os.chmod(p, mode)
         except OSError:
             pass
+    # Parts left by a helper that ran as the core's own user (before 1.6.0
+    # r19) are opened to it, so a share in flight resumes.
+    mine = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        for f in inbox.iterdir():
+            if mine is not None and f.is_file() and not f.is_symlink() and f.stat().st_uid == mine:
+                os.chmod(f, 0o666)
+    except OSError:
+        pass
     return out, inbox
 
 
