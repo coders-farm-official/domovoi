@@ -82,6 +82,7 @@ REASONS = {
     "busy": "A call from away is already going on.",
     "not_a_member": "Calls from away are for household members' own phones.",
     "unavailable": "Your house is busy. Try again shortly.",
+    "cancelled": "The call was ended before it connected.",
 }
 
 APP: Any = None  # tests: the app whose call registry is used
@@ -129,6 +130,13 @@ def _house_addresses() -> set[str]:
     return out
 
 
+#: IPv6 ranges that can carry an IPv4 address inside (a private one too),
+#: which Python's ``is_global`` lets through on some versions: Teredo,
+#: 6to4, and NAT64's well-known and local-use prefixes. Never a phone's.
+TUNNEL_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "2001::/32", "2002::/16", "64:ff9b::/96", "64:ff9b:1::/48"))
+
+
 def usable_phone_candidates(candidates: list[dict[str, Any]],
                             house_addresses: set[str] | None = None) -> tuple[list[dict[str, Any]], int]:
     """The phone's candidates the house may ever probe, and how many were
@@ -136,7 +144,8 @@ def usable_phone_candidates(candidates: list[dict[str, Any]],
     (``direct_wire.usable``: never loopback, multicast, unspecified,
     link-local, reserved, broadcast or IPv4-mapped IPv6), plus two that
     only make sense for a phone that is away: a globally routable address
-    only (no RFC 1918, no 100.64.0.0/10 carrier range, no fc00::/7), and
+    only (no RFC 1918, no 100.64.0.0/10 carrier range, no fc00::/7, no
+    Teredo, 6to4 or NAT64 address that could hide a private one), and
     none of the house's own addresses. The family must match the address;
     a repeat counts once."""
     from domovoi.friend_houses.direct_wire import usable
@@ -159,6 +168,7 @@ def usable_phone_candidates(candidates: list[dict[str, Any]],
             dropped += 1
             continue
         if (ip.version != c.get("family") or not usable(ip) or not ip.is_global or ip in own_ips
+                or any(ip in net for net in TUNNEL_NETS if net.version == ip.version)
                 or not 1 <= port <= 0xFFFF):
             dropped += 1
             continue
@@ -231,6 +241,9 @@ class _Away:
 
     calls: dict[str, AwayPhoneCall] = field(default_factory=dict)
     ring_only_conns: dict[int, float] = field(default_factory=dict)
+    #: The phone on each ring-only connection, kept even when its line is
+    #: gone, so its age sweep never cuts a call (review 9).
+    ring_only_devices: dict[int, str] = field(default_factory=dict)
     media_tries: dict[str, int] = field(default_factory=dict)
     sweeper: asyncio.Task | None = None
 
@@ -338,6 +351,7 @@ async def _listen(app: Any, conn: int, req: int, device_id: str, member: tuple[i
         await close_line(old, "replaced")
     if ring_only:
         _state(app).ring_only_conns.setdefault(conn, time.monotonic())
+        _state(app).ring_only_devices[conn] = device_id
         _ensure_sweeper(app)
     # RESP, and the request stays open: rings come as EVENTs on it.
     await _reply(conn, req, "resp", {"calls": 1, "audio": audio_ready(),
@@ -392,8 +406,13 @@ async def _start(app: Any, conn: int, req: int, device_id: str, member: tuple[in
         await _err(conn, req, "room_busy")
         return
     _expire(away)
-    live = [c for c in away.calls.values()]
-    if sum(1 for c in live if c.device_id == device_id) >= AWAY_CALLS_PER_PHONE \
+    from domovoi import calls_away_media
+
+    # Every away call the house has going: started ones (connecting or
+    # live) and the media of rooms' calls an away phone answered.
+    live = {c.call_id: c.device_id for c in away.calls.values()}
+    live.update({m.call_id: m.device_id for m in calls_away_media._LIVE.values()})
+    if sum(1 for d in live.values() if d == device_id) >= AWAY_CALLS_PER_PHONE \
             or len(live) >= AWAY_CALLS_PER_HOUSE:
         await _err(conn, req, "busy")
         return
@@ -408,17 +427,22 @@ async def _start(app: Any, conn: int, req: int, device_id: str, member: tuple[in
     await _reply(conn, req, "resp", {"call_id": call.call_id, "state": "connecting"}, end=True)
 
 
-def _expire(away: _Away, now: float | None = None) -> None:
+def _expire(away: _Away, now: float | None = None, reg: Any = None) -> None:
     now = time.monotonic() if now is None else now
     for cid, c in list(away.calls.items()):
         if c.state == "connecting" and now - c.created > START_MEDIA_SEC:
             away.calls.pop(cid, None)
+    # A call's media tries go with the call.
+    for cid in list(away.media_tries):
+        if cid not in away.calls and (reg is None or cid not in reg.calls):
+            away.media_tries.pop(cid, None)
 
 
 async def _media(app: Any, conn: int, req: int, device_id: str, body: dict[str, Any], *,
                  member: tuple[int, str | None] = (0, None), hybrid: bool = False) -> None:
     reg = calls.registry(app)
     away = _state(app)
+    _expire(away, reg=reg)
     call_id = body["call_id"]
     started = away.calls.get(call_id)
     rung = reg.calls.get(call_id)
@@ -479,8 +503,19 @@ def _fail(app: Any, call_id: str, reason: str) -> None:
 
 async def _result(app: Any, conn: int, req: int, device_id: str, body: dict[str, Any]) -> None:
     call_id = body["call_id"]
+    started = _state(app).calls.get(call_id)
+    rung = calls.registry(app).calls.get(call_id)
+    mine = (started is not None and started.device_id == device_id) or (
+        rung is not None and rung.answered_by == device_id)
+    if not mine:
+        await _err(conn, req, "not_ringing")
+        return
     if not body.get("connected"):
-        _fail(app, call_id, str(body.get("reason") or "failed"))
+        from domovoi import calls_away_media
+
+        reason = str(body.get("reason") or "failed")
+        calls_away_media.cancel(call_id, reason)
+        _fail(app, call_id, reason)
     await _reply(conn, req, "resp", {}, end=True)
 
 
@@ -488,9 +523,10 @@ async def _hangup(app: Any, conn: int, req: int, device_id: str, call_id: str) -
     from domovoi import calls_away_media
 
     media = calls_away_media.live_for(call_id)
-    if media is not None and media.device_id == device_id and media.link is not None:
-        # The leg tears down; the room hears the end chime.
-        media.link.gone("ended")
+    if media is not None and media.device_id == device_id:
+        # Connecting: it stops before the room is reached. Live: the leg
+        # tears down and the room hears the end chime.
+        calls_away_media.cancel(call_id, "ended")
     away = _state(app)
     started = away.calls.get(call_id)
     if started is not None and started.device_id == device_id:
@@ -516,6 +552,10 @@ def connection_closed(conn: int) -> None:
             reg.remove_line(line)
     away = _state(app)
     away.ring_only_conns.pop(conn, None)
+    away.ring_only_devices.pop(conn, None)
+    from domovoi import calls_away_media
+
+    calls_away_media.cancel_connecting(conn, "link_lost")
     for cid, c in list(away.calls.items()):
         # A call whose audio is up goes on over the direct link (it ends
         # with link_lost if that goes too); one still connecting goes.
@@ -557,9 +597,13 @@ async def sweep(app: Any, now: float | None = None) -> list[int]:
         if now - since < max_age_sec():
             continue
         line = next((x for x in reg.lines.values() if isinstance(x, AwayLine) and x.conn == conn), None)
-        if line is not None and _device_in_a_live_call(app, line.device_id):
+        device = line.device_id if line is not None else away.ring_only_devices.get(conn)
+        if device is not None and _device_in_a_live_call(app, device):
             continue
+        if any(m.conn == conn for m in _media_live()):
+            continue  # a call's media request is open on this connection
         away.ring_only_conns.pop(conn, None)
+        away.ring_only_devices.pop(conn, None)
         if line is not None:
             reg.remove_line(line)
         try:
@@ -568,6 +612,12 @@ async def sweep(app: Any, now: float | None = None) -> list[int]:
             pass
         closed.append(conn)
     return closed
+
+
+def _media_live() -> list[Any]:
+    from domovoi import calls_away_media
+
+    return list(calls_away_media._LIVE.values())
 
 
 def _ensure_sweeper(app: Any) -> None:

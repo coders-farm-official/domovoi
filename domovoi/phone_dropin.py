@@ -177,6 +177,10 @@ class PhoneDropinSession:
         while loop.time() < deadline:
             if self.dropin_peer is not None:
                 return True
+            if getattr(self.ws, "closed", False) is True:
+                # The caller is gone (an away call hung up, or its switch
+                # went off): stop ringing the room now.
+                break
             if ask_id is not None:
                 now = dropin_common.ask_for(app, self.target_room)
                 if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:

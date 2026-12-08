@@ -124,6 +124,9 @@ BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced
 #: says (the core's own limit is ``calls_ring_link_max_age_h``, 24 h, and
 #: waits for a live call to end).
 RING_ONLY_HARD_MAX_SEC = 26 * 3600.0
+#: ...unless a call's media request is open on it: then it waits for the
+#: call, up to this much longer (a call never lives this long).
+RING_ONLY_CALL_GRACE_SEC = 12 * 3600.0
 _KINDS = {"resp": wire.RESP, "event": wire.EVENT, "err": wire.ERR}
 
 
@@ -259,6 +262,8 @@ class Conn:
     # time its grace ends: core's RESP to one ends every connection of this
     # phone's key (it no longer has away chat).
     leaving: dict[int, float] = field(default_factory=dict)
+    # The call.media requests among ``forwarded`` (a call in progress).
+    media_open: set[int] = field(default_factory=set)
     pings: Window = field(default_factory=lambda: Window(60.0, PINGS_PER_MINUTE))
     rekeyed_at: float = field(default_factory=time.monotonic)
     # Calls from away (1.6.0): requests seen on this connection (a ring-only
@@ -369,7 +374,9 @@ class AwayState:
         now = time.monotonic()
         for conn in list(self.conns.values()):
             why = self.still_admitted(conn)
-            if why is None and conn.ring_only and now - conn.opened_at >= RING_ONLY_HARD_MAX_SEC:
+            age = now - conn.opened_at
+            if why is None and conn.ring_only and age >= RING_ONLY_HARD_MAX_SEC and (
+                    not conn.media_open or age >= RING_ONLY_HARD_MAX_SEC + RING_ONLY_CALL_GRACE_SEC):
                 why = "max_age"
             if why is not None:
                 self.bye(conn, why)
@@ -421,6 +428,7 @@ class AwayState:
                 return
         if end or kind == wire.ERR:
             conn.forwarded.discard(r)
+            conn.media_open.discard(r)
             if conn.leaving.pop(r, None) is not None and kind == wire.RESP:
                 self.left(conn.device, conn.noise)
 
@@ -740,6 +748,8 @@ class AwayState:
 
     def _forward(self, conn: Conn, req: int, request: wire.Request, picture: bytes | None) -> None:
         conn.forwarded.add(req)
+        if request.op == "call.media":
+            conn.media_open.add(req)
         if request.op == wire.LEAVE:
             conn.leaving[req] = time.monotonic() + LEAVING_GRACE_SEC
         self.emit("away", conn=str(conn.id), device=conn.device, noise=conn.noise.hex(), req=str(req),

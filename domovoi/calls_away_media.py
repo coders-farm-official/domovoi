@@ -60,6 +60,9 @@ PCM_BYTES = 640
 QUEUE_FRAMES = 25
 #: The room's PCM waiting to make a whole frame, at most (1 s).
 OUT_BUFFER_MAX = PCM_BYTES * 50
+#: Whole frames waiting for the helper (500 ms); the oldest go when full,
+#: so a slow helper never holds up the room's audio.
+OUT_QUEUE_FRAMES = 25
 #: When both ends start the step, after the RESP.
 GO_DELAY_MS = 1500
 #: One step: up to a 10 s window plus the stream (as fast transfer).
@@ -124,20 +127,24 @@ class HelperLink:
         self.on_text = on_text
         self._in: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._out = bytearray()
+        self._frames: asyncio.Queue[bytes] = asyncio.Queue(maxsize=OUT_QUEUE_FRAMES)
+        self._writer: asyncio.Task | None = None
         self.closed = False
         self.reason: str | None = None
         # Whether the helper still has to be told (the call ended here,
         # not there), and whether it was.
         self._tell = True
         self._told = False
-        self.counts = {"in": 0, "out": 0, "dropped": 0, "bad": 0}
+        self.counts = {"in": 0, "out": 0, "dropped": 0, "dropped_out": 0, "bad": 0}
 
     async def accept(self) -> None:
         return None
 
     async def send_bytes(self, data: bytes) -> None:
         """The room's PCM (chimes, its microphone), in whatever sizes the
-        bridge has, re-cut into 640-byte frames for the helper."""
+        bridge has, re-cut into 640-byte frames for the helper. Never waits
+        on the helper: the frames queue for a writer of their own, and the
+        oldest go when the queue is full (the room's relay must not stall)."""
         if self.closed:
             raise ConnectionError("the call ended")
         self._out += data
@@ -146,8 +153,22 @@ class HelperLink:
         while len(self._out) >= PCM_BYTES:
             frame = bytes(self._out[:PCM_BYTES])
             del self._out[:PCM_BYTES]
-            await self.helper.post("call-audio", call=self.call_hex,
-                                   pcm=base64.b64encode(frame).decode("ascii"))
+            if self._frames.full():
+                self._frames.get_nowait()
+                self.counts["dropped_out"] += 1
+            self._frames.put_nowait(frame)
+        if self._writer is None:
+            self._writer = asyncio.ensure_future(self._write())
+
+    async def _write(self) -> None:
+        while not self.closed:
+            frame = await self._frames.get()
+            try:
+                await self.helper.post("call-audio", call=self.call_hex,
+                                       pcm=base64.b64encode(frame).decode("ascii"))
+            except Exception:  # noqa: BLE001 — the helper is gone: so is the call
+                self.gone("helper_down", helper_knows=True)
+                return
             self.counts["out"] += 1
 
     async def send_text(self, text: str) -> None:
@@ -187,6 +208,8 @@ class HelperLink:
 
     async def close(self) -> None:
         self.gone(self.reason or "ended")
+        if self._writer is not None and not self._writer.done():
+            self._writer.cancel()
         if self._tell and not self._told:
             self._told = True
             try:
@@ -225,6 +248,56 @@ class Media:
     future_proof: bool = False
     task: asyncio.Task | None = None
     reports: dict[str, Any] = field(default_factory=dict)
+    #: Set while the call is still connecting when it must not go on: the
+    #: phone hung up, its away connection closed, a switch went off.
+    cancelled: str | None = None
+
+
+class _Stopped(Exception):
+    pass
+
+
+async def _guard(m: Media, coro: Any) -> Any:
+    """Await one setup step, but stop it (and the call) as soon as the
+    call is cancelled or a switch goes off: looked at every WATCH_SEC."""
+    task = asyncio.ensure_future(coro)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=WATCH_SEC)
+            if done:
+                return task.result()
+            _check(m)
+    finally:
+        if not task.done():
+            task.cancel()
+
+
+def _check(m: Media) -> None:
+    why = m.cancelled or _switches_off()
+    if why is not None:
+        m.cancelled = why
+        raise _Stopped(why)
+
+
+def cancel(call_id: str, reason: str) -> bool:
+    """Stop a call: while it connects, it never reaches the room; once its
+    leg runs, the leg tears down. Returns whether there was one."""
+    m = live_for(call_id)
+    if m is None:
+        return False
+    if m.cancelled is None:
+        m.cancelled = reason
+    if m.link is not None:
+        m.link.gone(reason)
+    return True
+
+
+def cancel_connecting(conn: int, reason: str) -> None:
+    """The away connection ``conn`` closed: its calls still connecting stop
+    (one whose audio is up goes on over the direct link)."""
+    for m in list(_LIVE.values()):
+        if m.conn == conn and m.link is None and m.cancelled is None:
+            m.cancelled = reason
 
 
 _LIVE: dict[str, Media] = {}   # helper call hex -> Media
@@ -328,16 +401,21 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
         await err("bad_request", "pub, token_half and pq_half are 32 bytes each")
         return
     aid = attempt_id(raw).hex()
-    house = await ds.load_settings()
-    report: dict[str, Any] = {}
+    if aid in _LIVE:
+        await err("busy", "This call is already connecting.")
+        return
+    # Registered before anything is awaited: a second call.media for the
+    # same call can't slip in between.
     m = Media(call_id=call_id, device_id=device_id, conn=conn, req=req, hybrid=hybrid)
     _LIVE[aid] = m
+    report: dict[str, Any] = {}
     answered = False
     reason = "failed"
     try:
+        house = await ds.load_settings()
         try:
-            prep = await h.call("prepare", attempt=aid)
-            report = await ds.probe(house, map_router=True)
+            prep = await _guard(m, h.call("prepare", attempt=aid))
+            report = await _guard(m, ds.probe(house, map_router=True))
         except ds.HelperDown:
             fail("helper_down")
             await err("helper_down")
@@ -350,6 +428,7 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
             fail("no_direct_path")
             await err("no_direct_path")
             return
+        _check(m)
         mine = [c for c in ds._cand_dicts(ds.candidates(report, house)) if c["kind"] != "lan"]
         pq_house = secrets.token_bytes(32)
         psk = call_psk(raw, pq_phone, pq_house)
@@ -366,14 +445,14 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
         }, end=False)
         answered = True
         try:
-            out = await h.call("attempt", timeout=STEP_SEC, attempt=aid, initiator=False, remote_key=pub.hex(),
-                               remote_token=token.hex(), remote=kept, step=step, delay_ms=GO_DELAY_MS,
-                               purpose="call", psk=psk.hex())
+            out = await _guard(m, h.call("attempt", timeout=STEP_SEC, attempt=aid, initiator=False,
+                                         remote_key=pub.hex(), remote_token=token.hex(), remote=kept, step=step,
+                                         delay_ms=GO_DELAY_MS, purpose="call", psk=psk.hex()))
             if not out.get("ok"):
                 reason = "no_direct_path"
                 fail(reason)
                 return
-            opened = await h.call("call-open", timeout=10.0, attempt=aid, call=aid)
+            opened = await _guard(m, h.call("call-open", timeout=10.0, attempt=aid, call=aid))
         except ds.HelperDown:
             reason = "helper_down"
             fail(reason)
@@ -383,8 +462,16 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
             fail(reason)
             return
         m.future_proof = opened.get("pq") is True and hybrid
+        _check(m)
         await _event(conn, req, {"type": "connected", "future_proof": m.future_proof})
         reason = await _run_leg(app, m, h, aid, started=started, rung=rung, member=member)
+    except _Stopped as stop:
+        # Hung up, gone, or switched off while connecting: the room was
+        # never reached.
+        reason = str(stop)
+        fail(reason)
+        if not answered:  # no RESP yet: the ERR ends the request
+            await err("cancelled" if reason in ("ended", "link_lost") else reason)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — a call that broke ends plainly
@@ -437,6 +524,8 @@ async def _run_leg(app: Any, m: Media, h: Any, aid: str, *, started: Any, rung: 
         elif t == "error":
             m.link.reason = m.link.reason or _end_reason(msg.get("code"))
 
+    # The last look before the room can be reached.
+    _check(m)
     m.link = HelperLink(app, h, aid, on_text)
     leg_id = calls.phone_leg_id(m.device_id)
     if rung is not None:

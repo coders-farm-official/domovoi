@@ -194,6 +194,23 @@ async def test_the_listener_closes_a_ring_only_link_at_its_hard_age(listener, mo
     phone.close()
 
 
+async def test_the_hard_age_waits_for_a_call_on_the_ring_only_link(listener, monkeypatch):
+    phone = listener.phone(listener.key)
+    await phone.connect(listener.port)
+    await phone.request(1, {"op": "call.listen", "ring_only": True})
+    await phone.request(2, _media([_c("8.8.8.8")]))
+    await _events(listener, 2)
+    monkeypatch.setattr(al, "RING_ONLY_HARD_MAX_SEC", 0.0)
+    listener.state.watch_once()
+    (conn,) = listener.state.conns.values()
+    assert not conn.closed  # a call's media request is open: it waits
+    monkeypatch.setattr(al, "RING_ONLY_CALL_GRACE_SEC", 0.0)
+    listener.state.watch_once()
+    msg = await phone.recv()
+    assert msg.kind == wire.HOUSE_BYE and json.loads(msg.body) == {"code": "max_age"}
+    phone.close()
+
+
 # ─── The core ────────────────────────────────────────────────────────────
 
 
@@ -241,6 +258,10 @@ async def test_an_away_phone_is_rung_answers_and_hears_why_it_cant_connect(db_se
     await calls_away.handle(7, 1, "dad-phone", _req({"op": "call.listen"}), ring_only=False)
     assert sent[-1] == (7, 1, "resp", {"calls": 1, "audio": False, "ring_timeout_sec": 5}, False)
     assert isinstance(reg.lines["dad-phone"], calls_away.AwayLine)
+    # A house that can't carry the audio never rings an away phone; this
+    # one says it can (the helper's own tests are test_calls_away_media).
+    assert reg.reachable(["dad-phone"]) == []
+    monkeypatch.setattr(calls_away, "audio_ready", lambda: True)
     # "Call Dad" from the kitchen rings it over the away link.
     r = await DropInHandler()._call("dad", _ctx(app), None)
     assert r.dropin_action == "call_person" and r.call_person["devices"] == ["dad-phone"]

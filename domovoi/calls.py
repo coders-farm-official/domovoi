@@ -346,8 +346,13 @@ class CallRegistry:
 
     def reachable(self, device_ids: list[str]) -> list[str]:
         # An away phone's line counts only while "Calls from away" is on
-        # (switched off, its open line stays but is never rung).
+        # and the house can carry the audio (switched off, or the helper not
+        # running, its open line stays but is never rung).
         away_on = bool(getattr(settings, "calls_away_enabled", True))
+        if away_on and any(getattr(self.lines.get(d), "away", False) for d in device_ids):
+            from domovoi import calls_away
+
+            away_on = calls_away.audio_ready()
         return [d for d in device_ids if d in self.lines and not self.lines[d].closed
                 and (away_on or not getattr(self.lines[d], "away", False))]
 
@@ -728,7 +733,10 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
                     peer = None
             if peer is None:
                 if call.outcome != "cancelled":
-                    call.outcome = "not_connected_away" if call.fail_reason else "not_connected"
+                    # An away answer that ran out of time says "from where
+                    # they are" too, with or without a reason.
+                    away = call.fail_reason or call.away_answer
+                    call.outcome = "not_connected_away" if away else "not_connected"
             elif call.outcome == "cancelled":
                 # The room hung up after the answer: never bridge.
                 peer.give_up()

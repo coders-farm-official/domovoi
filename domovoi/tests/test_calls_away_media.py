@@ -48,6 +48,7 @@ class FakeHelper:
 
     def __init__(self, *, step_ok=True, pq=True, calls_ok=True):
         self.calls = calls_ok
+        self.gate: asyncio.Event | None = None  # set: the step waits for it
         self.step_ok = step_ok
         self.pq = pq
         self.orders: list[tuple[str, dict]] = []
@@ -62,6 +63,8 @@ class FakeHelper:
                     "external": "203.0.113.7", "external_port": 41000, "mapping_ok": True,
                     "mapped": {"address": "203.0.113.7", "port": 41000}, "nat": "keeps_port"}
         if op == "attempt":
+            if self.gate is not None:
+                await self.gate.wait()
             return {"ev": "step", "ok": self.step_ok, "step": f["step"], "pq": self.pq,
                     **({} if self.step_ok else {"reason": "no_packets"})}
         if op == "call-open":
@@ -133,6 +136,7 @@ async def test_the_helper_link_cuts_whole_frames_and_checks_what_comes_back():
     # The room's PCM in any sizes: 640-byte frames out, the rest kept.
     await link.send_bytes(b"\x01" * 1000)
     await link.send_bytes(b"\x02" * 300)
+    assert await _wait(lambda: len(posted) == 2)
     assert [len(p) for p in posted] == [640, 640] and len(link._out) == 20
     # The phone's frames: exactly 640 bytes, the rest dropped and counted.
     link.pcm(b"\x00" * 639)
@@ -331,3 +335,192 @@ async def test_an_away_line_isnt_rung_while_calls_from_away_are_off(db_session, 
     assert reg.reachable(["dad-phone"]) == ["dad-phone"]
     monkeypatch.setattr(settings, "calls_away_enabled", False, raising=False)
     assert reg.reachable(["dad-phone"]) == []
+
+
+# ─── Review fixes ────────────────────────────────────────────────────────
+
+
+async def test_a_slow_helper_never_holds_up_the_rooms_audio():
+    class Stuck:
+        async def post(self, op, **f):
+            await asyncio.sleep(3600)
+
+        async def call(self, op, **f):
+            return {}
+
+    link = calls_away_media.HelperLink(None, Stuck(), "ab" * 16, None)
+    for _ in range(100):
+        await asyncio.wait_for(link.send_bytes(b"\x01" * 640), 0.5)  # never waits on the helper
+    assert link._frames.qsize() == calls_away_media.OUT_QUEUE_FRAMES
+    # The rest went (one may be with the stuck writer).
+    assert link.counts["dropped_out"] >= 100 - calls_away_media.OUT_QUEUE_FRAMES - 1
+    await link.close()
+    assert await _wait(lambda: link._writer.done())
+
+
+def test_tunnel_addresses_that_can_hide_a_private_one_are_never_a_phones():
+    for a in ("64:ff9b::7f00:1", "64:ff9b::c0a8:101", "64:ff9b:1::a00:1", "2002:c0a8:101::1",
+              "2001:0:4136:e378:8000:63bf:3fff:fdd2"):
+        kept, dropped = calls_away.usable_phone_candidates([_c(a)], set())
+        assert kept == [] and dropped == 1, a
+    assert calls_away.usable_phone_candidates([_c("2001:4860:4860::8888")], set())[1] == 0
+
+
+@requires_db
+async def test_hanging_up_while_connecting_never_reaches_the_room(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    room = _room(app, "office")
+    helper.gate = asyncio.Event()  # the step hangs
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False, hybrid=True))
+    assert await _wait(lambda: "attempt" in helper.ops())
+    await calls_away.handle(7, 4, "dad-phone", _req({"op": "call.hangup", "call_id": call_id}), ring_only=False)
+    await asyncio.wait_for(task, 3)
+    assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "ended"}
+    assert "call-open" not in helper.ops() and "cancel" in helper.ops()
+    assert room.ws.sent_text == [] and room.ws.sent_bytes == [] and room.dropin_peer is None
+    # Before the RESP too: the request ends with ERR cancelled.
+    helper.gate = None
+    calls_away_media._LIVE.clear()
+    slow = asyncio.Event()
+    real = helper.call
+
+    async def slow_prepare(op, timeout=30.0, **f):
+        if op == "prepare":
+            await slow.wait()
+        return await real(op, timeout, **f)
+    monkeypatch.setattr(helper, "call", slow_prepare)
+    call_id = await _start(app, sent, conn=8)
+    task = asyncio.ensure_future(calls_away.handle(8, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False))
+    assert await _wait(lambda: calls_away_media.live_for(call_id) is not None)
+    calls_away.connection_closed(8)
+    await asyncio.wait_for(task, 3)
+    assert sent[-1][:3] == (8, 3, "err") and sent[-1][3]["code"] == "cancelled"
+    assert room.ws.sent_text == []
+
+
+@requires_db
+async def test_switching_off_while_connecting_never_reaches_the_room(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    room = _room(app, "office")
+    helper.gate = asyncio.Event()
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False))
+    assert await _wait(lambda: "attempt" in helper.ops())
+    monkeypatch.setattr(settings, "calls_away_enabled", False, raising=False)
+    await asyncio.wait_for(task, 3)
+    assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "calls_away_off"}
+    assert "call-open" not in helper.ops() and room.ws.sent_text == []
+
+
+@requires_db
+async def test_hanging_up_while_an_ask_first_room_rings_stops_the_ringing(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    await db_session.execute(text("UPDATE rooms SET calls_ask_first = true WHERE room_id = 'office'"))
+    await db_session.commit()
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+    room = _room(app, "office")
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False, hybrid=True))
+    assert await _wait(lambda: any(e.get("type") == "room_ringing" for e in _events(sent, 7, 3)))
+    assert room.dropin_peer is None  # asked, not opened
+    await calls_away.handle(7, 4, "dad-phone", _req({"op": "call.hangup", "call_id": call_id}), ring_only=False)
+    await asyncio.wait_for(task, 3)  # not the 30 s ring
+    assert room.dropin_peer is None
+    assert calls.phone_leg_id("dad-phone") not in app.state.pending_dropins
+
+
+@requires_db
+async def test_rooms_dont_ring_away_phones_the_house_cant_carry(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    await calls_away.handle(7, 1, "dad-phone", _req({"op": "call.listen"}), ring_only=False)
+    reg = calls.registry(app)
+    assert reg.reachable(["dad-phone"]) == ["dad-phone"]
+    helper.calls = False  # the helper can't load its codec
+    assert reg.reachable(["dad-phone"]) == []
+
+
+@requires_db
+async def test_call_result_only_from_the_calls_own_phone(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    _room(app, "office")
+    call_id = await _start(app, sent)
+    from domovoi.tests.test_calls_away import _enrol_away
+
+    await _enrol_away("mom-phone")
+    await calls_away.handle(9, 1, "mom-phone", _req({"op": "call.result", "call_id": call_id, "connected": False,
+                                                       "reason": "failed"}), ring_only=False)
+    assert sent[-1][3]["code"] == "not_ringing"
+    assert call_id in calls_away._state(app).calls  # untouched
+    await calls_away.handle(7, 5, "dad-phone", _req({"op": "call.result", "call_id": call_id, "connected": False,
+                                                     "reason": "failed"}), ring_only=False)
+    assert sent[-1][2:] == ("resp", {}, True) and call_id not in calls_away._state(app).calls
+
+
+@requires_db
+async def test_the_house_cap_counts_rooms_calls_to_away_phones(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    _room(app, "office")
+    for i in range(calls_away.AWAY_CALLS_PER_HOUSE):
+        calls_away_media._LIVE[f"{i:032x}"] = calls_away_media.Media(f"room-call-{i}", f"other-{i}", 1, 1, False)
+    start = {"op": "call.start", "room_id": "office", "client_id": "6f1c2b9e-0d4a-4f7e-9c3b-2a1d5e8f7a01"}
+    await calls_away.handle(7, 2, "dad-phone", _req(start), ring_only=False)
+    assert sent[-1][3]["code"] == "busy"
+
+
+@requires_db
+async def test_two_media_for_one_call_dont_collide(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    _room(app, "office")
+    helper.gate = asyncio.Event()
+    call_id = await _start(app, sent)
+    doc = _req(_media_doc(call_id, [_c("8.8.8.8")]))
+    first = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", doc, ring_only=False))
+    second = asyncio.ensure_future(calls_away.handle(7, 4, "dad-phone", doc, ring_only=False))
+    assert await _wait(lambda: any(s[1] == 4 and s[2] == "err" for s in sent))
+    assert next(s for s in sent if s[1] == 4)[3]["code"] == "busy"
+    assert helper.ops().count("prepare") == 1
+    await second
+    calls_away_media.cancel(call_id, "ended")
+    await asyncio.wait_for(first, 3)
+
+
+@requires_db
+async def test_an_away_answer_that_runs_out_of_time_says_from_where_they_are(db_session, monkeypatch, sent,
+                                                                               helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    monkeypatch.setattr(calls_away, "AWAY_MEDIA_SEC", 0.2)
+    monkeypatch.setattr(calls, "PROOF_WINDOW_SEC", 0.1)
+    room = _room(app)
+    helper.gate = asyncio.Event()  # the link never comes up in time
+    await calls_away.handle(7, 1, "dad-phone", _req({"op": "call.listen"}), ring_only=False)
+    r = await DropInHandler()._call("dad", _ctx(app), None)
+    call = calls.start_person_call(app, room, r.call_person)
+    assert await _wait(lambda: any(s[2] == "event" and s[3].get("type") == "ring" for s in sent))
+    await calls_away.handle(7, 2, "dad-phone", _req({"op": "call.answer", "call_id": call.call_id}),
+                            ring_only=False)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone",
+                                                   _req(_media_doc(call.call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False))
+    assert await _wait(lambda: "Dad answered, but the call couldn't connect from where they are." in room.said)
+    calls_away_media.cancel(call.call_id, "ended")
+    await asyncio.wait_for(task, 3)
+    assert calls_away._state(app).media_tries == {} or call.call_id not in calls.registry(app).calls
+
+
+@requires_db
+async def test_the_ring_only_sweep_never_cuts_a_call_without_a_line(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    await calls_away.handle(9, 1, "dad-phone", _req({"op": "call.listen", "ring_only": True}), ring_only=True)
+    away = calls_away._state(app)
+    now = away.ring_only_conns[9]
+    calls.registry(app).remove_line(calls.registry(app).lines["dad-phone"])  # the line went; the call didn't
+    calls_away_media._LIVE["ab" * 16] = calls_away_media.Media("c" * 43, "dad-phone", 9, 2, False)
+    assert await calls_away.sweep(app, now + 25 * 3600) == []
+    calls_away_media._LIVE.clear()
+    assert await calls_away.sweep(app, now + 25 * 3600) == [9]
+
