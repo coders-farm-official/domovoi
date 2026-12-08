@@ -439,3 +439,27 @@ def test_a_received_html_svg_or_xml_never_renders_on_the_dashboard(house) -> Non
                 assert r.status_code == 400
         # A folder's zip too.
         _inert(c.get("/api/files/download", params={"library_id": "core:documents", "path": "From The Smiths"}))
+
+
+def test_the_text_routes_and_the_in_place_writes_stay_away(house) -> None:
+    """Testing r17: GET /api/documents/text/... returned a received file's
+    text with 200. Every /text route, the drawings reader and every write
+    that rewrites a file in place now refuse a received file (make your
+    own copy first); the house's own files are unchanged."""
+    docs = house["docs"]
+    (docs / "From The Smiths").mkdir()
+    for name, data in (("note.txt", "secret plans"), ("own.txt", "mine"), ("scene.svg", "<svg/>")):
+        (docs / "From The Smiths" / name).write_text(data)
+    _mark("core:documents", "From The Smiths/note.txt")
+    _mark("core:documents", "From The Smiths/scene.svg")
+    with _client() as c:
+        r = c.get("/api/documents/text/From%20The%20Smiths/note.txt")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "received_item"
+        assert "secret plans" not in r.text
+        r = c.put("/api/documents/text/From%20The%20Smiths/note.txt", json={"text": "changed"},
+                  headers={"X-Requested-With": "x"})
+        assert r.status_code == 409, r.text
+        r = c.post("/api/documents/drawings/read", json={"rel_path": "From The Smiths/scene.svg"})
+        assert r.status_code == 409, r.text
+        assert c.get("/api/documents/text/From%20The%20Smiths/own.txt").status_code == 200
+    assert (docs / "From The Smiths" / "note.txt").read_text() == "secret plans"

@@ -325,6 +325,13 @@ def parse_inspect(out: str) -> list[Observed]:
                 uts_mode=str(host.get("UTSMode") or ""),
                 userns_mode=str(host.get("UsernsMode") or ""),
                 binds=binds,
+                read_only=bool(host.get("ReadonlyRootfs")),
+                cap_drop=_strings(host.get("CapDrop")),
+                memory=_int(host.get("Memory")) or 0,
+                user=str(config.get("User") or ""),
+                mount_modes=tuple(
+                    (str(m.get("Destination") or ""), not bool(m.get("RW", True)))
+                    for m in (doc.get("Mounts") or []) if isinstance(m, dict)),
             )
         )
     return result

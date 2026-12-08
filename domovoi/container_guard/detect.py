@@ -363,9 +363,30 @@ def _config_findings(e: Expected, obs: Observed) -> list[Finding]:
     out: list[Finding] = []
     if hard:
         out.append(_config_finding(e, obs, hard))
+    if e.hardening is not None:
+        gaps = obs.hardening_gaps(e.hardening)
+        if gaps:
+            out.append(_hardening_finding(e, obs, gaps))
     if soft:
         out.append(_config_notice(e, obs, soft))
     return out
+
+
+def _hardening_finding(e: Expected, obs: Observed, gaps: list[str]) -> Finding:
+    """A container the core launches itself, running otherwise than it was
+    launched (a writable root, its capabilities, another network or mount):
+    tampering."""
+    from domovoi.container_guard.model import HARDENING_WORDS
+
+    words = ", ".join(HARDENING_WORDS.get(g, g) for g in gaps)
+    return _tamper(
+        "config",
+        f"tamper:hardening:{e.name}:{obs.id[:12]}:{','.join(gaps)}",
+        e.name, e.owner, e.label,
+        f"{capitalized(e.label)} is running otherwise than Domovoi starts it ({words}).",
+        {"hardening": sorted(gaps)},
+        {"settings": gaps, "image": obs.config_image, "id": obs.id[:12]},
+    )
 
 
 def _config_notice(e: Expected, obs: Observed, extra: list[str]) -> Finding:

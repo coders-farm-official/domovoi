@@ -260,7 +260,8 @@ async def _record_start(a: dr.Attempt, f: FriendInfo) -> None:
 
 
 async def _record_end(a: dr.Attempt, *, outcome: str, step: str | None, reason: str | None,
-                      remote_kind: str | None, bytes_in: int, bytes_out: int, labels: list[str]) -> None:
+                      remote_kind: str | None, bytes_in: int, bytes_out: int, labels: list[str],
+                      count_usage: bool = True) -> None:
     async with _db() as s:
         await s.execute(text(
             "UPDATE friend_houses_direct_attempts SET ended_at = now(), outcome = :o, step = :s, reason = :r, "
@@ -274,7 +275,7 @@ async def _record_end(a: dr.Attempt, *, outcome: str, step: str | None, reason: 
             "UPDATE friend_houses_direct_friends SET last_outcome = :o, last_step = :s, last_reason = :r, "
             "last_kind = :k, last_at = now(), updated_at = now() WHERE friend_id = :f"),
             {"o": outcome, "s": step, "r": reason, "k": remote_kind, "f": a.friend_id})
-        for direction, n in (("in", bytes_in), ("out", bytes_out)):
+        for direction, n in ((("in", bytes_in), ("out", bytes_out)) if count_usage else ()):
             if n > 0:
                 await s.execute(text(
                     "INSERT INTO friend_houses_direct_usage (day, friend_id, direction, bytes) "
@@ -315,6 +316,8 @@ class HelperProc:
         self.ready = asyncio.get_running_loop().create_future()
         self.version: int | None = None
         self.bound = False
+        self.stopping = False
+        self.started_at = time.monotonic()
 
     @property
     def running(self) -> bool:
@@ -374,6 +377,10 @@ class HelperProc:
             self._waiting.clear()
             if not self.ready.done():
                 self.ready.set_result(False)
+            # The helper went away by itself (killed, crashed): start it
+            # again, with backoff (Testing r17: it never came back).
+            if _STATE.get("helper") is self and not self.stopping:
+                helper_died()
 
     async def _read_log(self) -> None:
         assert self.proc is not None and self.proc.stderr is not None
@@ -400,6 +407,7 @@ class HelperProc:
             self._waiting.pop(n, None)
 
     async def stop(self) -> None:
+        self.stopping = True
         if self.proc is None:
             return
         try:
@@ -426,6 +434,42 @@ def wanted(house: dr.Settings) -> bool:
 
 
 _RECONCILE: dict[str, Any] = {"task": None, "again": False}
+
+
+#: Waits before starting a helper that died by itself again, one after
+#: another; back to the first once it has run RESTART_RESET_SEC.
+RESTART_BACKOFF_SEC: tuple[float, ...] = (2.0, 10.0, 30.0, 60.0, 300.0)
+RESTART_RESET_SEC = 600.0
+_RESTARTS: dict[str, Any] = {"n": 0, "task": None}
+
+
+def helper_died() -> None:
+    """The running helper exited by itself: forget it, end what used it,
+    and reconcile again after a backoff, so a dead helper is started again
+    (a quick crash loop waits longer each time)."""
+    h = _STATE.get("helper")
+    if h is not None and time.monotonic() - getattr(h, "started_at", 0.0) >= RESTART_RESET_SEC:
+        _RESTARTS["n"] = 0
+    for live in list(_LIVE.values()):
+        live.cancel(dw.Reason.HELPER_DOWN)
+    _STATE["helper"] = None
+    _STATE["map_users"] = 0
+    _STATE["problem"] = "helper_down"
+    wait = RESTART_BACKOFF_SEC[min(_RESTARTS["n"], len(RESTART_BACKOFF_SEC) - 1)]
+    _RESTARTS["n"] += 1
+    log.warning("fast transfer: the helper stopped by itself; starting it again in %d s", int(wait))
+    task = _RESTARTS.get("task")
+    if task is not None and not task.done():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(wait)
+        schedule_reconcile()
+
+    try:
+        _RESTARTS["task"] = asyncio.get_running_loop().create_task(later(), name="fh-direct-restart")
+    except RuntimeError:
+        pass
 
 
 def schedule_reconcile() -> None:
@@ -558,6 +602,9 @@ async def reconcile() -> None:
         _STATE["helper"] = h
         _STATE["problem"] = None if h.bound else "port_busy"
         log.info("fast transfer: the helper is running")
+        # Every friend hears this house's fresh STATUS (its helper is up):
+        # at boot and after a restart, so nobody keeps an old "down".
+        _spawn(announce_on(None), "fh-direct-on")
 
 
 async def _start_helper(port: int) -> "HelperProc | None":
@@ -820,6 +867,45 @@ async def send_status(friend_id: str, *, force: bool = False) -> None:
         _STATUS_SENT[friend_id] = (body, now)
     except Exception as e:  # noqa: BLE001 — STATUS is soft state; sent again on the next change
         log.info("fast transfer: a friend's status couldn't be sent (%s)", type(e).__name__)
+
+
+#: A friend's "helper down" older than this isn't trusted (Testing r17: a
+#: stale one kept a share waiting 12 minutes): the attempt is tried, and
+#: their house says if it really can't.
+HELPER_DOWN_TRUSTED_SEC = 120.0
+
+
+def trusted_status(f: FriendInfo) -> dw.Status | None:
+    """The friend's last STATUS, with an old "helper down" not held against
+    it: its house restarts its helper by itself, and says so."""
+    st = f.peer_status
+    if st is None or st.has(dw.F_HELPER_UP) or f.peer_status_at is None:
+        return st
+    from datetime import datetime, timezone
+
+    at = f.peer_status_at
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    if (datetime.now(timezone.utc) - at).total_seconds() < HELPER_DOWN_TRUSTED_SEC:
+        return st
+    return dw.Status(st.flags | dw.F_HELPER_UP, st.router, st.nat, st.helper)
+
+
+async def refresh_waiting(friend_ids: list[str]) -> None:
+    """Shares wait on these friends: ask each for its fresh status (a CAPS,
+    which a house with fast transfer on answers with its STATUS), at most
+    every few minutes per friend."""
+    now = time.monotonic()
+    for f in await friends():
+        if f.id not in friend_ids or now - _REFRESHED.get(f.id, -1e9) < REFRESH_EVERY_SEC:
+            continue
+        _REFRESHED[f.id] = now
+        _CAPS_ANSWERED.pop(f.house_key, None)
+        await say_caps(f)
+
+
+REFRESH_EVERY_SEC = 180.0
+_REFRESHED: dict[str, float] = {}
 
 
 async def announce_on(friend_ids: list[str] | None) -> int:
@@ -1130,6 +1216,7 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
                 if photos:
                     from domovoi.friend_houses import share_transfer
 
+                    result["usage_counted"] = True
                     got = await share_transfer.receive(h, live)
                     result.update(outcome="connected", **{"in": int(got.get("bytes") or 0), "out": 0})
                     a.move("finish")
@@ -1185,8 +1272,11 @@ async def _end(live: _Live, report: dict[str, Any], result: dict[str, Any]) -> N
         reason = dw.REASON_CODES.get(a.reason or dw.Reason.NO_PACKETS)
         outcome = "cancelled" if a.phase is dr.Phase.CANCELLED else "failed"
     try:
+        # A share counts its bytes itself as they move (share_transfer), so
+        # what moved before a cancel or a crash counts too (Testing r17).
         await _record_end(a, outcome=outcome, step=result["step"], reason=reason, remote_kind=result["kind"],
-                          bytes_in=result["in"], bytes_out=result["out"], labels=_labels(report))
+                          bytes_in=result["in"], bytes_out=result["out"], labels=_labels(report),
+                          count_usage=not result.get("usage_counted"))
     except Exception as e:  # noqa: BLE001
         log.warning("fast transfer: an attempt couldn't be recorded (%s)", type(e).__name__)
 
@@ -1460,7 +1550,7 @@ async def run_initiator(f: FriendInfo, purpose: dw.Purpose, size: int, work) -> 
     which returns ``{"in": bytes, "out": bytes}``. Returns ``{"ok": True}``
     or ``{"ok": False, "reason": code}``; never raises for the network."""
     house = await load_settings()
-    reason = await _local_gate(f, house) or dr.peer_gate(f.peer_proto, f.peer_status)
+    reason = await _local_gate(f, house) or dr.peer_gate(f.peer_proto, trusted_status(f))
     if reason is not None:
         return {"ok": False, "reason": dw.REASON_CODES[reason]}
     a = dr.Attempt(secrets.token_bytes(16), f.id, initiator=True, purpose=purpose)
@@ -1474,6 +1564,7 @@ async def run_initiator(f: FriendInfo, purpose: dw.Purpose, size: int, work) -> 
     result = {"outcome": "failed", "step": None, "reason": None, "kind": None, "in": 0, "out": 0}
     try:
         h = await _connect_out(f, house, a, live, purpose, size, report, result, None)
+        result["usage_counted"] = purpose is not dw.Purpose.TEST
         moved = await work(h, live)
         result.update(outcome="connected", **{"in": int(moved.get("in") or 0), "out": int(moved.get("out") or 0)})
         a.move("finish")

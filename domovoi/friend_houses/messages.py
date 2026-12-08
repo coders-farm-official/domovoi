@@ -194,90 +194,109 @@ async def _flush_now(house_key: bytes) -> None:
         log.info("Friend Houses: delivering to a friend took too long; next round")
 
 
+#: A wake-up that came while a flush for that friend was running: the
+#: running one goes round again (Testing r17: an offer queued during a
+#: flush waited six minutes, until a chat message flushed it).
+_AGAIN: dict[bytes, bool] = {}
+FLUSH_ROUNDS = 5
+
+
 async def flush(house_key: bytes) -> int:
     """Deliver everything queued for one friend. Returns how many went.
-    One flush per friend at a time."""
-    from domovoi.friend_houses import store
-
+    One flush per friend at a time; a call while one runs is never lost:
+    the running one looks at the queue again before it ends."""
     lock = _FLUSHING.setdefault(house_key, asyncio.Lock())
     if lock.locked():
+        _AGAIN[house_key] = True
         return 0
+    total = 0
     async with lock:
-        async with _db() as s:
-            friend = await store.friend_by_house(s, house_key)
-            queued = (await s.execute(text(
-                "SELECT id, msg_id, envelope, attempts FROM friend_houses_messages "
-                "WHERE house_key = :h AND direction = 'out' AND state = 'queued' "
-                "AND expires_at > now() ORDER BY id"), {"h": house_key})).all()
-        from domovoi.friend_houses import shared_lists
+        for _round in range(FLUSH_ROUNDS):
+            _AGAIN[house_key] = False  # cleared before the queue is read
+            total += await _flush_once(house_key)
+            if not _AGAIN.get(house_key):
+                break
+    return total
 
-        changes = await shared_lists.queued_envelopes(house_key)
-        from domovoi.friend_houses import shares
 
-        share_envs = await shares.queued_envelopes(house_key)
-        if friend is None or friend.state != "active" or not (queued or changes or share_envs):
-            return 0
-        keys = fid.load()
-        hello = await _service().my_hello()
-        if keys is None or hello is None:
-            return 0
-        sent = 0
-        try:
-            sess = await fc.open_session(
-                _service().socks_path(), onion=fid.onion_address(friend.onion_key), keys=keys,
-                me=hello, friend=fs.Friend(friend.house_key, friend.session_key))
-        except (fc.Unreachable, fs.SessionRefused) as e:
-            await _note_failure([r[0] for r in queued], str(e))
-            return 0
-        from domovoi.friend_houses import presence
+async def _flush_once(house_key: bytes) -> int:
+    from domovoi.friend_houses import store
 
-        await presence.saw(house_key, sess.peer.statement)
-        try:
-            for row_id, msg_id, env, _attempts in queued:
-                await sess.send(fs.Kind.MESSAGE, bytes(env))
-                kind, body = await _await_ack(sess, bytes(msg_id))
+    async with _db() as s:
+        friend = await store.friend_by_house(s, house_key)
+        queued = (await s.execute(text(
+            "SELECT id, msg_id, envelope, attempts FROM friend_houses_messages "
+            "WHERE house_key = :h AND direction = 'out' AND state = 'queued' "
+            "AND expires_at > now() ORDER BY id"), {"h": house_key})).all()
+    from domovoi.friend_houses import shared_lists
+
+    changes = await shared_lists.queued_envelopes(house_key)
+    from domovoi.friend_houses import shares
+
+    share_envs = await shares.queued_envelopes(house_key)
+    if friend is None or friend.state != "active" or not (queued or changes or share_envs):
+        return 0
+    keys = fid.load()
+    hello = await _service().my_hello()
+    if keys is None or hello is None:
+        return 0
+    sent = 0
+    try:
+        sess = await fc.open_session(
+            _service().socks_path(), onion=fid.onion_address(friend.onion_key), keys=keys,
+            me=hello, friend=fs.Friend(friend.house_key, friend.session_key))
+    except (fc.Unreachable, fs.SessionRefused) as e:
+        await _note_failure([r[0] for r in queued], str(e))
+        return 0
+    from domovoi.friend_houses import presence
+
+    await presence.saw(house_key, sess.peer.statement)
+    try:
+        for row_id, msg_id, env, _attempts in queued:
+            await sess.send(fs.Kind.MESSAGE, bytes(env))
+            kind, body = await _await_ack(sess, bytes(msg_id))
+            if kind is not fs.Kind.MESSAGE_ACK:
+                break
+            async with _db() as s:
+                await s.execute(text(
+                    "UPDATE friend_houses_messages SET state = 'sent', delivered_at = now(), "
+                    "attempts = attempts + 1, last_error = NULL WHERE id = :i"), {"i": row_id})
+            sent += 1
+        # Shared-list changes ride the same session (F4), after the
+        # messages, oldest batch first; each leaves the queue on its ack.
+        if len(queued) == sent:
+            for msg_id, env in changes:
+                await sess.send(fs.Kind.MESSAGE, env)
+                kind, _ = await _await_ack(sess, msg_id)
                 if kind is not fs.Kind.MESSAGE_ACK:
                     break
-                async with _db() as s:
-                    await s.execute(text(
-                        "UPDATE friend_houses_messages SET state = 'sent', delivered_at = now(), "
-                        "attempts = attempts + 1, last_error = NULL WHERE id = :i"), {"i": row_id})
-                sent += 1
-            # Shared-list changes ride the same session (F4), after the
-            # messages, oldest batch first; each leaves the queue on its ack.
-            if len(queued) == sent:
-                for msg_id, env in changes:
+                await shared_lists.mark_sent(msg_id)
+            else:
+                # Share offers and answers (1.6.0) last: small, signed,
+                # and never the photos themselves. The friend's listener
+                # takes a share envelope only after a CAPS saying fast
+                # transfer on THIS connection, and a DFH2 call (or a
+                # DFH1 call without the fallback's check) sends none: so
+                # this house says its CAPS first. Session.send sends one
+                # CAPS per connection at most (a fallback check's CAPS
+                # already counts). queued_envelopes holds shares for a
+                # friend whose own CAPS never said protocol 3.
+                if share_envs:
+                    await sess.send(fs.Kind.CAPS, await fc.GATE_CAPS(
+                        fs.Friend(friend.house_key, friend.session_key)))
+                for msg_id, env in share_envs:
                     await sess.send(fs.Kind.MESSAGE, env)
                     kind, _ = await _await_ack(sess, msg_id)
                     if kind is not fs.Kind.MESSAGE_ACK:
                         break
-                    await shared_lists.mark_sent(msg_id)
-                else:
-                    # Share offers and answers (1.6.0) last: small, signed,
-                    # and never the photos themselves. The friend's listener
-                    # takes a share envelope only after a CAPS saying fast
-                    # transfer on THIS connection, and a DFH2 call (or a
-                    # DFH1 call without the fallback's check) sends none: so
-                    # this house says its CAPS first. Session.send sends one
-                    # CAPS per connection at most (a fallback check's CAPS
-                    # already counts). queued_envelopes holds shares for a
-                    # friend whose own CAPS never said protocol 3.
-                    if share_envs:
-                        await sess.send(fs.Kind.CAPS, await fc.GATE_CAPS(
-                            fs.Friend(friend.house_key, friend.session_key)))
-                    for msg_id, env in share_envs:
-                        await sess.send(fs.Kind.MESSAGE, env)
-                        kind, _ = await _await_ack(sess, msg_id)
-                        if kind is not fs.Kind.MESSAGE_ACK:
-                            break
-                        await shares.mark_sent(msg_id)
-        except fs.SessionRefused as e:
-            await _note_failure([r[0] for r in queued[sent:]], str(e))
-        finally:
-            await sess.close()
-        if sent:
-            log.info("Friend Houses: delivered %d message(s)", sent)
-        return sent
+                    await shares.mark_sent(msg_id)
+    except fs.SessionRefused as e:
+        await _note_failure([r[0] for r in queued[sent:]], str(e))
+    finally:
+        await sess.close()
+    if sent:
+        log.info("Friend Houses: delivered %d message(s)", sent)
+    return sent
 
 
 #: What this house reads from a friend it dialled while it waits for an

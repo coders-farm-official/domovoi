@@ -945,6 +945,8 @@ async def read_text_file(rel_path: str) -> Any:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    # Testing r17: a received file's text came back with 200 here.
+    await _not_received(target)
     st = target.stat()
     if st.st_size > _TEXT_MAX_BYTES:
         return JSONResponse(
@@ -986,6 +988,7 @@ async def write_text_file(
     operator's ``~/Documents``."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     with _usable_path(rel_path):
         _assert_text_editor_may_write(target)
@@ -1367,6 +1370,7 @@ async def write_sheet(
     runs in the one-thread ``sheets`` pool, never on the event loop."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     _assert_sheet_editor_may_write(target)
     if any(len(row) > _SHEET_MAX_COLS for row in req.rows):
@@ -1610,6 +1614,7 @@ async def write_workbook(request: Request, rel_path: str) -> dict[str, Any]:
     and for a rename that would break references, 415 for non-sheet
     targets."""
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     _assert_sheet_editor_may_write(target)
     raw = await request.body()
@@ -2076,6 +2081,7 @@ async def write_doc(request: Request, rel_path: str, req: DocWriteRequest) -> Do
     never leaves half a document."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     _assert_saveable_name(target)
     fmt = _editor_format(target.suffix)
     with _usable_path(rel_path):
@@ -2099,6 +2105,7 @@ async def save_doc_as(request: Request, req: DocSaveAsRequest) -> DocumentRow:
     and so on when that name is taken. Nothing existing is overwritten."""
     await _assert_files_policy(request, req.device_id)
     source = _safe_target(req.from_path)
+    await _not_received(source)
     ext = {"html": ".html", "docx": ".docx", "md": ".md"}[req.format]
     with _usable_path(req.from_path):
         _ensure_parent_dir(source)
@@ -2270,6 +2277,7 @@ async def read_drawing(req: DrawingReadRequest) -> dict[str, str]:
         raise HTTPException(status_code=404, detail=f"{req.rel_path} not found")
     if target.suffix.lower() not in _DRAWING_EXTS:
         raise HTTPException(status_code=400, detail="not a drawing file")
+    await _not_received(target)
     return {
         "rel_path": _rel_of(target),
         "content": target.read_text(encoding="utf-8"),
@@ -2281,6 +2289,7 @@ async def write_drawing(request: Request, req: DrawingWriteRequest) -> DocumentR
     """Save an Excalidraw scene / exported SVG into ``documents_dir``."""
     await _assert_files_policy(request, req.device_id)
     target = _safe_target(req.rel_path)
+    await _not_received(target)  # never rewritten in place (Testing r17)
     if target.suffix.lower() not in _DRAWING_EXTS:
         raise HTTPException(
             status_code=400, detail="drawing must be .excalidraw or .svg"

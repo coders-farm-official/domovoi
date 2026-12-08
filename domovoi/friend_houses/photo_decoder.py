@@ -73,6 +73,11 @@ class PhotoRejected(ValueError):
     """The photo didn't decode in the container (or no container could run)."""
 
 
+class DecoderBusy(PhotoRejected):
+    """No decoder container could run right now (its image still building,
+    Docker busy): the photo is tried again later, never refused."""
+
+
 def check_pixels(width: int, height: int, channels: int, pixels: bytes) -> None:
     """The container's answer, checked before anything is encoded (F5)."""
     if channels not in (3, 4) or width < 1 or height < 1 or width * height > MAX_PIXELS:
@@ -241,7 +246,7 @@ async def _run(data: bytes) -> tuple[int, int, int, bytes]:
     try:
         image_id = await ensure_image()
     except (DockerFailed, OSError) as e:
-        raise PhotoRejected(f"no decoder ({type(e).__name__})") from None
+        raise DecoderBusy(f"no decoder yet ({type(e).__name__})") from None
     slots = _slots()
     slot = await slots.get()
     try:

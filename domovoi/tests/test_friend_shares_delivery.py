@@ -42,6 +42,15 @@ from domovoi.tests.test_friend_houses_messages import house  # noqa: F401
 pytestmark = requires_db
 
 
+@pytest.fixture(autouse=True)
+def _no_background_flush(monkeypatch):
+    """Queuing an envelope wakes a delivery a second later; these tests
+    flush by hand, so that wake-up is left out."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(shares, "_service", lambda: SimpleNamespace(spawn=lambda coro, name: coro.close()))
+
+
 def _hellos(keys, onion: bytes):
     return (fs.Hello(keys.address_statement(onion, int(time.time())), b"\x02" * 8),
             fs.Hello(keys.address_statement_v2(onion, int(time.time())), b"\x02" * 8))
@@ -165,3 +174,27 @@ async def test_a_friend_that_never_said_fast_transfer_gets_no_shares(
         state = (await s.execute(text("SELECT state FROM friend_share_envelopes WHERE share_id = :i"),
                                  {"i": sid})).scalar()
     assert state == "queued"
+
+
+async def test_a_flush_asked_for_while_one_runs_is_not_lost(monkeypatch) -> None:
+    """Testing r17: an envelope queued while a flush ran sat until the
+    five-minute retry pass; the running flush now goes round again."""
+    house_key = b"\x01" * 32
+    gate = asyncio.Event()
+    rounds: list[int] = []
+
+    async def once(h):
+        rounds.append(1)
+        if len(rounds) == 1:
+            await gate.wait()
+        return 1
+
+    monkeypatch.setattr(fm, "_flush_once", once)
+    monkeypatch.setattr(fm, "_FLUSHING", {})
+    monkeypatch.setattr(fm, "_AGAIN", {})
+    first = asyncio.create_task(fm.flush(house_key))
+    await asyncio.sleep(0)
+    assert await fm.flush(house_key) == 0       # another flush is running: it is told to go again
+    gate.set()
+    assert await first == 2 and len(rounds) == 2
+    assert await fm.flush(house_key) == 1 and len(rounds) == 3   # nothing pending: one round

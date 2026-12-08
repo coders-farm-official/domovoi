@@ -297,8 +297,10 @@ async def _land(fh, offer: sw.Offer, datas: list[bytes]) -> None:
     sid = offer.share_id
     inbox = fh.tmp / "fh" / "direct" / "in"
     inbox.mkdir(parents=True, exist_ok=True)
-    rows = (await _q("SELECT friend_name, album_name, local_album_id, space_id, resize FROM friend_shares "
-                     "WHERE id = :i", i=sid))[0]
+    # As share_transfer.receive reads it: the album's title is the friend's.
+    rows = (await _q("SELECT sh.friend_name, coalesce(sp.their_title, sp.title), sh.local_album_id, sh.space_id, "
+                     "sh.resize FROM friend_shares sh LEFT JOIN friend_houses_spaces sp ON sp.id = sh.space_id "
+                     "WHERE sh.id = :i", i=sid))[0]
     ctx = {"friend_id": "fthem", "friend_name": rows[0], "album_name": rows[1], "album_id": rows[2],
            "space_id": bytes(rows[3]) if rows[3] else None, "resize": rows[4], "house_key": fh.them.house_key,
            "index": [(len(d), pp.hashlist_digest(d)) for d in datas]}
@@ -346,7 +348,7 @@ async def test_a_received_photo_lands_rebuilt_in_its_cleaned_folder(fh) -> None:
     rel = row[1]
     # The friend's name came with a slash and a bidi override: cleaned like a
     # file name (F6), so the photo lands exactly two folders down.
-    assert rel == "From ..The Smiths/From ..The Smiths/2025-07-04 1015.jpg" and "‮" not in rel
+    assert rel == "From ..The Smiths/Photos/2025-07-04 1015.jpg" and "‮" not in rel
     stored = (fh.lib.root / rel).read_bytes()
     assert b"SecretCam" not in stored
     album_id = (await _q("SELECT local_album_id FROM friend_shares WHERE id = :i", i=offer.share_id))[0][0]
@@ -950,3 +952,218 @@ def test_counted_sentences_say_one_and_many_right() -> None:
     assert shares.sentence({**base, "direction": "out", "state": "moving", "items_done": 0}) == \
         "Sending: 0 of 1 photo."
     assert shares.sentence({**base, "state": "checking", "held": 1}) == "Waiting for an adult to check 1 photo."
+
+
+# ─── Testing r17 ─────────────────────────────────────────────────────────
+
+
+async def test_r17_landing_is_bounded_and_a_transient_failure_is_tried_again(monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(st, "LAND_RETRIES", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(st, "_LAND_SEM", {})
+    live = {"now": 0, "max": 0}
+    calls: dict[int, int] = {}
+
+    async def fn(sid, idx, ctx):
+        live["now"] += 1
+        live["max"] = max(live["max"], live["now"])
+        try:
+            await asyncio.sleep(0.01)
+            calls[idx] = calls.get(idx, 0) + 1
+            if idx == 0 and calls[idx] < 3:
+                raise st.Transient("TooManyConnectionsError")
+            if idx == 1:
+                raise st.Transient("DecoderBusy")       # never gets better
+            return True
+        finally:
+            live["now"] -= 1
+
+    got = await asyncio.gather(*(st.land_bounded(fn, b"s" * 16, i, {}) for i in range(10)))
+    assert live["max"] <= st.LAND_AT_ONCE
+    assert got[0] is True and calls[0] == 3              # tried again, then landed
+    assert got[1] is False and calls[1] == 4             # every try, then left pending (asked for again)
+    assert all(got[2:])
+
+    class TooManyConnectionsError(Exception):
+        pass
+
+    wrapped = RuntimeError("db")
+    wrapped.orig = TooManyConnectionsError()
+    assert st.is_transient(wrapped) and not st.is_transient(ValueError("damaged"))
+
+
+async def test_r17_a_busy_decoder_keeps_the_photo_pending_with_its_file(fh, monkeypatch) -> None:
+    data = _jpeg()
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), data)])
+    await _deliver(fh, env)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+
+    async def busy(_data):
+        raise photo_decoder.DecoderBusy("no decoder yet")
+
+    monkeypatch.setattr(photo_decoder, "DECODER", busy)
+    inbox = fh.tmp / "fh" / "direct" / "in"
+    inbox.mkdir(parents=True, exist_ok=True)
+    part = inbox / f"{offer.share_id.hex()}-0.part"
+    part.write_bytes(data)
+    ctx = {"index": [(len(data), pp.hashlist_digest(data))], "resize": True, "friend_name": "The Smiths",
+           "house_key": fh.them.house_key, "friend_id": "fthem", "album_name": None, "album_id": None,
+           "space_id": None}
+    with pytest.raises(st.Transient):
+        await st.land(offer.share_id, 0, ctx)
+    assert part.exists()
+    assert (await _q("SELECT state FROM friend_share_items WHERE share_id = :i", i=offer.share_id))[0][0] == "pending"
+
+
+async def test_r17_the_sender_is_up_to_date_only_when_the_friend_says_everything_landed(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
+    sid = bytes.fromhex(out["id"])
+
+    async def state(s_, have=()):
+        env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key,
+                        body=sw.encode_state(sw.State(sid, s_, 0, tuple(have))), epoch=b"\x09" * 8,
+                        seq=secrets.randbelow(10 ** 6) + 10, sent_at=int(time.time()))
+        await _deliver(fh, env)
+
+    await state("accepted")
+    # The link finished: the sender waits for the friend's word.
+    await _q("UPDATE friend_shares SET state = 'accepted' WHERE id = :i", i=sid)
+    card = next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"] if c["id"] == out["id"])
+    assert card["text"] == "Sent. Waiting for The Smiths to say everything arrived."
+    # The friend asks again for what didn't land (item 1): it moves again.
+    await state("accepted", have=(0,))
+    assert (await _state_of(sid))[0] == "waiting"
+    rows = await _q("SELECT idx, state FROM friend_share_items WHERE share_id = :i ORDER BY idx", i=sid)
+    assert rows == [(0, "have"), (1, "pending")]
+    await state("done")
+    assert (await _state_of(sid))[0] == "done"
+    assert (await _q("SELECT state FROM friend_share_items WHERE share_id = :i AND idx = 1", i=sid))[0][0] == "done"
+
+
+async def test_r17_a_share_moving_when_the_core_stopped_moves_again_after_boot(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    await _q("UPDATE friend_shares SET state = 'moving' WHERE id = :i", i=sid)
+    await shares.startup_clean()
+    assert (await _state_of(sid))[0] == "waiting"
+
+
+async def test_r17_unfriending_stops_shares_at_once_and_tells_the_friend(fh, monkeypatch) -> None:
+    from domovoi.friend_houses import friending
+    from domovoi.friend_houses import messages as fm
+
+    flushed: list = []
+
+    async def flush(house):
+        flushed.append(house)
+        return 0
+
+    monkeypatch.setattr(fm, "flush", flush)
+    stopped: list = []
+    monkeypatch.setattr(st, "stop", lambda sid: stopped.append(sid))
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Trip", False)
+        await org.add_items(s, aid, [fh.ids["trip/b.jpg"]])
+    space = bytes.fromhex((await shares.share_album(fh.admin, aid, "fthem"))["space_id"])
+    assert await shares.before_unfriend("fthem") == 2
+    assert (await _state_of(sid))[0] == "cancelled" and sid in stopped
+    envs = [sw.parse_body(fe.parse(e, sender=fh.us.house_key, recipient=fh.them.house_key).body)
+            for _m, e in await shares.queued_envelopes(fh.them.house_key)]
+    assert any(isinstance(x, sw.State) and x.share_id == sid and x.state == "cancelled" for x in envs)
+    assert (await _q("SELECT state FROM friend_houses_spaces WHERE id = :i", i=space))[0][0] == "left"
+    assert (await _q("SELECT count(*) FROM friend_houses_space_ops WHERE space_id = :i AND op = 'leave'",
+                     i=space))[0][0] == 1
+    assert flushed == [fh.them.house_key]
+    # The removal itself runs it first.
+    called: list = []
+
+    async def before(fid_, tell=True):
+        called.append((fid_, tell))
+        return 0
+
+    monkeypatch.setattr(shares, "before_unfriend", before)
+
+    async def reconcile():
+        return None
+
+    monkeypatch.setattr(friending, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    assert await friending.unfriend("fthem")
+    assert called == [("fthem", True)]
+
+
+async def test_r17_the_reason_shows_on_both_sides_and_an_admin_is_lower_case(fh, monkeypatch) -> None:
+    monkeypatch.setattr(photo_decoder, "MAX_INPUT", 100)     # every offered photo is too big here
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+    await _deliver(fh, env)
+    monkeypatch.setattr(photo_decoder, "MAX_INPUT", 64 * 1024 * 1024)
+    env2, offer2 = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+    await _deliver(fh, env2)
+    await shares.decline(fh.adult, offer2.share_id.hex())
+    cards = {c["id"]: c for c in (await shares.listing(fh.adult, direction="in"))["shares"]}
+    assert cards[offer.share_id.hex()]["text"] == "Declined: it's bigger than this house's limit for one share."
+    assert cards[offer2.share_id.hex()]["text"] == "Declined by Sam."
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    await shares.cancel(fh.admin, out["id"])
+    card = next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"] if c["id"] == out["id"])
+    assert card["text"] == "Cancelled by an admin."
+
+
+async def test_r17_bytes_count_toward_today_as_they_move(fh) -> None:
+    import asyncio
+
+    async def today(direction):
+        r = await _q("SELECT coalesce(sum(bytes), 0) FROM friend_houses_direct_usage WHERE day = current_date "
+                     "AND friend_id = 'fthem' AND direction = :d", d=direction)
+        return int(r[0][0])
+
+    # Sending: counted as the helper reports chunks, and what's left at the
+    # end (a cancel, a crash) too.
+    sid = secrets.token_bytes(16)
+    st._SENT[sid] = {"friend_id": "fthem", "bytes": 0, "room": 10 ** 12}
+    try:
+        for _ in range(5):
+            st.on_helper_event({"ev": "share-sent", "share": sid.hex(), "bytes": pp.CHUNK})
+        await asyncio.gather(*list(st._LANDING))
+        assert await today("out") == 4 * pp.CHUNK            # recorded every 4 MiB
+        st._record_sent(st._SENT[sid], all_of_it=True)
+        await asyncio.gather(*list(st._LANDING))
+        assert await today("out") == 5 * pp.CHUNK
+    finally:
+        st._SENT.pop(sid, None)
+    # Receiving: counted with the have-list, the real bytes.
+    ctx = {"friend_id": "fthem", "dirty": {0}, "have": {0: bytearray([1])}, "new_bytes": 1234}
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    await st._flush_have(bytes.fromhex(out["id"]), ctx)
+    assert await today("in") == 1234
+
+
+async def test_r17_the_senders_progress_moves(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    await _q("UPDATE friend_share_items SET size_bytes = 1000 WHERE share_id = :i", i=sid)
+    await _q("UPDATE friend_shares SET state = 'moving', total_bytes = 2000 WHERE id = :i", i=sid)
+
+    async def text_now():
+        return next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"]
+                    if c["id"] == out["id"])["text"]
+
+    assert await text_now() == "Sending: 0 of 2 photos."
+    await st._sent_progress(sid, 1200)
+    assert await text_now() == "Sending: 1 of 2 photos."
+    await st._sent_progress(sid, 900)
+    assert await text_now() == "Sending: 2 of 2 photos."
+
+
+
+def test_r17_the_album_folder_is_the_friends_title_not_cut_short() -> None:
+    assert st.album_folder_name("Summer 2006", "Maple House") == "Summer 2006"
+    assert st.album_folder_name("From Maple House: Summer 2006", "Maple House") == "Summer 2006"
+    assert st.album_folder_name(None, "Maple House") == "Photos"
+    assert st.album_folder_name("From Maple House", "Maple House") == "Photos"
+    long = "Our trip to the coast and the mountains, summer of 2006, with the whole family"
+    assert st.album_folder_name(long, "Maple House") == long          # 80 characters: whole
+    assert st.album_folder_name("a/b: c", "Maple House") == "a b c"
+    assert st.album_folder_name("From Maple Houses Trip", "Maple House") == "From Maple Houses Trip"

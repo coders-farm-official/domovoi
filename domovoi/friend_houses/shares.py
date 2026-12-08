@@ -113,7 +113,8 @@ class Actor:
 
     @property
     def label(self) -> str:
-        return self.name if self.linked and self.name else "An admin"
+        # Mid-sentence ("Cancelled by an admin."), Testing r17.
+        return self.name if self.linked and self.name else "an admin"
 
     def may_share(self, who_may_share: str = "people") -> bool:
         """Owner questions 1 and 3: a linked adult or an admin."""
@@ -783,6 +784,9 @@ async def _queue(s: Any, sid: bytes, house_key: bytes, body: bytes, keys: Any) -
     await s.execute(text(
         "INSERT INTO friend_share_envelopes (share_id, house_key, msg_id, envelope) VALUES (:s, :h, :m, :e)"),
         {"s": sid, "h": house_key, "m": env.msg_id, "e": env.to_bytes()})
+    # Every queued envelope wakes a delivery (Testing r17: some waited for
+    # the five-minute retry pass).
+    _flush_soon(house_key)
 
 
 async def _queue_state(s: Any, sid: bytes, house_key: bytes, state: str, reason: int = 0,
@@ -816,11 +820,23 @@ async def mark_sent(msg_id: bytes) -> None:
                              "attempts = attempts + 1 WHERE msg_id = :m"), {"m": msg_id})
 
 
+#: A queued envelope's own delivery try waits this long, so the
+#: transaction that queued it has committed when the flush reads the queue.
+FLUSH_AFTER_SEC = 1.0
+
+
 def _flush_soon(house_key: bytes) -> None:
+    """Deliver what was just queued for this friend, shortly (after the
+    queuing transaction commits). Never lost: a flush already running goes
+    round again (messages.flush)."""
     from domovoi.friend_houses import messages
 
+    async def later() -> None:
+        await asyncio.sleep(FLUSH_AFTER_SEC)
+        await messages._flush_now(house_key)
+
     try:
-        _service().spawn(messages._flush_now(house_key), "friend-shares-flush")
+        _service().spawn(later(), "friend-shares-flush")
     except RuntimeError:
         pass
 
@@ -1001,8 +1017,11 @@ async def _on_state(friend: Any, st: sw.State) -> bool:
         if state in ENDED:
             return True
         if direction == "out":
-            if st.state == "accepted" and state in ("offered", "waiting"):
-                await s.execute(text("UPDATE friend_shares SET state = 'waiting', accepted_by = :b, accepted_at = now(), "
+            if st.state == "accepted" and state in ("offered", "waiting", "accepted", "moving", "paused"):
+                # The first accept, or (after a send) the friend asking again
+                # for what didn't land there: it moves again, only the rest.
+                await s.execute(text("UPDATE friend_shares SET state = 'waiting', "
+                                     "accepted_by = coalesce(accepted_by, :b), accepted_at = coalesce(accepted_at, now()), "
                                      "updated_at = now(), expires_at = now() + make_interval(days => :d) WHERE id = :i"),
                                 {"b": friend.local_name[:60], "d": EXPIRE_DAYS, "i": st.share_id})
                 if st.have:
@@ -1012,7 +1031,17 @@ async def _on_state(friend: Any, st: sw.State) -> bool:
                 why = dw.REASON_CODES.get(_reason(st.reason)) if st.reason else None
                 await _end(s, st.share_id, "declined", reason=why or "declined", by=friend.local_name)
                 _stop_transfer(st.share_id)
-            elif st.state in ("cancelled", "expired", "failed", "done"):
+            elif st.state == "done":
+                # The friend's house says every item landed (or was refused
+                # with a reason): only now is it "up to date".
+                await s.execute(text(
+                    "UPDATE friend_share_items SET state = 'done' WHERE share_id = :i AND state = 'pending'"),
+                    {"i": st.share_id})
+                await s.execute(text(
+                    "UPDATE friend_shared_photos SET state = 'here', updated_at = now() WHERE share_id = :i "
+                    "AND direction = 'out' AND state = 'offered'"), {"i": st.share_id})
+                await _end(s, st.share_id, "done", reason=None, by=friend.local_name)
+            elif st.state in ("cancelled", "expired", "failed"):
                 await _end(s, st.share_id, st.state, reason=dw.REASON_CODES.get(_reason(st.reason)),
                            by=friend.local_name)
                 _stop_transfer(st.share_id)
@@ -1359,6 +1388,15 @@ def _size(n: int) -> str:
     return f"{n} bytes"
 
 
+#: Why this house declined a share by itself, in its own words.
+_DECLINED_HERE = {
+    "too_big": "it's bigger than this house's limit for one share.",
+    "disk_full": "this house doesn't have room for it.",
+    "version": "this house can't take that kind of share yet.",
+    "damaged": "it named something that isn't {friend}'s album.",
+}
+
+
 def sentence(r: dict[str, Any]) -> str:
     """The plain sentence for a share's state, as both pages and the phones
     show it (the server sends the sentence; the apps don't map codes)."""
@@ -1382,6 +1420,8 @@ def sentence(r: dict[str, Any]) -> str:
                 f"{pp.count(n, 'photo', 'photos')}, about {_size(r['total_bytes'])}.")
     if state == "checking":
         return f"Waiting for an adult to check {pp.count(r.get('held', 0), 'photo', 'photos')}."
+    if state == "accepted" and out:
+        return f"Sent. Waiting for {friend} to say everything arrived."
     if state in ("waiting", "accepted"):
         return "Waiting for a direct connection." + (f" {why}" if why else "")
     if state == "moving":
@@ -1398,11 +1438,17 @@ def sentence(r: dict[str, Any]) -> str:
             return f"Arrived in Documents → From {friend}."
         return "Arrived."
     if state == "declined":
-        # The friend's house said why (too big, no room, an update): say that,
-        # not "said no" (Testing 2026-12-07).
-        if out and why and reason not in ("declined", None):
-            return why
-        return f"{friend} said no." if out else "Declined."
+        # Why, on both sides (Testing r17): the friend's house said why (too
+        # big, no room, an update), or this house declined it by itself.
+        if out:
+            if why and reason not in ("declined", None):
+                return why
+            return f"{friend} said no."
+        here = _DECLINED_HERE.get(reason or "")
+        if here:
+            return f"Declined: {here.format(friend=friend)}"
+        by = r.get("declined_by")
+        return f"Declined by {by}." if by else "Declined."
     if state == "cancelled":
         return f"Cancelled by {r.get('cancelled_by') or 'someone'}."
     if state == "expired":
@@ -1417,7 +1463,12 @@ _LIST_SQL = (
     "sh.created_at, sh.updated_at, sh.finished_at, sh.expires_at, sh.hashlist_sha256 IS NOT NULL AS ready, "
     "(SELECT count(*) FROM friend_share_items i WHERE i.share_id = sh.id AND i.state IN ('done', 'have')) AS items_done, "
     "(SELECT count(*) FROM friend_share_items i WHERE i.share_id = sh.id AND i.state = 'held') AS held, "
-    "sh.sender_handle, sh.person_id, sh.seen_at "
+    "sh.sender_handle, sh.person_id, sh.seen_at, "
+    # The sender's photos sent so far: those whose sizes, in order, fit in
+    # the bytes sent (the receiver's own "done" says what landed).
+    "(SELECT count(*) FROM (SELECT sum(i.size_bytes) OVER (ORDER BY i.idx) AS cum FROM friend_share_items i "
+    "  WHERE i.share_id = sh.id AND i.state NOT IN ('have', 'refused')) c WHERE c.cum <= sh.bytes_done) "
+    "AS items_sent "
     "FROM friend_shares sh ")
 
 
@@ -1461,7 +1512,9 @@ def _row(r: Any, *, sender_known: bool | None = None, left: int | None = None) -
         "album": bool(d["space_id"]), "space_id": bytes(d["space_id"]).hex() if d["space_id"] else None,
         "person": d["person_name"] if d["direction"] == "out" else None,
         "sender_name": d["sender_name"], "state": d["state"], "reason": d["reason"],
-        "item_count": int(d["item_count"]), "items_done": int(d["items_done"]),
+        "item_count": int(d["item_count"]),
+        "items_done": int(d["items_done"]) + (int(d["items_sent"] or 0)
+                                              if d["direction"] == "out" and d["state"] == "moving" else 0),
         "total_bytes": int(d["total_bytes"]), "bytes_done": int(d["bytes_done"]),
         "note": d["note"], "resize": bool(d["resize"]), "album_name": d["album_name"],
         "album_id": d["local_album_id"], "left_out": int(d["left_out"]),
@@ -1702,6 +1755,53 @@ async def expire() -> int:
     return len(rows)
 
 
+UNFRIEND_TELL_SEC = 20.0
+
+
+async def before_unfriend(friend_id: str, *, tell: bool = True) -> int:
+    """A friendship is ending (FRIEND-SHARES 3.5, owner question 9; Testing
+    r17 step 8: the transfer went on to "Sent" / "Arrived"). Every live
+    share with that friend stops at once (its transfer cancelled, partial
+    data deleted), ending as cancelled; albums shared either way become
+    ordinary albums here. With ``tell`` (a removal, not a block) the friend
+    hears it while it is still a friend: each share's "cancelled" and each
+    album's "leave", so its side stops too and its copies stay ordinary
+    albums. What already arrived stays at both houses."""
+    from domovoi.friend_houses import shared_albums
+
+    async with _LOCK, _db() as s:
+        row = (await s.execute(text("SELECT house_key FROM friend_houses_friends WHERE id = :f"),
+                               {"f": friend_id})).first()
+        if row is None:
+            return 0
+        house = bytes(row[0])
+        live = [bytes(r[0]) for r in await s.execute(text(
+            "SELECT id FROM friend_shares WHERE friend_id = :f AND state = ANY(:live)"),
+            {"f": friend_id, "live": list(LIVE)})]
+        for sid in live:
+            await _end(s, sid, "cancelled", reason="cancelled", by="the friendship ended")
+            if tell:
+                await _queue_state(s, sid, house, "cancelled", int(dw.Reason.CANCELLED))
+            _stop_transfer(sid)
+        spaces = [bytes(r[0]) for r in await s.execute(text(
+            "SELECT id FROM friend_houses_spaces WHERE friend_id = :f AND kind = 'album' AND state <> 'left'"),
+            {"f": friend_id})]
+        for space_id in spaces:
+            if tell:
+                await shared_albums.leave(s, space_id)
+            else:
+                await s.execute(text("UPDATE friend_houses_spaces SET state = 'left', local_album_id = NULL "
+                                     "WHERE id = :i"), {"i": space_id})
+    if tell and (live or spaces):
+        from domovoi.friend_houses import messages
+
+        try:
+            await asyncio.wait_for(messages.flush(house), UNFRIEND_TELL_SEC)
+        except Exception as e:  # noqa: BLE001 — offline: their side stops at its own next check
+            log.info("Friend Houses: a leaving friend couldn't be told about shares (%s)", type(e).__name__)
+    return len(live)
+
+
 async def stop_for_gone_friends() -> int:
     """Unfriended or blocked: every live share with that house stops and is
     cancelled, partial data deleted (owner question 9). Followed albums
@@ -1732,8 +1832,13 @@ async def stop_for_gone_friends() -> int:
 
 
 async def startup_clean() -> None:
-    """Staging left by a crash: files of no live share go."""
+    """At boot: a share that was moving when the core stopped waits to move
+    again (Testing r17: after both cores restarted mid-transfer the share
+    stayed "moving" for ever, and only waiting or paused shares are
+    started); staging left by a crash for no live share goes."""
     async with _db() as s:
+        await s.execute(text(
+            "UPDATE friend_shares SET state = 'waiting', updated_at = now() WHERE state = 'moving'"))
         live = {bytes(r[0]).hex() for r in await s.execute(text(
             "SELECT id FROM friend_shares WHERE state = ANY(:live)"), {"live": list(LIVE)})}
     for d in (_outbox(), _inbox()):

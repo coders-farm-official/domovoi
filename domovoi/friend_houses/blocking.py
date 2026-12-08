@@ -59,7 +59,10 @@ async def is_blocked(house_key: bytes) -> bool:
 
 
 async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool = True) -> dict[str, Any]:
-    from domovoi.friend_houses import messages, plugin_mail, store
+    from domovoi.friend_houses import messages, plugin_mail, shares, store
+
+    # Shares stop at once; a blocked house isn't told anything.
+    await shares.before_unfriend(friend_id, tell=False)
 
     async with _db() as s:
         # plugin_mail's lock order: the friend rows first, in id order (the
