@@ -231,6 +231,11 @@ class PhoneDropinSession:
                 # hears silence, not the room, while it waits.
                 from domovoi.streaming import ring_target_for_dropin
 
+                # The room's Settings name ("Kitchen"), as the ring shows it;
+                # read before ringing, so dropin_ringing follows the ring at once.
+                from domovoi.calls_store import room_label_now
+
+                room_label = await room_label_now(self.target_room)
                 app.state.pending_dropins[self.room_id] = self
                 named = {"caller_label": self.caller_label} if self.caller_label else {}
                 if not await ring_target_for_dropin(self.room_id, target, **named):
@@ -241,7 +246,7 @@ class PhoneDropinSession:
                 await self._safe_send_text({
                     "type": "dropin_ringing",
                     "peer_room": self.target_room,
-                    "peer_label": self.target_room.replace("_", " "),
+                    "peer_label": room_label,
                 })
                 timeout = float(
                     getattr(settings, "dropin_ring_timeout_sec", 30.0)

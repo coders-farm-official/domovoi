@@ -9634,6 +9634,16 @@ class StreamSession:
         # Pi can assert/relax its own half-duplex guard.
         fd = app.state.satellite_full_duplex
         started_ok = True
+        # A phone's leg names the room by its Settings name ("Kitchen"), as
+        # the ring does; a room's leg keeps the id with spaces (1.6.0).
+        from domovoi.models import is_phone_room
+
+        phone_sees: dict[str, str] = {}
+        for near, far in ((self, peer), (peer, self)):
+            if is_phone_room(near.room_id) and not is_phone_room(far.room_id):
+                from domovoi.calls_store import room_label_now
+
+                phone_sees[near.room_id] = await room_label_now(far.room_id)
         for near, far in ((self, peer), (peer, self)):
             frame = {
                 "type": "dropin_start",
@@ -9644,6 +9654,8 @@ class StreamSession:
                     fd.get(near.room_id, False) and fd.get(far.room_id, False)
                 ),
             }
+            if near.room_id in phone_sees:
+                frame["peer_label"] = phone_sees[near.room_id]
             label = getattr(far, "call_peer_label", None)
             if isinstance(label, str) and label.strip():
                 # A room calling a person (1.6.0): the room's frame names

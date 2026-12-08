@@ -419,6 +419,35 @@ async def people_settings(s: Any) -> list[dict[str, Any]]:
     return out
 
 
+# ─── A room as a phone shows it ─────────────────────────────────────────
+
+
+async def room_label(s: Any, room_id: str) -> str:
+    """The room's name from Settings → Rooms ("Kitchen"), for what a phone
+    shows: the ring, a drop-in's ``dropin_ringing`` and ``dropin_start``.
+    The id with spaces ("living room") when the room has no name of its own."""
+    from domovoi.dropin_common import pretty_room
+
+    name = (await s.execute(
+        text("SELECT btrim(name) FROM rooms WHERE room_id = :r"), {"r": room_id})).scalar_one_or_none()
+    if not name or name == room_id:
+        return pretty_room(room_id)
+    return str(name)[:80]
+
+
+async def room_label_now(room_id: str) -> str:
+    """:func:`room_label` in a session of its own; never fails."""
+    from domovoi.db.session import session_scope
+    from domovoi.dropin_common import pretty_room
+
+    try:
+        async with session_scope() as s:
+            return await room_label(s, room_id)
+    except Exception as e:  # noqa: BLE001 — the id with spaces
+        log.debug("calls: room name for %r unreadable (%s)", room_id, type(e).__name__)
+        return pretty_room(room_id)
+
+
 # ─── A room's "Ask first" ───────────────────────────────────────────────
 
 

@@ -26,7 +26,6 @@ from __future__ import annotations
 import logging
 import re
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi import off_answers
@@ -423,9 +422,7 @@ class DropInHandler(Handler):
                 prefs = await calls_store.get_prefs(s, person_id)
                 kids = await kids_room.get_kids_room(s, room_id)
                 # The ring shows the room's own name ("Kitchen"), not its id.
-                room_label = (await s.execute(
-                    text("SELECT COALESCE(NULLIF(btrim(name), ''), room_id) FROM rooms WHERE room_id = :r"),
-                    {"r": room_id})).scalar_one_or_none() or pretty_room(room_id)
+                room_label = await calls_store.room_label(s, room_id)
                 devices = await calls_store.ringable_phones(
                     s, person_id, kids_room_id=kids.room_id if kids is not None else None)
                 refusal = calls_store.ring_refusal(prefs)

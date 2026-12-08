@@ -530,8 +530,13 @@ async def test_two_phones_ring_one_answers_the_other_stops_and_the_room_hears_wh
     up, task = await _open_audio(app, "mom-phone", call.call_id, monkeypatch=monkeypatch)
     assert await _wait(lambda: room.dropin_peer is not None)
     assert "Mom answered." in room.said
+    assert await _wait(lambda: any('"dropin_start"' in t for t in room.ws.sent_text))
     start = [json.loads(t) for t in room.ws.sent_text if '"dropin_start"' in t]
     assert start and start[0]["peer_label"] == "Mom"
+    # The phone's own frame names the room by its Settings name, as the ring does.
+    assert await _wait(lambda: any(f.get("type") == "dropin_start" for f in up.frames()))
+    phone_start = [f for f in up.frames() if f.get("type") == "dropin_start"]
+    assert phone_start and phone_start[0]["peer_label"] == "Kitchen" and phone_start[0]["peer_room"] == "kitchen"
     from domovoi.dropin_chimes import START_CHIME_PCM
     assert START_CHIME_PCM in room.ws.sent_bytes          # the chime; the light is the call's
     # The id was single use: a second socket for it is refused.
@@ -1290,6 +1295,7 @@ async def test_a_phone_call_into_a_room_is_logged_the_right_way_round_and_a_no_e
     # 1. The room says no: the phone hears "declined" at once, a row says so.
     phone, task = await _phone_asks(app, fields=fields)
     assert asked[-1] == "Mom is calling from a phone. Should I let them in? Say yes or no."
+    assert phone.ws.frames("dropin_ringing")[0]["peer_label"] == "Office"
     data = await _parked(office)
     r = await h.handle_confirmation("core.dropin_invite", data, False, _ctx(app, "office"), None)
     await asyncio.wait_for(task, 2)                    # well before the 5 s ring timeout
@@ -1315,6 +1321,7 @@ async def test_a_phone_call_into_a_room_is_logged_the_right_way_round_and_a_no_e
     assert await _wait(lambda: office.dropin_peer is phone)
     start = [json.loads(x) for x in office.ws.sent_text if '"dropin_start"' in x][-1]
     assert start["peer_label"] == "Mom"
+    assert phone.ws.frames("dropin_start")[-1]["peer_label"] == "Office"
     phone.ws.feed({"type": "dropin_end"})
     await asyncio.wait_for(task, 5)
 
