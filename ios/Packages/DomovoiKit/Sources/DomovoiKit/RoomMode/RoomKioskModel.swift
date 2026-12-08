@@ -278,6 +278,9 @@ public final class RoomKioskModel: ObservableObject {
         watching = Task { @MainActor [weak self] in
             for await s in e.statusUpdates() {
                 guard let self, self.engine === e else { return }
+                // Phone backup's conversions wait out a voice turn
+                // (HEIC-ON-PHONE §2): anything but idle listening is one.
+                PhoneBackupVoiceTurn.set(s.phase != .listening)
                 self.statusChanged(s)
             }
         }
@@ -294,6 +297,7 @@ public final class RoomKioskModel: ObservableObject {
     }
 
     private func stopEngine() {
+        PhoneBackupVoiceTurn.set(false)
         watching?.cancel()
         watching = nil
         watchingDisplay?.cancel()
