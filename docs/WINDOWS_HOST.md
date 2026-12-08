@@ -233,8 +233,11 @@ partway, Setup comes back the way it was started: the switches above,
 `/SUPPRESSMSGBOXES`, `/NORESTART`, `/NOCANCEL` and `/LOG` carry over (a
 `/LOG=file` log goes on in `file-resume.log` beside it; Windows runs the
 entry only up to 260 characters, so a long one logs to
-`C:\Program Files\Domovoi\resume\setup-resume.log` instead, or not at
-all, and the tray's update comes back as the update it was). With message
+`C:\ProgramData\Domovoi-setup\resume.log` (administrators only; it
+outlives an uninstall, so delete it when you like) instead, or not at all;
+a command that still doesn't fit stops Setup before the restart, saying
+so. The tray's update comes back as the update it was, without running
+its Linux part a second time). With message
 boxes suppressed, every question takes its safe answer: a step that
 failed stops Setup (as **Stop Setup** would), a check that failed
 cancels, and a failed first install keeps what it did.
@@ -458,7 +461,8 @@ what is already gone.
   nothing from you (data kept, removed at the next restart); plain
   `/SILENT`, as Setup's own undo runs it, shows them. An uninstall that
   stopped or isn't finished, or that left Domovoi's firewall rules, says
-  so whatever the command line says.
+  so under `/SILENT` and `/VERYSILENT` too; only `/SUPPRESSMSGBOXES` (an
+  unattended uninstall) leaves that to the log and the exit code.
 - **The distro's disk, when WSL no longer lists the distro**
   (`C:\ProgramData\Domovoi\distro\ext4.vhdx` is there, but the service says
   there is nothing to unregister): if DomovoiHost never recorded an import

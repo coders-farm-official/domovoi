@@ -277,6 +277,8 @@ var
     same probe), unless Windows is about to restart (RestartPending; it
     starts by itself then). }
   ExistingHouse, HostWasRunning, RestartPending: Boolean;
+  { The resume entry would be longer than Windows runs (CreateRunOnceEntry). }
+  ResumeTooLong: Boolean;
   { The internet page was shown (its radio wins over /internet=). }
   InternetPageShown: Boolean;
   HostStartType: String;
@@ -2057,18 +2059,64 @@ begin
   ResumeExe := '';
 end;
 
-{ The short log of ResumeSwitches' LogMode 1: beside the resume copy, in
-  the administrators-only folder MakeResumeCopy made (the uninstaller
-  removes it). }
+{ What the helper's linux-update says it did (Update.cs: updated,
+  nothing_new, started, failed): a short word, nothing else. }
+function IsLinuxOutcome(const S: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := (Length(S) > 0) and (Length(S) <= 16);
+  for I := 1 to Length(S) do
+    if not (((S[I] >= 'a') and (S[I] <= 'z')) or (S[I] = '_')) then
+      Result := False;
+end;
+
+{ The short log of ResumeSwitches' LogMode 1, in a folder of its own that
+  no uninstall removes, so it outlives Setup's own undo too. }
+function ResumeLogDir: String;
+begin
+  Result := ExpandConstant('{commonappdata}\Domovoi-setup');
+end;
+
 function ResumeLogPath: String;
 begin
-  Result := ExpandConstant('{app}\resume\setup-resume.log');
+  Result := ResumeLogDir + '\resume.log';
+end;
+
+{ That folder, ready for the log: made if missing (never a link), owned by
+  Administrators and open to SYSTEM and Administrators only (anyone may
+  make a folder in C:\ProgramData, so one that was there is taken over),
+  and an older resume.log deleted (a link planted there goes, not what it
+  points at). False: no short log. }
+function PrepareResumeLogDir: Boolean;
+var
+  Dir: String;
+  Code: Integer;
+begin
+  Result := False;
+  Dir := ResumeLogDir;
+  if not MakeResumeDir(Dir, Code) then
+    Exit;
+  if not Exec(ExpandConstant('{sys}\icacls.exe'), AddQuotes(Dir) + ' /setowner *S-1-5-32-544', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  begin
+    Log('Resume log: could not give ' + Dir + ' to Administrators (' + IntToStr(Code) + ')');
+    Exit;
+  end;
+  if not Exec(ExpandConstant('{sys}\icacls.exe'), AddQuotes(Dir) + ' /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  begin
+    Log('Resume log: could not make ' + Dir + ' administrators-only (' + IntToStr(Code) + ')');
+    Exit;
+  end;
+  if FileExists(ResumeLogPath) or (GetFileAttributesW(ResumeLogPath) <> $FFFFFFFF) then
+    DeleteFile(ResumeLogPath);
+  Result := GetFileAttributesW(ResumeLogPath) = $FFFFFFFF;
 end;
 
 { The way this Setup was started, for the run after the restart: a silent
   Setup resumes silently (2026-12-07 VM test: a /VERYSILENT install came
   back after the restart as the full wizard), and the tray's update comes
-  back as the update it was (/update=1, /updateresult=, /linuxfirst=), so
+  back as the update it was (/update=1, /updateresult=; the Linux part
+  already ran, so not /linuxfirst=1, but what it did: /linuxoutcome=), so
   it still writes its result. Only Setup's own switches, from a list. A
   log goes to a second file beside the first (name-resume.log, the path
   made full first: the run after the restart starts in another folder),
@@ -2100,13 +2148,16 @@ begin
       end;
     end;
   end;
+  { Never /linuxfirst=1: the Linux part ran before the restart, and the
+    resumed update must not run it again; what it did goes along
+    (/linuxoutcome=), for the result file's linux=. }
   if UpdateMode then
   begin
     Result := Result + ' /update=1';
     if ExpandConstant('{param:updateresult|}') <> '' then
       Result := Result + ' /updateresult=' + AddQuotes(ExpandConstant('{param:updateresult|}'));
-    if LinuxFirst then
-      Result := Result + ' /linuxfirst=1';
+    if IsLinuxOutcome(LinuxOutcome) then
+      Result := Result + ' /linuxoutcome=' + LinuxOutcome;
   end;
 end;
 
@@ -2143,13 +2194,19 @@ begin
   if not Result then
     Exit;
   Data := ResumeLine(ResumeExe, 0);
-  if Length(Data) > ResumeLineMax then
+  if (Length(Data) > ResumeLineMax) and PrepareResumeLogDir then
     Data := ResumeLine(ResumeExe, 1);
   if Length(Data) > ResumeLineMax then
     Data := ResumeLine(ResumeExe, 2);
   Log('Resume: the entry is ' + IntToStr(Length(Data)) + ' characters (Windows runs up to 260)');
   if Length(Data) > 260 then
-    Log('Resume: the entry is longer than Windows runs; after the restart, run Setup again by hand if it doesn''t start');
+  begin
+    ResumeTooLong := True;
+    Problem := 'The command that starts Setup again after the restart would be ' + IntToStr(Length(Data)) + ' characters long, and Windows runs only 260. ' +
+      'A shorter path for the media folder (or the offline kit, or the kept data) makes it fit. Or restart Windows yourself, then run Setup again with the same answers.';
+    Result := False;
+    Exit;
+  end;
   Result := RegWriteStringValue(HKLM, RunOnceKey, RunOnceName, Data);
   if not Result then
   begin
@@ -2175,8 +2232,9 @@ begin
   while not CreateRunOnceEntry(Problem) do
   begin
     Log('Resume: ' + Problem);
-    { Update mode and a silent run ask nothing. }
-    Stop := UpdateMode or WizardSilent;
+    { Update mode and a silent run ask nothing; a line too long for Windows
+      stops at once (trying again changes nothing). }
+    Stop := UpdateMode or WizardSilent or ResumeTooLong;
     if not Stop then
       Stop := TaskDialogMsgBox('Setup couldn''t copy itself to carry on after the restart', 'Windows has to restart to finish ' + What + ', and Setup starts again by itself afterwards, from a copy of itself in ' + ExpandConstant('{app}\resume') + '.' + #13#10#13#10 + Problem + LogLine, mbError, MB_RETRYCANCEL, ['Try again', 'Stop Setup'], 0) <> IDRETRY;
     if Stop then
@@ -2321,6 +2379,9 @@ begin
   NoDenyLogon := ExpandConstant('{param:nodenylogon|0}') = '1';
   UpdateMode := ExpandConstant('{param:update|0}') = '1';
   LinuxFirst := UpdateMode and (ExpandConstant('{param:linuxfirst|0}') = '1');
+  { A resumed update: what its Linux part did before the restart. }
+  if UpdateMode and IsLinuxOutcome(ExpandConstant('{param:linuxoutcome|}')) then
+    LinuxOutcome := ExpandConstant('{param:linuxoutcome|}');
 #ifndef ProvisionAiChoice
   { This build's provision.sh always pulls the AI models (pins.iss): say so
     now, not after the account, the firewall rules and the downloads. }
@@ -3024,18 +3085,20 @@ end;
 { A message with a Copy logs button, which copies the logs (Domovoi's
   folder, while it is still there, and the uninstall's own record) and asks
   again. (MB_YESNO: the labels in that order, Yes first.) Always in the
-  log. Always: shown whatever the command line says (the uninstall
-  stopped or isn't finished, or Domovoi's firewall rules are left open:
-  the household must learn of it, Setup's own silent undo included).
-  Otherwise not under /VERYSILENT or /SUPPRESSMSGBOXES (2026-12-07 VM
-  test: "Your data was kept" stood over a scripted silent run); a plain
-  /SILENT run shows it. }
+  log. Always (the uninstall stopped or isn't finished, or Domovoi's
+  firewall rules are left open: the household must learn of it, Setup's
+  own silent undo included): shown under /SILENT and /VERYSILENT, but not
+  under /SUPPRESSMSGBOXES, which an unattended uninstall uses and which
+  must never block it (owner, 2026-12-07); the log and the exit code say
+  it then. Otherwise not under /VERYSILENT or /SUPPRESSMSGBOXES
+  (2026-12-07 VM test: "Your data was kept" stood over a scripted silent
+  run); a plain /SILENT run shows it. }
 procedure UninstallNotice(const Instruction, Text: String; const Typ: TMsgBoxType; const HelperExe, LogFile: String; const Always: Boolean);
 begin
   Log('Uninstall notice: ' + Instruction + ': ' + Text);
   if Always then
   begin
-    while TaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0) = IDNO do
+    while SuppressibleTaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0, IDYES) = IDNO do
       CopyLogs(HelperExe, 'uninstall', LogFile);
     Exit;
   end;

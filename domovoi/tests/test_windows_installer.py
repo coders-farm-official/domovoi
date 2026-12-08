@@ -1089,13 +1089,23 @@ def test_a_silent_setup_runs_through_and_comes_back_silent():
     assert switches.index("LogPath := ExpandFileName(LogPath);") < switches.index("'-resume'")
     assert "Result := Result + ' /update=1';" in switches
     assert "' /updateresult=' + AddQuotes(ExpandConstant('{param:updateresult|}'))" in switches
-    assert "if LinuxFirst then\n      Result := Result + ' /linuxfirst=1';" in switches
+    # ... but never runs the Linux part again: no /linuxfirst=1, and what
+    # the first run's Linux part did comes along for the result's linux=.
+    assert "/linuxfirst" not in switches.split("{ Never /linuxfirst=1")[0] and "' /linuxfirst=1'" not in switches
+    assert "if IsLinuxOutcome(LinuxOutcome) then\n      Result := Result + ' /linuxoutcome=' + LinuxOutcome;" in switches
+    init = _pascal_block(s, "function InitializeSetup")
+    assert "if UpdateMode and IsLinuxOutcome(ExpandConstant('{param:linuxoutcome|}')) then\n    LinuxOutcome := ExpandConstant('{param:linuxoutcome|}');" in init
+    assert "Text := Text + 'linux=' + LinuxOutcome" in _pascal_block(s, "procedure WriteUpdateResult")
     line = _pascal_block(s, "function ResumeLine")
     assert "Result := AddQuotes(ResumeExe) + ResumeSwitches(LogMode) + ' /resume=1';" in line
     assert line.index("if not UpdateMode then") < line.index("' /internet=' + InternetAnswer")
     entry = _pascal_block(s, "function CreateRunOnceEntry")
-    assert ("Data := ResumeLine(ResumeExe, 0);\n  if Length(Data) > ResumeLineMax then\n    Data := ResumeLine(ResumeExe, 1);\n"
+    assert ("Data := ResumeLine(ResumeExe, 0);\n  if (Length(Data) > ResumeLineMax) and PrepareResumeLogDir then\n    Data := ResumeLine(ResumeExe, 1);\n"
             "  if Length(Data) > ResumeLineMax then\n    Data := ResumeLine(ResumeExe, 2);") in entry
+    # Still too long: stop before the restart, in plain words, at once.
+    assert entry.index("if Length(Data) > 260 then") < entry.index("ResumeTooLong := True;") < entry.index("RegWriteStringValue(")
+    assert "and Windows runs only 260" in entry
+    assert "Stop := UpdateMode or WizardSilent or ResumeTooLong;" in _pascal_block(s, "function ArrangeResume")
     assert "Log('Resume: the entry is ' + IntToStr(Length(Data))" in entry
     # On a resume, only a valid /internet= skips the page.
     assert "if Resumed and (InternetParam <> '') then" in _pascal_block(s, "function ShouldSkipPage")
@@ -1123,9 +1133,12 @@ def test_a_silent_setup_runs_through_and_comes_back_silent():
     # it stopped, isn't finished or left Domovoi's firewall rules open.
     notice = _pascal_block(s, "procedure UninstallNotice")
     assert notice.index("Log('Uninstall notice: '") < notice.index("if Always then") < notice.index("if UninstallVerySilent then") \
-        < notice.index("SuppressibleTaskDialogMsgBox(")
+        < notice.rindex("SuppressibleTaskDialogMsgBox(")
+    # Always: shown under /SILENT and /VERYSILENT, but /SUPPRESSMSGBOXES
+    # (an unattended uninstall) never blocks on it (owner, 2026-12-07).
     always = notice[notice.index("if Always then"): notice.index("if UninstallVerySilent then")]
-    assert "TaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0)" in always and "Suppressible" not in always
+    assert "SuppressibleTaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0, IDYES)" in always
+    assert "UninstallVerySilent" not in always
     assert "if UninstallSilent then" not in notice
     step = _pascal_block(s, "procedure CurUninstallStepChanged")
     assert "mbInformation, HelperExe, LogFile,\n      KvValue(UninstLines, 'left_byhand') = '1');" in step
@@ -1147,13 +1160,19 @@ def test_the_resume_entry_fits_what_windows_runs():
     exe = '"C:\\Program Files\\Domovoi\\resume\\DomovoiSetup-5.exe"'
     run = "C:\\ProgramData\\Domovoi\\updates\\20261207-235959-0123abcd"
     update_switches = " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-"
-    update = exe + update_switches + " /update=1" + ' /updateresult="' + run + '\\result.txt"' + " /linuxfirst=1" + " /resume=1"
+    update = exe + update_switches + " /update=1" + ' /updateresult="' + run + '\\result.txt"' + " /linuxoutcome=nothing_new" + " /resume=1"
     assert len(update) <= limit, len(update)
-    short_log = ' /LOG="C:\\Program Files\\Domovoi\\resume\\setup-resume.log"'
+    short_log = ' /LOG="C:\\ProgramData\\Domovoi-setup\\resume.log"'
     install = (exe + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" + short_log + " /resume=1 /internet=sometimes /ai=yes"
                + ' /mediaroot="C:\\Users\\Public\\Domovoi"' + " /nodenylogon=1")
     assert len(install) <= limit, len(install)
-    assert "ExpandConstant('{app}\\resume\\setup-resume.log')" in _pascal_block(s, "function ResumeLogPath")
+    # The short log outlives Setup's own undo: not under {app}, in an
+    # administrators-only folder Setup takes over, never through a link.
+    assert "Result := ExpandConstant('{commonappdata}\\Domovoi-setup');" in _pascal_block(s, "function ResumeLogDir")
+    assert "Result := ResumeLogDir + '\\resume.log';" in _pascal_block(s, "function ResumeLogPath")
+    prep = _pascal_block(s, "function PrepareResumeLogDir")
+    assert prep.index("MakeResumeDir(Dir, Code)") < prep.index("/setowner *S-1-5-32-544") < prep.index("/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F'") < prep.index("DeleteFile(ResumeLogPath)")
+    assert "Domovoi-setup" not in s.split("[UninstallDelete]")[1].split("[Code]")[0] if "[UninstallDelete]" in s else True
 
 
 def test_a_failed_finish_page_shows_all_its_text():
@@ -1243,7 +1262,7 @@ def test_the_resume_copy_reports_windows_error_and_never_dead_ends():
     assert "'Setup couldn''t copy itself to carry on after the restart'" in arrange
     assert "['Try again', 'Stop Setup']" in arrange
     assert "'Setup''s log: ' + ExpandConstant('{log}')" in arrange
-    assert "Stop := UpdateMode or WizardSilent;\n    if not Stop then\n      Stop := TaskDialogMsgBox(" in arrange
+    assert "Stop := UpdateMode or WizardSilent or ResumeTooLong;\n    if not Stop then\n      Stop := TaskDialogMsgBox(" in arrange
     assert "and run Setup again." in arrange
     # PrepareToInstall stops with that message (no restart, no entry) when it fails.
     prep = _pascal_block(s, "function PrepareToInstall")
