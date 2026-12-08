@@ -87,6 +87,7 @@ NEVER_CONTACTED = frozenset({
     "purl.org",
     "www.pwg.org",
     "schemas.hp.com",
+    "ns.adobe.com",            # XMP namespace (friend_houses/location_strip.py)
     # Links shown to people (dashboard, app, messages), opened only by a click
     "acoustid.org",            # where to get an AcoustID key; Chromaprint's page
     "brave.com",               # where to get a Brave Search key

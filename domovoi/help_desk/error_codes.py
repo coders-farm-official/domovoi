@@ -636,6 +636,20 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "Chat works at home as usual; an admin can turn it back on.",
         "chat",
     ),
+    "guest": _e(
+        "Only for household members' own phones",
+        "This needs a phone that belongs to someone in the household. A guest's phone, or a shared "
+        "screen (a kitchen tablet, say), can't use it. Claim the phone for its owner on Settings → "
+        "Household → People, then try again.",
+        "people",
+    ),
+    "received_item": _e(
+        "This came from a friend's house",
+        "Domovoi doesn't send on what a friend's house sent you, and doesn't open it in its own "
+        "readers. If you want to keep and share it as yours, use Make my own copy on it first; the "
+        "copy is yours to send.",
+        "files",
+    ),
     "lan_only": _e(
         "Set it up at home",
         "Chat from away is set up only on the home network. Connect the phone to your home Wi-Fi "

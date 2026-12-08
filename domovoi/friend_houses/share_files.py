@@ -71,7 +71,7 @@ INSIDE_KEEPS = "Pictures inside a folder keep their location."
 MAX_FOLDER_MEMBERS = 5000
 #: One share's items: the 500-item cap of the offer.
 MAX_ITEMS = sw.MAX_ITEMS
-_TYPE_OK = re.compile(r"^[a-z0-9.+-]{1,40}/[a-z0-9.+-]{1,60}$")
+_TYPE_OK = re.compile(r"^[a-z0-9.+-]{1,40}/[a-z0-9.+-]{1,60}\Z")
 
 
 def _shares():
