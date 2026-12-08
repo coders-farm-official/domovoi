@@ -95,4 +95,19 @@ public enum DropInStrings {
         default: return "refused: \(code)"
         }
     }
+
+    /// ``refusal(_:)`` with the room's name for the one code that needs it:
+    /// `kids_room` (1.6.0), a drop-in to a kids' room, which only a listen-in
+    /// reaches (docs/API_REFERENCE.md §3.13c). `room` is the room's name from
+    /// Settings; nil falls back to its id, read as words.
+    public static func refusal(_ code: String, room: String?) -> String {
+        guard code == "kids_room" else { return refusal(code) }
+        let name = KidsListenStrings.cleanName(room) ?? "This room"
+        return kidsRoom(name)
+    }
+
+    /// `kids_room`'s words.
+    public static func kidsRoom(_ room: String) -> String {
+        "\(room) is a kids' room. Only its parents or an admin can listen in, from the Listen in screen."
+    }
 }

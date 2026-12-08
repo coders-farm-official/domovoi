@@ -184,6 +184,16 @@ public final class RoomKioskModel: ObservableObject {
 
     public var muted: Bool { status?.muted ?? store.muted }
 
+    /// "Sam is listening" (1.6.0): someone is listening in to this room from
+    /// a phone. Drawn red over everything on the room screen while the room
+    /// runs, from `dropin_start` with `listen_in: true` until `dropin_end` or
+    /// the socket closes; it can't be dismissed, nothing the server shows
+    /// covers it, and the idle dim waits while it is up. Nil otherwise.
+    public var listeningSign: String? {
+        guard let s = status, s.listenIn else { return nil }
+        return KidsListenStrings.someoneIsListening(s.listener)
+    }
+
     /// Follows the recorder itself, never the Mute button.
     public var micOpen: Bool { engineUp && (status?.micOpen ?? false) }
     public var micLive: Bool { status?.micLive ?? false }
@@ -309,8 +319,12 @@ public final class RoomKioskModel: ObservableObject {
 
     private func statusChanged(_ s: RoomStatus) {
         let wasTurn = RoomStatusText.isTurn(ring)
+        let wasListenedTo = status?.listenIn == true
         status = s
         if RoomStatusText.isTurn(ring) && !wasTurn { noteActivity() }
+        // A listen-in starting brings the screen's brightness back, so the
+        // sign is seen (``listeningSign``).
+        if s.listenIn && !wasListenedTo { noteActivity() }
         if s.stoppedByIOS == .interrupted {
             if interruptedSince == nil { interruptedSince = now() }
         } else {
@@ -456,7 +470,7 @@ public final class RoomKioskModel: ObservableObject {
             )
         }
         if !dimmed, foreground, dialog == nil, !RoomStatusText.isTurn(ring), feed?.ringing == nil,
-           t - lastActivity >= Self.dimAfterSeconds {
+           listeningSign == nil, t - lastActivity >= Self.dimAfterSeconds {
             dimmed = true
             screen.dim(true)
         }
