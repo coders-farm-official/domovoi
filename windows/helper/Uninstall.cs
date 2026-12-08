@@ -80,6 +80,9 @@ namespace Domovoi.Windows.Helper
                 o.Kv("leftover_plain", l.Plain());
                 o.LogOnly("leftover: " + l.What + " | " + l.HowToRemove());
             }
+            // Leftovers that still matter (Domovoi's firewall rules: open
+            // ports), which the uninstaller shows even in a silent run.
+            foreach (var l in left) if (UninstallRunner.IsByHand(l.Step.Kind)) { o.Kv("left_byhand", "1"); break; }
             foreach (string n in notes) { o.Kv("kept", n); o.LogOnly("kept: " + n); }
             foreach (RestartNote n in atRestart)
             {

@@ -97,20 +97,35 @@ namespace Domovoi.Windows
 
         // The start of every script here: stop at the first real error, no
         // progress records (they fill the error stream Steps.PowerShell
-        // reports), and Read-DomovoiRules, which runs one Get- and counts
-        // "nothing there" as an empty list instead of a failure: no such
-        // rule (ObjectNotFound, also a cmdlet this Windows doesn't have:
-        // CommandNotFoundException is ObjectNotFound) or no Hyper-V firewall
-        // class on this PC (MetadataError, NotImplemented). Anything else
-        // still throws: a failed listing is never "no rules" (2026-12-07 VM
-        // test: the uninstall's listing failed after the rules were gone).
+        // reports), and Read-DomovoiRules, which runs one Get- (called with
+        // -ErrorAction Stop, so a non-terminating error such as access
+        // denied is a failure too) and counts exactly these as "nothing
+        // there", an empty list:
+        //   * no such rule: the CIM cmdlets' "No MSFT_... objects found"
+        //     (FullyQualifiedErrorId CmdletizationQuery_NotFound_...);
+        //   * no Hyper-V firewall on this Windows: the cmdlet isn't there
+        //     (CommandNotFoundException), or WMI has no such class or
+        //     namespace or doesn't support it (a CimException, also inside
+        //     the cmdlet's CimJobException, whose NativeErrorCode is
+        //     InvalidClass, InvalidNamespace or NotSupported).
+        // Anything else still throws: a failed listing is never "no rules"
+        // (2026-12-07 VM test: the uninstall's listing failed after the
+        // rules were gone).
         static string Head()
         {
             return "$ErrorActionPreference = 'Stop'\n"
                 + "$ProgressPreference = 'SilentlyContinue'\n"
+                + "function Test-DomovoiNone($e) {\n"
+                + "  $id = [string]$e.FullyQualifiedErrorId\n"
+                + "  if ($id -like 'CmdletizationQuery_NotFound*' -or $id -like 'CommandNotFoundException*') { return $true }\n"
+                + "  for ($x = $e.Exception; $x -ne $null; $x = $x.InnerException) {\n"
+                + "    if ($x.GetType().FullName -eq 'Microsoft.Management.Infrastructure.CimException' -and @('InvalidClass', 'InvalidNamespace', 'NotSupported') -contains [string]$x.NativeErrorCode) { return $true }\n"
+                + "  }\n"
+                + "  return $false\n"
+                + "}\n"
                 + "function Read-DomovoiRules([scriptblock]$Get) {\n"
                 + "  try { @(& $Get) }\n"
-                + "  catch { if (@('ObjectNotFound', 'MetadataError', 'NotImplemented') -contains [string]$_.CategoryInfo.Category) { Write-Verbose ('none: ' + $_) } else { throw } }\n"
+                + "  catch { if (Test-DomovoiNone $_) { Write-Verbose ('none: ' + $_) } else { throw } }\n"
                 + "}\n";
         }
 
@@ -121,7 +136,7 @@ namespace Domovoi.Windows
             // with wildcards.
             // VMCreatorId reads back as {40E0AC32-...}; braces dropped on
             // both sides so either spelling matches (-eq ignores case).
-            return "$domovoiRules = @(Read-DomovoiRules { Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue } | Where-Object { $_.Name -like "
+            return "$domovoiRules = @(Read-DomovoiRules { Get-NetFirewallHyperVRule -ErrorAction Stop } | Where-Object { $_.Name -like "
                 + Q(RulePrefix + "*") + " -and ([string]$_.VMCreatorId -replace '[{}]', '') -eq "
                 + Q(WslVmCreatorId.Trim('{', '}')) + " })\n"
                 + "foreach ($r in $domovoiRules) { Remove-NetFirewallHyperVRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n"
@@ -131,9 +146,9 @@ namespace Domovoi.Windows
         public static string ListScript()
         {
             return Head()
-                + "Read-DomovoiRules { Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue } | Where-Object { $_.Name -like "
+                + "Read-DomovoiRules { Get-NetFirewallHyperVRule -ErrorAction Stop } | Where-Object { $_.Name -like "
                 + Q(RulePrefix + "*") + " } | ForEach-Object { Write-Output ('rule ' + $_.Name) }\n"
-                + "Read-DomovoiRules { Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction SilentlyContinue } | ForEach-Object { Write-Output ('rule ' + $_.Name) }\n";
+                + "Read-DomovoiRules { Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction Stop } | ForEach-Object { Write-Output ('rule ' + $_.Name) }\n";
         }
 
         // -- the network name's rule (MdnsResponder.cs) ------------------
@@ -167,7 +182,7 @@ namespace Domovoi.Windows
 
         static string MdnsRemoveBody()
         {
-            return "foreach ($r in @(Read-DomovoiRules { Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction SilentlyContinue })) { Remove-NetFirewallRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n";
+            return "foreach ($r in @(Read-DomovoiRules { Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction Stop })) { Remove-NetFirewallRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n";
         }
     }
 

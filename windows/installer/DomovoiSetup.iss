@@ -178,6 +178,9 @@ ConfirmUninstall=Remove Domovoi from this PC now?%n%nIt removes the hidden accou
 const
   RunOnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
   RunOnceName = 'DomovoiSetupResume';
+  { The resume entry's longest line before its log is shortened or left
+    out (CreateRunOnceEntry; Windows runs up to 260 characters). }
+  ResumeLineMax = 250;
   WM_COPY = $0301;
   WM_VSCROLL = $0115;
   SB_BOTTOM = 7;
@@ -274,6 +277,8 @@ var
     same probe), unless Windows is about to restart (RestartPending; it
     starts by itself then). }
   ExistingHouse, HostWasRunning, RestartPending: Boolean;
+  { The internet page was shown (its radio wins over /internet=). }
+  InternetPageShown: Boolean;
   HostStartType: String;
   { The Ubuntu image the job step hands DomovoiHost: the download, or (an
     update) the pinned copy DomovoiHost's folder already holds. }
@@ -1112,8 +1117,10 @@ end;
 
 function InternetAnswer: String;
 begin
+  { /internet= unless the page was shown: there the radio it picked can be
+    changed, and the radio wins. }
   Result := InternetParam;
-  if Result <> '' then
+  if (Result <> '') and not InternetPageShown then
     Exit;
   if UpdateMode then
   begin
@@ -2050,12 +2057,24 @@ begin
   ResumeExe := '';
 end;
 
+{ The short log of ResumeSwitches' LogMode 1: beside the resume copy, in
+  the administrators-only folder MakeResumeCopy made (the uninstaller
+  removes it). }
+function ResumeLogPath: String;
+begin
+  Result := ExpandConstant('{app}\resume\setup-resume.log');
+end;
+
 { The way this Setup was started, for the run after the restart: a silent
   Setup resumes silently (2026-12-07 VM test: a /VERYSILENT install came
-  back after the restart as the full wizard). Only Setup's own switches,
-  from a list; a log goes to a second file beside the first (name-resume.log),
-  so the first run's log stays. }
-function ResumeSwitches: String;
+  back after the restart as the full wizard), and the tray's update comes
+  back as the update it was (/update=1, /updateresult=, /linuxfirst=), so
+  it still writes its result. Only Setup's own switches, from a list. A
+  log goes to a second file beside the first (name-resume.log, the path
+  made full first: the run after the restart starts in another folder),
+  so the first run's log stays. LogMode 0: so; 1: the short fixed
+  ResumeLogPath instead; 2: no log (ResumeLine keeps the line short). }
+function ResumeSwitches(LogMode: Integer): String;
 var
   I: Integer;
   P, U, LogPath: String;
@@ -2065,18 +2084,57 @@ begin
   begin
     P := ParamStr(I);
     U := Uppercase(P);
-    if (U = '/SILENT') or (U = '/VERYSILENT') or (U = '/SUPPRESSMSGBOXES') or (U = '/NORESTART') or (U = '/NOCANCEL') or (U = '/SP-') or (U = '/LOG') then
+    if (U = '/SILENT') or (U = '/VERYSILENT') or (U = '/SUPPRESSMSGBOXES') or (U = '/NORESTART') or (U = '/NOCANCEL') or (U = '/SP-') then
       Result := Result + ' ' + U
-    else if Copy(U, 1, 5) = '/LOG=' then
+    else if (U = '/LOG') or (Copy(U, 1, 5) = '/LOG=') then
     begin
       LogPath := Copy(P, 6, Length(P));
-      if LogPath <> '' then
+      if LogMode = 1 then
+        Result := Result + ' /LOG=' + AddQuotes(ResumeLogPath)
+      else if (LogMode = 0) and (LogPath = '') then
+        Result := Result + ' /LOG'
+      else if LogMode = 0 then
+      begin
+        LogPath := ExpandFileName(LogPath);
         Result := Result + ' /LOG=' + AddQuotes(ChangeFileExt(LogPath, '') + '-resume' + ExtractFileExt(LogPath));
+      end;
     end;
+  end;
+  if UpdateMode then
+  begin
+    Result := Result + ' /update=1';
+    if ExpandConstant('{param:updateresult|}') <> '' then
+      Result := Result + ' /updateresult=' + AddQuotes(ExpandConstant('{param:updateresult|}'));
+    if LinuxFirst then
+      Result := Result + ' /linuxfirst=1';
   end;
 end;
 
-{ The copy, then the entry. False: Problem says why (MakeResumeCopy). }
+{ The resume entry's command line. }
+function ResumeLine(const ResumeExe: String; LogMode: Integer): String;
+begin
+  Result := AddQuotes(ResumeExe) + ResumeSwitches(LogMode) + ' /resume=1';
+  { An update takes the household's saved answers again (ReadSavedAnswers),
+    so they stay off its line, which keeps it short. }
+  if not UpdateMode then
+    Result := Result + ' /internet=' + InternetAnswer + ' /ai=' + AiPrepareArg +
+      ' /mediaroot=' + AddQuotes(RemoveBackslashUnlessRoot(MediaPage.Values[0]));
+  { The kit's folder (no trailing backslash: "E:" stays E:). }
+  if KitMode then
+    Result := Result + ' /kit=' + AddQuotes(RemoveBackslash(KitRoot));
+  if NoDenyLogon then
+    Result := Result + ' /nodenylogon=1';
+  if UseKeptDir <> '' then
+    Result := Result + ' /usekept=' + AddQuotes(UseKeptDir)
+  else if IdentityBackupFile <> '' then
+    Result := Result + ' /identity=' + AddQuotes(IdentityBackupFile);
+end;
+
+{ The copy, then the entry. False: Problem says why (MakeResumeCopy).
+  A Run or RunOnce value is "a command line no longer than 260
+  characters" (MS Learn, "Run and RunOnce Registry Keys"): past
+  ResumeLineMax, the log goes to the short ResumeLogPath, then is left
+  out; the answers stay (the run needs them). }
 function CreateRunOnceEntry(var Problem: String): Boolean;
 var
   Data, ResumeExe: String;
@@ -2084,17 +2142,14 @@ begin
   Result := MakeResumeCopy(ResumeExe, Problem);
   if not Result then
     Exit;
-  Data := AddQuotes(ResumeExe) + ResumeSwitches + ' /resume=1 /internet=' + InternetAnswer + ' /ai=' + AiPrepareArg +
-    ' /mediaroot=' + AddQuotes(RemoveBackslashUnlessRoot(MediaPage.Values[0]));
-  { The kit's folder (no trailing backslash: "E:" stays E:). }
-  if KitMode then
-    Data := Data + ' /kit=' + AddQuotes(RemoveBackslash(KitRoot));
-  if NoDenyLogon then
-    Data := Data + ' /nodenylogon=1';
-  if UseKeptDir <> '' then
-    Data := Data + ' /usekept=' + AddQuotes(UseKeptDir)
-  else if IdentityBackupFile <> '' then
-    Data := Data + ' /identity=' + AddQuotes(IdentityBackupFile);
+  Data := ResumeLine(ResumeExe, 0);
+  if Length(Data) > ResumeLineMax then
+    Data := ResumeLine(ResumeExe, 1);
+  if Length(Data) > ResumeLineMax then
+    Data := ResumeLine(ResumeExe, 2);
+  Log('Resume: the entry is ' + IntToStr(Length(Data)) + ' characters (Windows runs up to 260)');
+  if Length(Data) > 260 then
+    Log('Resume: the entry is longer than Windows runs; after the restart, run Setup again by hand if it doesn''t start');
   Result := RegWriteStringValue(HKLM, RunOnceKey, RunOnceName, Data);
   if not Result then
   begin
@@ -2361,7 +2416,7 @@ begin
     Result := (PageID <> wpWelcome) and (PageID <> wpReady);
     Exit;
   end;
-  if Resumed and (ExpandConstant('{param:internet|}') <> '') then
+  if Resumed and (InternetParam <> '') then
 #ifdef ProvisionAiChoice
     Result := (PageID = AiPage.ID) or (PageID = ConsentPage.ID) or (PageID = InternetPage.ID) or (PageID = MediaPage.ID) or (PageID = IdentityPage.ID);
 #else
@@ -2390,11 +2445,15 @@ begin
     ConsentPage.RichEditViewer.Lines.Text := ConsentText
   else if CurPageID = InternetPage.ID then
   begin
+    InternetPageShown := True;
     InternetIntro.Caption := InternetIntroText(AiAnswer <> 'no');
     { /internet= picks the answer, so Next works (a /VERYSILENT Setup
       clicks it: "Failed to proceed to next wizard page" on the 2026-12-07
-      VM test, with the page's Next still waiting for a click). }
-    if InternetParam = 'always' then
+      VM test, with the page's Next still waiting for a click). Only the
+      first time: back on the page, the household's own pick stays. }
+    if RadioAlways.Checked or RadioSometimes.Checked or RadioNever.Checked then
+      Log('Internet page: the answer picked before stays')
+    else if InternetParam = 'always' then
       RadioAlways.Checked := True
     else if InternetParam = 'sometimes' then
       RadioSometimes.Checked := True
@@ -2951,17 +3010,38 @@ begin
   end;
 end;
 
+{ /VERYSILENT on the uninstaller's command line. }
+function UninstallVerySilent: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/VERYSILENT') = 0 then
+      Result := True;
+end;
+
 { A message with a Copy logs button, which copies the logs (Domovoi's
   folder, while it is still there, and the uninstall's own record) and asks
-  again. (MB_YESNO: the labels in that order, Yes first.) }
-procedure UninstallNotice(const Instruction, Text: String; const Typ: TMsgBoxType; const HelperExe, LogFile: String);
+  again. (MB_YESNO: the labels in that order, Yes first.) Always in the
+  log. Always: shown whatever the command line says (the uninstall
+  stopped or isn't finished, or Domovoi's firewall rules are left open:
+  the household must learn of it, Setup's own silent undo included).
+  Otherwise not under /VERYSILENT or /SUPPRESSMSGBOXES (2026-12-07 VM
+  test: "Your data was kept" stood over a scripted silent run); a plain
+  /SILENT run shows it. }
+procedure UninstallNotice(const Instruction, Text: String; const Typ: TMsgBoxType; const HelperExe, LogFile: String; const Always: Boolean);
 begin
-  { A silent uninstall (/SILENT, /VERYSILENT: Setup's own undo, a script)
-    shows nothing, with or without /SUPPRESSMSGBOXES (2026-12-07 VM test:
-    "Your data was kept" stood over a silent run): the log has it. }
-  if UninstallSilent then
+  Log('Uninstall notice: ' + Instruction + ': ' + Text);
+  if Always then
   begin
-    Log('Uninstall notice (silent run, not shown): ' + Instruction + ': ' + Text);
+    while TaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0) = IDNO do
+      CopyLogs(HelperExe, 'uninstall', LogFile);
+    Exit;
+  end;
+  if UninstallVerySilent then
+  begin
+    Log('(a /VERYSILENT uninstall: not shown)');
     Exit;
   end;
   while SuppressibleTaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0, IDYES) = IDNO do
@@ -3022,12 +3102,12 @@ begin
   if Later <> '' then
     Later := #13#10#13#10 + Later;
   if GetArrayLength(Kept) > 0 then
-    UninstallNotice('Kept on purpose', Trim(JoinLines(Kept, '')), mbInformation, HelperExe, LogFile);
+    UninstallNotice('Kept on purpose', Trim(JoinLines(Kept, '')), mbInformation, HelperExe, LogFile, False);
   { 0: all gone now, or at the next restart by itself (owner fixes
     2026-10-12, items 8 and 9: the profile Windows still held is deleted by
     a one-time startup task, not left to the household). }
   if (Code = 0) and (Later <> '') then
-    UninstallNotice('Domovoi is removed', Trim(Later), mbInformation, HelperExe, LogFile);
+    UninstallNotice('Domovoi is removed', Trim(Later), mbInformation, HelperExe, LogFile, False);
   if Code = 0 then
     Exit;
   { 4: finished; what is left holds no data and grants nothing (or this was
@@ -3039,7 +3119,8 @@ begin
     if LeftText = '' then
       LeftText := 'A few things could not be removed. They hold none of your data and are safe to leave.';
     UninstallNotice('Domovoi is removed', LeftText + Later + #13#10#13#10 +
-      'To remove them by hand anyway, the uninstall''s log says how: ' + LogFile, mbInformation, HelperExe, LogFile);
+      'To remove them by hand anyway, the uninstall''s log says how: ' + LogFile, mbInformation, HelperExe, LogFile,
+      KvValue(UninstLines, 'left_byhand') = '1');
     Exit;
   end;
   { Anything else short of "all gone": stop here, before Uninstall deletes
@@ -3051,11 +3132,11 @@ begin
       StillText := 'Windows was still using some of Domovoi.';
     UninstallNotice('Domovoi is not fully removed yet', StillText + Later + #13#10#13#10 +
       'Restart Windows, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall). It carries on where it stopped.' + #13#10#13#10 +
-      'Details: ' + LogFile, mbInformation, HelperExe, LogFile);
+      'Details: ' + LogFile, mbInformation, HelperExe, LogFile, True);
   end
   else
     UninstallNotice('The uninstaller stopped', 'It stopped before removing Domovoi''s account, service or data: ' + KvValue(UninstLines, 'error') + #13#10#13#10 +
       'Nothing of Domovoi''s data was deleted, and Domovoi stays in Installed apps. Fix what the message says, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall); it carries on where it stopped.' + #13#10#13#10 +
-      'Details: ' + LogFile, mbError, HelperExe, LogFile);
+      'Details: ' + LogFile, mbError, HelperExe, LogFile, True);
   Abort;
 end;

@@ -1593,11 +1593,12 @@ static partial class Tests
             using (var ps = PowerShell.Create())
             {
                 // Stand-ins only (never this PC's own firewall): a Hyper-V
-                // Get- that isn't there (a missing cmdlet is ObjectNotFound),
-                // and an mDNS Get- that says "not found" the way the CIM
-                // cmdlets do. The Remove- stand-ins fail if ever called.
-                ps.AddScript("function Get-NetFirewallHyperVRule { param($ErrorAction) Write-Error -Message 'The term Get-NetFirewallHyperVRule is not recognized' -Category ObjectNotFound -ErrorAction Stop }\n"
-                    + "function Get-NetFirewallRule { param($Name, $ErrorAction) Write-Error -Message ('No MSFT_NetFirewallRule objects found with property Name equal to ' + $Name) -Category ObjectNotFound -ErrorAction Stop }\n"
+                // Get- that isn't there (CommandNotFoundException), and an
+                // mDNS Get- that says "not found" the way the CIM cmdlets
+                // do (CmdletizationQuery_NotFound_Name). The Remove-
+                // stand-ins fail if ever called.
+                ps.AddScript("function Get-NetFirewallHyperVRule { param($ErrorAction) throw (New-Object System.Management.Automation.CommandNotFoundException 'The term Get-NetFirewallHyperVRule is not recognized') }\n"
+                    + "function Get-NetFirewallRule { param($Name, $ErrorAction) Write-Error -Message ('No MSFT_NetFirewallRule objects found with property Name equal to ' + $Name) -ErrorId 'CmdletizationQuery_NotFound_Name,Get-NetFirewallRule' -Category ObjectNotFound -ErrorAction $ErrorAction }\n"
                     + "function Remove-NetFirewallHyperVRule { param($Name) throw 'nothing to remove' }\n"
                     + "function Remove-NetFirewallRule { param($Name) throw 'nothing to remove' }\n"
                     + Firewall.ListScript() + "\n'listed'\n" + Firewall.RemoveScript() + "\n'removed-ok'");
@@ -1613,6 +1614,25 @@ static partial class Tests
                 bool threw = false;
                 try { ps.Invoke(); threw = ps.HadErrors; } catch (RuntimeException) { threw = true; }
                 True(threw, "a real failure is never 'no rules'");
+            }
+            // A NON-terminating error (access denied, a provider failure),
+            // which -ErrorAction SilentlyContinue used to turn into an empty
+            // list, and an ObjectNotFound that isn't "no such rule".
+            foreach (string fake in new[] {
+                "function Get-NetFirewallHyperVRule { param($ErrorAction) Write-Error -Message 'Access is denied.' -Category PermissionDenied -ErrorAction $ErrorAction }\n",
+                "function Get-NetFirewallHyperVRule { param($ErrorAction) Write-Error -Message 'The provider failed.' -Category NotSpecified -ErrorAction $ErrorAction }\n",
+                "function Get-NetFirewallHyperVRule { param($ErrorAction) Write-Error -Message 'Some object was not found.' -Category ObjectNotFound -ErrorAction $ErrorAction }\n" })
+            {
+                using (var ps = PowerShell.Create())
+                {
+                    ps.AddScript(fake + "function Get-NetFirewallRule { param($Name, $ErrorAction) }\n"
+                        + "function Remove-NetFirewallHyperVRule { param($Name) throw 'nothing to remove' }\n"
+                        + "function Remove-NetFirewallRule { param($Name) throw 'nothing to remove' }\n"
+                        + "$ErrorActionPreference = 'Continue'\n"
+                        + "try {\n" + Firewall.ListScript() + "\n'listed' } catch { 'failed: ' + $_ }");
+                    var outp = ps.Invoke().Select(x => x.ToString()).ToList();
+                    True(outp.Count == 1 && outp[0].StartsWith("failed: ", StringComparison.Ordinal), "a non-terminating error fails the listing: " + string.Join(" | ", outp.ToArray()) + " (" + fake.Trim() + ")");
+                }
             }
         });
         Run("firewall: PowerShell's CLIXML errors come out as words", delegate

@@ -231,7 +231,10 @@ it, Setup stops at that question and its log says so). `/ai=`,
 `/mediaroot=` and `/kit=` work the same way. When Windows has to restart
 partway, Setup comes back the way it was started: the switches above,
 `/SUPPRESSMSGBOXES`, `/NORESTART`, `/NOCANCEL` and `/LOG` carry over (a
-`/LOG=file` log goes on in `file-resume.log` beside it). With message
+`/LOG=file` log goes on in `file-resume.log` beside it; Windows runs the
+entry only up to 260 characters, so a long one logs to
+`C:\Program Files\Domovoi\resume\setup-resume.log` instead, or not at
+all, and the tray's update comes back as the update it was). With message
 boxes suppressed, every question takes its safe answer: a step that
 failed stops Setup (as **Stop Setup** would), a check that failed
 cancels, and a failed first install keeps what it did.
@@ -450,9 +453,12 @@ what is already gone.
     in Installed apps and asks you to restart Windows and uninstall again.
     The **third** run finishes whatever is left and lists it the same way,
     so Domovoi never stays in Installed apps for good.
-- **A silent uninstall** (`/SILENT` or `/VERYSILENT`, Setup's own undo
-  included) shows none of these messages; they go to the uninstaller's
-  log.
+- **A silent uninstall:** every message also goes to the uninstaller's
+  log. `/VERYSILENT` or `/SUPPRESSMSGBOXES` hides the ones that need
+  nothing from you (data kept, removed at the next restart); plain
+  `/SILENT`, as Setup's own undo runs it, shows them. An uninstall that
+  stopped or isn't finished, or that left Domovoi's firewall rules, says
+  so whatever the command line says.
 - **The distro's disk, when WSL no longer lists the distro**
   (`C:\ProgramData\Domovoi\distro\ext4.vhdx` is there, but the service says
   there is nothing to unregister): if DomovoiHost never recorded an import

@@ -1084,8 +1084,23 @@ def test_a_silent_setup_runs_through_and_comes_back_silent():
     for flag in ("/SILENT", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG"):
         assert f"'{flag}'" in switches
     assert "'-resume'" in switches and "AddQuotes(" in switches
+    # A relative /LOG= is made full first (the run after the restart starts
+    # elsewhere); the update comes back as the update it was.
+    assert switches.index("LogPath := ExpandFileName(LogPath);") < switches.index("'-resume'")
+    assert "Result := Result + ' /update=1';" in switches
+    assert "' /updateresult=' + AddQuotes(ExpandConstant('{param:updateresult|}'))" in switches
+    assert "if LinuxFirst then\n      Result := Result + ' /linuxfirst=1';" in switches
+    line = _pascal_block(s, "function ResumeLine")
+    assert "Result := AddQuotes(ResumeExe) + ResumeSwitches(LogMode) + ' /resume=1';" in line
+    assert line.index("if not UpdateMode then") < line.index("' /internet=' + InternetAnswer")
     entry = _pascal_block(s, "function CreateRunOnceEntry")
-    assert "AddQuotes(ResumeExe) + ResumeSwitches + ' /resume=1 /internet=' + InternetAnswer" in entry
+    assert ("Data := ResumeLine(ResumeExe, 0);\n  if Length(Data) > ResumeLineMax then\n    Data := ResumeLine(ResumeExe, 1);\n"
+            "  if Length(Data) > ResumeLineMax then\n    Data := ResumeLine(ResumeExe, 2);") in entry
+    assert "Log('Resume: the entry is ' + IntToStr(Length(Data))" in entry
+    # On a resume, only a valid /internet= skips the page.
+    assert "if Resumed and (InternetParam <> '') then" in _pascal_block(s, "function ShouldSkipPage")
+    # Shown, the page's radio wins over /internet=.
+    assert "if (Result <> '') and not InternetPageShown then" in _pascal_block(s, "function InternetAnswer")
     # Every question an install can stop at takes its safe answer when
     # message boxes are suppressed: Stop, Cancel, No.
     retry = _pascal_block(s, "function RetryOrStop")
@@ -1103,10 +1118,42 @@ def test_a_silent_setup_runs_through_and_comes_back_silent():
             # and the resume copy's question, which a silent run never asks
             # (ArrangeResume: Stop := UpdateMode or WizardSilent).
             assert ("logs" in t) or t.startswith("Stop := MsgBox('Stop Setup now?") or t.startswith("Stop := TaskDialogMsgBox('Setup couldn''t copy itself"), t
-    # The uninstaller's notices: never in a silent run; the log has them.
+    # The uninstaller's notices: always logged; hidden only under
+    # /VERYSILENT or /SUPPRESSMSGBOXES (the Suppressible box), never when
+    # it stopped, isn't finished or left Domovoi's firewall rules open.
     notice = _pascal_block(s, "procedure UninstallNotice")
-    assert notice.index("if UninstallSilent then") < notice.index("SuppressibleTaskDialogMsgBox(")
-    assert "Log('Uninstall notice (silent run, not shown): '" in notice
+    assert notice.index("Log('Uninstall notice: '") < notice.index("if Always then") < notice.index("if UninstallVerySilent then") \
+        < notice.index("SuppressibleTaskDialogMsgBox(")
+    always = notice[notice.index("if Always then"): notice.index("if UninstallVerySilent then")]
+    assert "TaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0)" in always and "Suppressible" not in always
+    assert "if UninstallSilent then" not in notice
+    step = _pascal_block(s, "procedure CurUninstallStepChanged")
+    assert "mbInformation, HelperExe, LogFile,\n      KvValue(UninstLines, 'left_byhand') = '1');" in step
+    assert step.count("HelperExe, LogFile, True);") == 2 and step.count("HelperExe, LogFile, False);") == 2
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    assert 'if (UninstallRunner.IsByHand(l.Step.Kind)) { o.Kv("left_byhand", "1"); break; }' in uninstall
+
+
+def test_the_resume_entry_fits_what_windows_runs():
+    """A RunOnce value is "a command line no longer than 260 characters"
+    (MS Learn, "Run and RunOnce Registry Keys"). The tray's update, which
+    carries the most switches, rebuilt here the way ResumeSwitches and
+    ResumeLine build it, fits once the log is left out; a plain install
+    with a long /LOG= fits once its log is the short fixed one."""
+    s = SCRIPT.read_text(encoding="ascii")
+    m = re.search(r"^\s*ResumeLineMax = (\d+);", s, re.M)
+    assert m and int(m.group(1)) <= 260
+    limit = int(m.group(1))
+    exe = '"C:\\Program Files\\Domovoi\\resume\\DomovoiSetup-5.exe"'
+    run = "C:\\ProgramData\\Domovoi\\updates\\20261207-235959-0123abcd"
+    update_switches = " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-"
+    update = exe + update_switches + " /update=1" + ' /updateresult="' + run + '\\result.txt"' + " /linuxfirst=1" + " /resume=1"
+    assert len(update) <= limit, len(update)
+    short_log = ' /LOG="C:\\Program Files\\Domovoi\\resume\\setup-resume.log"'
+    install = (exe + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" + short_log + " /resume=1 /internet=sometimes /ai=yes"
+               + ' /mediaroot="C:\\Users\\Public\\Domovoi"' + " /nodenylogon=1")
+    assert len(install) <= limit, len(install)
+    assert "ExpandConstant('{app}\\resume\\setup-resume.log')" in _pascal_block(s, "function ResumeLogPath")
 
 
 def test_a_failed_finish_page_shows_all_its_text():

@@ -297,9 +297,16 @@ namespace Domovoi.Windows.Helper
                 var err = new StringBuilder();
                 p.ErrorDataReceived += delegate (object s, DataReceivedEventArgs e) { if (e.Data != null) lock (err) err.AppendLine(e.Data); };
                 p.BeginErrorReadLine();
-                string text = p.StandardOutput.ReadToEnd();
-                if (!p.WaitForExit(180000)) { p.Kill(); throw new System.TimeoutException("PowerShell did not finish"); }
+                // Read while waiting, so a powershell.exe that hangs is
+                // ended after 3 minutes instead of blocking the read.
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                if (!p.WaitForExit(180000))
+                {
+                    try { p.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+                    throw new System.TimeoutException("PowerShell did not finish in 3 minutes; ended it");
+                }
                 p.WaitForExit();
+                string text = outTask.Result;
                 if (p.ExitCode != 0)
                 {
                     string e;
