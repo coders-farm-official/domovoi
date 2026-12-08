@@ -77,9 +77,13 @@ function instantiate (bytes) {
 }
 
 let LIB = null
+let BYTES = null
 
 function load () {
-  if (LIB === null) LIB = instantiate(fs.readFileSync(wasmFile()))
+  if (LIB === null) {
+    BYTES = fs.readFileSync(wasmFile())
+    LIB = instantiate(BYTES)
+  }
   return LIB
 }
 
@@ -93,17 +97,47 @@ function available (loader = load) {
   }
 }
 
+// A NUL-terminated C string at `ptr` in the module's memory (at most 256 bytes).
 function cString (w, ptr) {
   const heap = new Uint8Array(w.memory.buffer)
+  if (!Number.isInteger(ptr) || ptr <= 0 || ptr >= heap.length) return null
   let end = ptr
   while (end < heap.length && heap[end] !== 0 && end - ptr < 256) end += 1
   return Buffer.from(heap.subarray(ptr, end)).toString('latin1')
 }
 
-// libopus's own version string ("libopus 1.x.y"), when the module exports it.
-function version (loader = load) {
+const VERSION_RE = /libopus (\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.]+)?)/
+
+// libopus's version string as it built it ("libopus 1.x.y"), and how it was
+// found: from opus_get_version_string() when the module exports it, else
+// the same string where libopus compiled it into the module's data (the
+// .wasm's own bytes: libopus puts "libopus " PACKAGE_VERSION there). Null
+// when neither has it.
+function versionInfo (loader = load, bytes = null) {
   const w = loader()
-  return typeof w.opus_get_version_string === 'function' ? cString(w, w.opus_get_version_string()) : null
+  if (typeof w.opus_get_version_string === 'function') {
+    const s = cString(w, w.opus_get_version_string())
+    const m = s && VERSION_RE.exec(s)
+    if (m) return { version: m[0], how: 'export' }
+  }
+  const raw = bytes || (loader === load ? BYTES : null)
+  if (raw) {
+    const m = VERSION_RE.exec(Buffer.from(raw).toString('latin1'))
+    if (m) return { version: m[0], how: 'data' }
+  }
+  return { version: null, how: null }
+}
+
+function version (loader = load, bytes = null) {
+  return versionInfo(loader, bytes).version
+}
+
+// [major, minor, patch] of a "libopus 1.x.y" string, or null.
+function versionParts (v) {
+  const m = v && VERSION_RE.exec(v)
+  if (!m) return null
+  const [maj, min, pat = '0'] = m[1].split('-')[0].split('.')
+  return [Number(maj), Number(min), Number(pat)]
 }
 
 class OpusError extends Error {}
@@ -166,6 +200,6 @@ class OpusCodec {
 }
 
 module.exports = {
-  OpusCodec, OpusError, available, version, instantiate, IMPORTS, EXPORTS,
+  OpusCodec, OpusError, available, version, versionInfo, versionParts, instantiate, IMPORTS, EXPORTS,
   SAMPLE_RATE, FRAME_SAMPLES, PCM_BYTES, BITRATE, PACKET_MAX
 }

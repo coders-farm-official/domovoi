@@ -458,7 +458,7 @@ test('Opus loads and round-trips under the helper\'s --disallow-code-generation-
       c.delete()
       const h = new Helper({ port: 0, write: () => {}, log: () => {} })
       process.stdout.write(JSON.stringify({ evalBlocked, packet: packet.length, back: back.length, calls: h.callsAvailable,
-        version: opus.version() }))
+        version: opus.versionInfo() }))
       process.exit(0)
     `
     const r = spawnSync(process.execPath, ['--disallow-code-generation-from-strings', '-e', script],
@@ -469,11 +469,27 @@ test('Opus loads and round-trips under the helper\'s --disallow-code-generation-
     assert.ok(got.packet > 0 && got.packet <= call.BODY_MAX, JSON.stringify(got))
     assert.equal(got.back, PCM_BYTES)
     assert.equal(got.calls, true) // the helper says it can carry calls
-    console.log(`  the vendored codec: ${got.version}`)
+    console.log(`  the vendored codec: ${got.version.version} (read from: ${got.version.how})`)
   })
 
 // The loader (src/opus.js): our own, over a plain libopus .wasm.
 const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+
+test('libopus\'s version is read from its export, else from the module\'s own bytes', () => {
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const heap = new Uint8Array(memory.buffer)
+  heap.set(Buffer.from('libopus 1.5.2\0'), 64)
+  assert.deepEqual(opus.versionInfo(() => ({ memory, opus_get_version_string: () => 64 })),
+    { version: 'libopus 1.5.2', how: 'export' })
+  const bytes = Buffer.concat([Buffer.from([0, 0x61, 0x73, 0x6d]), Buffer.from('xx libopus 1.3.1-rc\0yy')])
+  assert.deepEqual(opus.versionInfo(() => ({ memory }), bytes), { version: 'libopus 1.3.1-rc', how: 'data' })
+  assert.deepEqual(opus.versionInfo(() => ({ memory, opus_get_version_string: () => 0 }), Buffer.from('nothing')),
+    { version: null, how: null })
+  assert.deepEqual(opus.versionParts('libopus 1.5.2'), [1, 5, 2])
+  assert.deepEqual(opus.versionParts('libopus 1.4'), [1, 4, 0])
+  assert.deepEqual(opus.versionParts('libopus 1.3.1-rc'), [1, 3, 1])
+  assert.equal(opus.versionParts('opus'), null)
+})
 
 test('the Opus loader refuses a module that wants an import it does not give', () => {
   // (type () -> ()) imported as env.evil
@@ -504,7 +520,13 @@ test('the vendored @evan/opus is its libopus .wasm only: no native addon, no Jav
     walk(root)
     assert.deepEqual(files.filter(f => f.endsWith('.node') || f.endsWith('.js') || f.endsWith('.mjs')), [])
     assert.ok(files.includes('wasm/opus.wasm'))
-    assert.match(String(opus.version()), /^libopus /)
+    const info = opus.versionInfo()
+    console.log(`  the vendored codec: ${info.version} (read from: ${info.how})`)
+    assert.match(String(info.version), /^libopus \d+\.\d+/)
+    // Not older than 1.3.1 (fixes since then matter for a decoder fed by
+    // the internet); older, and libopus is built from source instead.
+    const [maj, min, pat] = opus.versionParts(info.version)
+    assert.ok(maj > 1 || (maj === 1 && (min > 3 || (min === 3 && pat >= 1))), info.version)
   })
 
 test('a decoder fed junk throws or answers one frame; a 60 ms packet or an oversize one is refused',
