@@ -91,7 +91,8 @@ def test_the_call_pattern_is_anchored_and_leaves_other_sentences_alone(monkeypat
     monkeypatch.setattr(mpd_module, "_room_ports", {"kitchen": (6600, 8001)})
     _names()
     for said in ("call mom", "call the kitchen", "ring dad's phone", "ring dad", "call my mom",
-                 "call mom please", "call up dad", "call 911", "call 555-1234"):
+                 "call mom please", "call up dad", "call 911", "call 555-1234",
+                 "call grandma", "call victor"):     # one plain word: answered, even unknown
         assert _CALL_RE.match(said), said
     # Anything that isn't a room or person of this house (or a phone number)
     # is left to the rest of the router (review of 670d2e8ab, fix 9).
@@ -99,7 +100,7 @@ def test_the_call_pattern_is_anchored_and_leaves_other_sentences_alone(monkeypat
                  "call mom in 10 minutes", "ring a bell", "call off the alarm", "call back later",
                  "call of duty", "what do you call a baby goat", "call everyone for dinner",
                  "call the big upstairs guest room now please later", "call the police", "ring the alarm",
-                 "call the dog", "call mom names", "call grandma", "call aunt sue"):
+                 "call the dog", "call mom names", "call aunt sue", "call home", "call it"):
         assert not _CALL_RE.match(said), said
 
 
@@ -505,8 +506,9 @@ async def test_two_phones_ring_one_answers_the_other_stops_and_the_room_hears_wh
     call = await _ring(app, room, ids)
     assert await _wait(lambda: phone.ws.frames("ring") and tablet.ws.frames("ring"))
     ring = phone.ws.frames("ring")[0]
+    # The room's own name, not its id (testing note).
     assert ring["call_id"] == call.call_id and ring["from"] == {"kind": "room", "room_id": "kitchen",
-                                                                "label": "kitchen"}
+                                                                "label": "Kitchen"}
     assert ring["ring_until"]
     # Ringing doesn't open anything: no call, the room's busy for others.
     assert app.state.active_dropins == {} and app.state.calls_ringing == {"kitchen": call.call_id}
@@ -1154,3 +1156,184 @@ async def test_cancel_the_call_with_no_call_says_so(db_session):
     assert _END_RE.match("cancel the call")
     r = DropInHandler()._end(_ctx(app))
     assert r.text == "You're not in a call right now." and not r.dropin_action
+
+
+# ─── Functional testing, cycle 160 (calls C1) ────────────────────────────
+
+
+@requires_db
+async def test_names_nobody_has_and_names_several_people_have_are_said_plainly(db_session):
+    """Testing F-6 and the note on unknown names: never a silent guess,
+    never a hand-off to the model."""
+    await _house(db_session)
+    app = _app()
+    _room(app)
+    h = DropInHandler()
+    house_names.remember([("kitchen", "Kitchen")],
+                         [(1, "Mom"), (2, "Joe"), (3, "joe"), (4, "Alex Test"), (5, "Alex Test"), (6, "Alex Other"),
+                          (7, "Sam Fisher")])
+    house_names._NAMES["at"] = float("inf")
+    r = await h._call("joe", _ctx(app), None)
+    assert r.text == "There are two people called Joe. Say their full name." and not r.dropin_action
+    r = await h._call("alex", _ctx(app), None)
+    assert r.text == "There are three people called Alex. Say their full name."
+    r = await h._call("alex test", _ctx(app), None)
+    assert r.text == "There are two people called Alex Test. Say their full name."
+    r = await h._call("victor", _ctx(app), None)
+    assert r.text == "I don't know anyone called Victor here." and not r.dropin_action
+    # A first name only one person has still finds them.
+    assert _CALL_RE.match("call sam") and house_names._NAMES["people"]["sam"][0] == 7
+
+
+def test_polite_hang_ups():
+    from domovoi.handlers.dropin import _END_RE
+
+    for said in ("cancel the call, please", "cancel the call please", "okay, hang up please", "hang up now",
+                 "please hang up", "cancel call", "hang up, thanks"):
+        assert _END_RE.match(said), said
+    for said in ("cancel the call to mom later", "hang up the washing"):
+        assert not _END_RE.match(said), said
+
+
+async def _ask_rooms(app, monkeypatch):
+    """The kitchen and the office; the office's question is stubbed (no
+    TTS), so the test sees only what the ask does."""
+    kitchen = _room(app, "kitchen")
+    office = _room(app, "office")
+    asked = []
+
+    async def prompt(text_):
+        asked.append(text_)
+    office.prompt_dropin = prompt
+    return kitchen, office, asked
+
+
+async def _parked(room):
+    from domovoi.db.repositories import SessionRepository
+
+    async with session_scope() as s:
+        ctx = await SessionRepository(s).get_context(room.session_id)
+    return (ctx or {}).get("pending_confirmation") or {}
+
+
+@requires_db
+async def test_a_room_to_room_ask_ends_the_caller_hears_it_and_a_late_yes_opens_nothing(db_session, monkeypatch):
+    """Testing F-2: the den asked the office; nobody answered in 30 s
+    (here 0.4 s). The den hears "The office didn't answer." and a yes after
+    that is "That call has ended.", with no microphone opened."""
+    await _house(db_session)
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 0.4, raising=False)
+    app = _app()
+    kitchen, office, asked = await _ask_rooms(app, monkeypatch)
+    await kitchen._prompt_target_for_dropin(office)
+    assert asked == ["The kitchen wants to drop in. Should I let them in? Say yes or no."]
+    data = await _parked(office)
+    assert data.get("ask_id")
+    assert await _wait(lambda: "The office didn't answer." in kitchen.said, timeout=5)
+    late = await DropInHandler().handle_confirmation("core.dropin_invite", data, True, _ctx(app, "office"), None)
+    assert late.text == "That call has ended." and not late.dropin_action
+    assert kitchen.dropin_peer is None and office.dropin_peer is None and app.state.active_dropins == {}
+
+
+@requires_db
+async def test_a_room_to_room_no_tells_the_caller_at_once(db_session, monkeypatch):
+    await _house(db_session)
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+    app = _app()
+    kitchen, office, _ = await _ask_rooms(app, monkeypatch)
+    await kitchen._prompt_target_for_dropin(office)
+    data = await _parked(office)
+    r = await DropInHandler().handle_confirmation("core.dropin_invite", data, False, _ctx(app, "office"), None)
+    assert r.text == "Okay, never mind."
+    assert await _wait(lambda: "The office didn't answer." in kitchen.said, timeout=3)
+    # And a yes in time opens it: the same ask, answered once.
+    kitchen.said.clear()
+    await kitchen._prompt_target_for_dropin(office)
+    data = await _parked(office)
+    r = await DropInHandler().handle_confirmation("core.dropin_invite", data, True, _ctx(app, "office"), None)
+    assert r.dropin_action == "accept" and r.text == "Okay, connecting you with the kitchen."
+    await office._handle_dropin_action(r)
+    assert office.dropin_peer is kitchen
+    await asyncio.sleep(0.5)
+    assert "The office didn't answer." not in kitchen.said
+
+
+async def _phone_asks(app, *, fields):
+    from domovoi.phone_dropin import PhoneDropinSession
+
+    phone = PhoneDropinSession(FakeWS(app), phone_id="phone-android-moma0001", target_room="office",
+                               caller_label="Mom", call_log_fields=fields)
+    task = asyncio.ensure_future(phone.run())
+    assert await _wait(lambda: phone.ws.frames("dropin_ringing") or phone.ws.closed)
+    return phone, task
+
+
+async def _all_log_rows():
+    async with session_scope() as s:
+        return (await s.execute(text(
+            "SELECT kind, status, end_reason, initiator_room, target_room, caller_person_id, caller_device_id "
+            "FROM dropin_calls ORDER BY id"))).mappings().all()
+
+
+@requires_db
+async def test_a_phone_call_into_a_room_is_logged_the_right_way_round_and_a_no_ends_it_at_once(
+        db_session, monkeypatch):
+    """Testing F-3, F-4, F-5 and the note on a phone's "no"."""
+    ids = await _house(db_session)
+    monkeypatch.setattr(settings, "dropin_accept_mode", "ring", raising=False)
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 5.0, raising=False)
+    app = _app()
+    _, office, asked = await _ask_rooms(app, monkeypatch)
+    fields = {"kind": "phone_room", "caller_device_id": "mom-phone", "caller_person_id": ids["Mom"]}
+    h = DropInHandler()
+
+    # 1. The room says no: the phone hears "declined" at once, a row says so.
+    phone, task = await _phone_asks(app, fields=fields)
+    assert asked[-1] == "Mom is calling from a phone. Should I let them in? Say yes or no."
+    data = await _parked(office)
+    r = await h.handle_confirmation("core.dropin_invite", data, False, _ctx(app, "office"), None)
+    await asyncio.wait_for(task, 2)                    # well before the 5 s ring timeout
+    assert phone.ws.frames("dropin_end")[-1]["reason"] == "declined"
+
+    # 2. Nobody answers: no_answer, and a late yes is refused plainly.
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 0.4, raising=False)
+    phone, task = await _phone_asks(app, fields=fields)
+    data = await _parked(office)
+    await asyncio.wait_for(task, 5)
+    assert phone.ws.frames("dropin_end")[-1]["reason"] == "no_answer"
+    r = await h.handle_confirmation("core.dropin_invite", data, True, _ctx(app, "office"), None)
+    assert r.text == "That call has ended." and not r.dropin_action
+
+    # 3. A yes: "connecting you with Mom", the room's frame names Mom, and
+    # the row has the phone as the caller and the room as the target.
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 5.0, raising=False)
+    phone, task = await _phone_asks(app, fields=fields)
+    data = await _parked(office)
+    r = await h.handle_confirmation("core.dropin_invite", data, True, _ctx(app, "office"), None)
+    assert r.text == "Okay, connecting you with Mom." and "moma0001" not in r.text
+    await office._handle_dropin_action(r)
+    assert await _wait(lambda: office.dropin_peer is phone)
+    start = [json.loads(x) for x in office.ws.sent_text if '"dropin_start"' in x][-1]
+    assert start["peer_label"] == "Mom"
+    phone.ws.feed({"type": "dropin_end"})
+    await asyncio.wait_for(task, 5)
+
+    rows = await _all_log_rows()
+    assert [(x["kind"], x["status"], x["end_reason"], x["initiator_room"], x["target_room"]) for x in rows] == [
+        ("phone_room", "declined", "declined", "phone-android-moma0001", "office"),
+        ("phone_room", "missed", "no_answer", "phone-android-moma0001", "office"),
+        ("phone_room", "ended", "ended", "phone-android-moma0001", "office"),
+    ]
+    assert all(x["caller_person_id"] == ids["Mom"] and x["caller_device_id"] == "mom-phone" for x in rows)
+    # The history reads them as Mom's phone calling the office.
+    async with session_scope() as s:
+        hist = await calls_store.read_history(s, person_id=ids["Mom"])
+    assert [(c["from"]["kind"], c["from"]["name"], c["to"]["kind"], c["to"]["room_id"]) for c in hist][0] == (
+        "phone", "Mom", "room", "office")
+    # Without a person, the room hears "a phone", never an id.
+    from domovoi import dropin_common
+
+    ask = dropin_common.note_ask(app, "office", "phone-android-x9")
+    r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "phone-android-x9", "ask_id": ask,
+                                    "phone": True, "caller_label": None}, True, _ctx(app, "office"), None)
+    assert r.text == "Okay, connecting you with a phone."

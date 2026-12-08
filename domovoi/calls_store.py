@@ -53,6 +53,7 @@ OUTCOMES = (
     "no_confirmed_phone",  # from a kids' room: none of the person's phones is confirmed there
     "cancelled",        # the room hung up while it rang
     "not_connected",    # answered, but the phone never opened the call's audio
+    "declined",         # a phone's call into a room: the room said no
 )
 #: What the log's ``status`` says for each outcome of a call that never opened.
 _STATUS_FOR = {
@@ -491,6 +492,23 @@ async def log_person_call(s: Any, *, room_id: str, person_id: int, caller_person
             ),
             {"r": room_id, "t": f"person-{person_id}", "st": status, "cp": caller_person_id, "p": person_id,
              "why": end_reason, "done": finished},
+        )
+    ).scalar_one())
+
+
+async def log_phone_call_unopened(s: Any, *, phone_room: str, target_room: str, caller_person_id: Any,
+                                  caller_device_id: Any, status: str, end_reason: str) -> int:
+    """A phone's call into a room that the room declined or never answered:
+    one finished row, the phone as the caller."""
+    return int((
+        await s.execute(
+            text(
+                "INSERT INTO dropin_calls (initiator_room, target_room, status, kind, caller_person_id, "
+                "caller_device_id, via, end_reason, ended_at, duration_sec) VALUES (:i, :t, :st, 'phone_room', "
+                ":cp, :cd, 'lan', :why, now(), 0) RETURNING id"
+            ),
+            {"i": phone_room, "t": target_room, "st": status, "cp": caller_person_id, "cd": caller_device_id,
+             "why": end_reason},
         )
     ).scalar_one())
 

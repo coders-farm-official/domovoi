@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 import re
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi import off_answers
@@ -61,10 +62,13 @@ _START_RE = re.compile(
 # A polite tail is not part of the room's name ("... the kitchen, please").
 _ROOM_TAIL_RE = re.compile(r"[\s,]+(?:please|now|for me)$")
 _END_RE = re.compile(
-    r"^(?:hang up(?: the (?:call|phone))?"
+    r"^(?:(?:okay|ok|please),? )?"
+    r"(?:hang up(?: the (?:call|phone))?"
     r"|end(?: the)? (?:call|drop[- ]?in)"
     r"|stop(?: the)? (?:call|drop[- ]?in)"
-    r"|cancel(?: the)? call)$"
+    r"|cancel(?: the)? call)"
+    # "Cancel the call, please." (testing note): a polite tail is no new words.
+    r"(?:,? (?:please|now|thanks|thank you))?$"
 )
 
 # ─── "Call <room>" and "call <person>" (1.6.0, design note CALLS.md 2.4) ──
@@ -82,6 +86,24 @@ _CALL_HEAD_RE = re.compile(r"^(?:call|ring)(?: up)? (?P<target>\S.*)$")
 _CALL_TAIL_RE = re.compile(r"[\s,]+(?:please|now|for me)$")
 _PHONE_OF_RE = re.compile(r"(?:'s|’s|s)? (?:phone|cell|mobile)$")
 _PHONE_NUMBER_RE = re.compile(r"^\+?[\d][\d\s().-]{2,}$")
+#: One word after "call" that is a name nobody here has ("call Victor") is
+#: answered plainly; these one-word objects are not names and go on through
+#: the router ("call me", "call home", "call it").
+_NOT_A_NAME = frozenset({
+    "me", "it", "us", "them", "him", "her", "back", "off", "everyone", "everybody", "someone", "somebody",
+    "anyone", "anybody", "nobody", "now", "later", "home", "out", "up", "this", "that", "there", "here",
+    "ahead", "time", "today", "tonight", "tomorrow", "again", "help", "yourself", "myself", "you", "in",
+    "over", "around", "something", "anything", "everything", "nothing", "all",
+})
+
+
+def _one_unknown_name(phrase: str) -> str | None:
+    """``phrase`` as a name nobody here has, when it is one plain word
+    that can be a name ("victor"), else None."""
+    words = phrase.lower().split()
+    if len(words) != 1 or words[0] in _NOT_A_NAME:
+        return None
+    return words[0] if re.fullmatch(r"[a-z][a-z'’-]{1,30}", words[0]) else None
 
 
 def _call_phrase(raw: str) -> tuple[str, bool]:
@@ -107,7 +129,11 @@ def _takes_call(raw: str) -> bool:
     from domovoi.handlers.shared import house_names
 
     house_names.refresh_soon()
-    return bool(_call_kinds(phrase))
+    return bool(_call_kinds(phrase)) or _one_unknown_name(phrase) is not None
+
+
+def _capwords(phrase: str) -> str:
+    return " ".join(w[:1].upper() + w[1:] for w in phrase.split())
 
 
 def _call_kinds(phrase: str) -> dict[str, object]:
@@ -122,8 +148,11 @@ def _call_kinds(phrase: str) -> dict[str, object]:
     rooms = house_names._room_forms()
     if form in rooms:
         found["room"] = rooms[form]
+    multi = house_names._NAMES.get("people_multi") or {}
     people = house_names._NAMES["people"]
-    if form in people:
+    if form in multi:
+        found["people"] = multi[form]          # more than one person: never a guess
+    elif form in people:
         found["person"] = people[form]
     try:
         if form in house_names._friend_forms():
@@ -271,16 +300,35 @@ class DropInHandler(Handler):
         the two rooms; no → a plain decline (no action).
         """
         if kind == "core.dropin_invite":
+            from domovoi import dropin_common
+
+            ask_id = data.get("ask_id")
+            timeout = float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+            if ctx.app is None or not dropin_common.ask_open(ctx.app, ctx.room_id or "", ask_id, timeout):
+                # The caller gave up, the question timed out, or it was
+                # answered already: nothing opens (testing F-2, F-4).
+                if ctx.app is not None:
+                    dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_EXPIRED)
+                return self._say("That call has ended.", ctx)
             if not affirmative:
+                dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_DECLINED)
                 return Response(
                     text="Okay, never mind.",
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                 )
+            dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_ACCEPTED)
             initiator_room = data.get("initiator_room")
-            label = pretty_room(initiator_room or "")
+            who = data.get("caller_label")
+            if data.get("phone") or is_phone_room(initiator_room or ""):
+                # Never the phone's id (testing F-3): its person, or "a phone".
+                label = who.strip()[:80] if isinstance(who, str) and who.strip() else "a phone"
+                said = label
+            else:
+                label = pretty_room(initiator_room or "")
+                said = f"the {label}"
             return Response(
-                text=f"Okay, connecting you with the {label}.",
+                text=f"Okay, connecting you with {said}.",
                 session_id=ctx.session_id,
                 matched_handler=self.name,
                 dropin_action="accept",
@@ -310,7 +358,15 @@ class DropInHandler(Handler):
         kinds = _call_kinds(phrase)
         if not self._room_can_call(ctx):
             return self._say(CALLS_FROM_A_ROOM, ctx)
-        if "room" in kinds and "person" in kinds and not phone:
+        if "people" in kinds and not ("room" in kinds and not phone):
+            n = len(kinds["people"])  # type: ignore[arg-type]
+            count = {2: "two", 3: "three", 4: "four", 5: "five"}.get(n, str(n))
+            return self._say(f"There are {count} people called {_capwords(phrase)}. Say their full name.", ctx)
+        if "room" in kinds and ("person" in kinds or "people" in kinds) and not phone:
+            if "people" in kinds:
+                return self._say(
+                    f"There's a room called {_capwords(phrase)}, and more than one person. Say their full name "
+                    f"for a person, or \"drop in on the {pretty_room(str(kinds['room']))}\" for the room.", ctx)
             pid, name = kinds["person"]  # type: ignore[misc]
             return self._say(
                 f"There's a room and a person called {name}. Say \"ring {name}'s phone\" for the person, "
@@ -322,6 +378,8 @@ class DropInHandler(Handler):
             return await self._start_checked(str(kinds["room"]), ctx, said_call=True)
         if "friend" in kinds:
             return self._say("I can't call other houses yet. You can send them a message instead.", ctx)
+        if _one_unknown_name(phrase) is not None:
+            return self._say(f"I don't know anyone called {_capwords(phrase)} here.", ctx)
         return self._say("I can only call rooms and people in this house. I can't call phone numbers.", ctx)
 
     @staticmethod
@@ -364,6 +422,10 @@ class DropInHandler(Handler):
             async with session_scope() as s:
                 prefs = await calls_store.get_prefs(s, person_id)
                 kids = await kids_room.get_kids_room(s, room_id)
+                # The ring shows the room's own name ("Kitchen"), not its id.
+                room_label = (await s.execute(
+                    text("SELECT COALESCE(NULLIF(btrim(name), ''), room_id) FROM rooms WHERE room_id = :r"),
+                    {"r": room_id})).scalar_one_or_none() or pretty_room(room_id)
                 devices = await calls_store.ringable_phones(
                     s, person_id, kids_room_id=kids.room_id if kids is not None else None)
                 refusal = calls_store.ring_refusal(prefs)
@@ -391,8 +453,6 @@ class DropInHandler(Handler):
                 "kids' room settings.", ctx)
         if outcome == "unreachable":
             return self._say(f"{name}'s phone isn't connected to the house right now, so I can't ring it.", ctx)
-        from domovoi.handlers.shared import house_names
-
         return Response(
             text=f"Calling {name}.",
             session_id=ctx.session_id,
@@ -400,7 +460,7 @@ class DropInHandler(Handler):
             dropin_action="call_person",
             call_person={
                 "person_id": person_id, "name": name, "devices": devices, "kids_room": kids is not None,
-                "room_label": house_names.room_name(room_id), "caller_person_id": caller,
+                "room_label": room_label, "caller_person_id": caller,
             },
         )
 

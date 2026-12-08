@@ -34,7 +34,7 @@ PRESENCE_WINDOW_SEC = 15 * 60.0
 #: The most words a name is taken to have ("the big upstairs guest room").
 NAME_MAX_WORDS = 5
 
-_NAMES: dict[str, Any] = {"rooms": {}, "people": {}, "at": float("-inf"), "task": None}
+_NAMES: dict[str, Any] = {"rooms": {}, "people": {}, "people_multi": {}, "at": float("-inf"), "task": None}
 
 
 def fold(phrase: str) -> str:
@@ -65,8 +65,25 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     for first, who in firsts.items():
         if len(who) == 1:
             people_forms.setdefault(first, who[0])
+    # Names that fit more than one person: a whole name two people share
+    # ("Joe" and "joe": names compare without case), or a first name
+    # several people start with. ``people`` keeps its first match, as
+    # before; a caller that must not guess (calls) reads this instead.
+    multi: dict[str, list[tuple[int, str]]] = {}
+    wholes: dict[str, list[tuple[int, str]]] = {}
+    for pid, name in people:
+        whole = fold(name or "")
+        if whole:
+            wholes.setdefault(whole, []).append((int(pid), name.strip()))
+    for form, who in wholes.items():
+        if len(who) > 1:
+            multi[form] = who
+    for first, who in firsts.items():
+        if len(who) > 1 and first not in wholes:
+            multi[first] = who
     _NAMES["rooms"] = room_forms
     _NAMES["people"] = people_forms
+    _NAMES["people_multi"] = multi
     _NAMES["at"] = time.monotonic()
 
 

@@ -10,6 +10,8 @@ streaming layer can all share the same feasibility logic.
 from __future__ import annotations
 
 import re
+import secrets
+import time
 from typing import Any
 
 # Feasibility result codes. "ok" means a drop-in can be opened right now;
@@ -91,6 +93,64 @@ def starts_live_audio(response: Any) -> bool:
     return bool(getattr(response, "dropin_action", None)) or bool(
         getattr(response, "announce_to_rooms", None)
     )
+
+
+# ─── A room being asked "Should I let them in?" ─────────────────────────
+#
+# Ring mode, confirm mode and a room's "Ask first" park a yes/no question in
+# the asked room (``ring_target_for_dropin``). The ask lives here too, keyed
+# by the asked room, so it can END: the caller gives up after
+# ``dropin_ring_timeout_sec`` (a phone, a room, the dashboard alike), a "no"
+# ends it at once, and a "yes" that comes after either is refused ("That
+# call has ended.") instead of opening two microphones nobody is waiting on.
+# Memory only; one ask per asked room (a newer one replaces it).
+
+ASK_ACCEPTED, ASK_DECLINED, ASK_EXPIRED = "accepted", "declined", "expired"
+
+
+def _asks(app: Any) -> dict[str, dict[str, Any]]:
+    state = app.state
+    asks = getattr(state, "dropin_asks", None)
+    if not isinstance(asks, dict):
+        asks = {}
+        state.dropin_asks = asks
+    return asks
+
+
+def note_ask(app: Any, target_room: str, initiator_room: str) -> str:
+    """Record that ``target_room`` is being asked about a call from
+    ``initiator_room``; returns the ask's id (parked with the question)."""
+    ask_id = secrets.token_hex(8)
+    _asks(app)[target_room] = {"id": ask_id, "initiator": initiator_room, "at": time.monotonic(),
+                               "outcome": None}
+    return ask_id
+
+
+def ask_for(app: Any, target_room: str) -> dict[str, Any] | None:
+    if app is None:
+        return None
+    return _asks(app).get(target_room)
+
+
+def ask_open(app: Any, target_room: str, ask_id: Any, timeout: float, now: float | None = None) -> bool:
+    """Whether the ask ``ask_id`` in ``target_room`` may still be answered:
+    it is the room's current one, nobody answered it, and it isn't older
+    than ``timeout`` seconds."""
+    ask = ask_for(app, target_room)
+    if ask is None or not ask_id or ask.get("id") != ask_id or ask.get("outcome") is not None:
+        return False
+    now = time.monotonic() if now is None else now
+    return now - float(ask.get("at", 0.0)) <= timeout
+
+
+def settle_ask(app: Any, target_room: str, ask_id: Any, outcome: str) -> bool:
+    """End the ask with ``outcome`` (accepted, declined, expired), once.
+    False when it was already settled or replaced."""
+    ask = ask_for(app, target_room)
+    if ask is None or ask.get("id") != ask_id or ask.get("outcome") is not None:
+        return False
+    ask["outcome"] = outcome
+    return True
 
 
 def pretty_room(room_id: str) -> str:

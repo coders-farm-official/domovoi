@@ -9607,15 +9607,18 @@ class StreamSession:
         )
         if call_id is None:
             fields: dict[str, Any] = {}
-            for side in (self, peer):
+            caller, callee = self, peer
+            for side, other in ((self, peer), (peer, self)):
                 extra = getattr(side, "call_log_fields", None)
                 if isinstance(extra, dict):
-                    fields = extra
+                    # The phone that placed the call is the row's caller,
+                    # whichever side ran the pairing (testing F-5).
+                    fields, caller, callee = extra, side, other
             try:
                 from domovoi.db.repositories import DropInCallsRepository
                 async with session_scope() as s:
                     call_id = await DropInCallsRepository(s).start(
-                        self.room_id, peer.room_id, **fields
+                        caller.room_id, callee.room_id, **fields
                     )
             except Exception as e:
                 log.warning("drop-in: failed to record start row: %s", e)
@@ -10005,11 +10008,63 @@ class StreamSession:
         """Confirm-mode: park a ``pending_confirmation`` in the target's
         session so its next "yeah" routes to ``DropInHandler.handle_confirmation``,
         then prompt it with a no-wake-word followup. The auto path skips all
-        this (which is why auto is the default)."""
-        await ring_target_for_dropin(self.room_id, target)
+        this (which is why auto is the default).
+
+        The ask ends (testing F-2): after ``dropin_ring_timeout_sec`` with
+        no answer, or at once on a "no", this room hears "The office didn't
+        answer." (the same words for both, as a person call), the asked
+        room's music comes back, and a "yes" after that is refused there."""
+        if await ring_target_for_dropin(self.room_id, target):
+            from domovoi import dropin_common
+
+            ask = dropin_common.ask_for(self.ws.app, target.room_id)
+            if ask is not None:
+                task = asyncio.create_task(self._watch_room_ask(target, ask["id"]),
+                                           name=f"dropin-ask-{self.room_id}")
+                _ASK_WATCHERS.add(task)
+                task.add_done_callback(_ASK_WATCHERS.discard)
+
+    async def _watch_room_ask(self, target: "StreamSession", ask_id: str) -> None:
+        """Wait out an ask this room made; say how it ended if it didn't
+        open a call."""
+        from domovoi import dropin_common
+
+        timeout = float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            ask = dropin_common.ask_for(self.ws.app, target.room_id)
+            if ask is None or ask.get("id") != ask_id or ask.get("outcome") is not None:
+                break
+            await asyncio.sleep(0.2)
+        ask = dropin_common.ask_for(self.ws.app, target.room_id)
+        if ask is None or ask.get("id") != ask_id:
+            return          # a newer ask replaced it
+        if ask.get("outcome") == dropin_common.ASK_ACCEPTED:
+            return
+        if ask.get("outcome") is None:
+            dropin_common.settle_ask(self.ws.app, target.room_id, ask_id, dropin_common.ASK_EXPIRED)
+            # Nobody answered: the asked room's music comes back (a "no"
+            # brings it back on that turn).
+            if target.dropin_peer is None:
+                await target._restore_music_for(target)
+        if self.dropin_peer is None:
+            try:
+                await self.say_call_line(f"The {pretty_room_name(target.room_id)} didn't answer.")
+            except Exception as e:  # noqa: BLE001 — a line the room didn't hear
+                log.debug("drop-in: 'didn't answer' to %s not said (%s)", self.room_id, type(e).__name__)
 
 
 # ─── Ringing a room before a call opens ──────────────────────────────────
+
+_ASK_WATCHERS: set[asyncio.Task[None]] = set()
+
+
+def pretty_room_name(room_id: str) -> str:
+    from domovoi.dropin_common import pretty_room
+
+    return pretty_room(room_id)
+
 
 
 async def ring_target_for_dropin(
@@ -10038,8 +10093,13 @@ async def ring_target_for_dropin(
     from domovoi.confirmations import request_confirmation
     from domovoi.db.repositories import SessionRepository
 
+    from domovoi import dropin_common
+    from domovoi.models import is_phone_room
+
     peer_label = initiator_room.replace("_", " ")
     who = caller_label.strip()[:80] if isinstance(caller_label, str) and caller_label.strip() else None
+    # The ask, so it can end (dropin_common: a timeout, a "no", a late "yes").
+    ask_id = dropin_common.note_ask(target.ws.app, target.room_id, initiator_room)
     try:
         async with session_scope() as s:
             repo = SessionRepository(s)
@@ -10054,6 +10114,10 @@ async def ring_target_for_dropin(
                 data={
                     "initiator_room": initiator_room,
                     "peer_label": peer_label,
+                    # A phone is said by its person, never its id (testing F-3).
+                    "caller_label": who,
+                    "phone": is_phone_room(initiator_room),
+                    "ask_id": ask_id,
                 },
             )
         # Keep the target's in-memory session_id aligned so its followup
@@ -10064,6 +10128,7 @@ async def ring_target_for_dropin(
             "drop-in: failed to park confirmation for %s: %s",
             target.room_id, e,
         )
+        dropin_common.settle_ask(target.ws.app, target.room_id, ask_id, dropin_common.ASK_EXPIRED)
         return False
 
     # Free the card so the prompt is audible; a decline auto-resumes
@@ -10074,12 +10139,15 @@ async def ring_target_for_dropin(
             # Only ever said in a room: the answer cue always follows
             # (domovoi/asking.py).
             (f"{who} is calling from a phone. Should I let them in? {asking.YES_NO}" if who
+             else f"Someone is calling from a phone. Should I let them in? {asking.YES_NO}"
+             if is_phone_room(initiator_room)
              else f"The {peer_label} wants to drop in. Should I let them in? {asking.YES_NO}")
         )
     except Exception as e:
         log.warning(
             "drop-in: prompt to %s failed (busy?): %s", target.room_id, e
         )
+        dropin_common.settle_ask(target.ws.app, target.room_id, ask_id, dropin_common.ASK_EXPIRED)
         # Clear the parked confirmation so a later stray "yes" can't open
         # a call nobody is waiting on, and restore the target's music.
         try:

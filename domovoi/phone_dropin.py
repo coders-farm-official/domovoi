@@ -110,6 +110,8 @@ class PhoneDropinSession:
         # ``StreamSession._begin_dropin``). None: an unkeyed phone.
         self.caller_label = caller_label
         self.call_log_fields = call_log_fields
+        # What the room's dropin_start names this leg (never the phone's id).
+        self.call_peer_label = caller_label or "a phone"
         # The bridge and ``active_dropins`` key peers by room_id; the phone's
         # "room" is its client identity (e.g. "phone-a3f2").
         self.room_id = phone_id
@@ -155,18 +157,50 @@ class PhoneDropinSession:
             active[self.room_id]["initiator"] = True
             active[peer.room_id]["initiator"] = False
 
-    async def _await_accept(self, timeout: float) -> bool:
+    async def _await_accept(self, timeout: float) -> bool | str:
         """Wait for a rung room to say yes — i.e. for its accept turn to
         pair us. Polls rather than waiting on an event because the
         pairing is done by another task through the shared
-        ``_begin_dropin`` path, which knows nothing about phones."""
+        ``_begin_dropin`` path, which knows nothing about phones. Returns
+        True (paired), ``"declined"`` (the room said no: at once, not at
+        the timeout) or False (no answer)."""
+        from domovoi import dropin_common
+
+        app = self.ws.app
+        ask = dropin_common.ask_for(app, self.target_room)
+        ask_id = ask.get("id") if ask is not None and ask.get("initiator") == self.room_id else None
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while loop.time() < deadline:
             if self.dropin_peer is not None:
                 return True
+            if ask_id is not None:
+                now = dropin_common.ask_for(app, self.target_room)
+                if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:
+                    return "declined"
             await asyncio.sleep(0.1)
-        return False
+        if ask_id is not None:
+            # Given up: a "yes" from now on is refused there.
+            dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
+        return self.dropin_peer is not None
+
+    async def _log_unopened(self, status: str, reason: str) -> None:
+        """A phone's call into a room that never opened (the room said no,
+        or nobody answered) still leaves its row (testing F-5)."""
+        fields = self.call_log_fields
+        if not isinstance(fields, dict) or not fields.get("kind"):
+            return
+        try:
+            from domovoi import calls_store
+            from domovoi.db.session import session_scope
+
+            async with session_scope() as s:
+                await calls_store.log_phone_call_unopened(
+                    s, phone_room=self.room_id, target_room=self.target_room,
+                    caller_person_id=fields.get("caller_person_id"),
+                    caller_device_id=fields.get("caller_device_id"), status=status, end_reason=reason)
+        except Exception as e:  # noqa: BLE001 — the log never breaks a call
+            log.warning("phone dropin: the call log couldn't be written (%s)", type(e).__name__)
 
     async def run(self) -> None:
         await self.ws.accept()
@@ -212,10 +246,14 @@ class PhoneDropinSession:
                 timeout = float(
                     getattr(settings, "dropin_ring_timeout_sec", 30.0)
                 )
-                if not await self._await_accept(timeout):
+                answer = await self._await_accept(timeout)
+                if answer is not True:
+                    declined = answer == "declined"
                     await self._safe_send_text(
-                        {"type": "dropin_end", "reason": "no_answer"}
+                        {"type": "dropin_end", "reason": "declined" if declined else "no_answer"}
                     )
+                    await self._log_unopened("declined" if declined else "missed",
+                                             "declined" if declined else "no_answer")
                     return
             else:
                 await self._begin_dropin(target)

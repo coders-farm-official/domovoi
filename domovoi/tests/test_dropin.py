@@ -260,21 +260,74 @@ async def test_end_not_in_call():
 
 
 async def test_confirmation_accept():
+    from domovoi import dropin_common
+
     app = make_app()
+    ask = dropin_common.note_ask(app, "kitchen", "office")
     r = await DropInHandler().handle_confirmation(
-        "core.dropin_invite", {"initiator_room": "office"}, True, ctx_for("kitchen", app), None
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True, ctx_for("kitchen", app), None
     )
     assert r.dropin_action == "accept"
     assert r.dropin_room == "office"
+    assert r.text == "Okay, connecting you with the office."
+    # Answered once: a second yes is a call that has ended.
+    r = await DropInHandler().handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True, ctx_for("kitchen", app), None
+    )
+    assert r.dropin_action is None and r.text == "That call has ended."
 
 
 async def test_confirmation_decline():
+    from domovoi import dropin_common
+
     app = make_app()
+    ask = dropin_common.note_ask(app, "kitchen", "office")
     r = await DropInHandler().handle_confirmation(
-        "core.dropin_invite", {"initiator_room": "office"}, False, ctx_for("kitchen", app), None
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, False, ctx_for("kitchen", app), None
     )
     assert r.dropin_action is None
     assert "never mind" in r.text.lower()
+    assert dropin_common.ask_for(app, "kitchen")["outcome"] == dropin_common.ASK_DECLINED
+
+
+async def test_a_yes_to_an_ask_that_ended_opens_nothing(monkeypatch):
+    """Testing F-2/F-4: the caller gave up (or the ask timed out, or it
+    was never recorded): a late yes is refused plainly, never 'connecting'."""
+    from domovoi import dropin_common
+
+    app = make_app()
+    h = DropInHandler()
+    # Never recorded (a question parked before this build).
+    r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "office"}, True,
+                                    ctx_for("kitchen", app), None)
+    assert r.dropin_action is None and r.text == "That call has ended."
+    # Timed out.
+    ask = dropin_common.note_ask(app, "kitchen", "office")
+    app.state.dropin_asks["kitchen"]["at"] -= 31.0
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+    r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True,
+                                    ctx_for("kitchen", app), None)
+    assert r.dropin_action is None and r.text == "That call has ended."
+    # The caller gave up (a phone: expired by its own wait).
+    ask = dropin_common.note_ask(app, "kitchen", "phone-moma0001")
+    dropin_common.settle_ask(app, "kitchen", ask, dropin_common.ASK_EXPIRED)
+    r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "phone-moma0001", "ask_id": ask,
+                                    "phone": True, "caller_label": "Mom"}, True, ctx_for("kitchen", app), None)
+    assert r.text == "That call has ended."
+
+
+async def test_a_phone_is_named_by_its_person_never_its_id():
+    """Testing F-3."""
+    from domovoi import dropin_common
+
+    app = make_app()
+    h = DropInHandler()
+    for label, said in (("Mom", "Okay, connecting you with Mom."), (None, "Okay, connecting you with a phone.")):
+        ask = dropin_common.note_ask(app, "kitchen", "phone-android-moma0001")
+        r = await h.handle_confirmation(
+            "core.dropin_invite", {"initiator_room": "phone-android-moma0001", "ask_id": ask, "phone": True,
+                                   "caller_label": label}, True, ctx_for("kitchen", app), None)
+        assert r.text == said and "moma0001" not in r.text and "moma0001" not in (r.dropin_peer_label or "")
 
 
 def test_tool_schema_shape():
