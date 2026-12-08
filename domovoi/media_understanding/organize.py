@@ -387,7 +387,7 @@ async def likers(s: Any) -> list[dict[str, Any]]:
     rows = (await s.execute(text(
         "SELECT p.id, p.name, count(*) FROM photo_favorites f JOIN people p ON p.id = f.person_id "
         "JOIN media_items m ON m.id = f.item_id AND m.missing_since IS NULL AND m.kind = 'image' "
-        "GROUP BY p.id, p.name ORDER BY lower(p.name), p.id"))).all()
+        "AND m.paired_jpeg_id IS NULL GROUP BY p.id, p.name ORDER BY lower(p.name), p.id"))).all()
     return [{"id": int(r[0]), "name": r[1], "count": int(r[2])} for r in rows]
 
 
@@ -673,7 +673,8 @@ async def places(s: Any, home: tuple[float, float] | None) -> dict[str, Any]:
     rows = (await s.execute(text(
         "SELECT DISTINCT ON (m.place_name) m.place_name, count(*) OVER (PARTITION BY m.place_name) AS n, "
         "m.id, m.library_id, m.rel_path, m.kind FROM media_items m "
-        "WHERE m.missing_since IS NULL AND m.kind = 'image' AND m.place_name IS NOT NULL AND m.place_name <> '' "
+        "WHERE m.missing_since IS NULL AND m.kind = 'image' AND m.paired_jpeg_id IS NULL "
+        "AND m.place_name IS NOT NULL AND m.place_name <> '' "
         f"ORDER BY m.place_name, {WHEN_SQL} DESC, m.id DESC"))).mappings().all()
     towns = [{"name": r["place_name"], "count": int(r["n"]),
               "cover": {"id": int(r["id"]), "library_id": r["library_id"], "path": r["rel_path"],
@@ -683,12 +684,12 @@ async def places(s: Any, home: tuple[float, float] | None) -> dict[str, Any]:
     if home is not None:
         n = int((await s.execute(text(
             "SELECT count(*) FROM media_items m WHERE m.missing_since IS NULL AND m.kind = 'image' "
-            f"AND {geocode.near_sql('m')}"),
+            f"AND m.paired_jpeg_id IS NULL AND {geocode.near_sql('m')}"),
             {"home_lat": home[0], "home_lon": home[1], "home_km": geocode.HOME_KM})).scalar() or 0)
         out["at_home"] = {"count": n}
     out["no_town"] = int((await s.execute(text(
         "SELECT count(*) FROM media_items WHERE missing_since IS NULL AND kind = 'image' AND gps IS NOT NULL "
-        "AND place_name = ''"
+        "AND paired_jpeg_id IS NULL AND place_name = ''"
     ))).scalar() or 0)
     return out
 
@@ -771,7 +772,8 @@ async def memories(s: Any, v: Viewer, *, year: int | None = None) -> dict[str, A
             "hits AS (SELECT d.y, m.id, count(*) OVER (PARTITION BY d.y) AS n, "
             "row_number() OVER (PARTITION BY d.y ORDER BY m.taken_at DESC, m.id DESC) AS k "
             "FROM media_items m JOIN days d ON m.taken_at >= d.a AND m.taken_at < d.b "
-            f"WHERE m.kind = 'image' AND m.missing_since IS NULL AND m.taken_at IS NOT NULL AND {EXIF_SQL}) "
+            "WHERE m.kind = 'image' AND m.missing_since IS NULL AND m.paired_jpeg_id IS NULL "
+            f"AND m.taken_at IS NOT NULL AND {EXIF_SQL}) "
             "SELECT y, id, n FROM hits WHERE k <= :per ORDER BY y DESC, k"),
             {"y": years, "a": starts, "b": ends, "per": per})).all()
         by_year: dict[int, dict[str, Any]] = {}
@@ -800,14 +802,15 @@ async def _memory_title(s: Any, v: Viewer, g: dict[str, Any], a: datetime, b: da
         "SELECT al.name, count(*) AS k FROM media_items m "
         "JOIN photo_album_items ai ON ai.item_id = m.id JOIN photo_albums al ON al.id = ai.album_id "
         f"WHERE al.private_to IS NULL AND m.kind = 'image' AND m.missing_since IS NULL "
-        f"AND m.taken_at >= :a AND m.taken_at < :b AND {EXIF_SQL} "
+        f"AND m.paired_jpeg_id IS NULL AND m.taken_at >= :a AND m.taken_at < :b AND {EXIF_SQL} "
         "GROUP BY al.id, al.name ORDER BY k DESC, al.id LIMIT 1"), {"a": a, "b": b})).first()
     if row is not None and int(row[1]) * 2 > g["count"]:
         parts.append(str(row[0]))
     if v.places:
         town = (await s.execute(text(
             "SELECT m.place_name, count(*) AS k FROM media_items m WHERE m.kind = 'image' "
-            "AND m.missing_since IS NULL AND m.place_name IS NOT NULL AND m.place_name <> '' "
+            "AND m.missing_since IS NULL AND m.paired_jpeg_id IS NULL "
+            "AND m.place_name IS NOT NULL AND m.place_name <> '' "
             f"AND m.taken_at >= :a AND m.taken_at < :b AND {EXIF_SQL} "
             "GROUP BY m.place_name ORDER BY k DESC, m.place_name LIMIT 1"), {"a": a, "b": b})).first()
         if town is not None:
@@ -942,7 +945,7 @@ scored AS (
   FROM media_items c CROSS JOIN q
   LEFT JOIN media_frames f ON f.item_id = c.id AND f.idx = 0 AND f.at_s IS NULL
   WHERE c.id IN (SELECT id FROM cands) AND c.id <> :src AND c.kind = 'image'
-    AND c.missing_since IS NULL AND NOT (c.id = ANY(CAST(:seen AS bigint[])))
+    AND c.missing_since IS NULL AND c.paired_jpeg_id IS NULL AND NOT (c.id = ANY(CAST(:seen AS bigint[])))
 )
 SELECT id, score FROM scored WHERE score >= :min ORDER BY score DESC, id DESC LIMIT :lim
 """

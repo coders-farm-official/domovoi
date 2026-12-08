@@ -111,15 +111,40 @@ async def test_a_revoked_phone_mid_connection_gets_bye_from_the_house(house, tmp
 # ─── away.leave: the phone turns away chat off for itself, from away ─────
 
 
+class _Kicks(list):
+    """The reconciles run so far (a 1 each), and the one waiting."""
+
+    def waiting(self) -> bool:
+        return bridge._KICK_LATER["handle"] is not None
+
+    def fire(self) -> None:
+        """Run the waiting reconcile now, as its timer would."""
+        handle = bridge._KICK_LATER["handle"]
+        assert handle is not None, "no reconcile is waiting"
+        handle.cancel()
+        from domovoi.away import routes
+
+        bridge._kick_now(routes)
+
+
 @pytest.fixture
 def kicked(monkeypatch):
-    """Each reconcile a leave asks for (Tor's keys), recorded, not run,
-    with its delay shortened to half a second."""
+    """Each reconcile a leave asks for (Tor's keys), recorded, not run. Its
+    timer never fires on its own here: a test sees it waiting, then fires
+    it (``kicked.fire()``). It used to fire after half a second of wall
+    clock, and on a loaded CI runner (coverage, pytest -n 4) the RESP, BYE
+    and reads before the "not yet" check took longer than that, so the
+    check saw the reconcile already run (#160: `assert [1] == []` in
+    test_a_phone_leaves_from_away_and_only_it and
+    test_the_last_phone_leaving_takes_hs_away_away; a 0.05 s delay fails
+    both every time). The delay itself, and leaves close together sharing
+    one reconcile, are pinned with a fake kick in test_away_listener."""
     from domovoi.away import routes
 
-    calls: list[int] = []
+    calls = _Kicks()
     monkeypatch.setattr(routes, "kick", lambda: calls.append(1))
-    monkeypatch.setattr(bridge, "LEAVE_KICK_DELAY_SEC", 0.5)
+    monkeypatch.setattr(bridge, "LEAVE_KICK_DELAY_SEC", 3600.0)
+    monkeypatch.setitem(bridge._KICK_LATER, "handle", None)
     yield calls
     handle = bridge._KICK_LATER["handle"]
     if handle is not None:
@@ -159,12 +184,13 @@ async def test_a_phone_leaves_from_away_and_only_it(house, tmp_path, monkeypatch
             assert await leaver.closed()
             # The reconcile (which, for the last phone, stops the listener)
             # comes after the answer and the BYE are out, not before.
-            assert kicked == []
+            assert kicked == [] and kicked.waiting()
             # Only the caller: its row is gone, the other phone's stays.
             assert not await _enrolled(p["id"]) and await _enrolled(q["id"])
             listed = json.loads((loop.folder / "phones.json").read_text())
             assert listed == {"on": True, "phones": {public_bytes(q["noise"]).hex(): q["id"]}}
-            await _settle(lambda: kicked == [1])                      # then Tor's keys
+            kicked.fire()                                             # then Tor's keys
+            assert kicked == [1]
             # The other phone carries on.
             await stayer.request(2, {"op": "chat.list"})
             assert (await stayer.answer(2))[0][0] == wire.RESP
@@ -219,10 +245,9 @@ async def test_the_last_phone_leaving_takes_hs_away_away(house, tmp_path, monkey
     assert not after_friends.away_onion and tc.plan_change(with_friends, after_friends) == "restart"
     assert "hs-away" not in tc.render_torrc(after_friends)
     # The reconcile that applies it comes a moment later, and once.
-    assert kicked == []
-    await _settle(lambda: kicked == [1])
-    await asyncio.sleep(0.6)
-    assert kicked == [1]
+    assert kicked == [] and kicked.waiting()
+    kicked.fire()
+    assert kicked == [1] and not kicked.waiting()
 
 
 async def test_a_leave_whose_list_rewrite_fails_still_happens(house, tmp_path, monkeypatch, kicked) -> None:  # noqa: F811
@@ -246,7 +271,8 @@ async def test_a_leave_whose_list_rewrite_fails_still_happens(house, tmp_path, m
             assert await ph.answer(1) == [(wire.RESP, {})]
             assert (await ph.recv()).json() == {"code": "revoked"}
             assert not await _enrolled(p["id"])
-            await _settle(lambda: kicked == [1])
+            kicked.fire()
+            assert kicked == [1]
             # A second leave (the phone never heard): the same answer, and
             # nothing left to remove.
             assert not await bridge.leave(p["id"], public_bytes(p["noise"]).hex())
@@ -278,8 +304,7 @@ async def test_a_leave_the_database_refuses_is_unavailable_and_nothing_changes(
             await ph.send(wire.PING)
             assert (await ph.recv()).kind == wire.PONG                 # still connected
             assert await _enrolled(p["id"])
-            await asyncio.sleep(0.6)
-            assert kicked == []
+            assert kicked == [] and not kicked.waiting()          # none asked for
 
 
 # ─── streaming over a real socket ────────────────────────────────────────

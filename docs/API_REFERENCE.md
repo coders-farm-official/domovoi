@@ -2802,9 +2802,11 @@ counts toward the limit (use counts each distinct content once).
 **`POST /api/phone-backup/remove`** `{"folder_id", "path", "sha256"}` —
 Revert: remove this phone's own edit at `path`, under the three conditions.
 Answers `{"status": "removed", "used_bytes", "limit_bytes"}`. `404 no_file`
-when nothing is there (a repeat call too, or a file already deleted in
-Files); `409 not_replaceable` when a condition fails; `404 no_folder` for a
-folder that isn't this phone's. The same tier and rate limit as the other
+when nothing is on disk there (a repeat call too, or a file already deleted
+in Files); `409 not_replaceable` when a condition fails, including a file
+that is there but this phone's backup didn't write ("That file wasn't put
+there by this phone's backup, so the house keeps it as it is."); `404
+no_folder` for a folder that isn't this phone's. The same tier and rate limit as the other
 writes; home network only.
 
 **What the house does with files.**

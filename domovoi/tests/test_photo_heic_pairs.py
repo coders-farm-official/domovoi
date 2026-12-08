@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
+import pytest
 
 from sqlalchemy import text
 
+from domovoi import household_time
 from domovoi.db.session import session_scope
-from domovoi.media_understanding import catalog, faces
+from domovoi.media_understanding import catalog, faces, search
 from domovoi.media_understanding import organize as org
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.test_media_understanding import (  # noqa: F401
@@ -357,3 +360,93 @@ async def test_a_confirmation_that_matches_nothing_goes_back_and_stays(house) ->
     async with session_scope() as s:
         row = (await s.execute(text("SELECT item_id FROM media_faces WHERE id = :f"), {"f": fid})).first()
     assert row is not None and row[0] == original
+
+
+# ═══ Every Photos list shows one photo, once (Testing 2026-12-08) ═════════
+
+
+async def _three_member_photo(lib: Any) -> tuple[list[int], int, int, int]:
+    """A HEIC, its JPEG copy and its edit, and another photo. Every member
+    is given the same date, town, position, words, tags, face and heart,
+    as if each had been understood (an older house, or a run that finished
+    after its member was hidden). ``(member ids, edit, other, person)``."""
+    names = ("trip/IMG_0020.HEIC", "trip/IMG_0020.jpg", "trip/IMG_0020-edited.jpg")
+    for n in names:
+        _file(lib, n, os.urandom(300))
+    _file(lib, "trip/IMG_0021.jpg", os.urandom(300))       # another photo, for More like this
+    await _sync(lib)
+    items = await _items()
+    ids = [items[n]["id"] for n in names]
+    other = items["trip/IMG_0021.jpg"]["id"]
+    assert len(items) == 4                                  # Files (the catalogue) keeps every file
+    taken = datetime(2023, 12, 3, 15, tzinfo=timezone.utc)
+    async with session_scope() as s:
+        sam = int((await s.execute(text("INSERT INTO people (name) VALUES (:n) RETURNING id"),
+                                   {"n": f"Sam {uuid.uuid4().hex[:6]}"})).scalar_one())
+        for i in [*ids, other]:
+            await s.execute(text(
+                "UPDATE media_items SET taken_at = :t, place_name = 'Brighton', "
+                "gps = CAST('{\"lat\": 50.82, \"lon\": -0.14}' AS JSONB), "
+                "search_doc = to_tsvector('english', 'beach sunset') WHERE id = :i"), {"t": taken, "i": i})
+            await s.execute(text(
+                "INSERT INTO media_item_stages (item_id, analyser, state, progress) "
+                "VALUES (:i, 'photo_date', 'done', '{\"from\": \"exif\"}') ON CONFLICT DO NOTHING"), {"i": i})
+            await s.execute(text(
+                "INSERT INTO media_frames (item_id, idx, caption, tags) VALUES (:i, 0, 'a beach', '{beach}') "
+                "ON CONFLICT DO NOTHING"), {"i": i})
+            await s.execute(text("INSERT INTO photo_favorites (person_id, item_id) VALUES (:p, :i)"),
+                            {"p": sam, "i": i})
+        for i in ids:
+            await s.execute(text(
+                "INSERT INTO media_faces (item_id, box, embedding, model, person_id, confirmed) "
+                "VALUES (:i, '{0,0,1,1}', :e, 'm', :p, false)"), {"i": i, "e": _emb(7), "p": sam})
+    return ids, ids[2], other, sam
+
+
+HOME = (50.82, -0.14)
+
+
+@requires_db
+@pytest.mark.parametrize("where", ["search_by_name", "search_by_words", "more_like_this", "on_this_day",
+                                   "places", "place_list", "at_home", "person", "favorites", "liked_by",
+                                   "timeline"])
+async def test_every_photos_list_shows_a_three_member_photo_once(house, where) -> None:
+    """Testing 2026-12-08: search listed IMG_0020 three times. A photo is
+    one hit everywhere Photos lists it (the Home card's "On this day" is
+    the same list); Files keeps all three files."""
+    ids, edit, other, sam = await _three_member_photo(house)
+    v = org.Viewer(admin=True, places_on=True, faces_on=True)
+
+    def once(hits: list[dict[str, Any]]) -> None:
+        got = [h["id"] for h in hits if h["id"] in ids]
+        assert got == [edit], (where, got)
+
+    async with session_scope() as s:
+        if where == "search_by_name":
+            once((await search.search(s, search.parse_query("IMG_0020"), kind="image"))["items"])
+        elif where == "search_by_words":
+            once((await search.search(s, search.parse_query("beach"), kind="image"))["items"])
+        elif where == "more_like_this":
+            once((await org.similar(s, v, other, seen=[]))["items"])
+        elif where == "on_this_day":
+            with household_time.use_zone(timezone.utc, lambda: datetime(2026, 12, 3, 17, tzinfo=timezone.utc)):
+                org.clear_memories_cache()
+                mem = await org.memories(s, v)
+            org.clear_memories_cache()
+            assert [g["count"] for g in mem["groups"]] == [2]
+            once([h for g in mem["groups"] for h in g["items"]])
+        elif where == "places":
+            pl = await org.places(s, HOME)
+            assert [t["count"] for t in pl["places"]] == [2] and pl["at_home"] == {"count": 2}
+        elif where == "place_list":
+            once((await org.place_items(s, v, name="Brighton"))["items"])
+        elif where == "at_home":
+            once((await org.place_items(s, v, at_home=True, home=HOME))["items"])
+        elif where == "person":
+            assert [r["item_id"] for r in await faces.items_for_person(s, sam)] == [edit]
+        elif where == "favorites":
+            once((await org.favorites(s, v, sam))["items"])
+        elif where == "liked_by":
+            assert next(x["count"] for x in await org.likers(s) if x["id"] == sam) == 2
+        else:
+            once((await org.timeline(s, v))["items"])
