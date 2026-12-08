@@ -229,7 +229,7 @@ def test_kit_mode_never_downloads():
 
 def test_the_kit_crosses_the_restart():
     s = SCRIPT.read_text(encoding="ascii")
-    entry = _pascal(s, "function CreateRunOnceEntry(")
+    entry = _pascal(s, "function ResumeLine(")
     assert "' /kit=' + AddQuotes(RemoveBackslash(KitRoot))" in entry
 
 

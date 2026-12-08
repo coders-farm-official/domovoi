@@ -929,9 +929,9 @@ def test_the_update_mode_asks_nothing_and_never_uninstalls():
     ports = _pascal_block(s, "function ResolvePorts")
     assert ports.index("if UpdateMode then") < ports.index("TaskDialogMsgBox")
     pre = _pascal_block(s, "function RunPreflight")
-    assert pre.index("if UpdateMode then") < pre.index("if MsgBox(")
+    assert pre.index("if UpdateMode then") < pre.index("if SuppressibleMsgBox(")
     wait = _pascal_block(s, "function WaitForHost")
-    assert wait.index("if UpdateMode then") < wait.index("if MsgBox(")
+    assert wait.index("if UpdateMode then") < wait.index("if SuppressibleMsgBox(")
     # The undo question is never asked in update mode, and UndoOnExit is
     # only ever set by it.
     step = _pascal_block(s, "procedure CurStepChanged")
@@ -1062,6 +1062,161 @@ def test_a_failed_setup_over_an_existing_domovoi_keeps_it():
     assert "UninstallKeepData := Choice = IDYES;" in uninit
 
 
+def test_a_silent_setup_runs_through_and_comes_back_silent():
+    """The 2026-12-07 VM test: a /VERYSILENT /SUPPRESSMSGBOXES
+    /internet=always first install stopped at the internet page ("Failed to
+    proceed to next wizard page": its Next waited for a click), came back
+    after the restart as the full wizard, and stood at the Linux system's
+    Retry / Copy logs / Stop and at the uninstaller's notice."""
+    s = SCRIPT.read_text(encoding="ascii")
+    code = s.split("[Code]", 1)[1]
+    # /internet= picks the radio (so Next is enabled), only a valid answer.
+    param = _pascal_block(s, "function InternetParam")
+    assert "(Result <> 'always') and (Result <> 'sometimes') and (Result <> 'never')" in param
+    assert "Result := InternetParam;" in _pascal_block(s, "function InternetAnswer")
+    page = _pascal_block(s, "procedure CurPageChanged")
+    internet = page[page.index("else if CurPageID = InternetPage.ID then"):]
+    internet = internet[: internet.index("WizardForm.NextButton.Enabled :=")]
+    for radio, word in (("RadioAlways", "always"), ("RadioSometimes", "sometimes"), ("RadioNever", "never")):
+        assert f"InternetParam = '{word}' then\n      {radio}.Checked := True" in internet
+    # The resume after a restart runs the way this Setup was started.
+    switches = _pascal_block(s, "function ResumeSwitches")
+    for flag in ("/SILENT", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG"):
+        assert f"'{flag}'" in switches
+    assert "'-resume'" in switches and "AddQuotes(" in switches
+    # A relative /LOG= is made full first (the run after the restart starts
+    # elsewhere); the update comes back as the update it was.
+    assert switches.index("LogPath := ExpandFileName(LogPath);") < switches.index("'-resume'")
+    assert "Result := Result + ' /update=1';" in switches
+    assert "' /updateresult=' + AddQuotes(ExpandConstant('{param:updateresult|}'))" in switches
+    # ... but never runs the Linux part again: no /linuxfirst=1, and what
+    # the first run's Linux part did comes along for the result's linux=.
+    assert "/linuxfirst" not in switches.split("{ Never /linuxfirst=1")[0] and "' /linuxfirst=1'" not in switches
+    assert "if IsLinuxOutcome(LinuxOutcome) then\n      Result := Result + ' /linuxoutcome=' + LinuxOutcome;" in switches
+    init = _pascal_block(s, "function InitializeSetup")
+    assert "if UpdateMode and IsLinuxOutcome(ExpandConstant('{param:linuxoutcome|}')) then\n    LinuxOutcome := ExpandConstant('{param:linuxoutcome|}');" in init
+    assert "Text := Text + 'linux=' + LinuxOutcome" in _pascal_block(s, "procedure WriteUpdateResult")
+    line = _pascal_block(s, "function ResumeLine")
+    assert "Result := AddQuotes(ResumeExe) + ResumeSwitches(LogMode) + ' /resume=1';" in line
+    assert line.index("if not UpdateMode then") < line.index("' /internet=' + InternetAnswer")
+    entry = _pascal_block(s, "function CreateRunOnceEntry")
+    assert ("Data := ResumeLine(ResumeExe, 0);\n  if (Length(Data) > ResumeLineMax) and PrepareResumeLogDir then\n    Data := ResumeLine(ResumeExe, 1);\n"
+            "  if Length(Data) > ResumeLineMax then\n    Data := ResumeLine(ResumeExe, 2);") in entry
+    # Still too long: stop before the restart, in plain words, at once.
+    assert entry.index("if Length(Data) > 260 then") < entry.index("ResumeTooLong := True;") < entry.index("RegWriteStringValue(")
+    assert "and Windows runs only 260" in entry
+    assert "Stop := UpdateMode or WizardSilent or ResumeTooLong;" in _pascal_block(s, "function ArrangeResume")
+    assert "Log('Resume: the entry is ' + IntToStr(Length(Data))" in entry
+    # On a resume, only a valid /internet= skips the page.
+    assert "if Resumed and (InternetParam <> '') then" in _pascal_block(s, "function ShouldSkipPage")
+    # Shown, the page's radio wins over /internet=.
+    assert "if (Result <> '') and not InternetPageShown then" in _pascal_block(s, "function InternetAnswer")
+    # Every question an install can stop at takes its safe answer when
+    # message boxes are suppressed: Stop, Cancel, No.
+    retry = _pascal_block(s, "function RetryOrStop")
+    assert "SuppressibleTaskDialogMsgBox(Instruction, Text + #13#10#13#10 + LogsHint, mbError, MB_ABORTRETRYIGNORE, ['Retry', 'Copy logs', 'Stop Setup'], 0, IDABORT)" in retry
+    assert "MB_RETRYCANCEL, ['Retry', CancelLabel], 0, IDCANCEL)" in _pascal_block(s, "function ResolvePorts")
+    pre = _pascal_block(s, "function RunPreflight")
+    assert "mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY then" in pre
+    assert pre.count("0, IDABORT);") == 2 and "['Check again', 'Cancel Setup'], 0, IDCANCEL)" in pre
+    assert "mbConfirmation, MB_YESNO, IDNO) <> IDYES then" in _pascal_block(s, "function WaitForHost")
+    install = code[: code.index("function InitializeUninstall")]
+    for line in install.splitlines():
+        t = line.strip()
+        if "MsgBox(" in t and "Suppressible" not in t:
+            # Only what the household clicked for (Copy logs, Stop Setup),
+            # and the resume copy's question, which a silent run never asks
+            # (ArrangeResume: Stop := UpdateMode or WizardSilent).
+            assert ("logs" in t) or t.startswith("Stop := MsgBox('Stop Setup now?") or t.startswith("Stop := TaskDialogMsgBox('Setup couldn''t copy itself"), t
+    # The uninstaller's notices: always logged; hidden only under
+    # /VERYSILENT or /SUPPRESSMSGBOXES (the Suppressible box), never when
+    # it stopped, isn't finished or left Domovoi's firewall rules open.
+    notice = _pascal_block(s, "procedure UninstallNotice")
+    assert notice.index("Log('Uninstall notice: '") < notice.index("if Always then") < notice.index("if UninstallVerySilent then") \
+        < notice.rindex("SuppressibleTaskDialogMsgBox(")
+    # Always: shown under /SILENT and /VERYSILENT, but /SUPPRESSMSGBOXES
+    # (an unattended uninstall) never blocks on it (owner, 2026-12-07).
+    always = notice[notice.index("if Always then"): notice.index("if UninstallVerySilent then")]
+    assert "SuppressibleTaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0, IDYES)" in always
+    assert "UninstallVerySilent" not in always
+    assert "if UninstallSilent then" not in notice
+    step = _pascal_block(s, "procedure CurUninstallStepChanged")
+    assert "mbInformation, HelperExe, LogFile,\n      KvValue(UninstLines, 'left_byhand') = '1');" in step
+    assert step.count("HelperExe, LogFile, True);") == 2 and step.count("HelperExe, LogFile, False);") == 2
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    assert 'if (UninstallRunner.IsByHand(l.Step.Kind)) { o.Kv("left_byhand", "1"); break; }' in uninstall
+
+
+def test_the_resume_entry_fits_what_windows_runs():
+    """A RunOnce value is "a command line no longer than 260 characters"
+    (MS Learn, "Run and RunOnce Registry Keys"). The tray's update, which
+    carries the most switches, rebuilt here the way ResumeSwitches and
+    ResumeLine build it, fits once the log is left out; a plain install
+    with a long /LOG= fits once its log is the short fixed one."""
+    s = SCRIPT.read_text(encoding="ascii")
+    m = re.search(r"^\s*ResumeLineMax = (\d+);", s, re.M)
+    assert m and int(m.group(1)) <= 260
+    limit = int(m.group(1))
+    exe = '"C:\\Program Files\\Domovoi\\resume\\DomovoiSetup-5.exe"'
+    run = "C:\\ProgramData\\Domovoi\\updates\\20261207-235959-0123abcd"
+    update_switches = " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-"
+    update = exe + update_switches + " /update=1" + ' /updateresult="' + run + '\\result.txt"' + " /linuxoutcome=nothing_new" + " /resume=1"
+    assert len(update) <= limit, len(update)
+    short_log = ' /LOG="C:\\Program Files\\Domovoi\\setup-logs\\resume.log"'
+    install = (exe + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" + short_log + " /resume=1 /internet=sometimes /ai=yes"
+               + ' /mediaroot="C:\\Users\\Public\\Domovoi"' + " /nodenylogon=1")
+    assert len(install) <= limit, len(install)
+    # The short log is under {app} (C:\Program Files\Domovoi: only
+    # administrators can make or change anything there), never in a
+    # folder ordinary users can make first (review 2026-12-08), and it
+    # goes with the program.
+    assert "Result := ExpandConstant('{app}\\setup-logs\\resume.log');" in _pascal_block(s, "function ResumeLogPath")
+    assert "MakeResumeDir(ExtractFileDir(ResumeLogPath), Code)" in _pascal_block(s, "function PrepareResumeLogDir")
+    code = s.split("[Code]", 1)[1]
+    assert "Domovoi-setup" not in s and "{commonappdata}\\Domovoi-setup" not in code
+    assert "icacls" not in _pascal_block(s, "function PrepareResumeLogDir")
+    assert 'Type: filesandordirs; Name: "{app}\\setup-logs"' in s.split("[UninstallDelete]")[1].split("[Messages]")[0]
+    assert len(short_log) - len(' /LOG=""') == len("C:\\Program Files\\Domovoi\\setup-logs\\resume.log")
+
+
+def test_setup_installs_only_in_program_files():
+    """Inno's /DIR= still works with the folder page off (review
+    2026-12-08): a folder at a drive's root that a standard user made and
+    owns would hold DomovoiHost.exe, the elevated helper and the resume
+    copy. Setup refuses any folder but {autopf}\\Domovoi, before it changes
+    anything, and an install recorded elsewhere too."""
+    s = SCRIPT.read_text(encoding="ascii")
+    setup = s.split("[Code]")[0]
+    assert "DefaultDirName={autopf}\\Domovoi" in setup and "DisableDirPage=yes" in setup and "UsePreviousAppDir=no" in setup
+    check = _pascal_block(s, "function AppDirProblem")
+    assert "Want := ExpandConstant('{autopf}\\Domovoi');" in check
+    assert "if CompareText(Got, RemoveBackslash(Want)) <> 0 then" in check and "Got := RemoveBackslash(WizardDirValue);" in check
+    assert "/DIR= isn''t supported" in check and "Nothing was changed." in check
+    assert "'Inno Setup: App Path', Prev)" in check and "CompareText(RemoveBackslash(Prev), RemoveBackslash(Want)) <> 0" in check
+    # Before the preflight on the first page, and first in PrepareToInstall.
+    nxt = _pascal_block(s, "function NextButtonClick")
+    welcome = nxt[nxt.index("if CurPageID = wpWelcome then"):]
+    assert welcome.index("Problem := AppDirProblem;") < welcome.index("Result := RunPreflight;")
+    assert "if not WizardSilent then\n        SuppressibleMsgBox(Problem, mbCriticalError, MB_OK, IDOK);" in welcome
+    prep = _pascal_block(s, "function PrepareToInstall(var NeedsRestart: Boolean): String;\nbegin")
+    assert prep.index("Result := AppDirProblem;") < prep.index("PrepareToInstallSteps(NeedsRestart)")
+
+
+def test_a_failed_finish_page_shows_all_its_text():
+    """The finish page after a failure (2026-12-07 VM test): the setup
+    code's hidden controls still took their room, so the logs' note ran
+    off the page under Copy logs. A failure lays out the note, then the
+    button, kept inside the page."""
+    s = SCRIPT.read_text(encoding="ascii")
+    lay = _pascal_block(s, "procedure LayoutFinishControls")
+    fail = lay[lay.index("if not CodeTitle.Visible and not OpenButton.Visible then"): lay.index("  { Tight:")]
+    assert fail.index("LanText.SetBounds(") < fail.index("LanText.AdjustHeight;") < fail.index("CopyLogsButton.SetBounds(")
+    assert "if Y + ScaleY(25) > WizardForm.FinishedPage.ClientHeight then" in fail
+    assert "Exit;" in fail
+    show = _pascal_block(s, "procedure ShowFinish")
+    assert show.index("CodeTitle.Visible := HasCode;") < show.index("OpenButton.Visible := InstallOk;") < show.index("LayoutFinishControls;")
+
+
 def test_the_update_mode_after_review_round_1():
     """Review round 1 of the Windows update: a failed silent repair starts
     DomovoiHost again (it was stopped to replace its file: the media folder
@@ -1134,7 +1289,7 @@ def test_the_resume_copy_reports_windows_error_and_never_dead_ends():
     assert "'Setup couldn''t copy itself to carry on after the restart'" in arrange
     assert "['Try again', 'Stop Setup']" in arrange
     assert "'Setup''s log: ' + ExpandConstant('{log}')" in arrange
-    assert "Stop := UpdateMode or WizardSilent;\n    if not Stop then\n      Stop := TaskDialogMsgBox(" in arrange
+    assert "Stop := UpdateMode or WizardSilent or ResumeTooLong;\n    if not Stop then\n      Stop := TaskDialogMsgBox(" in arrange
     assert "and run Setup again." in arrange
     # PrepareToInstall stops with that message (no restart, no entry) when it fails.
     prep = _pascal_block(s, "function PrepareToInstall")

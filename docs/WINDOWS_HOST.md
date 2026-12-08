@@ -224,6 +224,29 @@ signature, before it runs it.
    beside the clock for the account that ran Setup, and starts at every
    account's sign-in from then on ([The tray icon](#the-tray-icon)).
 
+**A silent install** (`/VERYSILENT` or `/SILENT`, usually with
+`/SUPPRESSMSGBOXES`) needs the internet answer on its command line:
+`/internet=always`, `/internet=sometimes` or `/internet=never` (without
+it, Setup stops at that question and its log says so). `/ai=`,
+`/mediaroot=` and `/kit=` work the same way. `/DIR=` is refused:
+Domovoi always installs in `C:\Program Files\Domovoi`, which only
+administrators can change (a folder elsewhere, such as one at a drive's
+root, may belong to someone else), and Setup stops before changing
+anything; so does a Setup run over a Domovoi installed elsewhere. When Windows has to restart
+partway, Setup comes back the way it was started: the switches above,
+`/SUPPRESSMSGBOXES`, `/NORESTART`, `/NOCANCEL` and `/LOG` carry over (a
+`/LOG=file` log goes on in `file-resume.log` beside it; Windows runs the
+entry only up to 260 characters, so a long one logs to
+`C:\Program Files\Domovoi\setup-logs\resume.log` (administrators
+only; it goes with the program, also when Setup removes what it did)
+instead, or not at all;
+a command that still doesn't fit stops Setup before the restart, saying
+so. The tray's update comes back as the update it was, without running
+its Linux part a second time). With message
+boxes suppressed, every question takes its safe answer: a step that
+failed stops Setup (as **Stop Setup** would), a check that failed
+cancels, and a failed first install keeps what it did.
+
 ## Installing without internet
 
 A PC with no internet installs from an **offline kit**: a USB stick an
@@ -323,7 +346,7 @@ from the internet, if the house allows it, or from a newer kit.
 | Its profile, made by Windows when the service first signs in: `C:\Users\domovoi-svc`, or `C:\Users\domovoi-svc.<PC name>` if a folder of that name is already there (the service writes its `.wslconfig` into whichever it is, and the uninstaller finds it by the account's SID); it holds the account's `.wslconfig` (mirrored networking, `instanceIdleTimeout=-1`, memory cap, swap in `C:\ProgramData\Domovoi\wsl`) and its WSL registration. | Deleted. Right after unregistering the distro the service ends that account's own WSL session (`wsl --shutdown` run as `domovoi-svc`, see below), then the uninstaller waits up to two minutes for Windows to let go of the profile. This comes after the account is deleted; if Windows still holds the profile then, a one-time startup task, **`DomovoiRemoveProfile`** (runs as SYSTEM), deletes it at the next restart and then deletes itself. It touches only that profile, only once its account is gone, and if it can't tell (or the profile is in use) it waits for the next boot. |
 | Service **`DomovoiHost`** (Automatic, runs as `.\domovoi-svc`, depends on no other service: it waits for WSL itself, see *Windows updated WSL* under [When something goes wrong](#when-something-goes-wrong); restarted by Windows after any failure, after 10 s, 30 s, then every 60 s), binary `C:\Program Files\Domovoi\DomovoiHost.exe`. | Stopped (it stops Domovoi's units in the distro first), then deleted. |
 | WSL distro **`domovoi`** of `domovoi-svc` (Ubuntu 26.04.1 plus everything `provision.sh` installs), disk in `C:\ProgramData\Domovoi\distro`. Once imported, the service never deletes or re-imports over that disk, even if WSL stops listing it. Your own distros and `.wslconfig` are not touched. | **Keep my data** (the default): stopped by the service, not unregistered, and its disk moved to an administrators-only `C:\ProgramData\Domovoi-kept-<time>` for the next Setup ([Uninstalling](#uninstalling)). **Remove everything**: unregistered by the service, as its owner, first. Either way, until that has worked (or the disk is gone), nothing else that could strand it is touched: not the service, the account, its profile or rights, nor ProgramData. If it fails, the uninstaller stops, says why, and stays installed for another try. A disk WSL no longer lists is deleted or kept aside, see [Uninstalling](#uninstalling). |
-| Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467`. They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so). |
+| Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467`. They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so and lists them for removal by hand). |
 | Windows Defender Firewall rule **`Domovoi-mDNS-5353`**: inbound UDP 5353 for `C:\Program Files\Domovoi\DomovoiHost.exe` only, from the local subnet, on **Private and Domain** networks (not Public), so other devices on your home network find this PC as `domovoi.local` ([The network name](#the-network-name)). Not added when the PC has no private address. | Removed with the Hyper-V rules (`Remove-NetFirewallRule -Name 'Domovoi-mDNS-5353'`); DomovoiHost's goodbye went out when the service stopped. |
 | `C:\ProgramData\Domovoi` (`distro`, `wsl`, `backups`, `logs`, `state`, `host`): SYSTEM and Administrators only, with `domovoi-svc` allowed where it needs it. Household accounts can't open it. Setup only uses this folder if it made it. | Made administrators-only again, then deleted, only if Setup made it (files still in use are deleted at the next restart). |
 | The media folder and its `Music`, `Pictures`, `Videos`, `Documents`, `Audiobooks`, `Podcasts`: made if missing; `domovoi-svc` may read and write them (an inherited rule); a root folder Setup makes also lets every user of the PC (Users) read and write everything in it, and has its own rules (nothing inherited from `C:\Users\Public`): only SYSTEM and Administrators may rename or delete the root folder itself. On the root, `domovoi-svc` may add to it but not rename or delete it. An existing folder keeps all its own other rules. | Setup's rule for `domovoi-svc` comes off. A folder Setup made is removed **only if it is empty**. No file in a media folder is ever deleted. |
@@ -426,11 +449,29 @@ what is already gone.
     data, and removes the program; the command or setting that removes
     each by hand is in its log (and in the list of steps). The service
     goes at the next restart by itself.
+  - Domovoi's firewall rules, when they can't be removed or listed again
+    (1.5.1): the uninstall finishes and removes the program, and says in
+    plain words that the rules hold none of your data but still let
+    devices on your home network reach those ports, so remove them by hand
+    (the command is in its log). Another run of the uninstaller would do no
+    better. A Windows without the Hyper-V firewall cmdlets, or a rule that
+    is already gone, counts as removed, not as a failure.
   - Left over and still active (the account itself, its rights, a
-    program running as it, a firewall rule): the uninstall keeps Domovoi
+    program running as it): the uninstall keeps Domovoi
     in Installed apps and asks you to restart Windows and uninstall again.
     The **third** run finishes whatever is left and lists it the same way,
     so Domovoi never stays in Installed apps for good.
+- **A silent uninstall:** every message also goes to the uninstaller's
+  log. `/VERYSILENT` or `/SUPPRESSMSGBOXES` hides the ones that need
+  nothing from you (data kept, removed at the next restart); plain
+  `/SILENT`, as Setup's own undo runs it, shows them. An uninstall that
+  stopped or isn't finished, or that left Domovoi's firewall rules, says
+  so under `/SILENT` and `/VERYSILENT` too. Under `/SUPPRESSMSGBOXES`
+  (an unattended uninstall) nothing is shown: an uninstall that stopped
+  or isn't finished keeps Domovoi in Installed apps, and one that
+  finished leaves its exit code at 0 even with firewall rules left, so
+  check the helper's record, `%TEMP%\domovoi-uninstall-<time>.log`, for
+  `leftover:` lines (it lists each with the command that removes it).
 - **The distro's disk, when WSL no longer lists the distro**
   (`C:\ProgramData\Domovoi\distro\ext4.vhdx` is there, but the service says
   there is nothing to unregister): if DomovoiHost never recorded an import

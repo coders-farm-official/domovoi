@@ -361,12 +361,23 @@ namespace Domovoi.Windows
             return Sentence(what) + " will be removed automatically the next time Windows restarts. There's nothing for you to do.";
         }
 
-        // Finished, with leftovers that hold nothing (exit 4), or null.
+        // Finished, with leftovers (exit 4), or null: those that hold
+        // nothing, then those best removed by hand (UninstallRunner.ByHand:
+        // Domovoi's firewall rules still open its ports to the home network,
+        // to whatever else might listen there).
         public static string Leftovers(IEnumerable<UninstallLeftover> left)
         {
-            string what = Join(Plains(left));
-            if (what.Length == 0) return null;
-            return "A few things could not be removed: " + what + ". They hold none of your data and are safe to leave.";
+            var inert = new List<UninstallLeftover>();
+            var byHand = new List<UninstallLeftover>();
+            foreach (var l in left) (UninstallRunner.IsByHand(l.Step.Kind) ? byHand : inert).Add(l);
+            string what = Join(Plains(inert)), hand = Join(Plains(byHand));
+            if (what.Length == 0 && hand.Length == 0) return null;
+            var parts = new List<string>();
+            if (what.Length > 0)
+                parts.Add("A few things could not be removed: " + what + ". They hold none of your data and are safe to leave.");
+            if (hand.Length > 0)
+                parts.Add(Sentence(hand) + " could not be removed. They hold none of your data, but they still let devices on your home network reach those ports on this PC: remove them by hand when you can.");
+            return string.Join(" ", parts.ToArray());
         }
 
         // Not finished yet (exit 3): what Windows was still using, or null.
@@ -401,8 +412,8 @@ namespace Domovoi.Windows
         // that go at the next restart, the profile folder of a deleted
         // account, an access rule for a deleted account's SID, the sign-in
         // entry, the resume entry, an empty folder. They never keep Domovoi
-        // in Installed apps. The account itself, its rights, its processes
-        // and the firewall rules do, until the MaxRuns-th run.
+        // in Installed apps. The account itself, its rights and its
+        // processes do, until the MaxRuns-th run (the firewall rules: ByHand).
         public static readonly UninstallKind[] Inert =
         {
             UninstallKind.DeleteService, UninstallKind.DeleteProgramData, UninstallKind.DeleteProfile,
@@ -412,13 +423,26 @@ namespace Domovoi.Windows
 
         public static bool IsInert(UninstallKind k) { return Array.IndexOf(Inert, k) >= 0; }
 
+        // Leftovers that hold none of Domovoi's data and that another run
+        // of the uninstaller does no better at than a person (2026-12-07 VM
+        // test: the firewall's listing failed after the rules were gone, and
+        // the uninstall stopped short, keeping C:\Program Files\Domovoi and
+        // its Apps entry for a retry that had nothing to retry): the run
+        // finishes, and they are listed for removal by hand, in words that
+        // say they are worth removing. The account, its rights and its
+        // processes still keep the uninstaller until the MaxRuns-th run:
+        // a restart frees them, and the next run needs the record's SID.
+        public static readonly UninstallKind[] ByHand = { UninstallKind.RemoveFirewallRules };
+
+        public static bool IsByHand(UninstallKind k) { return Array.IndexOf(ByHand, k) >= 0; }
+
         // Runs the plan; run is this uninstall's number (1 for the first).
         // doStep returns null when the step is done, or what is left. A
         // critical step that doesn't finish stops the run (exit 1). Other
-        // leftovers: when they are all inert, or this is run MaxRuns, the
-        // run finishes (exit 4: the record goes, the leftovers are listed
-        // with how to remove them by hand); otherwise exit 3 and the record
-        // stays, so the next run still knows the account's SID.
+        // leftovers: when they are all inert or by hand, or this is run
+        // MaxRuns, the run finishes (exit 4: the record goes, the leftovers
+        // are listed with how to remove them by hand); otherwise exit 3 and
+        // the record stays, so the next run still knows the account's SID.
         public static int Run(List<UninstallStep> plan, Func<UninstallStep, string> doStep, List<UninstallLeftover> left, List<UninstallStep> ran, int run)
         {
             UninstallStep record = null;
@@ -434,7 +458,7 @@ namespace Domovoi.Windows
             if (!finish)
             {
                 finish = true;
-                foreach (var l in left) if (!IsInert(l.Step.Kind)) finish = false;
+                foreach (var l in left) if (!IsInert(l.Step.Kind) && !IsByHand(l.Step.Kind)) finish = false;
             }
             if (!finish) return ExitLeftovers;
             if (record != null)
