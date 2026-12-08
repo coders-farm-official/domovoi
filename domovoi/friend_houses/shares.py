@@ -113,7 +113,8 @@ class Actor:
 
     @property
     def label(self) -> str:
-        return self.name if self.linked and self.name else "An admin"
+        # Mid-sentence ("Cancelled by an admin."), Testing r17.
+        return self.name if self.linked and self.name else "an admin"
 
     def may_share(self, who_may_share: str = "people") -> bool:
         """Owner questions 1 and 3: a linked adult or an admin."""
@@ -1372,6 +1373,15 @@ def _size(n: int) -> str:
     return f"{n} bytes"
 
 
+#: Why this house declined a share by itself, in its own words.
+_DECLINED_HERE = {
+    "too_big": "it's bigger than this house's limit for one share.",
+    "disk_full": "this house doesn't have room for it.",
+    "version": "this house can't take that kind of share yet.",
+    "damaged": "it named something that isn't {friend}'s album.",
+}
+
+
 def sentence(r: dict[str, Any]) -> str:
     """The plain sentence for a share's state, as both pages and the phones
     show it (the server sends the sentence; the apps don't map codes)."""
@@ -1413,11 +1423,17 @@ def sentence(r: dict[str, Any]) -> str:
             return f"Arrived in Documents → From {friend}."
         return "Arrived."
     if state == "declined":
-        # The friend's house said why (too big, no room, an update): say that,
-        # not "said no" (Testing 2026-12-07).
-        if out and why and reason not in ("declined", None):
-            return why
-        return f"{friend} said no." if out else "Declined."
+        # Why, on both sides (Testing r17): the friend's house said why (too
+        # big, no room, an update), or this house declined it by itself.
+        if out:
+            if why and reason not in ("declined", None):
+                return why
+            return f"{friend} said no."
+        here = _DECLINED_HERE.get(reason or "")
+        if here:
+            return f"Declined: {here.format(friend=friend)}"
+        by = r.get("declined_by")
+        return f"Declined by {by}." if by else "Declined."
     if state == "cancelled":
         return f"Cancelled by {r.get('cancelled_by') or 'someone'}."
     if state == "expired":

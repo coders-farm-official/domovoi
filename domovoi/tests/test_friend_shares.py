@@ -1090,3 +1090,20 @@ async def test_r17_unfriending_stops_shares_at_once_and_tells_the_friend(fh, mon
     monkeypatch.setattr(friending, "_service", lambda: SimpleNamespace(reconcile=reconcile))
     assert await friending.unfriend("fthem")
     assert called == [("fthem", True)]
+
+
+async def test_r17_the_reason_shows_on_both_sides_and_an_admin_is_lower_case(fh, monkeypatch) -> None:
+    monkeypatch.setattr(photo_decoder, "MAX_INPUT", 100)     # every offered photo is too big here
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+    await _deliver(fh, env)
+    monkeypatch.setattr(photo_decoder, "MAX_INPUT", 64 * 1024 * 1024)
+    env2, offer2 = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+    await _deliver(fh, env2)
+    await shares.decline(fh.adult, offer2.share_id.hex())
+    cards = {c["id"]: c for c in (await shares.listing(fh.adult, direction="in"))["shares"]}
+    assert cards[offer.share_id.hex()]["text"] == "Declined: it's bigger than this house's limit for one share."
+    assert cards[offer2.share_id.hex()]["text"] == "Declined by Sam."
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    await shares.cancel(fh.admin, out["id"])
+    card = next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"] if c["id"] == out["id"])
+    assert card["text"] == "Cancelled by an admin."
