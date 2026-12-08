@@ -121,7 +121,8 @@ lands.
   "let them know …" goes to the person just asked about; "what time is it
   in the kitchen" answers locally; away chat can answer the web-lookup
   card; "Mm-hmm?", "Whatcha need?", "Hiya!", "Need something?", "Need a
-  hand?" and "You rang?" are gone from every house's greetings.
+  hand?", "You rang?", "Tuned in." and "Yep?" are gone from every house's
+  greetings.
 * **Rooms:** a turn cut off before its answer leaves a history row.
 * **Plugins:** static files ending .gz, .br or .unityweb are served with
   their Content-Encoding, so compressed Unity builds load without the

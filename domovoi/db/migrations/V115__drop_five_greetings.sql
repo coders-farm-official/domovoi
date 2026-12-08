@@ -1,0 +1,14 @@
+-- V115 — drop "Need something?", "Need a hand?", "You rang?", "Tuned in."
+-- and "Yep?" from every house's wake greetings (1.6.0), the same way as
+-- V095 and V108.
+--
+-- The owner's decision (2026-12-08), after listening to how the house
+-- voice says the defaults: remove all five from EVERY house, existing ones
+-- included, silently, even where someone kept them or switched them back
+-- on. V001 seeded them as defaults ("Yo!" stays). A new migration rather
+-- than an edit to V108: Flyway checks the checksum of every migration a
+-- house has already applied, and test houses on the 1.6.0 branch have V108.
+--
+-- A greeting row has no references (the satellites read the enabled list
+-- each time), so a plain delete is safe.
+DELETE FROM client_greetings WHERE text IN ('Need something?', 'Need a hand?', 'You rang?', 'Tuned in.', 'Yep?');
