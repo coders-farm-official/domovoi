@@ -194,11 +194,25 @@ a new key, after which those friends friend this house again.
 Envelope kind 5. Its body is one byte, its version (1); it is signed under
 its own context, `domovoi-fh-unfriend-v1`. A house sends it when it removes
 a friend (never when it blocks one), only to a friend whose own `CAPS` said
-proto 3 or later, after its own `CAPS` on that connection; the listener
-takes it only after such a `CAPS` (like `KIND_SHARE`), on the fast-transfer
-signalling budget. The receiving house drops the friendship if, and only
-if, the sender is a current friend; anything else is acknowledged and
-changes nothing. See `domovoi/friend_houses/goodbye.py`.
+the feature word `core_unfriend`, after its own `CAPS` on that connection;
+the listener takes it only after a `CAPS` saying that word on the same
+connection, on the fast-transfer signalling budget. The receiving house
+drops the friendship if, and only if, the sender is a current friend;
+anything else is acknowledged and changes nothing. See
+`domovoi/friend_houses/goodbye.py`.
+
+### `CAPS` feature words (1.6.0)
+
+Since 1.6.0 every `CAPS` a house sends also lists its feature words beside
+the apps: entries shaped like app slugs, reserved so no app can take one
+(`plugin_wire.FEATURES`; today only `core_unfriend`, "takes the removal
+notice"). Every house since 1.5.0 parses them; an older one stores them with
+the apps and never acts on them, and the `CAPS` still holds at most 32
+entries (apps get 31). The words don't depend on the protocol number, fast
+transfer or apps: a house's `CAPS` is due to every friend not known to be
+older than 1.5.0 at each start, on a new friendship, and back to a friend
+whose `CAPS` shows a word for the first time, so two houses with
+everything else off still learn what the other knows.
 
 ## Share offers: `KIND_SHARE` (1.6.0)
 

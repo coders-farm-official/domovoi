@@ -7,7 +7,9 @@ Both directions:
   DFH1), after a CAPS, and is acked; then the friend is dropped here;
 * the friend removes this house: its notice drops the friendship here,
   shows "<house> removed you as a friend", and what arrived stays.
-And: an older friend (protocol below 3) gets no notice and no error;
+And: an older friend (its CAPS never said the word core_unfriend, even
+at protocol 4) gets no notice and no error; two houses with fast transfer
+and apps off still learn each other's word and the notice goes;
 blocking sends nothing; an offline friend gets the queued notice when it
 comes back (and Tor keeps only the key to reach it); a replay or an
 unknown sender changes nothing.
@@ -57,10 +59,15 @@ async def _no_goodbyes_left(db_session):
         await s.execute(text("DELETE FROM friend_houses_goodbyes"))
 
 
-async def _proto(n: int | None) -> None:
+async def _proto(n: int | None, *, knows: bool = True) -> None:
+    """The friend's last CAPS: protocol ``n``, and the removal notice's
+    feature word when ``knows``."""
+    from domovoi.friend_houses import plugin_wire
+
     async with fm._db() as s:
-        await s.execute(text("UPDATE friend_houses_friends SET state = 'active', peer_proto = :p "
-                             "WHERE id = 'fthem'"), {"p": n})
+        await s.execute(text("UPDATE friend_houses_friends SET state = 'active', peer_proto = :p, "
+                             "peer_caps = :c WHERE id = 'fthem'"),
+                        {"p": n, "c": [plugin_wire.FEATURE_UNFRIEND] if knows else []})
 
 
 def _their_listener(tmp_path, them, us, *, pq_ok: bool) -> fl.State:
@@ -197,8 +204,11 @@ async def test_an_unknown_sender_or_a_forged_notice_changes_nothing(tmp_path, ho
     assert await _friend_row() is not None
 
 
-async def test_an_older_friend_gets_no_notice_and_no_error(house, monkeypatch) -> None:  # noqa: F811
-    await _proto(2)
+@pytest.mark.parametrize("proto", [None, 2, 3, 4])
+async def test_an_older_friend_gets_no_notice_and_no_error(house, monkeypatch, proto) -> None:  # noqa: F811
+    """Whatever its protocol (a 1.6.0 test build already said 3 and 4
+    without knowing the kind, r19): no word, no notice."""
+    await _proto(proto, knows=False)
     calls: list = []
 
     async def open_session(*a, **k):
@@ -208,6 +218,135 @@ async def test_an_older_friend_gets_no_notice_and_no_error(house, monkeypatch) -
     monkeypatch.setattr(fc, "open_session", open_session)
     assert await fr.unfriend("fthem")
     assert calls == [] and await _goodbyes() == [] and await _friend_row() is None
+
+
+async def test_their_listener_refuses_a_notice_after_a_caps_without_the_word(
+        tmp_path, house, monkeypatch, capsys) -> None:  # noqa: F811
+    """The listener takes the notice only after a CAPS saying core_unfriend
+    on that connection, whatever the protocol number."""
+    from domovoi.friend_houses import plugin_wire
+
+    state = _their_listener(tmp_path, house.them, house.us, pq_ok=False)
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    _dial_into(monkeypatch, server.sockets[0].getsockname()[1], house, hybrid_first=False)
+    seen: list = []
+    stop = asyncio.Event()
+    env = goodbye.notice_envelope(house.us, to=house.them.house_key, epoch=b"\x01" * 8, seq=99)
+    async with server:
+        task = asyncio.create_task(_their_core(state, capsys, seen, stop))
+        try:
+            sess = await fc.open_session(None, onion="x", keys=house.us, me=await fm._service().my_hello(),
+                                         friend=fs.Friend(house.them.house_key, house.them.session_key))
+            try:
+                await sess.send(fs.Kind.CAPS, plugin_wire.encode_caps([], proto=4, features=False))
+                await sess.send(fs.Kind.MESSAGE, env.to_bytes())
+                with pytest.raises((fs.SessionRefused, ConnectionError, OSError, asyncio.IncompleteReadError)):
+                    await sess.recv(timeout=5)
+            finally:
+                await sess.close()
+            await asyncio.sleep(0.1)
+        finally:
+            stop.set()
+            await task
+    assert not any(e["event"] == "unfriend" for e in seen)
+
+
+async def test_two_houses_with_fast_transfer_off_learn_the_word_and_the_notice_goes(
+        tmp_path, house, monkeypatch, capsys) -> None:  # noqa: F811
+    """r19: fast transfer off at both houses, apps off, nothing ever said
+    (peer_proto unknown). At start each house's CAPS is due to the other;
+    the plugin sender's CAPS (no apps, the feature word) reaches the
+    friend's real listener; the friend's CAPS back sets the word here; and
+    the removal notice then goes and is taken."""
+    from domovoi.friend_houses import direct_service, plugin_mail, plugin_sender, plugin_wire
+
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = NULL, peer_caps = '{}', "
+                             "apps_on = FALSE, caps_needed = FALSE WHERE id = 'fthem'"))
+    assert direct_service.helper() is None             # fast transfer is off here
+    await plugin_mail.caps_due_at_start()
+    woken: list = []
+    monkeypatch.setattr(plugin_sender, "gate_open", lambda: True)
+    monkeypatch.setattr(plugin_sender, "wake", woken.append)
+    await plugin_sender.caps_pass()
+    assert woken == ["fthem"]                          # due, apps or not, protocol unknown
+    async with fm._db() as s:
+        friend = await plugin_mail.friend_row(s, friend_id="fthem")
+    assert plugin_sender._Sender("fthem")._caps_due(friend, ())
+    # What that sender says (pw.offer, its CAPS for a friend without apps),
+    # into the friend's real listener with fast transfer off there too.
+    state = _their_listener(tmp_path, house.them, house.us, pq_ok=False)
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    _dial_into(monkeypatch, server.sockets[0].getsockname()[1], house, hybrid_first=False)
+    seen: list = []
+    stop = asyncio.Event()
+    async with server:
+        task = asyncio.create_task(_their_core(state, capsys, seen, stop))
+        try:
+            sess = await fc.open_session(None, onion="x", keys=house.us, me=await fm._service().my_hello(),
+                                         friend=fs.Friend(house.them.house_key, house.them.session_key))
+            try:
+                caps = await plugin_mail.caps_slugs(None, friend)
+                got = await plugin_wire.offer(sess, plugin_wire.encode_caps(caps), known=plugin_wire.Known(),
+                                              saw=lambda *_a: asyncio.sleep(0))
+            finally:
+                await sess.close()
+            assert got is plugin_wire.Offer.DELIVERED
+            for _ in range(100):
+                if any(e["event"] == "caps" for e in seen):
+                    break
+                await asyncio.sleep(0.02)
+            their_caps = [e for e in seen if e["event"] == "caps"]
+            assert their_caps and plugin_wire.FEATURE_UNFRIEND in their_caps[0]["apps"].split(",")
+            # Their house answers the same way: its CAPS, protocol 2 or 3
+            # (no fast transfer), saying the word.
+            await plugin_mail.on_caps(house.them.house_key, 3, (plugin_wire.FEATURE_UNFRIEND,), b"\x07" * 8)
+            async with fm._db() as s:
+                row = (await s.execute(text("SELECT peer_proto, peer_caps, caps_needed FROM friend_houses_friends "
+                                            "WHERE id = 'fthem'"))).first()
+            assert row[0] == 3 and plugin_wire.FEATURE_UNFRIEND in row[1]
+            seen.clear()
+            assert await fr.unfriend("fthem")
+            await asyncio.sleep(0.1)
+        finally:
+            stop.set()
+            await task
+    assert any(e["event"] == "unfriend" for e in seen)
+    assert await _goodbyes() == [] and await _friend_row() is None
+
+
+async def test_a_word_heard_for_the_first_time_is_answered_with_this_houses_caps(house, monkeypatch) -> None:  # noqa: F811
+    from domovoi.friend_houses import plugin_mail, plugin_sender, plugin_wire
+
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = 3, peer_caps = '{}', "
+                             "caps_needed = FALSE WHERE id = 'fthem'"))
+    woken: list = []
+    monkeypatch.setattr(plugin_sender, "wake", woken.append)
+    await plugin_mail.on_caps(house.them.house_key, 3, (plugin_wire.FEATURE_UNFRIEND,), b"\x07" * 8)
+    async with fm._db() as s:
+        needed = (await s.execute(text("SELECT caps_needed FROM friend_houses_friends WHERE id = 'fthem'"))).scalar()
+    assert needed and woken == ["fthem"]
+    # Heard again: nothing new to answer.
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET caps_needed = FALSE WHERE id = 'fthem'"))
+    woken.clear()
+    await plugin_mail.on_caps(house.them.house_key, 3, (plugin_wire.FEATURE_UNFRIEND,), b"\x07" * 8)
+    async with fm._db() as s:
+        needed = (await s.execute(text("SELECT caps_needed FROM friend_houses_friends WHERE id = 'fthem'"))).scalar()
+    assert not needed
+
+
+def test_every_caps_carries_the_word_and_older_parsers_take_it() -> None:
+    from domovoi.friend_houses import plugin_wire
+    from domovoi.plugins_runtime.manifest import RESERVED_SLUGS
+
+    caps = plugin_wire.parse_caps(plugin_wire.encode_caps([]))
+    assert caps.knows(plugin_wire.FEATURE_UNFRIEND)
+    assert plugin_wire.FEATURE_UNFRIEND in RESERVED_SLUGS       # no app can wear it
+    assert all(fe.valid_slug(w) for w in plugin_wire.FEATURES)  # 1.5.0's parser takes it
+    apps = [f"app{i:02d}" for i in range(plugin_wire.MAX_APPS)]
+    assert len(plugin_wire.parse_caps(plugin_wire.encode_caps(apps)).slugs) == plugin_wire.MAX_SLUGS
 
 
 async def test_blocking_sends_nothing(house, monkeypatch) -> None:  # noqa: F811

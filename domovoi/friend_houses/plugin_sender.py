@@ -164,14 +164,14 @@ async def caps_pass() -> None:
     async with pm._db() as s:
         rows = (await s.execute(text(
             "SELECT id FROM friend_houses_friends f WHERE state = 'active' AND ("
-            "(caps_needed AND (apps_on OR coalesce(peer_proto, 0) >= 2)) "
+            "(caps_needed AND (apps_on OR peer_proto IS NULL OR peer_proto >= 2)) "
             "OR (apps_on AND (caps_sent_at IS NULL OR caps_sent_at < now() - make_interval(secs => CAST(:r AS integer))) "
             "AND EXISTS (SELECT 1 FROM friend_houses_plugin_pairs p WHERE p.friend_id = f.id AND p.allowed)) "
             "OR EXISTS (SELECT 1 FROM friend_houses_plugin_outbox o WHERE o.friend_id = f.id))"),
             {"r": CAPS_REFRESH_SEC})).all()
         if not rows:
             # Friends no longer told anything: their stale flag goes quietly.
-            ids = await pm.lock_friends(s, "caps_needed AND NOT apps_on AND coalesce(peer_proto, 0) < 2")
+            ids = await pm.lock_friends(s, "caps_needed AND NOT apps_on AND peer_proto < 2")
             if ids:
                 await s.execute(text(
                     "UPDATE friend_houses_friends SET caps_needed = FALSE WHERE id = ANY(:i)"), {"i": ids})
@@ -277,7 +277,12 @@ class _Sender:
         now = pm._now()
         proto = friend["peer_proto"]
         if not friend["apps_on"]:
-            return bool(friend["caps_needed"] and (proto or 0) >= 2)
+            # The feature words go to every friend (r19), apps or not: one
+            # whose protocol isn't known yet is probed, at most hourly
+            # unless its CAPS is due.
+            if not friend["caps_needed"] or (proto is not None and proto < fs.PROTO):
+                return False
+            return True
         if proto is not None and proto < fs.PROTO:
             probe = pm._ts(friend["probe_at"])
             return probe is None or now - probe >= PROBE_LEGACY_SEC

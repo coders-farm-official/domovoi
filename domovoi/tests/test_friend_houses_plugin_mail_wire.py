@@ -171,7 +171,7 @@ async def test_sender_caps_first_then_mail_acked_and_caps_needed_cleared(house, 
         await _round()
         assert await q("SELECT 1 FROM friend_houses_plugin_outbox") == []
         caps = [e for e in pair.events if e["event"] == "caps"]
-        assert caps and caps[0]["apps"] == "games" and pair.events.index(caps[0]) < \
+        assert caps and caps[0]["apps"] == "core_unfriend,games" and pair.events.index(caps[0]) < \
             pair.events.index(core.seen[0])
         f = await q("SELECT caps_needed, caps_sent_at IS NOT NULL, peer_proto FROM friend_houses_friends")
         assert f == [(False, True, 2)]

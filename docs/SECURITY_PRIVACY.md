@@ -4278,8 +4278,10 @@ notice is tried for a few seconds while the friend's keys are still here;
 an offline friend gets it when it comes back, for at most seven days, during
 which this house keeps only what reaching that one house takes (its keys,
 Tor's client key for its onion, how it accepts calls, and the signed
-notice), never a way for it to reach this house. A house older than 1.6.0
-is never sent it (it couldn't read it). A notice from a house that isn't a
+notice), never a way for it to reach this house. Only a house that said it
+reads the notice gets it (each house says so to its friends whatever is
+turned on); an older house is never sent it (it couldn't read it) and sees
+no error. A notice from a house that isn't a
 current friend, or one that arrives again, changes nothing. **Blocking
 sends nothing.**
 

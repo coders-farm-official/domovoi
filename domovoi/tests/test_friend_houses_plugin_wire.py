@@ -151,15 +151,21 @@ def test_nack_framing_sizes_and_reasons() -> None:
 
 
 def test_caps_round_trips_sorted_and_the_largest_fits() -> None:
-    assert pw.parse_caps(pw.encode_caps(["zoo", "games", "games"])) == pw.Caps(fs.PROTO_SENT, ("games", "zoo"))
-    assert pw.encode_caps([]) == b"\x00\x03\x00"  # protocol 3 since 1.6.0 (fast transfer)
-    assert pw.encode_caps([], proto=2) == b"\x00\x02\x00"
+    # Every CAPS since 1.6.0 r19 carries the feature words beside the apps.
+    assert pw.parse_caps(pw.encode_caps(["zoo", "games", "games"])) == \
+        pw.Caps(fs.PROTO_SENT, ("core_unfriend", "games", "zoo"))
+    word = bytes([len(pw.FEATURE_UNFRIEND)]) + pw.FEATURE_UNFRIEND.encode()
+    assert pw.encode_caps([]) == b"\x00\x03\x01" + word  # protocol 3 since 1.6.0 (fast transfer)
+    assert pw.encode_caps([], proto=2) == b"\x00\x02\x01" + word
+    assert pw.encode_caps([], proto=2, features=False) == b"\x00\x02\x00"
     full = [f"a{i:02d}" + "x" * 29 for i in range(32)]
-    body = pw.encode_caps(full)
+    body = pw.encode_caps(full, features=False)
     assert len(body) == fs.CAPS_BODY_MAX == 1059
     assert pw.parse_caps(body).slugs == tuple(sorted(full))
     with pytest.raises(ValueError):
-        pw.encode_caps(full + ["one_more"])
+        pw.encode_caps(full + ["one_more"], features=False)
+    with pytest.raises(ValueError):
+        pw.encode_caps(full)                      # 32 apps + the word: apps get 31 (MAX_APPS)
     with pytest.raises(ValueError):
         pw.encode_caps(["Bad"])
 
@@ -354,7 +360,7 @@ async def test_caps_is_reported_once_per_connection(tmp_path, capsys) -> None:
         assert await sess.ping() >= 0
         caps = [e for e in _events(capsys) if e["event"] == "caps"]
         assert caps == [{"event": "caps", "house": a.house_key.hex(), "proto": str(fs.PROTO_SENT),
-                         "apps": "games,garden", "epoch": EPOCH.hex()}]
+                         "apps": "core_unfriend,games,garden", "epoch": EPOCH.hex()}]
         await sess.send(fs.Kind.CAPS, pw.encode_caps([]))  # a second one closes
         with pytest.raises(fs.SessionRefused):
             await sess.recv(timeout=5)
@@ -384,7 +390,7 @@ async def test_caps_over_its_budget_is_still_answered(tmp_path, capsys, monkeypa
     # L8: the first, then repeats within the budget (2); a CAPS whose
     # content changed is always reported, budget or not.
     reported = [e["apps"] for e in _events(capsys) if e["event"] == "caps"]
-    assert reported == ["games", "games", "games", "games,garden"]
+    assert reported == ["core_unfriend,games"] * 3 + ["core_unfriend,games,garden"]
     assert state.event_allowed(a.house_key)  # the shared 120 wasn't spent on CAPS... much
     assert len(state._event_times[a.house_key]) <= 6  # one per connection (+ the check above)
 

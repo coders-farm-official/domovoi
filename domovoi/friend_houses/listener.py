@@ -550,6 +550,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
         caps_seen = False
         refusals = [0]  # not_allowed refusals on this connection (L9)
         proto: int | None = None  # what the caller's CAPS said, on THIS connection
+        notice_ok = False         # ...and whether it said the removal notice's word
         idle = 0
         while True:
             kind, body = await sess.recv()
@@ -584,6 +585,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 caps_seen = True
                 caps = pw.parse_caps(body)  # BadCaps closes the connection
                 proto = caps.proto
+                notice_ok = caps.knows(pw.FEATURE_UNFRIEND)
                 if proto >= fs.PROTO_PQ and not sess.hybrid and hello2 is not None:
                     # It speaks DFH2 and called with DFH1: someone cut its
                     # DFH2 call. Pin it and close before its PING (H1).
@@ -616,11 +618,14 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                         break  # L9: a friend looping unlisted apps is cut off
                     continue
                 if head.kind in (fe.KIND_SHARE, fe.KIND_UNFRIEND):
-                    # A share offer or answer, or a removal notice (1.6.0):
-                    # only after a CAPS saying protocol 3 on this
-                    # connection, on DIRECT signalling's budget, never
-                    # people's messages'.
-                    if proto is None or proto < fs.PROTO_DIRECT:
+                    # A share offer or answer (only after a CAPS saying
+                    # protocol 3 on this connection), or a removal notice
+                    # (only after a CAPS saying its feature word,
+                    # core_unfriend, whatever the protocol): 1.6.0, on
+                    # DIRECT signalling's budget, never people's messages'.
+                    if head.kind == fe.KIND_SHARE and (proto is None or proto < fs.PROTO_DIRECT):
+                        break
+                    if head.kind == fe.KIND_UNFRIEND and not notice_ok:
                         break
                     if not state.direct_budgets.spend(house_key):
                         break

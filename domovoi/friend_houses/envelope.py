@@ -78,8 +78,8 @@ KIND_PLUGIN = 3
 KIND_SHARE = 4
 # "This house removed you as a friend" (1.6.0, goodbye.py): a one-byte body
 # (version 1), signed under CTX_UNFRIEND. Sent only to a house whose CAPS
-# said protocol 3 or later, and taken only after such a CAPS on the
-# connection, like a share.
+# said the feature word core_unfriend (plugin_wire.FEATURE_UNFRIEND), and
+# taken only after such a CAPS on the connection.
 KIND_UNFRIEND = 5
 UNFRIEND_BODY = b"\x01"
 KINDS = frozenset({KIND_TEXT, KIND_SPACE, KIND_PLUGIN, KIND_SHARE, KIND_UNFRIEND})

@@ -872,10 +872,18 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
             return
         if not await note_epoch(s, friend, epoch):
             return
+        from domovoi.friend_houses import plugin_wire
+
+        # A feature word this house didn't know the friend had (it just
+        # upgraded, or this is its first CAPS): it may not know ours
+        # either, so this house's CAPS is due to it (r19: the removal
+        # notice is gated on the word, both ways, fast transfer or not).
+        learned = any(w in slugs and w not in (friend["peer_caps"] or []) for w in plugin_wire.FEATURES)
         await s.execute(text(
             "UPDATE friend_houses_friends SET peer_proto = :p, peer_caps = :c, peer_caps_at = now(), "
-            "peer_caps_epoch = :e, probe_closes = 0, first_close_at = NULL WHERE id = :i"),
-            {"p": int(proto), "c": list(slugs), "e": epoch, "i": friend["id"]})
+            "peer_caps_epoch = :e, probe_closes = 0, first_close_at = NULL, "
+            "caps_needed = caps_needed OR :learned WHERE id = :i"),
+            {"p": int(proto), "c": list(slugs), "e": epoch, "learned": learned, "i": friend["id"]})
         await lock_pairs(s, "friend_id = :i", {"i": friend["id"]})  # level 2, in order
         await s.execute(text(
             "UPDATE friend_houses_plugin_pairs SET na_hold_until = NULL, na_first_at = NULL, "
@@ -909,7 +917,9 @@ async def caps_slugs(s, friend: dict[str, Any], permitted: list[str] | None = No
     rows = await s.execute(text(
         "SELECT slug FROM friend_houses_plugin_pairs WHERE friend_id = :i AND allowed ORDER BY slug"),
         {"i": friend["id"]})
-    return [r[0] for r in rows if r[0] in permitted][:32]
+    from domovoi.friend_houses import plugin_wire
+
+    return [r[0] for r in rows if r[0] in permitted][:plugin_wire.MAX_APPS]
 
 
 async def listener_apps(s) -> dict[str, list[str]]:
@@ -1749,6 +1759,18 @@ def install_hooks() -> None:
     _refresh_apps_check()
 
 
+async def caps_due_at_start() -> None:
+    """At each start, this house's CAPS is due to every friend not known to
+    be older than 1.5.0, apps or not, fast transfer or not: it carries the
+    feature words (plugin_wire.FEATURES), which may be new since the last
+    run. One small connection per friend per start."""
+    async with _db() as s:
+        ids = await lock_friends(s, "state = 'active' AND (peer_proto IS NULL OR peer_proto >= 2)")
+        if ids:
+            await s.execute(text("UPDATE friend_houses_friends SET caps_needed = TRUE WHERE id = ANY(:i)"),
+                            {"i": ids})
+
+
 async def start() -> None:
     """Core start: recover, then run the dispatcher and the sweep. Never
     raises (no database or no tables: tried at the next start)."""
@@ -1760,6 +1782,10 @@ async def start() -> None:
     except Exception:  # noqa: BLE001 — the core starts anyway
         log.exception("Friend Houses: recovering plugin mail at start failed")
         return
+    try:
+        await caps_due_at_start()
+    except Exception:  # noqa: BLE001 — the 3-hour refresh and new friendships still tell them
+        log.exception("Friend Houses: marking CAPS due at start failed")
     _RUN["started"] = True
     _RUN["wake"] = asyncio.Event()
     _RUN["dispatch"] = asyncio.get_running_loop().create_task(_dispatch_loop(), name="friend-houses-plugin-dispatch")

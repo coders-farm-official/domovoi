@@ -79,9 +79,9 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
         text(
             "INSERT INTO friend_houses_friends (id, house_key, session_key, onion_key, statement, "
             "statement_at, reach_public, reach_private, local_name, state, code, added_by, "
-            "statement_version, pq_commit, pq_since) "
+            "statement_version, pq_commit, pq_since, caps_needed) "
             "VALUES (:i, :h, :s, :o, :st, :sa, :rp, :rv, :n, 'active', :c, :by, :sv, :pc, "
-            "CASE WHEN :pin THEN now() ELSE NULL END)"
+            "CASE WHEN :pin THEN now() ELSE NULL END, TRUE)"
         ),
         {"i": id, "h": house_key, "s": session_key, "o": onion_key, "st": statement,
          "sa": statement_at, "rp": reach_public, "rv": reach_private, "n": local_name,

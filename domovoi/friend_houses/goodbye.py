@@ -16,11 +16,17 @@ that is offline gets it later: the notice waits in
 and the retry pass tries again for up to seven days. Never delivered:
 nothing more happens.
 
-**Who gets it.** Only a friend whose own CAPS said fast transfer's protocol
-(3) or later, the version that knows this kind: an older house never gets
-a frame it would refuse, and keeps today's behaviour (it simply can't
+**Who gets it.** Only a friend whose own CAPS said the feature word
+``core_unfriend`` (:data:`domovoi.friend_houses.plugin_wire.FEATURE_UNFRIEND`),
+the build that knows this kind. Every CAPS carries the words, and every
+friend not known to be older than 1.5.0 is sent one (at each start, on a
+new friendship, and back when a word is first heard), whether fast
+transfer or apps are on or not (Testing r19: gated on protocol 3, the
+notice never went with fast transfer off, and protocol 3 was already said
+by builds that didn't know the kind). An older house never gets a frame it
+would refuse, nor an error, and keeps today's behaviour (it simply can't
 reach this house any more). The listener takes the notice only after a
-CAPS saying protocol 3 on that same connection, as it does for shares.
+CAPS saying the word on that same connection.
 
 **On arrival** (:func:`on_event`): checked like every envelope (the
 session's authenticated house, the signature under its own context); a
@@ -45,7 +51,6 @@ log = logging.getLogger("domovoi.friend_houses")
 
 SEND_NOW_SEC = 10.0
 KEEP_DAYS = 7
-PROTO_NEEDED = 3   # session.PROTO_DIRECT: the version that knows the kind
 BODY = b"\x01"     # version 1; nothing else travels
 NOTICE_TEXT = "{name} removed you as a friend."
 
@@ -80,9 +85,11 @@ async def queue(friend_id: str) -> bool:
         row = await store.friend(s, friend_id)
         if row is None or row.state != "active":
             return False
-        proto = (await s.execute(text("SELECT peer_proto FROM friend_houses_friends WHERE id = :i"),
-                                 {"i": friend_id})).scalar()
-        if (proto or 0) < PROTO_NEEDED:
+        from domovoi.friend_houses import plugin_wire
+
+        peer = (await s.execute(text("SELECT peer_proto, peer_caps FROM friend_houses_friends WHERE id = :i"),
+                                {"i": friend_id})).first()
+        if peer is None or (peer[0] or 0) < 2 or not plugin_wire.knows(peer[1], plugin_wire.FEATURE_UNFRIEND):
             return False  # an older house: today's behaviour, no frame it would refuse
         pq = await hybrid.friend_pq(s, row.house_key)
         epoch, seq = await messages._next_seq(s)
