@@ -296,6 +296,9 @@ class PersonCall:
     audio_deadline: float = 0.0
     #: The answering phone's audio leg once its socket proved itself.
     leg: Any = None
+    #: Answered from away (domovoi/calls_away.py), and why its media failed.
+    away_answer: bool = False
+    fail_reason: str | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     audio: asyncio.Future | None = None
 
@@ -639,6 +642,8 @@ def outcome_words(outcome: str, name: str) -> str | None:
         "busy": f"{name} is on another call.",
         "unreachable": f"{name}'s phone isn't connected to the house right now, so I can't ring it.",
         "not_connected": f"{name}'s phone couldn't open the call.",
+        # Answered away, and no direct link could be made (calls from away).
+        "not_connected_away": f"{name} answered, but the call couldn't connect from where they are.",
     }.get(outcome)
 
 
@@ -719,7 +724,7 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
                     peer = None
             if peer is None:
                 if call.outcome != "cancelled":
-                    call.outcome = "not_connected"
+                    call.outcome = "not_connected_away" if call.fail_reason else "not_connected"
             elif call.outcome == "cancelled":
                 # The room hung up after the answer: never bridge.
                 peer.give_up()
@@ -738,7 +743,8 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             if outcome == "answered":
                 outcome = "not_connected"
             if call.log_id is not None:
-                await _log(calls_store.log_not_opened, call.log_id, outcome)
+                await _log(calls_store.log_not_opened, call.log_id,
+                           "not_connected" if outcome == "not_connected_away" else outcome)
             words = outcome_words(outcome, name)
             if words:
                 await _say(room, words)

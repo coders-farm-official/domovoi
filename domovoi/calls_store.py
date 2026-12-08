@@ -206,6 +206,15 @@ def listen_refusal(device: CallDevice | None) -> str | None:
 
 # ─── Who can be rung ────────────────────────────────────────────────────
 
+#: A device row ``d`` that can ring at all: a ring key for the home line,
+#: or a current away chat enrolment (its key still the device's) for the
+#: away link (calls from away, domovoi/calls_away.py). Whether it is
+#: reachable NOW is the core's, in memory.
+CAN_RING_SQL = (
+    f"({RING_KEY_VALID_SQL} OR EXISTS (SELECT 1 FROM away_phones ap WHERE ap.device_id = d.device_id "
+    " AND ap.device_key_hash = d.device_key_hash))"
+)
+
 
 async def ringable_phones(s: Any, person_id: int, *, kids_room_id: str | None = None) -> list[str]:
     """The device ids that may ring for ``person_id`` (whether each is
@@ -220,7 +229,7 @@ async def ringable_phones(s: Any, person_id: int, *, kids_room_id: str | None = 
                 text(
                     "SELECT d.device_id FROM devices d WHERE d.owner_person_id = :p "
                     "AND d.device_key_hash IS NOT NULL AND NOT COALESCE(d.shared_screen, false) "
-                    f"AND {RING_KEY_VALID_SQL} ORDER BY d.device_id"
+                    f"AND {CAN_RING_SQL} ORDER BY d.device_id"
                 ),
                 {"p": person_id},
             )
@@ -237,7 +246,7 @@ async def ringable_phones(s: Any, person_id: int, *, kids_room_id: str | None = 
                 "JOIN people pp ON pp.id = p.person_id AND NOT COALESCE(pp.is_child, false) "
                 "WHERE p.room_id = :r AND p.person_id = :p "
                 "AND d.device_key_hash IS NOT NULL AND NOT COALESCE(d.shared_screen, false) "
-                f"AND {RING_KEY_VALID_SQL} AND {TRUSTED_CLAIM_SQL} ORDER BY d.device_id"
+                f"AND {CAN_RING_SQL} AND {TRUSTED_CLAIM_SQL} ORDER BY d.device_id"
             ),
             {"r": kids_room_id, "p": person_id},
         )
@@ -254,7 +263,7 @@ async def person_phones(s: Any, person_id: int) -> list[dict[str, Any]]:
         await s.execute(
             text(
                 "SELECT d.device_id, d.name, d.platform, d.device_key_hash IS NOT NULL, "
-                f"COALESCE(d.shared_screen, false), {RING_KEY_VALID_SQL} "
+                f"COALESCE(d.shared_screen, false), {CAN_RING_SQL} "
                 "FROM devices d WHERE d.owner_person_id = :p ORDER BY d.name, d.device_id"
             ),
             {"p": person_id},

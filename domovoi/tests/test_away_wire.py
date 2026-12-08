@@ -220,8 +220,11 @@ def test_bad_requests(doc: dict) -> None:
 
 
 def test_the_request_set_is_seven_ops_and_leave_carries_only_its_op() -> None:
+    # Seven chat ops, and since 1.6.0 the seven call ops (calls from away,
+    # domovoi/calls_away.py; their schema: test_calls_away.py).
     assert wire.OPS == ("chat.list", "chat.history", "chat.send", "chat.stream", "chat.cancel", "chat.lookup",
-                        "away.leave")
+                        "away.leave", *wire.CALL_OPS)
+    assert len(wire.CALL_OPS) == 7
     assert set(wire._KEYS) == set(wire._REQUIRED) == set(wire.OPS)
     assert wire.parse_request({"op": "away.leave"}).to_json() == {"op": "away.leave"}
     assert wire.parse_request_bytes(b'{"op":"away.leave"}').op == wire.LEAVE

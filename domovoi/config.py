@@ -960,6 +960,14 @@ class Settings(BaseSettings):
     # so "Call Amber C." isn't heard as "Call and proceed.". Never on other
     # audio; a hint that comes back on silence is dropped. false = no hint.
     stt_name_hints_enabled: bool = True
+    # Calls from away (1.6.0, domovoi/calls_away.py): an admin's switch for
+    # the house ("Calls from away"); off answers every away call request
+    # calls_away_off. Home calls are unaffected.
+    calls_away_enabled: bool = True
+    # The always-on away ringing link (Android's "Ring this phone when I'm
+    # away") is closed after this many hours and the phone makes a fresh
+    # handshake; a live call is never cut for it.
+    calls_ring_link_max_age_h: float = 24.0
     # The second hearing: a short-window transcript that would go to the
     # tool router (no fast path, not a yes/no, not a plain question) is
     # decoded again on the 30 s path and that text is routed — it is

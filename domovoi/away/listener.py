@@ -42,6 +42,18 @@ and the connection closes before message 2, so nothing is ever answered
 classically to a phone that could do better (H1). A completed DAC2
 handshake is reported (``away_pq_pin``) so core pins the phone.
 
+Calls from away (1.6.0, design note CALLS.md 8.2): the ``call.*``
+requests pass through like the chat's, answered by the core
+(domovoi/calls_away.py). ``call.listen`` stays open (rings come as EVENTs
+on it). A connection whose FIRST request is ``{"op": "call.listen",
+"ring_only": true}`` is **ring-only** (Android's always-on away ringing,
+Security's C4): from then on only the call requests a ringing phone needs
+pass (``wire.RING_ONLY_OPS``); ``call.start`` and every chat request are
+``ERR not_allowed``, and the core is told the connection is ring-only so it
+checks again. The core closes such a connection at its maximum age
+(``BYE max_age``); this listener closes it at :data:`RING_ONLY_HARD_MAX_SEC`
+whatever happens. Nothing records when a connection was open.
+
 Nothing from a message's text or a picture is logged here.
 """
 
@@ -107,7 +119,11 @@ LIMITS = {
 }
 PICTURE_BYTES_PER_HOUR = 20_000_000
 
-BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced"})
+BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced", "max_age"})
+#: A ring-only connection never lives longer than this, whatever the core
+#: says (the core's own limit is ``calls_ring_link_max_age_h``, 24 h, and
+#: waits for a live call to end).
+RING_ONLY_HARD_MAX_SEC = 26 * 3600.0
 _KINDS = {"resp": wire.RESP, "event": wire.EVENT, "err": wire.ERR}
 
 
@@ -245,6 +261,11 @@ class Conn:
     leaving: dict[int, float] = field(default_factory=dict)
     pings: Window = field(default_factory=lambda: Window(60.0, PINGS_PER_MINUTE))
     rekeyed_at: float = field(default_factory=time.monotonic)
+    # Calls from away (1.6.0): requests seen on this connection (a ring-only
+    # listen must be the first), and whether it is the ring-only link.
+    requests_seen: int = 0
+    ring_only: bool = False
+    opened_at: float = field(default_factory=time.monotonic)
 
     def leaving_now(self, now: float) -> bool:
         """Whether a leave sent on this connection is still waiting for
@@ -345,8 +366,11 @@ class AwayState:
         conn.close()
 
     def watch_once(self) -> None:
+        now = time.monotonic()
         for conn in list(self.conns.values()):
             why = self.still_admitted(conn)
+            if why is None and conn.ring_only and now - conn.opened_at >= RING_ONLY_HARD_MAX_SEC:
+                why = "max_age"
             if why is not None:
                 self.bye(conn, why)
 
@@ -623,6 +647,15 @@ class AwayState:
         try:
             request = pieces.finish()
             picture = request.picture
+            first = conn.requests_seen == 0
+            conn.requests_seen += 1
+            if conn.ring_only and request.op not in wire.RING_ONLY_OPS:
+                # The always-on ringing link carries ringing only (C4.1).
+                raise wire.BadRequest("not_allowed", "this connection only rings; open the app to do that")
+            if request.op == "call.listen" and request.to_json().get("ring_only"):
+                if not first:
+                    raise wire.BadRequest("not_allowed", "a ring-only listen is a connection's first request")
+                conn.ring_only = True
             if conn.open >= OPEN_REQUESTS:
                 raise wire.BadRequest("busy", "this connection has four requests open")
             if picture is not None and self._pictures + picture.size > PICTURES_IN_FLIGHT_MAX:
@@ -711,7 +744,8 @@ class AwayState:
             conn.leaving[req] = time.monotonic() + LEAVING_GRACE_SEC
         self.emit("away", conn=str(conn.id), device=conn.device, noise=conn.noise.hex(), req=str(req),
                   request=json.dumps(request.to_json(), separators=(",", ":")),
-                  picture=base64.b64encode(picture).decode("ascii") if picture else "")
+                  picture=base64.b64encode(picture).decode("ascii") if picture else "",
+                  ring_only="1" if conn.ring_only else "0")
 
 
 def _declared_picture(pieces: wire.RequestPieces) -> wire.Picture | None:
