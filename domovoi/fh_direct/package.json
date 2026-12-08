@@ -12,7 +12,6 @@
     "test": "node --test test/units.test.js test/transfer.test.js test/link.test.js test/pq.test.js test/call.test.js"
   },
   "dependencies": {
-    "@evan/opus": "1.0.3",
     "@hyperswarm/secret-stream": "6.9.2",
     "udx-native": "1.22.2"
   }

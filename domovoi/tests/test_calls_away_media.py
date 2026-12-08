@@ -534,10 +534,15 @@ def test_the_helper_image_carries_libopus_notice():
     notice = (drt.HELPER_ROOT / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
     assert "Copyright 2001-2011 Xiph.Org" in notice and "Redistributions in binary form" in notice
     lock = _json.loads((drt.HELPER_ROOT / "package-lock.json").read_text(encoding="utf-8"))
-    entry = lock["packages"]["node_modules/@evan/opus"]
-    assert entry["version"] == "1.0.3" and entry["license"] == "MIT"
-    assert "@evan/opus" in notice and entry["version"] in notice
-    assert "node_modules/opusscript" not in lock["packages"]
-    # Only its libopus .wasm goes into the image: no native addon, no JS.
-    vendor = (drt.HELPER_ROOT.parents[1] / "scripts" / "dev" / "fh_direct_vendor.sh").read_text(encoding="utf-8")
-    assert 'rm -rf "$EVAN/node"' in vendor and "a native addon is left in @evan/opus" in vendor
+    # No codec package: libopus is our own build (fh_direct_opus.sh).
+    for name in ("opusscript", "@evan/opus", "@discordjs/opus"):
+        assert f"node_modules/{name}" not in lock["packages"]
+    scripts = drt.HELPER_ROOT.parents[1] / "scripts" / "dev"
+    build = (scripts / "fh_direct_opus.sh").read_text(encoding="utf-8")
+    assert "OPUS_VERSION=1.5.2" in build and "libopus 1.5.2" in notice
+    sha = "65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1"
+    assert f"OPUS_SHA256={sha}" in build and sha in notice
+    assert "sha256sum -c" in build and "-sSTANDALONE_WASM" in build and "EMSDK_COMMIT=" in build
+    vendor = (scripts / "fh_direct_vendor.sh").read_text(encoding="utf-8")
+    assert 'fh_direct_opus.sh" "$HELPER/node_modules/.libopus/opus.wasm"' in vendor
+    assert "node_modules/.libopus/opus.wasm" in vendor and "a codec package is in the tar" in vendor

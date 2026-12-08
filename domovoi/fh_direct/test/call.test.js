@@ -510,23 +510,23 @@ test('no string code generation anywhere in the helper\'s own code', () => {
   }
 })
 
-test('the vendored @evan/opus is its libopus .wasm only: no native addon, no JavaScript',
+test('the vendored codec is our own libopus 1.5.2 build, its version read from its export',
   { skip: !opus.available() && 'opus is not vendored here' }, () => {
     const fs = require('node:fs')
     const path = require('node:path')
-    const root = path.dirname(path.dirname(require.resolve('@evan/opus/wasm/opus.wasm')))
-    const files = []
-    const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(path.join(d, e.name)) : files.push(path.relative(root, path.join(d, e.name)).split(path.sep).join('/')) }
-    walk(root)
-    assert.deepEqual(files.filter(f => f.endsWith('.node') || f.endsWith('.js') || f.endsWith('.mjs')), [])
-    assert.ok(files.includes('wasm/opus.wasm'))
+    assert.ok(fs.existsSync(opus.WASM_FILE))
+    const modules = path.resolve(__dirname, '..', 'node_modules')
+    for (const p of ['opusscript', '@evan/opus', '@discordjs/opus']) {
+      assert.equal(fs.existsSync(path.join(modules, p)), false, p)
+    }
     const info = opus.versionInfo()
     console.log(`  the vendored codec: ${info.version} (read from: ${info.how})`)
-    assert.match(String(info.version), /^libopus \d+\.\d+/)
-    // Not older than 1.3.1 (fixes since then matter for a decoder fed by
-    // the internet); older, and libopus is built from source instead.
-    const [maj, min, pat] = opus.versionParts(info.version)
-    assert.ok(maj > 1 || (maj === 1 && (min > 3 || (min === 3 && pat >= 1))), info.version)
+    assert.deepEqual(info, { version: 'libopus 1.5.2', how: 'export' })
+    // Its imports are the loader's, or fewer.
+    const mod = new WebAssembly.Module(fs.readFileSync(opus.WASM_FILE))
+    for (const imp of WebAssembly.Module.imports(mod)) {
+      assert.ok(opus.IMPORTS[imp.module] && imp.name in opus.IMPORTS[imp.module], `${imp.module}.${imp.name}`)
+    }
   })
 
 test('a decoder fed junk throws or answers one frame; a 60 ms packet or an oversize one is refused',

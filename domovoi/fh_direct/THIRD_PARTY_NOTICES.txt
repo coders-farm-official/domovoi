@@ -3,17 +3,15 @@ Third-party notices for the fast-transfer helper (domovoi-fh-direct)
 
 The helper's JavaScript modules are pinned in package-lock.json; each one's
 own licence file is inside node_modules/<name>/ in the image. This file adds
-the notice for code carried inside a module in compiled form, which has no
+the notice for code compiled into the helper's own files, which has no
 licence file of its own there.
 
-libopus (node_modules/@evan/opus/wasm/opus.wasm, compiled to WebAssembly)
---------------------------------------------------------------------------
-@evan/opus 1.0.3 (MIT, Copyright (c) Evan) ships libopus compiled to plain
-WebAssembly. The helper loads only that file, with its own loader
-(src/opus.js); the package's JavaScript and prebuilt native addons are
-removed when the modules are vendored. The libopus version is the one the
-module itself reports (opus_get_version_string; CI's in-image test prints
-it). libopus's licence (its COPYING file):
+libopus 1.5.2 (node_modules/.libopus/opus.wasm, compiled to WebAssembly)
+------------------------------------------------------------------------
+Built by Domovoi from xiph's release tarball opus-1.5.2.tar.gz (SHA-256
+65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1) with
+Emscripten 7.0.4, unchanged, by scripts/dev/fh_direct_opus.sh. libopus's
+licence (its COPYING file):
 
 Copyright 2001-2011 Xiph.Org, Skype Limited, Octasic,
                     Jean-Marc Valin, Timothy B. Terriberry,

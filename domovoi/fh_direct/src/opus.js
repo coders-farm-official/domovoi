@@ -2,13 +2,14 @@
 // The call codec (1.6.0, CALLS.md 4.4): Opus, 16 kHz mono, VOIP mode,
 // 20 ms frames, 24 kbit/s, in-band FEC on, DTX on.
 //
-// libopus compiled to plain WebAssembly (BSD-3-Clause), the `wasm/opus.wasm`
-// that `@evan/opus` (MIT) ships, pinned in the lockfile. Only that file is
-// used: none of the package's JavaScript, and never its prebuilt native
-// addons (scripts/dev/fh_direct_vendor.sh removes them from the vendored
-// tree). This loader is ours: WebAssembly.Module / Instance with
-// hand-written imports, then libopus's own C functions called directly. No
-// eval, no `new Function`, no JS glue, so it runs under the helper's
+// libopus 1.5.2 (BSD-3-Clause) compiled by us to plain WebAssembly:
+// scripts/dev/fh_direct_opus.sh builds it from xiph's release tarball (held
+// to its published SHA-256) with a pinned Emscripten, STANDALONE_WASM, no
+// JavaScript glue, and the vendoring puts it at
+// node_modules/.libopus/opus.wasm, inside the tar the vendor pin covers.
+// This loader is ours: WebAssembly.Module / Instance with hand-written
+// imports, then libopus's own C functions called directly. No eval, no
+// `new Function`, no JS glue, so it runs under the helper's
 // `--disallow-code-generation-from-strings` (opusscript's Emscripten glue
 // did not). An import the module asks for that isn't in IMPORTS is
 // refused, so a different .wasm can't quietly get more.
@@ -36,9 +37,10 @@ const OPUS_SET_INBAND_FEC_REQUEST = 4012
 const OPUS_SET_PACKET_LOSS_PERC_REQUEST = 4014
 const OPUS_SET_DTX_REQUEST = 4016
 
-// The imports the module may ask for: Emscripten's WASI stubs (libopus
-// never writes a file; an exit is an error) and its memory-growth note
-// (the heap view is made fresh on every call, so nothing to do).
+// The imports the module may ask for: WASI stubs (libopus never writes a
+// file; an exit or abort is an error) and Emscripten's memory-growth note
+// (the build's memory is fixed; the heap view is made fresh on every call
+// anyway). The build is held to this list (fh_direct_opus.sh, step 5).
 const IMPORTS = {
   wasi_snapshot_preview1: {
     fd_seek: () => 0,
@@ -52,11 +54,15 @@ const IMPORTS = {
 }
 
 // The exports this loader calls.
-const EXPORTS = ['memory', 'malloc', 'free', 'opus_encoder_get_size', 'opus_encoder_init', 'opus_encoder_ctl_set',
-  'opus_encode', 'opus_decoder_get_size', 'opus_decoder_init', 'opus_decode']
+const EXPORTS = ['memory', 'malloc', 'free', 'opus_get_version_string', 'opus_encoder_get_size', 'opus_encoder_init',
+  'domovoi_opus_encoder_set', 'opus_encode', 'opus_decoder_get_size', 'opus_decoder_init', 'opus_decode']
+
+// Where the vendoring puts our build (node_modules/.libopus/opus.wasm,
+// beside the helper's other modules, in the image too).
+const WASM_FILE = path.join(__dirname, '..', 'node_modules', '.libopus', 'opus.wasm')
 
 function wasmFile () {
-  return require.resolve('@evan/opus/wasm/opus.wasm')
+  return WASM_FILE
 }
 
 // A compiled libopus module's exports, from its bytes: only IMPORTS given,
@@ -73,6 +79,8 @@ function instantiate (bytes) {
   for (const name of EXPORTS) {
     if (!(name in w)) throw new Error(`opus: the module has no ${name}`)
   }
+  // A STANDALONE_WASM reactor runs its C constructors once, first.
+  if (typeof w._initialize === 'function') w._initialize()
   return w
 }
 
@@ -167,7 +175,7 @@ class OpusCodec {
       this.packet = alloc(OUT_MAX)
       for (const [ctl, arg] of [[OPUS_SET_BITRATE_REQUEST, BITRATE], [OPUS_SET_INBAND_FEC_REQUEST, 1],
         [OPUS_SET_PACKET_LOSS_PERC_REQUEST, 10], [OPUS_SET_DTX_REQUEST, 1]]) {
-        check(w, w.opus_encoder_ctl_set(this.enc, ctl, arg), `encoder setting ${ctl}`)
+        check(w, w.domovoi_opus_encoder_set(this.enc, ctl, arg), `encoder setting ${ctl}`)
       }
     } catch (err) {
       this.delete()
@@ -200,6 +208,6 @@ class OpusCodec {
 }
 
 module.exports = {
-  OpusCodec, OpusError, available, version, versionInfo, versionParts, instantiate, IMPORTS, EXPORTS,
+  OpusCodec, OpusError, available, version, versionInfo, versionParts, instantiate, IMPORTS, EXPORTS, WASM_FILE,
   SAMPLE_RATE, FRAME_SAMPLES, PCM_BYTES, BITRATE, PACKET_MAX
 }

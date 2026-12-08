@@ -5436,16 +5436,18 @@ its router mapping (UPnP) for the call only.
 **The sound from the internet is decoded in the helper**, never in the
 core: the helper is already the sandbox for bytes from the internet (its
 own container, not root, read-only, no capabilities, memory-capped). It
-decodes Opus with libopus compiled to plain WebAssembly (BSD-3-Clause),
-the `wasm/opus.wasm` of @evan/opus 1.0.3 (MIT), loaded by the helper's own
-small loader: it gives the module only a few do-nothing imports (no files,
-no network, no clock), refuses any other import, and calls libopus's C
-functions directly. Nothing in it generates code from strings, so the
-helper keeps running with that switched off (`node
---disallow-code-generation-from-strings`; opusscript, tried first, needed
-it). The package's own JavaScript and its prebuilt native programs are
-removed before the image is built. The libopus version is the one the
-module reports, printed by CI's test inside the image.
+decodes Opus with libopus 1.5.2 (BSD-3-Clause), which Domovoi compiles
+itself to plain WebAssembly: from xiph's release tarball, checked against
+its published SHA-256, with a pinned Emscripten, no JavaScript glue and
+fixed memory, exporting only libopus's encode and decode functions
+(`scripts/dev/fh_direct_opus.sh`; the vendoring builds it into the
+helper's modules, so the pin every house checks covers it). The helper's
+own small loader gives it only a few do-nothing imports (no files, no
+network, no clock), refuses any other, and calls libopus directly. Nothing
+in it generates code from strings, so the helper keeps running with that
+switched off (`node --disallow-code-generation-from-strings`). To bump
+libopus, change its version and SHA-256 in that script together; CI
+rebuilds it and the new pin is committed.
 Every message is checked before decoding: a 10-byte header, a body of at
 most 400 bytes, a replay and duplicate guard, at most 120 messages a second
 looked at, and 50 bad ones end the call. A packet the decoder refuses is
