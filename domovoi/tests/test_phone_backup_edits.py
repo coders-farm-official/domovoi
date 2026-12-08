@@ -269,6 +269,16 @@ async def test_revert_removes_only_the_phones_own_unchanged_edit(_db, db_session
         r = await remove(phone, folder, "IMG_3-edited.jpg", b"edit three")
         assert r.status_code == 404 and r.json()["code"] == "no_file"
         assert "IMG_3-edited.jpg" not in await _rows(folder)
+        # A file copied in by hand (the backup never wrote it): kept, and said so.
+        (here / "IMG_4-edited.jpg").write_bytes(b"copied in by hand")
+        r = await remove(phone, folder, "IMG_4-edited.jpg", b"copied in by hand")
+        assert r.status_code == 409 and r.json()["code"] == "not_replaceable"
+        assert r.json()["detail"] == ("That file wasn't put there by this phone's backup, so the house "
+                                      "keeps it as it is.")
+        assert (here / "IMG_4-edited.jpg").read_bytes() == b"copied in by hand"
+        # Nothing on disk at all: 404.
+        r = await remove(phone, folder, "IMG_5-edited.jpg", b"never here")
+        assert r.status_code == 404 and r.json()["code"] == "no_file"
     # The same tier as every phone backup write (household token and
     # X-Requested-With; the phone's own key, at home, in backup_caller).
     route = next(r for r in pb.router.routes if r.path == "/api/phone-backup/remove")

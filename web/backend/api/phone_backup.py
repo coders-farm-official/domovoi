@@ -729,6 +729,7 @@ NOT_AN_EDIT = ("Only an edit (a name ending in -edited) can take the place of a 
                "removed by a phone.")
 NOT_THIS_EDIT = ("The house has no edit from this phone with those bytes under that name, so it was "
                  "left as it is.")
+NOT_WRITTEN_HERE = "That file wasn't put there by this phone's backup, so the house keeps it as it is."
 CHANGED_ON_HOUSE = ("That file was changed on the house since this phone backed it up, so the house "
                     "keeps it as it is.")
 
@@ -1397,6 +1398,12 @@ async def remove_edit(request: Request, body: RemoveIn) -> dict[str, Any]:
                         {"f": folder.id})
         row = await _manifest_row(s, folder.id, body.path)
         if row is None:
+            # A file there that this phone's backup didn't write (copied in
+            # by hand, say) is kept, and said so; nothing there is a 404.
+            here = present_roots().get(library_for(body.path))
+            p = _stored_path(here, "/".join([*folder.parts, body.path])) if here is not None else None
+            if p is not None and await anyio.to_thread.run_sync(lambda: p.exists() or p.is_symlink()):
+                raise not_replaceable(NOT_WRITTEN_HERE)
             raise no_file
         if row.sha256 != sha:
             raise not_replaceable(NOT_THIS_EDIT)
