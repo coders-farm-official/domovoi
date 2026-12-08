@@ -215,6 +215,10 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         if (memoriesOn) runCatching { it.api.get(memoriesPath(null)).decode<PhotoMemories>().groups }.getOrNull() else null
     }
     val memoryGroups = memories.data.orEmpty().takeIf { memoriesOn }.orEmpty()
+    // The guest Wi-Fi card (1.6.0, GuestWifiCard.kt): a paired phone that
+    // isn't a shared screen; nothing when the house has none.
+    val guestWifi = rememberGuestWifi(paired, shared)
+    val wifiCard = guestWifiShown(guestWifi.data)
 
     // When the rooms and the timers were last read (each read is a new object).
     val satsAt = remember(sats.data) { System.currentTimeMillis() }
@@ -288,6 +292,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         if (now - lastFocus >= HOME_FOCUS_GAP_MS) {
             lastFocus = now
             cfg.refresh(); health.refresh(); cal.refresh(); fhUnread.refresh(); roomsDoc.refresh(); houseCheck.refresh()
+            guestWifi.refresh()
             if (now - noticeAt > HOME_UPDATE_NOTICE_GAP_MS) {
                 noticeAt = now
                 updateNotice.refresh()
@@ -662,6 +667,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                             attentionSec()
                             announceSec()
                             if (memoryGroups.isNotEmpty()) memoriesSec()
+                            wifiCard?.let { HomeGuestWifiCard(it) }
                         }
                     }
                 }
@@ -675,6 +681,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 item(key = "announce") { announceSec() }
                 item(key = "today") { todaySec() }
                 if (memoryGroups.isNotEmpty()) item(key = "memories") { memoriesSec() }
+                wifiCard?.let { w -> item(key = "guest-wifi") { HomeGuestWifiCard(w) } }
                 if (compact) {
                     item(key = "everything") {
                         HomeEverything(

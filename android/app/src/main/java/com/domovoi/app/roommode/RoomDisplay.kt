@@ -271,6 +271,8 @@ private fun Cards(s: RoomDisplayModel.State, c: RoomColors, art: ImageBitmap?, a
     var first = true
     fun gapBefore(): Modifier = if (first) Modifier.also { first = false } else Modifier.padding(top = gap)
     if (withRinging) s.ringing?.let { Box(gapBefore()) { RingingCard(it, s.compact, c, a) } }
+    // The guest Wi-Fi card someone just asked for here, then their results.
+    s.guestWifi?.let { w -> Box(gapBefore()) { GuestWifiCard(w, s.compact, c) } }
     // Results someone just asked for come first after a ringing timer.
     s.media?.let { m -> Box(gapBefore()) { MediaCard(m, s.compact, c, a) } }
     if (s.timersFirst && hasTimers) Box(gapBefore()) { TimersCard(s, c) }
@@ -483,6 +485,75 @@ private fun MediaCard(m: RoomDisplayModel.Media, compact: Boolean, c: RoomColors
         m.more?.let {
             Spacer(Modifier.height(10.dp))
             Text(it, color = c.text2, fontSize = 15.sp)
+        }
+    }
+}
+
+/** The guest Wi-Fi card (1.6.0; the dashboard kiosk's DpWifi at phone
+ *  size): the QR code on white with a four-module quiet zone, the network's
+ *  name and the password in words. Side by side on a wide card, the code
+ *  above the words on a narrow one. Gone after `expires_in_ms`. */
+@Composable
+private fun GuestWifiCard(w: RoomDisplayModel.GuestWifi, compact: Boolean, c: RoomColors) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card).border(1.dp, c.border, RoundedCornerShape(12.dp)).padding(16.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 480.dp
+            val qrSize = if (wide) minOf(maxWidth * 0.45f, 280.dp) else minOf(maxWidth * 0.8f, 280.dp)
+            val words: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(RoomDisplayModel.WIFI_TITLE, color = c.text1, fontSize = if (compact) 22.sp else 28.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.semantics { heading() })
+                    Column {
+                        Text("Network", color = c.text2, fontSize = 14.sp)
+                        Text(w.ssid, color = c.text1, fontSize = if (compact) 22.sp else 28.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Column {
+                        Text("Password", color = c.text2, fontSize = 14.sp)
+                        Text(
+                            w.password, color = c.text1, fontSize = if (compact) 22.sp else 28.sp,
+                            fontWeight = if (w.hasPassword) FontWeight.SemiBold else FontWeight.Normal,
+                            style = if (w.hasPassword) Tabular.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) else TextStyle.Default,
+                        )
+                    }
+                    if (w.qr.isNotEmpty()) Text(RoomDisplayModel.WIFI_HOW, color = c.text2, fontSize = 15.sp)
+                }
+            }
+            if (wide) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    if (w.qr.isNotEmpty()) WifiQr(w.qr, qrSize)
+                    words()
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (w.qr.isNotEmpty()) WifiQr(w.qr, qrSize)
+                    Box(Modifier.fillMaxWidth()) { words() }
+                }
+            }
+        }
+    }
+}
+
+/** A QR code from its rows ('#' dark), black on white with four modules of
+ *  white around it, as the kiosk draws it: never dimmed, so a camera reads it. */
+@Composable
+internal fun WifiQr(rows: List<String>, size: Dp) {
+    val cols = rows.maxOf { it.length }
+    val n = maxOf(rows.size, cols) + 8
+    Canvas(
+        Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(Color.White)
+            .clearAndSetSemantics { contentDescription = RoomDisplayModel.WIFI_QR_DESCRIPTION },
+    ) {
+        val m = this.size.minDimension / n
+        rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, ch ->
+                if (ch == '#') {
+                    drawRect(
+                        Color.Black,
+                        topLeft = Offset((x + 4) * m, (y + 4) * m),
+                        size = androidx.compose.ui.geometry.Size(m * 1.02f, m * 1.02f),
+                    )
+                }
+            }
         }
     }
 }
