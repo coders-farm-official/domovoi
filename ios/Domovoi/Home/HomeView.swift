@@ -147,6 +147,11 @@ struct HomeView: View {
     /// reason.
     @State private var houseCheck: HouseCheckModel?
 
+    /// The guest Wi-Fi card (1.6.0, `GET /api/guest-wifi`): the household's
+    /// phones only (``guestWifiOnHome(paired:shared:)``), read as Home comes
+    /// up. Built in `.task` for ``home``'s reason.
+    @State private var guestWifi: GuestWifiModel?
+
     /// Whether this view is on screen, as `onAppear`/`onDisappear` report it.
     ///
     /// Not a nicety: Home is a `NavigationStack` root, so it is still in the
@@ -205,6 +210,10 @@ struct HomeView: View {
                 houseCheck = HouseCheckModel(container: model.container)
             }
             houseCheck?.start(paired: model.isPaired)
+            if guestWifi == nil {
+                guestWifi = GuestWifiModel(container: model.container)
+            }
+            guestWifi?.start(paired: model.isPaired, shared: shared)
         }
         .onAppear { visible = true }
         // `repeatOnLifecycle(STARTED)` on Android: the loops stop with the
@@ -216,6 +225,7 @@ struct HomeView: View {
             updates?.stop()
             memories?.stop()
             houseCheck?.stop()
+            guestWifi?.stop()
             // **The announce send is deliberately NOT cancelled here**, and
             // that is a named divergence: Android's runs in the composable's
             // scope and dies with the screen. The toast it produces is the
@@ -252,10 +262,14 @@ struct HomeView: View {
                 updates?.start(paired: paired)
                 memories?.start(paired: paired, shared: shared)
                 houseCheck?.start(paired: paired)
+                guestWifi?.start(paired: paired, shared: shared)
             }
         }
         .onChange(of: shared) { _, now in
-            if visible { memories?.start(paired: model.isPaired, shared: now) }
+            if visible {
+                memories?.start(paired: model.isPaired, shared: now)
+                guestWifi?.start(paired: model.isPaired, shared: now)
+            }
         }
         // Same guard, same reason: `LaunchedEffect(live, lifecycle)` does not
         // run for a composable that is gone. A socket change missed while Home
@@ -416,6 +430,9 @@ struct HomeView: View {
             onOpenSatellite: { room, sat in model.openRoom(room, satellite: sat, satellitesTab: sat == nil) },
             listen: model.listenAlong.map { ListenAlongJoin(model: $0, paired: model.isPaired) }
         )
+
+        // The guest Wi-Fi card (1.6.0): where typed chat's "show" points.
+        HomeGuestWifiView(card: guestWifi?.card)
 
         HomeAnnounceView(
             onlineCount: announceOnline,

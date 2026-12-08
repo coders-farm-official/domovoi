@@ -530,6 +530,10 @@ struct SettingsSectionScreen: View {
             // are part 3's; §6.5's four are a batch of their own, as
             // ``PhonesAndBrowsersPanel`` says and the report sizes.
             PhonesAndBrowsersPanel(model: model, askingToForget: $askingToForget)
+        case "guest-wifi":
+            // slot: guest-wifi (1.6.0)
+            // An admin sets the card on the dashboard; Home shows it.
+            AiSettingsDashboardPanel(model: model, section: section)
         case "music-mix":
             // slot: music-mix
             // Up next 1.3.0: the household's mix in words (an admin's), and

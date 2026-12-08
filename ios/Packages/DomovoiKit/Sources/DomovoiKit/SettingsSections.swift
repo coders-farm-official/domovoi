@@ -96,7 +96,7 @@ public struct SettingsSection: Equatable, Sendable {
 
 public extension SettingsSection {
 
-    /// The eighteen sections, in the Kotlin's declaration order — which is
+    /// The sections, in the Kotlin's declaration order — which is
     /// the order they are listed in, so it is not incidental.
     static let all: [SettingsSection] = [
         SettingsSection(
@@ -122,6 +122,16 @@ public extension SettingsSection {
             words: "connection server pair pairing unpair household token phone device devices identity trust whose owner "
                 + "shared screen tablet forget name address",
             aliases: ["connection"]
+        ),
+        // 1.6.0: the guest network's card. An admin sets it on the
+        // dashboard, so the section links there; the household sees the card
+        // on Home. Android's words (the dashboard's, with a straight
+        // apostrophe).
+        SettingsSection(
+            key: "guest-wifi", label: "Guest Wi-Fi", group: .household,
+            sub: "Your guest network's name and password as a card with a code phones join from: on Home, on a screen, printed.",
+            words: "wifi wi-fi guest guests network password ssid qr code join card print visitors wlan wireless",
+            dashboard: "guest-wifi"
         ),
         // Up next 1.3.0 (8230ccd2): the household's mix, read-only on a
         // phone, and the person's own for the phone that is theirs.

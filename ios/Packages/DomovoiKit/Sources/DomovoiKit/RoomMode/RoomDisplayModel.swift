@@ -83,17 +83,34 @@ public enum RoomDisplayModel {
         public var timersFirst: Bool
         /// Photo and video results asked for here (1.5.0); nil: none.
         public var media: Media? = nil
+        /// The guest Wi-Fi card, shown here by voice (1.6.0); nil: none.
+        public var guestWifi: GuestWifi? = nil
 
         /// Anything for the second column of a landscape screen.
         public var hasCards: Bool {
             ringing != nil || nowPlaying != nil || !timers.isEmpty || nextAlarm != nil || media != nil
+                || guestWifi != nil
         }
 
         /// Something on screen counts down or moves on: the display redraws
         /// every second while this holds, once a minute otherwise. Results
         /// count: they go when their time is up, not a minute later.
         public var ticks: Bool {
-            ringing != nil || !timers.isEmpty || nowPlaying != nil || media != nil
+            ringing != nil || !timers.isEmpty || nowPlaying != nil || media != nil || guestWifi != nil
+        }
+    }
+
+    /// The guest Wi-Fi card (the dashboard's room screen at phone size):
+    /// the QR code, the network's name and its password in large type.
+    public struct GuestWifi: Equatable, Sendable {
+        public var ssid: String
+        public var password: String?
+        public var qr: [String]?
+        /// What a screen reader hears: the name and the password, or that
+        /// none is needed.
+        public var description: String {
+            "\(GuestWifiStrings.title). \(GuestWifiStrings.network): \(ssid). "
+                + (password.map { "\(GuestWifiStrings.password): \($0)" } ?? GuestWifiStrings.noPassword)
         }
     }
 
@@ -299,7 +316,10 @@ public enum RoomDisplayModel {
             moreTimers: max(0, timers.count - maxTimersShown),
             nextAlarm: nextAlarm,
             timersFirst: timers.first.map { $0.1 < urgentTimerMS } ?? false,
-            media: (feed?.media).flatMap { since < $0.expiresInMS ? media($0, locale: i.locale) : nil }
+            media: (feed?.media).flatMap { since < $0.expiresInMS ? media($0, locale: i.locale) : nil },
+            guestWifi: (feed?.guestWifi).flatMap {
+                since < $0.expiresInMS ? GuestWifi(ssid: $0.ssid, password: $0.password, qr: $0.qr) : nil
+            }
         )
     }
 
