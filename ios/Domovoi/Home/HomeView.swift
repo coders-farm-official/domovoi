@@ -334,6 +334,9 @@ struct HomeView: View {
         // the first-run hint. Its own rule (``ClaimModel/whoIsUsingVisible``).
         WhoIsUsingCard(model: model)
 
+        // Phone backup (1.6.0): only on a person's own paired phone.
+        PhoneBackupCard()
+
         HomeAttentionView(
             state: home.attention(
                 shared: shared,
