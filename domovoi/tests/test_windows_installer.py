@@ -1179,6 +1179,37 @@ def test_the_resume_entry_fits_what_windows_runs():
     assert len(short_log) - len(' /LOG=""') == len("C:\\Program Files\\Domovoi\\setup-logs\\resume.log")
 
 
+def test_kept_data_brought_back_is_never_deleted():
+    """The 2026-12-07 VM test: a keep-data uninstall kept the disk, a
+    silent install brought it back (adopt-kept), its import failed, and the
+    next uninstall deleted the disk as "never recorded as imported". Now
+    adopt-kept records the adoption in the install record before the disk
+    moves, the uninstall keeps any disk unless it is a first install's own
+    never-imported disk in Setup's own undo (UninstallDisk, unit-tested in
+    windows/tests/Tests.cs), and the undo of an adopting install keeps the
+    data."""
+    s = SCRIPT.read_text(encoding="ascii")
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    adopt = kept[kept.index("public static void Adopt("):]
+    assert adopt.index("l.AdoptedKept = true;") < adopt.index("Steps.SaveLedger(l);") < adopt.index("MoveDisk(kept, distro, full);")
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    assert "public static int Run(Output o, bool dry, bool keep, bool setupUndo)" in uninstall
+    assert "keep = UninstallDisk.KeepData(keep, adopted, setupUndo);" in uninstall
+    disk = uninstall[uninstall.index("static string KeepOrDropDisk("):]
+    disk = disk[: disk.index("\n        }\n")]
+    assert "UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo)" in disk
+    assert 'Json.Bool(st, "imported") != true' not in disk
+    program = (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
+    assert 'Uninstall.Run(o, dry, a.Flag("--keep-data"), a.Flag("--setup-undo"))' in program
+    plan = (WIN / "common" / "UninstallPlan.cs").read_text(encoding="ascii")
+    decide = plan[plan.index("public static DiskFate Decide("):]
+    decide = decide[: decide.index("\n        }\n")]
+    assert "if (imported || adopted) return DiskFate.Keep;" in decide and "return setupUndo ? DiskFate.Drop : DiskFate.Keep;" in decide
+    # The uninstaller passes --setup-undo only for Setup's own undo.
+    step = _pascal_block(s, "procedure CurUninstallStepChanged")
+    assert "if ExpandConstant('{param:setupundo|0}') = '1' then\n      Params := Params + ' --setup-undo';" in step
+
+
 def test_setup_installs_only_in_program_files():
     """Inno's /DIR= still works with the folder page off (review
     2026-12-08): a folder at a drive's root that a standard user made and

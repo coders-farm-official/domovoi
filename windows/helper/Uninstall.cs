@@ -45,12 +45,20 @@ namespace Domovoi.Windows.Helper
         // unregistered, and its disk (the database, settings and the
         // server's identity) is moved to C:\ProgramData\Domovoi-kept-<time>
         // for the next Setup to use. Everything else goes as before.
-        public static int Run(Output o, bool dry, bool keep)
+        // setupUndo: Setup's own undo of a failed first install (the
+        // uninstaller's /SETUPUNDO=1): only then may a disk that was never
+        // imported go (UninstallDisk).
+        public static int Run(Output o, bool dry, bool keep, bool setupUndo)
         {
-            o.Kv("mode", keep ? "keep-data" : "remove-everything");
             Ledger ledger = null;
             try { ledger = Steps.LoadLedger(); }
             catch (FormatException e) { o.Say("the install record is unreadable (" + e.Message + "); going by what is on the PC"); }
+            bool adopted = ledger != null && ledger.AdoptedKept;
+            if (!keep && UninstallDisk.KeepData(keep, adopted, setupUndo))
+                o.Say("this install brought back kept data, so Setup's undo keeps it");
+            keep = UninstallDisk.KeepData(keep, adopted, setupUndo);
+            UninstallKeptDisk = new KeptDiskFacts(adopted, setupUndo);
+            o.Kv("mode", keep ? "keep-data" : "remove-everything");
 
             UninstallFacts f = Facts(ledger, o);
             List<UninstallStep> plan = UninstallPlan.Make(ledger, f);
@@ -101,12 +109,21 @@ namespace Domovoi.Windows.Helper
             return code;
         }
 
-        // A disk the host recorded as imported holds the household's data
-        // (the database, the server's identity): if WSL no longer lists it,
-        // it is moved out of the way, to an admin-only folder named in the
-        // uninstall's message, rather than deleted or left blocking the
-        // uninstall. One the host never recorded is a half-finished import:
-        // it goes with C:\ProgramData\Domovoi. Returns a leftover, or null.
+        sealed class KeptDiskFacts
+        {
+            public readonly bool Adopted, SetupUndo;
+            public KeptDiskFacts(bool adopted, bool setupUndo) { Adopted = adopted; SetupUndo = setupUndo; }
+        }
+
+        static KeptDiskFacts UninstallKeptDisk = new KeptDiskFacts(false, false);
+
+        // A disk still in the distro folder holds the household's data (the
+        // database, the server's identity) unless UninstallDisk.Decide says
+        // it is certainly a throwaway: kept, it is moved out of the way, to
+        // an admin-only folder named in the uninstall's message, rather than
+        // deleted or left blocking the uninstall. Dropped (only a first
+        // install's own undo, nothing brought back, never imported), it goes
+        // with C:\ProgramData\Domovoi. Returns a leftover, or null.
         static string KeepOrDropDisk(List<string> notes, Output o, bool keep)
         {
             if (!File.Exists(Paths.DistroDisk)) return null;
@@ -115,9 +132,14 @@ namespace Domovoi.Windows.Helper
             try { st = Steps.ReadHostFile(Path.Combine(Paths.HostOut, "host-state.json")); }
             catch (FormatException) { }
             catch (IOException) { }
-            if (st == null || Json.Bool(st, "imported") != true)
+            catch (InvalidOperationException) { }
+            bool imported = st != null && Json.Bool(st, "imported") == true;
+            DiskFate fate = UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo);
+            o.LogOnly("the distro's disk: imported " + (imported ? "yes" : "no") + ", brought back from kept data " + (UninstallKeptDisk.Adopted ? "yes" : "no")
+                + ", Setup's undo " + (UninstallKeptDisk.SetupUndo ? "yes" : "no") + ": " + (fate == DiskFate.Drop ? "goes" : "kept"));
+            if (fate == DiskFate.Drop)
             {
-                o.Say(Paths.DistroDisk + " was never recorded as imported (an import that didn't finish); it goes with " + Paths.ProgramData);
+                o.Say(Paths.DistroDisk + " was never imported and is this first install's own (Setup's undo, nothing brought back); it goes with " + Paths.ProgramData);
                 return null;
             }
             string dir = Paths.ProgramData + "-kept-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);

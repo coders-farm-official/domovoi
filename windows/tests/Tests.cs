@@ -1496,6 +1496,32 @@ static partial class Tests
             Func<UninstallStep, string> distro = s => s.Kind == UninstallKind.UnregisterDistro ? "not unregistered" : null;
             Eq(1, RunPlan(plan, distro, 1, out left, out ran), "a critical step still stops");
         });
+        Run("uninstall disk: kept unless it is certainly a first install's own throwaway (2026-12-07 VM test)", delegate
+        {
+            // diskExists, imported, adopted, setupUndo
+            Eq(DiskFate.None, UninstallDisk.Decide(false, false, false, true), "no disk");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, false), "imported");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, true), "imported, Setup's undo");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, false), "brought back from kept data, never imported");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, true), "the undo of an install that brought kept data back");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, false, false), "never imported, not Setup's undo (keep or remove everything)");
+            Eq(DiskFate.Drop, UninstallDisk.Decide(true, false, false, true), "never imported, nothing brought back, Setup's undo: the only drop");
+            // The undo of an adopting install runs as keep-data, so even an
+            // imported, registered distro is released, not unregistered.
+            True(UninstallDisk.KeepData(false, true, true), "adopted + Setup's undo: keep data");
+            True(!UninstallDisk.KeepData(false, true, false), "adopted, the household's own Remove everything: as asked");
+            True(!UninstallDisk.KeepData(false, false, true), "a fresh first install's undo: remove");
+            True(UninstallDisk.KeepData(true, false, false), "keep asked: keep");
+        });
+        Run("install record: adopted_kept survives a round trip, and an old record has none", delegate
+        {
+            var l = FullLedger();
+            l.AdoptedKept = true;
+            True(Ledger.FromJson(l.ToJson()).AdoptedKept, "kept through JSON");
+            var d = FullLedger().ToJson();
+            d.Remove("adopted_kept");
+            True(!Ledger.FromJson(d).AdoptedKept, "a record from before: false");
+        });
         Run("runner: blocked plans stop at once", delegate
         {
             var l = FullLedger();

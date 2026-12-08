@@ -396,6 +396,40 @@ namespace Domovoi.Windows
         }
     }
 
+    // What the uninstall does with a distro disk still in
+    // C:\ProgramData\Domovoi\distro (UnregisterDistro's keep, or WSL no
+    // longer listing it): Keep moves it to a Domovoi-kept-<time> folder;
+    // Drop lets it go with C:\ProgramData\Domovoi. Keep unless it is
+    // certainly a throwaway: a disk DomovoiHost never recorded as imported,
+    // of a first install that brought nothing back, in Setup's own undo of
+    // that install (/SETUPUNDO=1, which Setup passes only when it found no
+    // Domovoi with data when it started, so the disk is this run's own).
+    // Anything else is kept: an imported disk, an adopted one (the kept
+    // data Setup brought back, AdoptedKept), and a never-imported disk
+    // under any other uninstall, "Remove everything" included (2026-12-07
+    // VM test: an adopted disk whose import failed was deleted). A few GB
+    // of empty disk kept is fine; a house lost isn't.
+    public enum DiskFate { None, Keep, Drop }
+
+    public static class UninstallDisk
+    {
+        public static DiskFate Decide(bool diskExists, bool imported, bool adopted, bool setupUndo)
+        {
+            if (!diskExists) return DiskFate.None;
+            if (imported || adopted) return DiskFate.Keep;
+            return setupUndo ? DiskFate.Drop : DiskFate.Keep;
+        }
+
+        // The keep-data uninstall instead of the asked "remove everything":
+        // Setup's own undo of an install that brought kept data back keeps
+        // it (the distro stopped, not unregistered, and its disk moved
+        // aside), even when the import finished.
+        public static bool KeepData(bool askedKeep, bool adopted, bool setupUndo)
+        {
+            return askedKeep || (adopted && setupUndo);
+        }
+    }
+
     public static class UninstallRunner
     {
         public const int ExitDone = 0;
