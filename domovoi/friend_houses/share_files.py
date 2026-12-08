@@ -701,9 +701,12 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
     <friend>/ under a clean name, and marked as received. Never opened."""
     from web.backend.api.files_security import DOCUMENTS_LIBRARY_ID
 
+    from domovoi.friend_houses import share_transfer
+
     shares = _shares()
     part = shares._inbox() / f"{sid.hex()}-{idx}.part"
     dest: Path | None = None
+    keep = False
     try:
         size, digest = ctx["index"][idx]
         if part.stat().st_size != size:
@@ -746,6 +749,14 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
             pass
         return True
     except Exception as e:  # noqa: BLE001 — that file is refused; the share goes on
+        if share_transfer.is_transient(e):
+            if dest is not None:
+                try:
+                    dest.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            keep = True  # tried again later (the database's connection limit, ...)
+            raise share_transfer.Transient(type(e).__name__) from e
         log.info("Friend Houses: a received file was refused (%s)", type(e).__name__)
         if dest is not None:
             try:
@@ -757,10 +768,11 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
                                  "AND state = 'pending'"), {"i": sid, "x": idx})
         return False
     finally:
-        try:
-            part.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if not keep and part.exists():
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 # ─── "Make my own copy" ───────────────────────────────────────────────────

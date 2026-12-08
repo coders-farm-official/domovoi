@@ -1001,8 +1001,11 @@ async def _on_state(friend: Any, st: sw.State) -> bool:
         if state in ENDED:
             return True
         if direction == "out":
-            if st.state == "accepted" and state in ("offered", "waiting"):
-                await s.execute(text("UPDATE friend_shares SET state = 'waiting', accepted_by = :b, accepted_at = now(), "
+            if st.state == "accepted" and state in ("offered", "waiting", "accepted", "moving", "paused"):
+                # The first accept, or (after a send) the friend asking again
+                # for what didn't land there: it moves again, only the rest.
+                await s.execute(text("UPDATE friend_shares SET state = 'waiting', "
+                                     "accepted_by = coalesce(accepted_by, :b), accepted_at = coalesce(accepted_at, now()), "
                                      "updated_at = now(), expires_at = now() + make_interval(days => :d) WHERE id = :i"),
                                 {"b": friend.local_name[:60], "d": EXPIRE_DAYS, "i": st.share_id})
                 if st.have:
@@ -1012,7 +1015,17 @@ async def _on_state(friend: Any, st: sw.State) -> bool:
                 why = dw.REASON_CODES.get(_reason(st.reason)) if st.reason else None
                 await _end(s, st.share_id, "declined", reason=why or "declined", by=friend.local_name)
                 _stop_transfer(st.share_id)
-            elif st.state in ("cancelled", "expired", "failed", "done"):
+            elif st.state == "done":
+                # The friend's house says every item landed (or was refused
+                # with a reason): only now is it "up to date".
+                await s.execute(text(
+                    "UPDATE friend_share_items SET state = 'done' WHERE share_id = :i AND state = 'pending'"),
+                    {"i": st.share_id})
+                await s.execute(text(
+                    "UPDATE friend_shared_photos SET state = 'here', updated_at = now() WHERE share_id = :i "
+                    "AND direction = 'out' AND state = 'offered'"), {"i": st.share_id})
+                await _end(s, st.share_id, "done", reason=None, by=friend.local_name)
+            elif st.state in ("cancelled", "expired", "failed"):
                 await _end(s, st.share_id, st.state, reason=dw.REASON_CODES.get(_reason(st.reason)),
                            by=friend.local_name)
                 _stop_transfer(st.share_id)
@@ -1382,6 +1395,8 @@ def sentence(r: dict[str, Any]) -> str:
                 f"{pp.count(n, 'photo', 'photos')}, about {_size(r['total_bytes'])}.")
     if state == "checking":
         return f"Waiting for an adult to check {pp.count(r.get('held', 0), 'photo', 'photos')}."
+    if state == "accepted" and out:
+        return f"Sent. Waiting for {friend} to say everything arrived."
     if state in ("waiting", "accepted"):
         return "Waiting for a direct connection." + (f" {why}" if why else "")
     if state == "moving":

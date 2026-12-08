@@ -950,3 +950,90 @@ def test_counted_sentences_say_one_and_many_right() -> None:
     assert shares.sentence({**base, "direction": "out", "state": "moving", "items_done": 0}) == \
         "Sending: 0 of 1 photo."
     assert shares.sentence({**base, "state": "checking", "held": 1}) == "Waiting for an adult to check 1 photo."
+
+
+# ─── Testing r17 ─────────────────────────────────────────────────────────
+
+
+async def test_r17_landing_is_bounded_and_a_transient_failure_is_tried_again(monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(st, "LAND_RETRIES", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(st, "_LAND_SEM", {})
+    live = {"now": 0, "max": 0}
+    calls: dict[int, int] = {}
+
+    async def fn(sid, idx, ctx):
+        live["now"] += 1
+        live["max"] = max(live["max"], live["now"])
+        try:
+            await asyncio.sleep(0.01)
+            calls[idx] = calls.get(idx, 0) + 1
+            if idx == 0 and calls[idx] < 3:
+                raise st.Transient("TooManyConnectionsError")
+            if idx == 1:
+                raise st.Transient("DecoderBusy")       # never gets better
+            return True
+        finally:
+            live["now"] -= 1
+
+    got = await asyncio.gather(*(st.land_bounded(fn, b"s" * 16, i, {}) for i in range(10)))
+    assert live["max"] <= st.LAND_AT_ONCE
+    assert got[0] is True and calls[0] == 3              # tried again, then landed
+    assert got[1] is False and calls[1] == 4             # every try, then left pending (asked for again)
+    assert all(got[2:])
+
+    class TooManyConnectionsError(Exception):
+        pass
+
+    wrapped = RuntimeError("db")
+    wrapped.orig = TooManyConnectionsError()
+    assert st.is_transient(wrapped) and not st.is_transient(ValueError("damaged"))
+
+
+async def test_r17_a_busy_decoder_keeps_the_photo_pending_with_its_file(fh, monkeypatch) -> None:
+    data = _jpeg()
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), data)])
+    await _deliver(fh, env)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+
+    async def busy(_data):
+        raise photo_decoder.DecoderBusy("no decoder yet")
+
+    monkeypatch.setattr(photo_decoder, "DECODER", busy)
+    inbox = fh.tmp / "fh" / "direct" / "in"
+    inbox.mkdir(parents=True, exist_ok=True)
+    part = inbox / f"{offer.share_id.hex()}-0.part"
+    part.write_bytes(data)
+    ctx = {"index": [(len(data), pp.hashlist_digest(data))], "resize": True, "friend_name": "The Smiths",
+           "house_key": fh.them.house_key, "friend_id": "fthem", "album_name": None, "album_id": None,
+           "space_id": None}
+    with pytest.raises(st.Transient):
+        await st.land(offer.share_id, 0, ctx)
+    assert part.exists()
+    assert (await _q("SELECT state FROM friend_share_items WHERE share_id = :i", i=offer.share_id))[0][0] == "pending"
+
+
+async def test_r17_the_sender_is_up_to_date_only_when_the_friend_says_everything_landed(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
+    sid = bytes.fromhex(out["id"])
+
+    async def state(s_, have=()):
+        env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key,
+                        body=sw.encode_state(sw.State(sid, s_, 0, tuple(have))), epoch=b"\x09" * 8,
+                        seq=secrets.randbelow(10 ** 6) + 10, sent_at=int(time.time()))
+        await _deliver(fh, env)
+
+    await state("accepted")
+    # The link finished: the sender waits for the friend's word.
+    await _q("UPDATE friend_shares SET state = 'accepted' WHERE id = :i", i=sid)
+    card = next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"] if c["id"] == out["id"])
+    assert card["text"] == "Sent. Waiting for The Smiths to say everything arrived."
+    # The friend asks again for what didn't land (item 1): it moves again.
+    await state("accepted", have=(0,))
+    assert (await _state_of(sid))[0] == "waiting"
+    rows = await _q("SELECT idx, state FROM friend_share_items WHERE share_id = :i ORDER BY idx", i=sid)
+    assert rows == [(0, "have"), (1, "pending")]
+    await state("done")
+    assert (await _state_of(sid))[0] == "done"
+    assert (await _q("SELECT state FROM friend_share_items WHERE share_id = :i AND idx = 1", i=sid))[0][0] == "done"

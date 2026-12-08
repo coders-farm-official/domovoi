@@ -177,13 +177,11 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
                 st = (await s.execute(text("SELECT state FROM friend_shares WHERE id = :i"), {"i": sid})).scalar()
                 if st not in shares.LIVE:
                     return  # it ended meanwhile (cancelled, expired): nothing comes back to life
-                await s.execute(text(
-                    "UPDATE friend_share_items SET state = 'done' WHERE share_id = :i AND state = 'pending'"),
-                    {"i": sid})
-                await s.execute(text(
-                    "UPDATE friend_shared_photos SET state = 'here', updated_at = now() WHERE share_id = :i "
-                    "AND direction = 'out' AND state = 'offered'"), {"i": sid})
-                await shares._end(s, sid, "done", reason=None, by=None)
+                # Sent: "done" waits for the friend's house to say every item
+                # landed (it asks again for any that didn't).
+                await s.execute(text("UPDATE friend_shares SET state = 'accepted', reason = NULL, "
+                                     "updated_at = now() WHERE id = :i AND state <> ALL(:ended)"),
+                                {"i": sid, "ended": list(shares.ENDED)})
             log.info("Friend Houses: %s sent to %s", purpose, f.name)
             return
         reason = "daily_limit" if paused else str(got.get("reason") or "no_packets")
@@ -297,6 +295,7 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
         if _LANDING:
             await asyncio.gather(*list(_LANDING), return_exceptions=True)
     moved = int(out.get("bytes") or 0) if isinstance(out, dict) else 0
+    done_here = str(out.get("share") or "") if isinstance(out, dict) and out.get("ev") == "received" else ""
     async with _db() as s:
         for w in waiting:
             left = int((await s.execute(text(
@@ -305,7 +304,19 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
             st = (await s.execute(text("SELECT state FROM friend_shares WHERE id = :i"), {"i": w["id"]})).scalar()
             if left == 0 and st == "moving":
                 await _shares()._end(s, w["id"], "done", reason=None, by=None)
+                # Every item landed or was refused with a reason: the friend
+                # hears so, and only then says "up to date".
+                await _shares()._queue_state(s, w["id"], f.house_key, "done")
                 log.info("Friend Houses: %s from %s arrived", purpose, f.name)
+            elif st == "moving" and done_here == w["id"].hex():
+                # The link finished but some items didn't land yet: ask for
+                # them again (the sender resends only what isn't held here).
+                held = [int(r[0]) for r in await s.execute(text(
+                    "SELECT idx FROM friend_share_items WHERE share_id = :i AND state IN ('done', 'have', 'refused')"),
+                    {"i": w["id"]})]
+                await s.execute(text("UPDATE friend_shares SET state = 'waiting', updated_at = now() WHERE id = :i"),
+                                {"i": w["id"]})
+                await _shares()._queue_state(s, w["id"], f.house_key, "accepted", 0, tuple(held))
             elif st == "moving":
                 pause = w["id"] in paused
                 await s.execute(text("UPDATE friend_shares SET state = :st, reason = :r, updated_at = now() "
@@ -366,9 +377,9 @@ def on_helper_event(msg: dict[str, Any]) -> None:
         if ctx.get("purpose") == "files":
             from domovoi.friend_houses import share_files
 
-            _spawn(share_files.land(bytes.fromhex(sid), item, ctx))
+            _spawn(land_bounded(share_files.land, bytes.fromhex(sid), item, ctx))
         else:
-            _spawn(land(bytes.fromhex(sid), item, ctx))
+            _spawn(land_bounded(land, bytes.fromhex(sid), item, ctx))
 
 
 def _on_sent(msg: dict[str, Any]) -> None:
@@ -386,6 +397,60 @@ def _on_sent(msg: dict[str, Any]) -> None:
     if ctx["bytes"] > ctx["room"]:
         ctx["paused"] = True
         _cancel_attempt(ctx["friend_id"])
+
+
+# Landing is bounded (Testing r17: 17 of 200 photos were "refused" with
+# TooManyConnectionsError within 30 ms, during the decoder's first build):
+# a few at a time, and a transient failure (the database's connection
+# limit, the decoder busy or still building) is tried again later, never
+# refused. After the last try the item stays pending: the share is not
+# complete, and the friend's house is asked for it again.
+LAND_AT_ONCE = 3
+LAND_RETRIES: tuple[float, ...] = (2.0, 5.0, 15.0, 30.0, 60.0)
+_LAND_SEM: dict[str, asyncio.Semaphore] = {}
+_TRANSIENT = frozenset({"TooManyConnectionsError", "ConnectionDoesNotExistError", "CannotConnectNowError",
+                        "InterfaceError", "OperationalError", "PoolTimeout", "TimeoutError",
+                        "ConnectionRefusedError", "DecoderBusy"})
+
+
+class Transient(Exception):
+    """Landing failed for a reason that passes (try again; never refuse)."""
+
+
+def is_transient(e: BaseException) -> bool:
+    seen: set[int] = set()
+    cur: BaseException | None = e
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if type(cur).__name__ in _TRANSIENT:
+            return True
+        orig = getattr(cur, "orig", None)
+        if isinstance(orig, BaseException) and type(orig).__name__ in _TRANSIENT:
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _land_sem() -> asyncio.Semaphore:
+    sem = _LAND_SEM.get("sem")
+    if sem is None:
+        sem = _LAND_SEM["sem"] = asyncio.Semaphore(LAND_AT_ONCE)
+    return sem
+
+
+async def land_bounded(fn: Any, sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
+    """``fn`` (a photo's or a file's landing), a few at a time, tried
+    again after a transient failure."""
+    for wait in (*LAND_RETRIES, None):
+        async with _land_sem():
+            try:
+                return await fn(sid, idx, ctx)
+            except Transient:
+                if wait is None:
+                    log.info("Friend Houses: a received item couldn't be landed yet; it will be asked for again")
+                    return False
+        await asyncio.sleep(wait)
+    return False
 
 
 def _spawn(coro: Any) -> None:
@@ -438,6 +503,7 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
 
     shares = _shares()
     part = shares._inbox() / f"{sid.hex()}-{idx}.part"
+    keep = False
     try:
         size, digest = ctx["index"][idx]
         # The size first (never read a file bigger than the decoder takes),
@@ -463,16 +529,20 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
                                                   taken=taken, offset_min=0)
         return await _store(sid, idx, ctx, photo_id, taken, out, ext)
     except Exception as e:  # noqa: BLE001 — that photo is refused; the share goes on
+        if is_transient(e):
+            keep = True  # the file stays for the next try
+            raise Transient(type(e).__name__) from e
         log.info("Friend Houses: a received photo was refused (%s)", type(e).__name__)
         async with _db() as s:
             await s.execute(text("UPDATE friend_share_items SET state = 'refused' WHERE share_id = :i AND idx = :x "
                                  "AND state = 'pending'"), {"i": sid, "x": idx})
         return False
     finally:
-        try:
-            part.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if not keep:
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def reserve_name(folder: Path, taken: int, ext: str) -> Path:
