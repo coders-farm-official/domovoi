@@ -18,6 +18,9 @@ to Domovoi, or what it answered, because of a turn:
 * the satellites' logs kept on this server
   (``~/.domovoi/satellite-logs/<room>.log``, ``satellite_health.RetainedLog``),
   which quote every utterance (``heard: …``) and every reply.
+* the call log (``dropin_calls``, 1.6.0 calls): who called whom, from
+  which room, when and how it ended (never sound). Kept as long as voice
+  history (design note CALLS.md 6.4); a call still going is never deleted.
 
 "Keep voice history" (``settings.voice_history_keep``: 30, 90 — the
 default — or 365 days, or forever) bounds all four. :func:`prune_before`
@@ -111,6 +114,7 @@ STORES = (
     "sessions_deleted",
     "sessions_trimmed",
     "satellite_log_lines",
+    "call_log",
 )
 
 _NIL_UUID = "00000000-0000-0000-0000-000000000000"
@@ -180,6 +184,13 @@ _DELETE_BATCH = {
     # older, and so is anything a turn parked in it. conversation_log rows
     # still pointing at it lose the pointer (ON DELETE SET NULL). V030
     # indexes last_activity for this.
+    # The call log (V001, grown by V114): a finished call older than the
+    # cutoff. One still going (no end) stays.
+    "call_log": text(
+        "DELETE FROM dropin_calls WHERE id = ANY(ARRAY("
+        "SELECT id FROM dropin_calls WHERE started_at < :cutoff AND ended_at IS NOT NULL "
+        "ORDER BY started_at LIMIT :n))"
+    ),
     "sessions_deleted": text(
         "DELETE FROM sessions WHERE id = ANY(ARRAY("
         "SELECT id FROM sessions WHERE last_activity < :cutoff "
@@ -260,7 +271,7 @@ async def prune_before(
         else:
             await asyncio.sleep(0)
 
-    for store in ("conversation_log", "intents_log", "sessions_deleted"):
+    for store in ("conversation_log", "intents_log", "call_log", "sessions_deleted"):
         while True:
             async with session_scope() as s:
                 result = await s.execute(_DELETE_BATCH[store], {"cutoff": cutoff, "n": n})

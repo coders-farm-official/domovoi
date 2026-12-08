@@ -334,6 +334,46 @@
       "note": "action routing guard"
     },
     {
+      "utterance": "call the kitchen",
+      "handler": "dropin",
+      "path": "fast",
+      "tags": ["action"],
+      "note": "1.6.0 calls (CALLS.md 2.4): 'call <room>' is another way to say 'drop in on <room>'"
+    },
+    {
+      "utterance": "call mom",
+      "handler": "dropin",
+      "path": "fast",
+      "tags": ["action"],
+      "note": "1.6.0 calls: 'call <person>' rings their phones; who X is decides it, never a model"
+    },
+    {
+      "utterance": "ring dad's phone",
+      "handler": "dropin",
+      "path": "fast",
+      "tags": ["action"],
+      "note": "1.6.0 calls: 'ring <person>'s phone' is the person, whatever else shares the name"
+    },
+    {
+      "utterance": "remember to call mom",
+      "handler": "memory",
+      "path": "fast",
+      "tags": ["action"],
+      "note": "1.6.0 calls bait: the anchored call pattern never takes 'remember to call' (the memory path)"
+    },
+    {
+      "utterance": "what's the song called",
+      "handler": "music",
+      "tags": ["action"],
+      "note": "1.6.0 calls bait: 'called' at the end is no call"
+    },
+    {
+      "utterance": "call mom in 10 minutes",
+      "handler": "reminder",
+      "tags": ["action"],
+      "note": "1.6.0 calls bait: a call with a time is a reminder's words, never a call now"
+    },
+    {
       "utterance": "how is the wifi doing",
       "handler": "wifi",
       "tags": ["action"],

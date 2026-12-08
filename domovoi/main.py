@@ -11826,26 +11826,28 @@ async def calls_audio(ws: WebSocket, call_id: str) -> None:
         return
     verdict, dev = gate
     reg = calls.registry(ws.app)
-    if reg.pending_audio(call_id, dev.device_id) is None:
-        await _refuse_ws(ws, "no_such_call", f"{what}: no answered call for this phone")
-        return
     fingerprint = calls.house_fingerprint()
     if fingerprint is None:
         await _refuse_ws(ws, "identity_unavailable", f"{what}: no server identity")
+        return
+    # Used up here, before the proof: one socket per call id, whatever
+    # happens next.
+    call = reg.reserve_audio(call_id, dev.device_id)
+    if call is None:
+        await _refuse_ws(ws, "no_such_call", f"{what}: no answered call for this phone")
         return
     await ws.accept()
     if not await calls.prove(ws, context=calls.AUDIO_CONTEXT, subject=call_id, ring_key=dev.ring_key,
                              fingerprint=fingerprint):
         reg.limiter.fail(dev.device_id)
-        reg.fail_audio(call_id, dev.device_id)
+        reg.fail_audio(call)
         try:
             await ws.close(code=calls.CLOSE_PROOF, reason=calls.PROOF_REASON)
         except Exception:  # noqa: BLE001 — already gone
             pass
         return
     reg.limiter.ok(dev.device_id)
-    call = reg.claim_audio(call_id, dev.device_id)
-    if call is None:
+    if not reg.audio_proven(call):
         try:
             await ws.send_text(json.dumps({"type": "error", "code": "call_gone"}))
             await ws.close(code=1008, reason="call_gone")

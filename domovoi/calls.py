@@ -167,11 +167,12 @@ class ProofLimiter:
 
 
 async def prove(ws: Any, *, context: str, subject: str, ring_key: bytes, fingerprint: str,
-                window: float = PROOF_WINDOW_SEC) -> bool:
+                window: float | None = None) -> bool:
     """Send a fresh challenge on an accepted socket and wait for the
     phone's signature over it. True only for a good signature within
     ``window`` seconds. The challenge is made here, used once and
     forgotten."""
+    window = PROOF_WINDOW_SEC if window is None else window
     challenge = new_challenge()
     try:
         await ws.send_text(json.dumps({"type": "challenge", "challenge": challenge}))
@@ -423,7 +424,7 @@ class CallRegistry:
         """The room hung up while it rang (or before the answering phone's
         audio opened). Returns the call it stopped."""
         call = self.room_ringing(room_id)
-        if call is None or call.state not in ("ringing", "answered"):
+        if call is None or call.state not in ("ringing", "answered", "opening"):
             return None
         call.state = "ended"
         call.outcome = "cancelled"
@@ -444,20 +445,31 @@ class CallRegistry:
             return None
         return call
 
-    def claim_audio(self, call_id: str, device_id: str) -> PersonCall | None:
-        """Use the call id up: the one audio socket the call gets."""
+    def reserve_audio(self, call_id: str, device_id: str) -> PersonCall | None:
+        """Use the call id up: the one audio socket the call gets, opened
+        in time by the device that answered. The proof comes next
+        (:meth:`audio_proven` or :meth:`fail_audio`)."""
         call = self.pending_audio(call_id, device_id)
         if call is None:
             return None
-        call.state = "open"
+        call.state = "opening"
         return call
 
-    def fail_audio(self, call_id: str, device_id: str) -> None:
-        """The answering phone's audio socket failed its proof: the call id
-        is spent and the call won't open."""
-        call = self.pending_audio(call_id, device_id)
-        if call is not None and call.audio is not None:
-            call.state = "ended"
+    @staticmethod
+    def audio_proven(call: PersonCall) -> bool:
+        """The reserved socket proved its ring key: the call may open,
+        unless the room hung up meanwhile."""
+        if call.state != "opening" or call.audio is None or call.audio.done():
+            return False
+        call.state = "open"
+        return True
+
+    @staticmethod
+    def fail_audio(call: PersonCall) -> None:
+        """The answering phone's audio socket failed its proof: the call
+        won't open."""
+        call.state = "ended"
+        if call.audio is not None and not call.audio.done():
             call.audio.set_result(None)
 
 
@@ -531,24 +543,43 @@ async def _say(room: Any, text: str) -> None:
         log.debug("calls: line to %s not said (%s)", getattr(room, "room_id", "?"), type(e).__name__)
 
 
-async def _ringback(room: Any, call: PersonCall) -> None:
+async def _ringback(room: Any, call: PersonCall, stop: asyncio.Event) -> None:
     """The soft ringback, every few seconds, while it rings. A beat first,
-    so the room's "Calling Mom." finishes."""
+    so the room's "Calling Mom." finishes. Stopped by ``stop``, never
+    cancelled: a cue cut off halfway would leave the room's satellite
+    waiting for the end of a reply."""
     from domovoi.dropin_chimes import RINGBACK_PCM
 
     play = getattr(room, "say_call_line", None)
     if play is None:
         return
-    try:
-        await asyncio.sleep(1.0)
-        while call.state == "ringing":
-            try:
-                await play(None, pcm=RINGBACK_PCM)
-            except Exception:  # noqa: BLE001 — skip this one
-                pass
-            await asyncio.sleep(RINGBACK_EVERY_SEC)
-    except asyncio.CancelledError:
+
+    async def pause(sec: float) -> bool:
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=sec)
+            return False
+        except asyncio.TimeoutError:
+            return True
+
+    if not await pause(1.0):
         return
+    while call.state == "ringing" and not stop.is_set():
+        try:
+            await play(None, pcm=RINGBACK_PCM)
+        except Exception:  # noqa: BLE001 — skip this one
+            pass
+        if not await pause(RINGBACK_EVERY_SEC):
+            return
+
+
+async def _stop_ringback(task: asyncio.Task[None] | None, stop: asyncio.Event) -> None:
+    stop.set()
+    if task is None:
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+    except Exception:  # noqa: BLE001 — a cue that hung: let it go
+        pass
 
 
 async def _log(fn: Any, *args: Any, **kw: Any) -> Any:
@@ -580,28 +611,30 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
     timeout = float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
     call.ring_until = datetime.now(timezone.utc) + timedelta(seconds=timeout)
     ring_task: asyncio.Task[None] | None = None
+    stop_ring = asyncio.Event()
     opened = False
     try:
         call.log_id = await _log(calls_store.log_person_call, room_id=call.room_id, person_id=call.person_id,
                                  caller_person_id=call.caller_person_id)
         reachable = reg.reachable(sorted(call.rung))
         call.rung = set(reachable)
-        if not reachable:
-            call.finish("unreachable")
-        else:
+        sent: list[str] = []
+        if reachable:
             event = {"type": "ring", "call_id": call.call_id,
                      "from": {"kind": "room", "room_id": call.room_id, "label": call.room_label},
                      "ring_until": call.ring_until.isoformat()}
             sent = [d for d in reachable if await reg.lines[d].send(event)]
             call.rung = set(sent)
-            if not sent:
-                call.finish("unreachable")
+        if not sent:
+            call.state = "ended"
+            call.finish("unreachable")
+        else:
             # The room's music steps aside while it rings (as a rung room's
             # does); it comes back if the call doesn't open.
             suppress = getattr(room, "_suppress_music_for", None)
             if suppress is not None:
                 await suppress(room)
-            ring_task = asyncio.ensure_future(_ringback(room, call))
+            ring_task = asyncio.ensure_future(_ringback(room, call, stop_ring))
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
             while not call.done.is_set():
@@ -628,9 +661,8 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
                     if line is not None and d != call.answered_by:
                         await line.send({"type": "ring_cancel", "call_id": call.call_id,
                                          "reason": "caller_ended"})
-        if ring_task is not None:
-            ring_task.cancel()
-            ring_task = None
+        await _stop_ringback(ring_task, stop_ring)
+        ring_task = None
 
         if call.outcome == "answered":
             if call.log_id is not None:
@@ -639,7 +671,9 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             await _say(room, f"{who} answered.")
             peer = None
             if call.audio is not None:
-                left = max(0.0, call.audio_deadline - asyncio.get_running_loop().time())
+                # The answering phone's socket, its proof and the bridge
+                # all fit in the window (plus the proof's own).
+                left = max(0.0, call.audio_deadline - asyncio.get_running_loop().time()) + PROOF_WINDOW_SEC
                 try:
                     peer = await asyncio.wait_for(asyncio.shield(call.audio), timeout=left)
                 except asyncio.TimeoutError:
@@ -674,8 +708,7 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
     except Exception as e:  # noqa: BLE001 — a call that broke ends plainly
         log.warning("calls: the call from %s failed (%s)", call.room_id, type(e).__name__)
     finally:
-        if ring_task is not None:
-            ring_task.cancel()
+        stop_ring.set()
         reg.close_call(call)
         log.info("calls: %s rang a person: %s", call.room_id, "opened" if opened else (call.outcome or "ended"))
 

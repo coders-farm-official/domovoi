@@ -147,11 +147,12 @@ def test_fast_paths_are_normalized_and_compiled() -> None:
             # a regex whose match also asks the cached title index whether
             # the turn is a document's (handlers/documents.py, D7 review),
             # or Friend Houses' friend-led one (the friend names it last read),
-            # or the intercom's "tell <a name the house knows> …".
+            # or the intercom's "tell <a name the house knows> …", or the
+            # drop-in's "call <a name>" (1.6.0 calls).
             assert isinstance(fp.pattern, re.Pattern) or (
                 h.plugin_slug is None
                 and type(fp.pattern).__name__ in (
-                    "_ClaimingPattern", "GroupPlacePattern", "_FriendLed", "_KnownTarget",
+                    "_CallPattern", "_ClaimingPattern", "GroupPlacePattern", "_FriendLed", "_KnownTarget",
                     "_RoomNamed", "_TimeInARoom")
                 and isinstance(fp.pattern.pattern, str)
             ), (h.name, fp.pattern)
