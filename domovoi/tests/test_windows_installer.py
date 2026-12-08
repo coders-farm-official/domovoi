@@ -929,9 +929,9 @@ def test_the_update_mode_asks_nothing_and_never_uninstalls():
     ports = _pascal_block(s, "function ResolvePorts")
     assert ports.index("if UpdateMode then") < ports.index("TaskDialogMsgBox")
     pre = _pascal_block(s, "function RunPreflight")
-    assert pre.index("if UpdateMode then") < pre.index("if MsgBox(")
+    assert pre.index("if UpdateMode then") < pre.index("if SuppressibleMsgBox(")
     wait = _pascal_block(s, "function WaitForHost")
-    assert wait.index("if UpdateMode then") < wait.index("if MsgBox(")
+    assert wait.index("if UpdateMode then") < wait.index("if SuppressibleMsgBox(")
     # The undo question is never asked in update mode, and UndoOnExit is
     # only ever set by it.
     step = _pascal_block(s, "procedure CurStepChanged")
@@ -1060,6 +1060,68 @@ def test_a_failed_setup_over_an_existing_domovoi_keeps_it():
     assert "if not UninstallKeepData and (ExpandConstant('{param:setupundo|0}') <> '1') then" in silent
     assert "UninstallKeepData := True;" in silent
     assert "UninstallKeepData := Choice = IDYES;" in uninit
+
+
+def test_a_silent_setup_runs_through_and_comes_back_silent():
+    """The 2026-12-07 VM test: a /VERYSILENT /SUPPRESSMSGBOXES
+    /internet=always first install stopped at the internet page ("Failed to
+    proceed to next wizard page": its Next waited for a click), came back
+    after the restart as the full wizard, and stood at the Linux system's
+    Retry / Copy logs / Stop and at the uninstaller's notice."""
+    s = SCRIPT.read_text(encoding="ascii")
+    code = s.split("[Code]", 1)[1]
+    # /internet= picks the radio (so Next is enabled), only a valid answer.
+    param = _pascal_block(s, "function InternetParam")
+    assert "(Result <> 'always') and (Result <> 'sometimes') and (Result <> 'never')" in param
+    assert "Result := InternetParam;" in _pascal_block(s, "function InternetAnswer")
+    page = _pascal_block(s, "procedure CurPageChanged")
+    internet = page[page.index("else if CurPageID = InternetPage.ID then"):]
+    internet = internet[: internet.index("WizardForm.NextButton.Enabled :=")]
+    for radio, word in (("RadioAlways", "always"), ("RadioSometimes", "sometimes"), ("RadioNever", "never")):
+        assert f"InternetParam = '{word}' then\n      {radio}.Checked := True" in internet
+    # The resume after a restart runs the way this Setup was started.
+    switches = _pascal_block(s, "function ResumeSwitches")
+    for flag in ("/SILENT", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG"):
+        assert f"'{flag}'" in switches
+    assert "'-resume'" in switches and "AddQuotes(" in switches
+    entry = _pascal_block(s, "function CreateRunOnceEntry")
+    assert "AddQuotes(ResumeExe) + ResumeSwitches + ' /resume=1 /internet=' + InternetAnswer" in entry
+    # Every question an install can stop at takes its safe answer when
+    # message boxes are suppressed: Stop, Cancel, No.
+    retry = _pascal_block(s, "function RetryOrStop")
+    assert "SuppressibleTaskDialogMsgBox(Instruction, Text + #13#10#13#10 + LogsHint, mbError, MB_ABORTRETRYIGNORE, ['Retry', 'Copy logs', 'Stop Setup'], 0, IDABORT)" in retry
+    assert "MB_RETRYCANCEL, ['Retry', CancelLabel], 0, IDCANCEL)" in _pascal_block(s, "function ResolvePorts")
+    pre = _pascal_block(s, "function RunPreflight")
+    assert "mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY then" in pre
+    assert pre.count("0, IDABORT);") == 2 and "['Check again', 'Cancel Setup'], 0, IDCANCEL)" in pre
+    assert "mbConfirmation, MB_YESNO, IDNO) <> IDYES then" in _pascal_block(s, "function WaitForHost")
+    install = code[: code.index("function InitializeUninstall")]
+    for line in install.splitlines():
+        t = line.strip()
+        if "MsgBox(" in t and "Suppressible" not in t:
+            # Only what the household clicked for (Copy logs, Stop Setup),
+            # and the resume copy's question, which a silent run never asks
+            # (ArrangeResume: Stop := UpdateMode or WizardSilent).
+            assert ("logs" in t) or t.startswith("Stop := MsgBox('Stop Setup now?") or t.startswith("Stop := TaskDialogMsgBox('Setup couldn''t copy itself"), t
+    # The uninstaller's notices: never in a silent run; the log has them.
+    notice = _pascal_block(s, "procedure UninstallNotice")
+    assert notice.index("if UninstallSilent then") < notice.index("SuppressibleTaskDialogMsgBox(")
+    assert "Log('Uninstall notice (silent run, not shown): '" in notice
+
+
+def test_a_failed_finish_page_shows_all_its_text():
+    """The finish page after a failure (2026-12-07 VM test): the setup
+    code's hidden controls still took their room, so the logs' note ran
+    off the page under Copy logs. A failure lays out the note, then the
+    button, kept inside the page."""
+    s = SCRIPT.read_text(encoding="ascii")
+    lay = _pascal_block(s, "procedure LayoutFinishControls")
+    fail = lay[lay.index("if not CodeTitle.Visible and not OpenButton.Visible then"): lay.index("  { Tight:")]
+    assert fail.index("LanText.SetBounds(") < fail.index("LanText.AdjustHeight;") < fail.index("CopyLogsButton.SetBounds(")
+    assert "if Y + ScaleY(25) > WizardForm.FinishedPage.ClientHeight then" in fail
+    assert "Exit;" in fail
+    show = _pascal_block(s, "procedure ShowFinish")
+    assert show.index("CodeTitle.Visible := HasCode;") < show.index("OpenButton.Visible := InstallOk;") < show.index("LayoutFinishControls;")
 
 
 def test_the_update_mode_after_review_round_1():

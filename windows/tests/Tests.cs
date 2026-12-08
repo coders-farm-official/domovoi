@@ -1474,12 +1474,27 @@ static partial class Tests
         {
             var l = FullLedger();
             var plan = UninstallPlan.Make(l, FullFacts(l));
-            Func<UninstallStep, string> rules = s => s.Kind == UninstallKind.RemoveFirewallRules ? "firewall rules Domovoi-Core-6370" : null;
-            Eq(3, RunPlan(plan, rules, 1, out left, out ran), "first run");
+            Func<UninstallStep, string> account = s => s.Kind == UninstallKind.DeleteAccount ? "the account is still signed in" : null;
+            Eq(3, RunPlan(plan, account, 1, out left, out ran), "first run");
             True(!ran.Any(s => s.Kind == UninstallKind.RemoveRecord), "the record stays");
-            Eq(3, RunPlan(plan, rules, 2, out left, out ran), "second run");
-            Eq(4, RunPlan(plan, rules, UninstallRunner.MaxRuns, out left, out ran), "third run finishes");
+            Eq(3, RunPlan(plan, account, 2, out left, out ran), "second run");
+            Eq(4, RunPlan(plan, account, UninstallRunner.MaxRuns, out left, out ran), "third run finishes");
+        });
+        Run("runner: firewall rules left over finish the run at once, listed by hand (2026-12-07 VM test)", delegate
+        {
+            var l = FullLedger();
+            var plan = UninstallPlan.Make(l, FullFacts(l));
+            Func<UninstallStep, string> rules = s => s.Kind == UninstallKind.RemoveFirewallRules ? "firewall rules Domovoi-Core-6370" : null;
+            Eq(4, RunPlan(plan, rules, 1, out left, out ran), "first run finishes");
+            True(ran.Any(s => s.Kind == UninstallKind.RemoveRecord), "the record goes");
             True(left.Single().HowToRemove().Contains("Remove-NetFirewallHyperVRule"), "how to remove it: " + left.Single().HowToRemove());
+            True(UninstallMessages.Leftovers(left).Contains("remove them by hand"), "says to remove them: " + UninstallMessages.Leftovers(left));
+            // With the account left too, the account still keeps it.
+            Func<UninstallStep, string> both = s => s.Kind == UninstallKind.RemoveFirewallRules ? "rules" : s.Kind == UninstallKind.DeleteAccount ? "account" : null;
+            Eq(3, RunPlan(plan, both, 1, out left, out ran), "the account keeps the uninstaller");
+            // Data: the critical steps still stop the run.
+            Func<UninstallStep, string> distro = s => s.Kind == UninstallKind.UnregisterDistro ? "not unregistered" : null;
+            Eq(1, RunPlan(plan, distro, 1, out left, out ran), "a critical step still stops");
         });
         Run("runner: blocked plans stop at once", delegate
         {
@@ -1494,6 +1509,9 @@ static partial class Tests
                 True(UninstallRunner.IsInert(k), "inert: " + k);
             foreach (var k in new[] { UninstallKind.DeleteAccount, UninstallKind.RemoveRights, UninstallKind.RemoveFirewallRules, UninstallKind.StopAccountProcesses, UninstallKind.UnregisterDistro, UninstallKind.StopService })
                 True(!UninstallRunner.IsInert(k), "not inert: " + k);
+            SeqEq(new[] { "RemoveFirewallRules" }, UninstallRunner.ByHand.Select(k => k.ToString()), "only the firewall rules are by hand");
+            foreach (var s in UninstallPlan.Make(FullLedger(), FullFacts(FullLedger())))
+                True(!(s.Critical && UninstallRunner.IsByHand(s.Kind)), "never a critical step: " + s.Kind);
         });
     }
     static void WslListing()
@@ -1570,6 +1588,41 @@ static partial class Tests
 
     static void FirewallFilter()
     {
+        Run("firewall: no Hyper-V firewall cmdlet, or no such rule, is nothing to remove (2026-12-07 VM test)", delegate
+        {
+            using (var ps = PowerShell.Create())
+            {
+                // Stand-ins only (never this PC's own firewall): a Hyper-V
+                // Get- that isn't there (a missing cmdlet is ObjectNotFound),
+                // and an mDNS Get- that says "not found" the way the CIM
+                // cmdlets do. The Remove- stand-ins fail if ever called.
+                ps.AddScript("function Get-NetFirewallHyperVRule { param($ErrorAction) Write-Error -Message 'The term Get-NetFirewallHyperVRule is not recognized' -Category ObjectNotFound -ErrorAction Stop }\n"
+                    + "function Get-NetFirewallRule { param($Name, $ErrorAction) Write-Error -Message ('No MSFT_NetFirewallRule objects found with property Name equal to ' + $Name) -Category ObjectNotFound -ErrorAction Stop }\n"
+                    + "function Remove-NetFirewallHyperVRule { param($Name) throw 'nothing to remove' }\n"
+                    + "function Remove-NetFirewallRule { param($Name) throw 'nothing to remove' }\n"
+                    + Firewall.ListScript() + "\n'listed'\n" + Firewall.RemoveScript() + "\n'removed-ok'");
+                var outp = ps.Invoke().Select(x => x.ToString()).ToList();
+                True(!ps.HadErrors, "no errors: " + string.Join("; ", ps.Streams.Error.Select(e => e.ToString()).ToArray()));
+                SeqEq(new[] { "listed", "removed-ok" }, outp, "nothing listed, nothing removed, no failure");
+            }
+            using (var ps = PowerShell.Create())
+            {
+                // Any other failure still fails the listing.
+                ps.AddScript("function Get-NetFirewallHyperVRule { param($ErrorAction) throw 'the firewall service is not running' }\n"
+                    + "function Get-NetFirewallRule { param($Name, $ErrorAction) }\n" + Firewall.ListScript());
+                bool threw = false;
+                try { ps.Invoke(); threw = ps.HadErrors; } catch (RuntimeException) { threw = true; }
+                True(threw, "a real failure is never 'no rules'");
+            }
+        });
+        Run("firewall: PowerShell's CLIXML errors come out as words", delegate
+        {
+            string clixml = "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><Obj S=\"progress\" RefId=\"0\"><TN RefId=\"0\"><T>System.Management.Automation.PSCustomObject</T></TN><MS><PR N=\"Record\"><AV>Preparing modules for first use.</AV></PR></MS></Obj>"
+                + "<S S=\"Error\">Get-NetFirewallHyperVRule : Access &amp; denied_x000D__x000A_</S><S S=\"Error\">    + CategoryInfo : PermissionDenied_x000D__x000A_</S></Objs>";
+            Eq("Get-NetFirewallHyperVRule : Access & denied + CategoryInfo : PermissionDenied", PsErrorText.Plain(clixml), "errors only");
+            Eq("plain text", PsErrorText.Plain("  plain text \r\n"), "not CLIXML: as it is");
+            True(PsErrorText.Plain("#< CLIXML\r\n<Objs><Obj S=\"progress\"></Obj></Objs>").Contains("only progress"), "progress only says so");
+        });
         Run("firewall cleanup removes only Domovoi's WSL rules (review #11, mutant M1)", delegate
         {
             var removed = RunAgainstFakeRules(Firewall.RemoveScript());
@@ -3011,7 +3064,8 @@ static partial class Tests
                 new UninstallLeftover(new UninstallStep(UninstallKind.DeleteService, Paths.ServiceName), "the DomovoiHost service is marked for deletion; it goes at the next restart"),
                 new UninstallLeftover(new UninstallStep(UninstallKind.RemoveFirewallRules, "Domovoi-*"), "firewall rules Domovoi-Dashboard-6369"),
             };
-            Eq("A few things could not be removed: Domovoi's background service and Domovoi's firewall rules. They hold none of your data and are safe to leave.",
+            Eq("A few things could not be removed: Domovoi's background service. They hold none of your data and are safe to leave. "
+                + "Domovoi's firewall rules could not be removed. They hold none of your data, but they still let devices on your home network reach those ports on this PC: remove them by hand when you can.",
                 UninstallMessages.Leftovers(left), "finished with leftovers");
             Eq("Windows was still using some of Domovoi, so these are still here: Domovoi's background service and Domovoi's firewall rules.",
                 UninstallMessages.StillThere(left), "not finished");

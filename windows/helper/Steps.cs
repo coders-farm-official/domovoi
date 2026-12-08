@@ -303,7 +303,7 @@ namespace Domovoi.Windows.Helper
                 if (p.ExitCode != 0)
                 {
                     string e;
-                    lock (err) e = err.ToString().Trim();
+                    lock (err) e = PsErrorText.Plain(err.ToString());
                     throw new InvalidOperationException("PowerShell failed (exit " + Inv.S(p.ExitCode) + "): " + (e.Length > 600 ? e.Substring(0, 600) : e));
                 }
                 return text;

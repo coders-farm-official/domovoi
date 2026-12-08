@@ -235,8 +235,17 @@ namespace Domovoi.Windows.Helper
 
                 case UninstallKind.RemoveFirewallRules:
                     Steps.PowerShell(Firewall.RemoveScript(), o);
-                    // Listing again must work: a failure is a leftover, never "removed".
-                    List<string> left = Steps.FirewallRuleNames(o);
+                    // Listing again must work: a failure is a leftover, never
+                    // "removed". Tried twice, a few seconds apart: the
+                    // firewall's provider can be busy right after removing.
+                    List<string> left;
+                    try { left = Steps.FirewallRuleNames(o); }
+                    catch (InvalidOperationException e)
+                    {
+                        o.LogOnly("listing the firewall rules again in 5 s: " + e.Message);
+                        Thread.Sleep(5000);
+                        left = Steps.FirewallRuleNames(o);
+                    }
                     if (left.Count > 0) return "firewall rules " + string.Join(", ", left.ToArray());
                     o.Say("removed the firewall rules " + s.Target);
                     return null;

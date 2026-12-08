@@ -73,7 +73,7 @@ namespace Domovoi.Windows
         public static string AddScript(List<FirewallRule> rules)
         {
             var sb = new StringBuilder();
-            sb.Append("$ErrorActionPreference = 'Stop'\n");
+            sb.Append(Head());
             sb.Append(RemoveBody());
             foreach (var r in rules)
             {
@@ -92,7 +92,26 @@ namespace Domovoi.Windows
 
         public static string RemoveScript()
         {
-            return "$ErrorActionPreference = 'Stop'\n" + RemoveBody();
+            return Head() + RemoveBody();
+        }
+
+        // The start of every script here: stop at the first real error, no
+        // progress records (they fill the error stream Steps.PowerShell
+        // reports), and Read-DomovoiRules, which runs one Get- and counts
+        // "nothing there" as an empty list instead of a failure: no such
+        // rule (ObjectNotFound, also a cmdlet this Windows doesn't have:
+        // CommandNotFoundException is ObjectNotFound) or no Hyper-V firewall
+        // class on this PC (MetadataError, NotImplemented). Anything else
+        // still throws: a failed listing is never "no rules" (2026-12-07 VM
+        // test: the uninstall's listing failed after the rules were gone).
+        static string Head()
+        {
+            return "$ErrorActionPreference = 'Stop'\n"
+                + "$ProgressPreference = 'SilentlyContinue'\n"
+                + "function Read-DomovoiRules([scriptblock]$Get) {\n"
+                + "  try { @(& $Get) }\n"
+                + "  catch { if (@('ObjectNotFound', 'MetadataError', 'NotImplemented') -contains [string]$_.CategoryInfo.Category) { Write-Verbose ('none: ' + $_) } else { throw } }\n"
+                + "}\n";
         }
 
         static string RemoveBody()
@@ -102,7 +121,7 @@ namespace Domovoi.Windows
             // with wildcards.
             // VMCreatorId reads back as {40E0AC32-...}; braces dropped on
             // both sides so either spelling matches (-eq ignores case).
-            return "$domovoiRules = @(Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "
+            return "$domovoiRules = @(Read-DomovoiRules { Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue } | Where-Object { $_.Name -like "
                 + Q(RulePrefix + "*") + " -and ([string]$_.VMCreatorId -replace '[{}]', '') -eq "
                 + Q(WslVmCreatorId.Trim('{', '}')) + " })\n"
                 + "foreach ($r in $domovoiRules) { Remove-NetFirewallHyperVRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n"
@@ -111,10 +130,10 @@ namespace Domovoi.Windows
 
         public static string ListScript()
         {
-            return "$ErrorActionPreference = 'Stop'\n"
-                + "Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "
+            return Head()
+                + "Read-DomovoiRules { Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue } | Where-Object { $_.Name -like "
                 + Q(RulePrefix + "*") + " } | ForEach-Object { Write-Output ('rule ' + $_.Name) }\n"
-                + "Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ('rule ' + $_.Name) }\n";
+                + "Read-DomovoiRules { Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction SilentlyContinue } | ForEach-Object { Write-Output ('rule ' + $_.Name) }\n";
         }
 
         // -- the network name's rule (MdnsResponder.cs) ------------------
@@ -136,7 +155,7 @@ namespace Domovoi.Windows
                 || !hostExe.EndsWith("\\DomovoiHost.exe", StringComparison.OrdinalIgnoreCase)
                 || hostExe.IndexOfAny(new[] { '\'', '"', '`', '\r', '\n', '$' }) >= 0)
                 throw new ArgumentException("refusing an unexpected program path: " + hostExe);
-            return "$ErrorActionPreference = 'Stop'\n"
+            return Head()
                 + MdnsRemoveBody()
                 + "New-NetFirewallRule -Name " + Q(MdnsRuleName)
                 + " -DisplayName " + Q("Domovoi: network name (mDNS, UDP 5353)")
@@ -148,7 +167,36 @@ namespace Domovoi.Windows
 
         static string MdnsRemoveBody()
         {
-            return "foreach ($r in @(Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction SilentlyContinue)) { Remove-NetFirewallRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n";
+            return "foreach ($r in @(Read-DomovoiRules { Get-NetFirewallRule -Name " + Q(MdnsRuleName) + " -ErrorAction SilentlyContinue })) { Remove-NetFirewallRule -Name $r.Name; Write-Output ('removed ' + $r.Name) }\n";
+        }
+    }
+
+    // PowerShell's error stream as words: with its output redirected,
+    // powershell.exe writes it as CLIXML, and the 600 characters
+    // Steps.PowerShell kept of the uninstall's failure (2026-12-07 VM test)
+    // were all progress records, the error itself cut off. Only the
+    // <S S="Error"> strings, unescaped, one space between them; anything
+    // that isn't CLIXML as it is.
+    public static class PsErrorText
+    {
+        static readonly Regex ErrorString = new Regex("<S S=\"Error\">(.*?)</S>", RegexOptions.Singleline);
+        static readonly Regex Escape = new Regex("_x([0-9A-Fa-f]{4})_");
+
+        public static string Plain(string stderr)
+        {
+            string t = (stderr ?? "").Trim();
+            if (!t.StartsWith("#< CLIXML", StringComparison.Ordinal)) return t;
+            var sb = new StringBuilder();
+            foreach (Match m in ErrorString.Matches(t))
+            {
+                string line = Escape.Replace(m.Groups[1].Value, x => ((char)Convert.ToInt32(x.Groups[1].Value, 16)).ToString());
+                line = line.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&quot;", "\"").Replace("&apos;", "'").Replace("&amp;", "&");
+                line = Regex.Replace(line, "\\s+", " ").Trim();
+                if (line.Length == 0) continue;
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(line);
+            }
+            return sb.Length > 0 ? sb.ToString() : "(no error text; only progress records)";
         }
     }
 }

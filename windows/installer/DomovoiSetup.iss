@@ -476,8 +476,11 @@ begin
   end;
   while True do
   begin
-    { (No line here may start with "[": ISCC would read it as a section.) }
-    R := TaskDialogMsgBox(Instruction, Text + #13#10#13#10 + LogsHint, mbError, MB_ABORTRETRYIGNORE, ['Retry', 'Copy logs', 'Stop Setup'], 0);
+    { (No line here may start with "[": ISCC would read it as a section.)
+      With message boxes suppressed (/SUPPRESSMSGBOXES): Stop Setup, the
+      same as a failure, then the usual failure handling (2026-12-07 VM
+      test: this one stood over a /VERYSILENT /SUPPRESSMSGBOXES run). }
+    R := SuppressibleTaskDialogMsgBox(Instruction, Text + #13#10#13#10 + LogsHint, mbError, MB_ABORTRETRYIGNORE, ['Retry', 'Copy logs', 'Stop Setup'], 0, IDABORT);
     if R = IDIGNORE then
       CopyLogs(AppHelper, 'install', '')
     else
@@ -623,9 +626,9 @@ begin
       Parts := StringSplit(Owners[I], ['|'], stAll);
       if GetArrayLength(Parts) < 3 then
         Continue;
-      if TaskDialogMsgBox(Parts[1],
+      if SuppressibleTaskDialogMsgBox(Parts[1],
         Parts[2] + #13#10#13#10 + 'Domovoi checks only the ports it needs; programs on other ports are fine.',
-        mbError, MB_RETRYCANCEL, ['Retry', CancelLabel], 0) <> IDRETRY then
+        mbError, MB_RETRYCANCEL, ['Retry', CancelLabel], 0, IDCANCEL) <> IDRETRY then
       begin
         Result := False;
         Exit;
@@ -633,7 +636,7 @@ begin
     end;
     if not RunHelper(Exe, Params, Lines, Code) then
     begin
-      MsgBox('Setup could not check the ports again.', mbError, MB_OK);
+      SuppressibleMsgBox('Setup could not check the ports again.', mbError, MB_OK, IDOK);
       Result := False;
       Exit;
     end;
@@ -741,9 +744,9 @@ begin
         FailureText := 'Setup could not check this PC (' + KvValue(Preflight, 'error') + ').';
         Exit;
       end;
-      if MsgBox('Setup could not check this PC (' + KvValue(Preflight, 'error') + ').' + #13#10#13#10 +
+      if SuppressibleMsgBox('Setup could not check this PC (' + KvValue(Preflight, 'error') + ').' + #13#10#13#10 +
         'If Windows blocked DomovoiSetupHelper.exe, Smart App Control or an antivirus program is stopping unsigned programs: this installer is not code-signed yet (see docs/WINDOWS_HOST.md, "Unsigned").',
-        mbError, MB_RETRYCANCEL) = IDRETRY then
+        mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY then
         Continue;
       Exit;
     end;
@@ -759,17 +762,17 @@ begin
         installs without it. }
       if not KitMode and (KvValue(Preflight, 'internet') = 'fail') then
       begin
-        R := TaskDialogMsgBox('Domovoi can''t be installed on this PC yet', JoinLines(Fatal, '') + #13#10 +
+        R := SuppressibleTaskDialogMsgBox('Domovoi can''t be installed on this PC yet', JoinLines(Fatal, '') + #13#10 +
           'No internet here? Install from an offline kit: a USB stick an online Domovoi server makes (Settings > System > Offline kit).',
-          mbCriticalError, MB_ABORTRETRYIGNORE, ['Check again', 'Use an offline kit...', 'Cancel Setup'], 0);
+          mbCriticalError, MB_ABORTRETRYIGNORE, ['Check again', 'Use an offline kit...', 'Cancel Setup'], 0, IDABORT);
         if R = IDIGNORE then
           ChooseKit;
         if (R = IDRETRY) or (R = IDIGNORE) then
           Continue;
         Exit;
       end;
-      if TaskDialogMsgBox('Domovoi can''t be installed on this PC yet', JoinLines(Fatal, ''), mbCriticalError,
-        MB_RETRYCANCEL, ['Check again', 'Cancel Setup'], 0) = IDRETRY then
+      if SuppressibleTaskDialogMsgBox('Domovoi can''t be installed on this PC yet', JoinLines(Fatal, ''), mbCriticalError,
+        MB_RETRYCANCEL, ['Check again', 'Cancel Setup'], 0, IDCANCEL) = IDRETRY then
         Continue;
       Exit;
     end;
@@ -789,8 +792,8 @@ begin
 #endif
       if GetArrayLength(Fatal) > 0 then
       begin
-        R := TaskDialogMsgBox('This offline kit can''t be used', JoinLines(Fatal, ''), mbCriticalError,
-          MB_ABORTRETRYIGNORE, ['Check again', 'Choose another folder...', 'Cancel Setup'], 0);
+        R := SuppressibleTaskDialogMsgBox('This offline kit can''t be used', JoinLines(Fatal, ''), mbCriticalError,
+          MB_ABORTRETRYIGNORE, ['Check again', 'Choose another folder...', 'Cancel Setup'], 0, IDABORT);
         if R = IDIGNORE then
           ChooseKit;
         if (R = IDRETRY) or (R = IDIGNORE) then
@@ -1099,9 +1102,17 @@ begin
   AddText(InternetPage, 'You can change this later in the dashboard: Settings > Privacy > Internet.', Y, 0, False, False);
 end;
 
+{ /internet= as Setup takes it: always, sometimes or never, else ''. }
+function InternetParam: String;
+begin
+  Result := Lowercase(ExpandConstant('{param:internet|}'));
+  if (Result <> 'always') and (Result <> 'sometimes') and (Result <> 'never') then
+    Result := '';
+end;
+
 function InternetAnswer: String;
 begin
-  Result := ExpandConstant('{param:internet|}');
+  Result := InternetParam;
   if Result <> '' then
     Exit;
   if UpdateMode then
@@ -1464,6 +1475,23 @@ var
 begin
   X := WizardForm.FinishedLabel.Left;
   W := WizardForm.FinishedLabel.Width;
+  { A failure has no code: the code's controls are hidden and take no room
+    (2026-12-07 VM test: their empty space pushed the logs' note below
+    the page's edge, cut off under Copy logs). The note first, then the
+    button, which stays inside the page. }
+  if not CodeTitle.Visible and not OpenButton.Visible then
+  begin
+    Y := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(10);
+    LanText.SetBounds(X, Y, W, ScaleY(60));
+    LanText.AdjustHeight;
+    Y := LanText.Top + LanText.Height + ScaleY(10);
+    if Y + ScaleY(25) > WizardForm.FinishedPage.ClientHeight then
+      Y := WizardForm.FinishedPage.ClientHeight - ScaleY(25);
+    CopyLogsButton.SetBounds(X, Y, ScaleX(120), ScaleY(25));
+    OpenButton.SetBounds(X, Y, ScaleX(120), ScaleY(25));
+    PhoneCodeButton.SetBounds(X + ScaleX(128), Y, ScaleX(150), ScaleY(25));
+    Exit;
+  end;
   { Tight: the steps and both notes below have to fit the page. }
   Y := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(10);
   CodeTitle.SetBounds(X, Y, W, ScaleY(16));
@@ -1644,8 +1672,8 @@ begin
         FailureText := 'Domovoi was still not ready after ' + IntToStr(LimitMs div 3600000) + ' hours.';
         Exit;
       end;
-      if MsgBox('Domovoi is still not ready after ' + IntToStr(LimitMs div 3600000) + ' hours. Keep waiting another hour?' + #13#10#13#10 +
-        'What it is doing: ' + KvValue(Lines, 'message') + #13#10 + 'Logs: C:\ProgramData\Domovoi\logs (host.log, provision.log).', mbConfirmation, MB_YESNO) <> IDYES then
+      if SuppressibleMsgBox('Domovoi is still not ready after ' + IntToStr(LimitMs div 3600000) + ' hours. Keep waiting another hour?' + #13#10#13#10 +
+        'What it is doing: ' + KvValue(Lines, 'message') + #13#10 + 'Logs: C:\ProgramData\Domovoi\logs (host.log, provision.log).', mbConfirmation, MB_YESNO, IDNO) <> IDYES then
       begin
         FailureText := 'Domovoi was still not ready after ' + IntToStr(LimitMs div 3600000) + ' hours.';
         Exit;
@@ -2022,6 +2050,32 @@ begin
   ResumeExe := '';
 end;
 
+{ The way this Setup was started, for the run after the restart: a silent
+  Setup resumes silently (2026-12-07 VM test: a /VERYSILENT install came
+  back after the restart as the full wizard). Only Setup's own switches,
+  from a list; a log goes to a second file beside the first (name-resume.log),
+  so the first run's log stays. }
+function ResumeSwitches: String;
+var
+  I: Integer;
+  P, U, LogPath: String;
+begin
+  Result := '';
+  for I := 1 to ParamCount do
+  begin
+    P := ParamStr(I);
+    U := Uppercase(P);
+    if (U = '/SILENT') or (U = '/VERYSILENT') or (U = '/SUPPRESSMSGBOXES') or (U = '/NORESTART') or (U = '/NOCANCEL') or (U = '/SP-') or (U = '/LOG') then
+      Result := Result + ' ' + U
+    else if Copy(U, 1, 5) = '/LOG=' then
+    begin
+      LogPath := Copy(P, 6, Length(P));
+      if LogPath <> '' then
+        Result := Result + ' /LOG=' + AddQuotes(ChangeFileExt(LogPath, '') + '-resume' + ExtractFileExt(LogPath));
+    end;
+  end;
+end;
+
 { The copy, then the entry. False: Problem says why (MakeResumeCopy). }
 function CreateRunOnceEntry(var Problem: String): Boolean;
 var
@@ -2030,7 +2084,7 @@ begin
   Result := MakeResumeCopy(ResumeExe, Problem);
   if not Result then
     Exit;
-  Data := AddQuotes(ResumeExe) + ' /resume=1 /internet=' + InternetAnswer + ' /ai=' + AiPrepareArg +
+  Data := AddQuotes(ResumeExe) + ResumeSwitches + ' /resume=1 /internet=' + InternetAnswer + ' /ai=' + AiPrepareArg +
     ' /mediaroot=' + AddQuotes(RemoveBackslashUnlessRoot(MediaPage.Values[0]));
   { The kit's folder (no trailing backslash: "E:" stays E:). }
   if KitMode then
@@ -2337,6 +2391,19 @@ begin
   else if CurPageID = InternetPage.ID then
   begin
     InternetIntro.Caption := InternetIntroText(AiAnswer <> 'no');
+    { /internet= picks the answer, so Next works (a /VERYSILENT Setup
+      clicks it: "Failed to proceed to next wizard page" on the 2026-12-07
+      VM test, with the page's Next still waiting for a click). }
+    if InternetParam = 'always' then
+      RadioAlways.Checked := True
+    else if InternetParam = 'sometimes' then
+      RadioSometimes.Checked := True
+    else if InternetParam = 'never' then
+      RadioNever.Checked := True
+    else if ExpandConstant('{param:internet|}') <> '' then
+      Log('/internet=' + ExpandConstant('{param:internet|}') + ' is not always, sometimes or never; the question stays unanswered');
+    if WizardSilent and (InternetParam = '') and not KitMode then
+      Log('A silent Setup needs the internet answer on its command line: /internet=always, /internet=sometimes or /internet=never');
     { A house installing from a stick most likely has no internet (as
       install.sh --kit): No is picked to begin with. }
     if KitMode and not (RadioAlways.Checked or RadioSometimes.Checked or RadioNever.Checked) then
@@ -2461,7 +2528,7 @@ begin
       if UpdateMode then
         FailureText := 'The media folder ' + MediaPage.Values[0] + ' can''t be used: ' + Problem
       else
-        MsgBox(Problem, mbError, MB_OK);
+        SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
       Result := False;
     end;
   end
@@ -2480,11 +2547,11 @@ begin
         Problem := KvValue(Lines, 'error');
       if Problem <> '' then
       begin
-        MsgBox(Problem, mbError, MB_OK);
+        SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
         Result := False;
       end
       else
-        Result := MsgBox('This backup is the house identity ' + KvValue(Lines, 'fingerprint') + '. Rooms set up for that house will trust this install.' + #13#10#13#10 + 'Keep the backup file somewhere safe afterwards: it is the server''s private key.', mbInformation, MB_OKCANCEL) = IDOK;
+        Result := SuppressibleMsgBox('This backup is the house identity ' + KvValue(Lines, 'fingerprint') + '. Rooms set up for that house will trust this install.' + #13#10#13#10 + 'Keep the backup file somewhere safe afterwards: it is the server''s private key.', mbInformation, MB_OKCANCEL, IDOK) = IDOK;
     end;
   end
   else if CurPageID = wpReady then
@@ -2889,6 +2956,14 @@ end;
   again. (MB_YESNO: the labels in that order, Yes first.) }
 procedure UninstallNotice(const Instruction, Text: String; const Typ: TMsgBoxType; const HelperExe, LogFile: String);
 begin
+  { A silent uninstall (/SILENT, /VERYSILENT: Setup's own undo, a script)
+    shows nothing, with or without /SUPPRESSMSGBOXES (2026-12-07 VM test:
+    "Your data was kept" stood over a silent run): the log has it. }
+  if UninstallSilent then
+  begin
+    Log('Uninstall notice (silent run, not shown): ' + Instruction + ': ' + Text);
+    Exit;
+  end;
   while SuppressibleTaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0, IDYES) = IDNO do
     CopyLogs(HelperExe, 'uninstall', LogFile);
 end;
