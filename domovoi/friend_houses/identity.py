@@ -71,6 +71,8 @@ CTX_MESSAGE = b"domovoi-fh-message-v1"
 # A share offer or its answer (1.6.0, FRIEND-SHARES 5.3): its own context,
 # so a share can never pass as a message.
 CTX_SHARE = b"domovoi-fh-share-v1"
+# "This house removed you as a friend" (1.6.0, goodbye.py): its own context.
+CTX_UNFRIEND = b"domovoi-fh-unfriend-v1"
 # Not signing contexts: derivation labels for friend shares. The photo id
 # key (a photo's id for one friend, FRIEND-SHARES 1.3, security F4) and the
 # sender handle key (a person's handle, the same for every friend).
@@ -78,7 +80,8 @@ CTX_PHOTO_ID = b"domovoi-fh-photo-id-v1"
 CTX_SENDER_HANDLE = b"domovoi-fh-sender-handle-v1"
 # Not a signing context: the derivation label for invite secrets.
 CTX_INVITE_SECRET = b"domovoi-fh-invite-secret-v1"
-_CONTEXTS = frozenset({CTX_ADDRESS, CTX_ADDRESS_V2, CTX_RETIRE, CTX_FRIEND_FILE, CTX_MESSAGE, CTX_SHARE})
+_CONTEXTS = frozenset({CTX_ADDRESS, CTX_ADDRESS_V2, CTX_RETIRE, CTX_FRIEND_FILE, CTX_MESSAGE, CTX_SHARE,
+                       CTX_UNFRIEND})
 
 
 def signed_bytes(context: bytes, body: bytes) -> bytes:

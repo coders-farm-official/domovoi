@@ -716,13 +716,31 @@ async def rename(friend_id: str, local_name: str) -> bool:
 
 
 async def unfriend(friend_id: str) -> bool:
-    """Remove a friend. The listener refuses it from the next connection;
-    Tor's key is withdrawn at the next (batched) reload."""
-    from domovoi.friend_houses import plugin_mail, shares
+    """Remove a friend. The friend's house is told (owner, 2026-12-08:
+    goodbye.py) before anything here is torn down: its shares end and it
+    hears, then the "removed you" notice is tried for a few seconds while
+    its keys are still here (and waits up to a week if it's offline). Then
+    the friend is dropped as before: the listener refuses it from the next
+    connection; Tor's key is withdrawn at the next (batched) reload."""
+    from domovoi.friend_houses import goodbye, shares
 
     # Photos and files on the way stop now, and the friend hears it while it
     # is still a friend (FRIEND-SHARES 3.5).
     await shares.before_unfriend(friend_id)
+    async with _db() as s:
+        row = await store.friend(s, friend_id)
+    if row is not None and await goodbye.queue(friend_id):
+        await goodbye.send_now(row.house_key)
+    return await drop_friend(friend_id)
+
+
+async def drop_friend(friend_id: str, *, removed_by_them: bool = False) -> bool:
+    """The friend goes from this house (a removal here, or the friend's own
+    notice that it removed this house). What already arrived stays."""
+    from domovoi.friend_houses import plugin_mail, shares
+
+    if removed_by_them:
+        await shares.before_unfriend(friend_id, tell=False)
     async with _db() as s:
         # The row is deleted below: lock it FOR UPDATE first, so the delete
         # is never an upgrade (plugin_mail's lock order).
@@ -736,7 +754,7 @@ async def unfriend(friend_id: str) -> bool:
             # An accept still waiting to be delivered goes too (R6 FH-11).
             await store.delete_requests_for(s, row.house_key)
     if done:
-        log.warning("Friend Houses: a friend house was removed")
+        log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")
         await plugin_mail.after_close(pairs)
         await _service().reconcile()
     return done
