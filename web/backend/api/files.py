@@ -269,6 +269,13 @@ class BrowseEntry(BaseModel):
     #: A .zip with a password: its contents can't be checked until it is
     #: unpacked (files_archive.py). None: not a zip, or not told cheaply.
     locked: Optional[bool] = None
+    #: 1.6.0: the friend house this file came from (it is marked as
+    #: received: "Make my own copy" instead of "Send to a friend"), or None.
+    from_friend: Optional[str] = None
+    #: Its program flag (program, locked, nested, old_office) and the line
+    #: to show, or None.
+    flag: Optional[str] = None
+    flag_text: Optional[str] = None
 
 
 class BrowseResponse(BaseModel):
@@ -589,16 +596,37 @@ async def assert_documents_write_allowed(
 
 # ─── GET /libraries ──────────────────────────────────────────────────────────
 @router.get("/libraries", dependencies=[Depends(require_device_read)])
-async def list_libraries() -> dict[str, Any]:
+async def list_libraries(request: Request) -> dict[str, Any]:
     """Rebuild the registry fresh and return the public records (root_path
     stripped), ordered core (Other, the Documents folder's non-documents,
-    after the last of them), plugin, removable."""
+    after the last of them), plugin, removable.
+
+    ``can_send_to_friend`` (1.6.0, FRIEND-SHARES 2.1): whether this phone
+    or browser gets ⋮ "Send to a friend" at all: Friend Houses and fast
+    transfer on, a friend ready, and a person who may send (owner question
+    3). False whenever the core can't say."""
     libs = _with_other(await build_libraries())
     # ``document_exts``: what the Documents view lists and accepts (the rest
     # of that folder is Other), so a client can send each file of a mixed
     # folder upload to its own view.
     return {"libraries": [lib.public() for lib in libs],
-            "document_exts": sorted(DOCUMENT_EXTS)}
+            "document_exts": sorted(DOCUMENT_EXTS),
+            "can_send_to_friend": await _can_send_to_friend(request)}
+
+
+async def _can_send_to_friend(request: Request) -> bool:
+    from web.backend.domovoi_client import get_admin
+
+    headers = auth_forward_headers(request)
+    key = (request.headers.get("x-domovoi-device-key") or "").strip()
+    if key:
+        headers["X-Domovoi-Device-Key"] = key[:200]
+    try:
+        status, body = await get_admin("/v1/admin/friend-houses/shares/available", timeout=5.0,
+                                       headers=headers)
+    except Exception:  # noqa: BLE001 — no answer: the item stays hidden
+        return False
+    return status == 200 and isinstance(body, dict) and body.get("can_share") is True
 
 
 # ─── GET /browse ─────────────────────────────────────────────────────────────
@@ -773,6 +801,7 @@ async def browse(
         raise HTTPException(status_code=500, detail=os_error_detail("couldn't read that folder", e))
 
     blocked_reason = await _block_status(device_id)
+    page = await _with_marks(lib, page)
     return BrowseResponse(
         library_id=lib.public_id,
         path=rel,
@@ -786,6 +815,23 @@ async def browse(
         folder_total=folder_total,
         **fields,
     )
+
+
+async def _with_marks(lib: MediaLibrary, page: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The page's files with their received marks (V113): ``from_friend``,
+    ``flag``, ``flag_text``. Copies: the listing's rows are cached."""
+    from domovoi.friend_houses import received_files
+
+    rels = [r["rel"] for r in page if not r.get("is_dir")]
+    if not rels:
+        return page
+    try:
+        async with session_scope() as s:
+            marks = await received_files.lookups(s, lib.id, rels)
+    except Exception as e:  # noqa: BLE001 — a listing never fails on its badges
+        log.warning("files: received marks unreadable: %s", type(e).__name__)
+        return page
+    return [dict(r, **received_files.public(marks.get(r["rel"]))) if r["rel"] in marks else r for r in page]
 
 
 # ─── GET /download ───────────────────────────────────────────────────────────
@@ -936,20 +982,34 @@ async def download(
         raise HTTPException(status_code=422, detail="library_id and path are required")
     target, members = await _download_target(library_id, path)
     if members is not None:
+        from web.backend.api.inline_serve import inert_headers
+
         return StreamingResponse(
             _zip_stream(members),
             media_type="application/zip",
-            headers=attachment_headers(f"{safe_download_name(target.name)}.zip"),
+            headers={**inert_headers("application/zip"),
+                     **attachment_headers(f"{safe_download_name(target.name)}.zip")},
         )
 
     if target.suffix.lower() in AUDIO_EXTENSIONS:
         return serve_audio_range(
             target, request, download_name=safe_download_name(target.name)
         )
+    # Always an attachment with nosniff (the security middleware), and the
+    # sandbox CSP for any type the inline allowlist doesn't vouch for
+    # (FRIEND-SHARES 2.2, security F7): a received .html or .svg can never
+    # run as a page of the dashboard, however it is opened.
+    import mimetypes
+
+    from web.backend.api.inline_serve import inert_headers
+
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     return FileResponse(
         str(target),
         filename=target.name,
-        headers=attachment_headers(safe_download_name(target.name)),
+        media_type=media_type,
+        headers={**inert_headers(media_type, target.name),
+                 **attachment_headers(safe_download_name(target.name))},
     )
 
 
@@ -1736,6 +1796,7 @@ async def delete(request: Request, req: DeleteRequest) -> DeleteResponse:
         from web.backend.api import media_understanding
 
         await media_understanding.forget_deleted(lib.id, deleted)
+        await _marks(lambda s, rf: _each(rf.drop, s, [(lib.id, rel) for rel in deleted]))
         if lib.id == DOCUMENTS_LIBRARY_ID:
             # Co-editing state and version history go with the documents.
             from web.backend.api import collab
@@ -1831,6 +1892,11 @@ async def import_media(request: Request, req: ImportRequest) -> ImportResponse:
     except OSError as e:
         raise HTTPException(status_code=500, detail=os_error_detail("copy failed", e))
 
+    src_rel = src.relative_to(source.root_path).as_posix()
+    if not await _marks(lambda s, rf: rf.derive_tree(s, source.id, src_rel, target.id, copied[0])):
+        _remove_made(dest)
+        listing_cache.invalidate(target.id)
+        raise HTTPException(status_code=500, detail=MARK_FAILED)
     listing_cache.invalidate(target.id)
     # The copy filled the file cache: hand it back now (Memory use,
     # domovoi/smart_memory.py).
@@ -1971,6 +2037,19 @@ async def move(request: Request, req: MoveRequest) -> MoveResponse:
             # drives, and on Windows that's the common case.
             shutil.move(str(src), str(dest))
             moved.append(dest.relative_to(target.root_path).as_posix())
+            # A received file stays marked wherever it goes (F1, F2).
+            old_rel = src.relative_to(source.root_path).as_posix()
+            new_rel = moved[-1]
+            follow = (lambda s, rf, a=old_rel, b=new_rel: rf.follow_move(s, source.id, a, target.id, b))
+            if not await _marks(follow) and not await _marks(follow):
+                # Twice refused: the move is put back, where its mark still is.
+                try:
+                    shutil.move(str(dest), str(src))
+                    moved.pop()
+                    failed.append(f"{rel}: {MARK_FAILED}")
+                except OSError as e:
+                    log.error("files: a moved file's mark and its move back both failed: %s", type(e).__name__)
+                continue
             if DOCUMENTS_LIBRARY_ID in (source.id, target.id):
                 await _collab_follow_move(source, target, src, dest)
         except OSError as e:
@@ -2002,6 +2081,78 @@ async def _collab_follow_move(source: MediaLibrary, target: MediaLibrary,
         await collab.note_moved(old_rel, dest.relative_to(target.root_path).as_posix())
     elif source.id == DOCUMENTS_LIBRARY_ID:
         await collab.forget_paths([old_rel])
+
+
+#: What a write answers when the received mark couldn't be kept on what it
+#: made: what it made is gone again (security review of a5dddfa1c, item 2).
+MARK_FAILED = "That couldn't be done: Domovoi couldn't keep track of a file from a friend's house. Try again."
+
+
+async def _marks(fn: Any) -> bool:
+    """Keep the received marks (V113) right after a Files write: ``fn(s,
+    received_files)``, in one transaction. False (and an error logged)
+    when it failed: the caller undoes what it made, or puts back what it
+    moved, so a friend's file never sits in Files without its mark."""
+    from domovoi.friend_houses import received_files
+
+    try:
+        async with session_scope() as s:
+            await fn(s, received_files)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.error("files: received marks not updated: %s", type(e).__name__)
+        return False
+
+
+def _remove_made(p: Path) -> None:
+    """Undo a file or folder a write just made (its mark couldn't be kept)."""
+    try:
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+    except OSError as e:
+        log.error("files: couldn't undo a write after its mark failed: %s", type(e).__name__)
+
+
+async def _each(fn: Any, s: Any, pairs: list[tuple[str, str]]) -> None:
+    for lib_id, rel in pairs:
+        await fn(s, lib_id, rel)
+
+
+# ─── POST /make-own-copy (1.6.0) ─────────────────────────────────────────────
+class MakeOwnCopyRequest(BaseModel):
+    library_id: str = Field(..., min_length=1, max_length=200)
+    path: str = Field(..., min_length=1, max_length=4096)
+    #: The folder the copy goes into, in ``to_library_id`` (default: the
+    #: same library).
+    to_path: str = Field("", max_length=4096)
+    to_library_id: Optional[str] = Field(None, max_length=200)
+    device_id: str = _DEVICE_ID_FIELD
+
+
+@router.post("/make-own-copy", dependencies=[Depends(require_requested_with), Depends(require_device)])
+async def make_own_copy(request: Request, req: MakeOwnCopyRequest) -> dict[str, Any]:
+    """"Make my own copy" of a file received from a friend house
+    (FRIEND-SHARES 2.4 step 5): a deliberate copy into a folder the caller
+    may write, with no received mark, so it can be sent like the person's
+    own files and the house's readers treat it like any other. The
+    original keeps its mark. A linked person only (a shared screen or an
+    unlinked browser can't), and the Files write rules for the target: here
+    (the device block, a removable drive for an admin, an editable library),
+    then the core, which decides who is asking and makes the copy
+    (``POST /v1/admin/friend-houses/files/make-own-copy``)."""
+    from web.backend.api.friend_shares import _headers
+    from web.backend.domovoi_client import bridge_response
+
+    target = await _writable_library(request, req.to_library_id or req.library_id, req.device_id)
+    status, body = await post_admin(
+        "/v1/admin/friend-houses/files/make-own-copy",
+        {"library_id": req.library_id, "path": req.path, "to_path": req.to_path,
+         "to_library_id": target.public_id}, timeout=120.0, headers=_headers(request))
+    if status == 200:
+        listing_cache.invalidate(target.id)
+    return bridge_response(status, body)
 
 
 def _is_under(candidate: Path, ancestor: Path) -> bool:

@@ -345,6 +345,25 @@ def _readable_target(rel_path: str) -> Path:
     return target
 
 
+#: What the editor answers for a file marked as received from a friend
+#: house (FRIEND-SHARES 2.4 step 3, security F2).
+RECEIVED_NOT_OPENED = ("This file came from a friend's house, so Domovoi doesn't open it here. "
+                       "Download it, or make your own copy first.")
+
+
+async def _not_received(target: Path) -> None:
+    """409 while ``target`` is marked as received and its bytes are the
+    friend's: the house's own parsers (formatted documents, sheets,
+    workbooks, exports) don't read it. The browser still can (``/raw``,
+    under the inline allowlist), and "Make my own copy" lifts it."""
+    from domovoi.friend_houses import received_files
+
+    from web.backend.api.files_security import DOCUMENTS_LIBRARY_ID
+
+    if await received_files.raw_now(DOCUMENTS_LIBRARY_ID, _rel_of(target)):
+        raise HTTPException(status_code=409, detail={"code": "received_item", "message": RECEIVED_NOT_OPENED})
+
+
 def _unique_path(dirpath: Path, name: str) -> Path:
     """A non-colliding path inside ``dirpath`` for ``name`` — appends
     `` (1)``, `` (2)`` … to the stem if the target already exists, so a
@@ -844,6 +863,10 @@ async def delete_documents(req: DeleteRequest) -> DeleteResult:
     if deleted:
         _listing_changed()
         await _collab_forget(deleted)
+        from web.backend.api.files import _each, _marks
+        from web.backend.api.files_security import DOCUMENTS_LIBRARY_ID
+
+        await _marks(lambda s, rf: _each(rf.drop, s, [(DOCUMENTS_LIBRARY_ID, rel) for rel in deleted]))
     return DeleteResult(deleted=deleted, failed=failed)
 
 
@@ -1319,6 +1342,7 @@ async def read_sheet(rel_path: str) -> dict[str, Any]:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     return {
         "rel_path": _rel_of(target),
         "rows": await executors.run("sheets", _read_sheet_grid, target),
@@ -1568,6 +1592,7 @@ async def read_workbook(rel_path: str) -> Response:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     with _usable_path(rel_path):
         body = await executors.run("sheets", _read_workbook_json, target, _rel_of(target))
     return Response(content=body, media_type="application/json")
@@ -1711,6 +1736,7 @@ async def export_doc(rel_path: str, fmt: Literal["docx"] = Query("docx")) -> Res
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     ext = target.suffix.lower()
     if ext not in (_MARKDOWN_EXTS | _FORMATTED_EXTS | {".txt"}):
         raise HTTPException(status_code=415, detail="docx export is for documents (.html/.md/.txt)")
@@ -1758,6 +1784,7 @@ async def export_sheet(
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     data, media, name = await executors.run("sheets", _sheet_export_bytes, target, fmt)
     return Response(
         content=data,
@@ -2022,6 +2049,7 @@ async def read_doc(rel_path: str) -> dict[str, Any]:
     target = _readable_target(rel_path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"{rel_path} not found")
+    await _not_received(target)
     fmt = _editor_format(target.suffix)
     with _usable_path(rel_path):
         st = target.stat()

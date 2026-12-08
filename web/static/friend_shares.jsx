@@ -1,4 +1,5 @@
-/* Photos between friend houses (1.6.0, P2; design note FRIEND-SHARES).
+/* Photos and files between friend houses (1.6.0, P2 and P3; design note
+ * FRIEND-SHARES).
  * Loaded after photos_organize.jsx and before friend_houses.jsx. Every
  * top-level name starts FhShare / FHSHARE (one shared Babel scope).
  *
@@ -13,6 +14,11 @@
  *    "Stop following".
  *  - FhShareSendButton: "Send to a friend" in Photos' select mode.
  *  - FhShareOwnCopy: "Make my own copy" on a received photo's details.
+ *  - FhShareFilesSheet (window): Files ⋮ "Send to a friend" (P3): the
+ *    friend, each item with its size and flags, the total, what is left
+ *    out and why, the location lines, a note, the data-cap line and the
+ *    responsibility lines (POST /api/files/send-preview says all of it).
+ *  - FhShareFilesOwnCopy (window): "Make my own copy" of a received file.
  *  - FhSharesCard: Friend Houses → Shares (in and out), with Accept /
  *    Decline / Later, the "allow this sender" step (admins), Cancel and the
  *    adult check of photos of children (admins). The server sends each
@@ -179,6 +185,213 @@ const FhShareOwnCopy = ({ id, onDone }) => {
   );
 };
 
+const FHSHARE_FILE_OWN_COPY = 'Make my own copy. It becomes yours, so you can send it like your own files.';
+
+const fhShareSize = (n) => {
+  if (n >= 1073741824) return `${(n / 1073741824).toFixed(1)} GB`;
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} bytes`;
+};
+
+/* Files ⋮ "Send to a friend" (FRIEND-SHARES 2.1). `items` are
+ * [{library_id, path}]; the server resolves them through the Files rules
+ * and says what goes, what is left out and why. */
+const FhShareFilesSheet = ({ items, onClose }) => {
+  const avail = useFhShareAvailable();
+  const friends = ((avail.data && avail.data.friends) || []).filter((f) => f.ready);
+  const [friendId, setFriendId] = React.useState('');
+  const [note, setNote] = React.useState('');
+  const [notice, setNotice] = React.useState(false);
+  const [pre, setPre] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState('');
+  const pick = friendId || (friends[0] && friends[0].id) || '';
+  const key = items.map((i) => `${i.library_id}|${i.path}`).join(',');
+  React.useEffect(() => {
+    let live = true;
+    const body = { items };
+    if (pick) body.friend_id = pick;
+    apiPost('/api/files/send-preview', body)
+      .then((r) => { if (live) setPre(r); })
+      .catch((e) => { if (live) setMsg(fhShareErr(e)); });
+    return () => { live = false; };
+  }, [key, pick]);
+  const friend = friends.find((f) => f.id === pick);
+  const send = async () => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const r = await apiPost('/api/files/send-to-friend', {
+        friend_id: pick, items, note: note.trim() || undefined, accept_notice: notice });
+      const left = (r.left_out || []).join(' ');
+      onClose(`Sent to ${friend ? friend.name : 'your friend'}: ${r.count} ${r.count === 1 ? 'item' : 'items'}. It goes once they accept.${left ? ` ${left}` : ''}`);
+    } catch (e) {
+      setMsg(fhShareErr(e));
+    } finally { setBusy(false); }
+  };
+  return (
+    <Modal open title="Send to a friend" onClose={() => onClose(null)}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-testid="fh-files-sheet">
+        {!friends.length && <div className="photos-muted">No friend house can take files right now.</div>}
+        {friends.length > 0 && (
+          <label>Friend house{' '}
+            <select value={pick} onChange={(e) => setFriendId(e.target.value)} aria-label="friend house">
+              {friends.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+            </select>
+          </label>
+        )}
+        {friend && friend.connect_note && <div className="photos-muted">{friend.connect_note} The files wait until it can connect.</div>}
+        {pre && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 180, overflowY: 'auto' }}>
+            {pre.items.map((it) => (
+              <div key={`${it.library_id}|${it.path}`} style={{ fontSize: 13 }}>
+                <span className="mono">{it.label}</span> · {fhShareSize(it.size)}
+                {it.flag_text && <span className="photos-muted"> · {it.flag_text}</span>}
+                {it.location && <span className="photos-muted"> · {it.location}</span>}
+              </div>
+            ))}
+          </div>
+        )}
+        {pre && <div>{pre.count.toLocaleString()} {pre.count === 1 ? 'item' : 'items'}, {pre.total_text} in all.</div>}
+        {pre && (pre.left_out || []).map((l) => <div key={l} className="photos-muted">{l}</div>)}
+        {pre && (pre.flags || []).length > 0 && (
+          <div className="photos-muted">{friend ? friend.name : 'Your friend'} will see: {pre.flags.join('; ')}.</div>
+        )}
+        {pre && pre.data_cap_line && <div className="photos-muted">{pre.data_cap_line}</div>}
+        <label>Note (optional){' '}
+          <input value={note} maxLength={(pre && pre.note_max) || 200} onChange={(e) => setNote(e.target.value)}
+                 aria-label="note" style={{ width: '100%' }}/>
+        </label>
+        {pre && <div className="photos-muted">{pre.repass}</div>}
+        {pre && pre.notice && (
+          <label><input type="checkbox" checked={notice} onChange={(e) => setNotice(e.target.checked)}/> {pre.notice}</label>
+        )}
+        {pre && !pre.notice && <div className="photos-muted">{pre.responsible}</div>}
+        {msg && <div role="status" className="photos-muted">{msg}</div>}
+        <div className="photos-org-row">
+          <Button variant="primary" disabled={busy || !pick || !pre || !pre.count || (pre.notice && !notice)} onClick={send}>
+            Send
+          </Button>
+          <Button onClick={() => onClose(null)}>Cancel</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+};
+
+/* "Make my own copy" of a file received from a friend house (2.4 step 5):
+ * the copy goes beside it, with no received mark. */
+const fhShareFilesOwnCopy = async (libraryId, entry, deviceId) => {
+  const ok = await askConfirm(FHSHARE_FILE_OWN_COPY, { title: 'Make my own copy?', confirmLabel: 'Make my own copy' });
+  if (!ok) return null;
+  const dir = entry.rel.includes('/') ? entry.rel.slice(0, entry.rel.lastIndexOf('/')) : '';
+  return apiPost('/api/files/make-own-copy', { library_id: libraryId, path: entry.rel, to_path: dir, device_id: deviceId });
+};
+
+/* An admin's sharing rules for one friend (FRIEND-SHARES 3.2, owner
+ * question 4): files without asking up to N GB a share (off by default,
+ * 1 GB when first turned on), and "Ask before each new batch". */
+const FhShareFriendRules = ({ friendId, name, fire }) => {
+  const url = `/api/friend-houses/direct/friends/${encodeURIComponent(friendId)}/sharing`;
+  const got = useApiObject(url, { quiet: true });
+  const [gb, setGb] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const d = got.data;
+  if (!d) return null;
+  const save = async (body, said) => {
+    setBusy(true);
+    try {
+      await apiPut(url, { auto_accept_gb: d.auto_accept_gb, ask_each_batch: d.ask_each_batch, ...body });
+      if (fire) fire(said, { tone: 'ok' });
+      if (got.refresh) got.refresh();
+    } catch (e) { if (fire) fire(fhShareErr(e), { tone: 'warn' }); } finally { setBusy(false); }
+  };
+  const on = d.auto_accept_gb != null;
+  const shown = gb != null ? gb : String(d.auto_accept_gb || 1);
+  const n = parseInt(shown, 10);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }} data-testid="fh-share-rules">
+      <label>
+        <input type="checkbox" checked={on} disabled={busy}
+               onChange={(e) => save({ auto_accept_gb: e.target.checked ? 1 : null },
+                                     e.target.checked ? `files from ${name} up to 1 GB come in without asking` : 'files ask first again')}/>
+        {' '}Accept files from {name} without asking, up to{' '}
+        <input type="number" min="1" max="10000" value={shown} disabled={busy || !on} style={{ width: 70 }}
+               aria-label="GB a share" onChange={(e) => setGb(e.target.value)}/> GB a share
+        {on && Number.isFinite(n) && n !== d.auto_accept_gb && (
+          <Button disabled={busy} onClick={() => { setGb(null); save({ auto_accept_gb: n }, 'saved'); }}>Save</Button>
+        )}
+      </label>
+      <div className="photos-muted">Never for a program, a locked zip, a zip inside a zip or an old Office file, and never from a person you haven’t allowed yet.</div>
+      <label>
+        <input type="checkbox" checked={!!d.ask_each_batch} disabled={busy}
+               onChange={(e) => save({ ask_each_batch: e.target.checked }, 'saved')}/>
+        {' '}Ask before each new batch of photos in an album that follows {name}’s
+      </label>
+    </div>
+  );
+};
+
+/* The house's own sharing settings an admin changes (3.6, owner question
+ * 13): remove the location from pictures sent as files. */
+const FhShareHouseRules = ({ fire }) => {
+  const got = useApiObject('/api/friend-houses/shares/settings', { quiet: true });
+  const [busy, setBusy] = React.useState(false);
+  const d = got.data;
+  if (!d) return null;
+  const put = async (body) => {
+    setBusy(true);
+    try {
+      await apiPut('/api/friend-houses/shares/settings', body);
+      if (fire) fire('saved', { tone: 'ok' });
+      if (got.refresh) got.refresh();
+    } catch (e) { if (fire) fire(fhShareErr(e), { tone: 'warn' }); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }} data-testid="fh-share-house-rules">
+      <strong>Sharing</strong>
+      <label>
+        <input type="checkbox" checked={!!d.strip_location_in_files} disabled={busy}
+               onChange={(e) => put({ strip_location_in_files: e.target.checked })}/>
+        {' '}Remove the location from pictures sent as files (JPEG, PNG and WebP)
+      </label>
+      <label>
+        <input type="checkbox" checked={d.who_may_share === 'admins'} disabled={busy}
+               onChange={(e) => put({ who_may_share: e.target.checked ? 'admins' : 'people' })}/>
+        {' '}Only admins may share photos and send files
+      </label>
+    </div>
+  );
+};
+
+window.FhShareFriendRules = FhShareFriendRules;
+window.FhShareHouseRules = FhShareHouseRules;
+window.FhShareFilesSheet = FhShareFilesSheet;
+window.fhShareFilesOwnCopy = fhShareFilesOwnCopy;
+window.FHSHARE_FILE_OWN_COPY = FHSHARE_FILE_OWN_COPY;
+
+/* A files offer's details on its card: each item with its flags, where it
+ * lands, the free space after, and who is responsible (2.3). */
+const FhShareFilesDetail = ({ id }) => {
+  const one = useApiObject(`/api/friend-houses/shares/${id}`, { quiet: true });
+  const d = one.data;
+  if (!d) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, margin: '4px 0' }} data-testid="fh-files-offer">
+      {(d.items || []).map((it) => (
+        <div key={it.index} style={{ fontSize: 13 }}>
+          <span className="mono">{it.name}</span> · {it.type} · {fhShareSize(it.size)}
+          {it.flag_text && <strong> · {it.flag_text}</strong>}
+        </div>
+      ))}
+      {d.saved_to && <div className="photos-muted">{d.saved_to}</div>}
+      {d.free_after && <div className="photos-muted">{d.free_after}</div>}
+      {d.checks && <div className="photos-muted">{d.checks}</div>}
+    </div>
+  );
+};
+
 const FhShareCard = ({ s, onChanged }) => {
   const [name, setName] = React.useState(s.default_album_name || '');
   const [allow, setAllow] = React.useState(false);
@@ -195,7 +408,8 @@ const FhShareCard = ({ s, onChanged }) => {
     <div className="fh-share" style={{ padding: '8px 0', borderBottom: '1px solid var(--line, #ddd)' }}>
       <div><strong>{s.direction === 'out' ? `To ${s.friend_name}` : `From ${s.friend_name}`}</strong>{s.album_name ? ` · ${s.album_name}` : ''}</div>
       <div>{s.text}</div>
-      {live && <progress max={s.item_count} value={s.items_done} aria-label="photos moved"/>}
+      {live && <progress max={s.item_count} value={s.items_done} aria-label={s.purpose === 'files' ? 'files moved' : 'photos moved'}/>}
+      {s.purpose === 'files' && s.direction === 'in' && s.can_answer && <FhShareFilesDetail id={s.id}/>}
       {s.note && <div className="photos-muted">“{s.note}”</div>}
       {s.data_cap_line && <div className="photos-muted">{s.data_cap_line}</div>}
       {s.can_answer && (
@@ -259,7 +473,7 @@ const FhSharesCard = ({ friendId = null }) => {
   const waiting = all.filter((s) => s.can_answer);
   const rest = all.filter((s) => !s.can_answer);
   return (
-    <Card title="Shares" sub="Photos between this house and friend houses, over fast transfer.">
+    <Card title="Shares" sub="Photos and files between this house and friend houses, over fast transfer.">
       <div style={{ padding: '8px 16px' }}>
         {waiting.length > 0 && <div className="label">waiting for an answer</div>}
         {waiting.map((s) => <FhShareCard key={s.id} s={s} onChanged={reread}/>)}

@@ -20802,7 +20802,7 @@
           "files"
         ],
         "summary": "List Libraries",
-        "description": "Rebuild the registry fresh and return the public records (root_path\nstripped), ordered core (Other, the Documents folder's non-documents,\nafter the last of them), plugin, removable.",
+        "description": "Rebuild the registry fresh and return the public records (root_path\nstripped), ordered core (Other, the Documents folder's non-documents,\nafter the last of them), plugin, removable.\n\n``can_send_to_friend`` (1.6.0, FRIEND-SHARES 2.1): whether this phone\nor browser gets \u22ee \"Send to a friend\" at all: Friend Houses and fast\ntransfer on, a friend ready, and a person who may send (owner question\n3). False whenever the core can't say.",
         "operationId": "list_libraries_api_files_libraries_get",
         "responses": {
           "200": {
@@ -21482,6 +21482,50 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MoveResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/make-own-copy": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Make Own Copy",
+        "description": "\"Make my own copy\" of a file received from a friend house\n(FRIEND-SHARES 2.4 step 5): a deliberate copy into a folder the caller\nmay write, with no received mark, so it can be sent like the person's\nown files and the house's readers treat it like any other. The\noriginal keeps its mark. A linked person only (a shared screen or an\nunlinked browser can't), and the Files write rules for the target: here\n(the device block, a removable drive for an admin, an editable library),\nthen the core, which decides who is asking and makes the copy\n(``POST /v1/admin/friend-houses/files/make-own-copy``).",
+        "operationId": "make_own_copy_api_files_make_own_copy_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MakeOwnCopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Make Own Copy Api Files Make Own Copy Post"
                 }
               }
             }
@@ -26773,6 +26817,45 @@
       }
     },
     "/api/friend-houses/direct/friends/{friend_id}/sharing": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Sharing Read",
+        "description": "``{auto_accept_gb, ask_each_batch}`` for one friend.",
+        "operationId": "friend_sharing_read_api_friend_houses_direct_friends__friend_id__sharing_get",
+        "parameters": [
+          {
+            "name": "friend_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Friend Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "tags": [
           "friend-houses"
@@ -27018,6 +27101,46 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/send-preview": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Files Send Preview",
+        "description": "The send sheet: ``{items: [{library_id, path}], friend_id?}``.",
+        "operationId": "files_send_preview_api_files_send_preview_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files/send-to-friend": {
+      "post": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Files Send To Friend",
+        "description": "``{friend_id, items: [{library_id, path}] (\u2264500), note?, accept_notice?}``.\nFiles marked as received are left out and counted (409\n``received_item`` when only those were picked).",
+        "operationId": "files_send_to_friend_api_files_send_to_friend_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -33937,6 +34060,39 @@
               }
             ],
             "title": "Locked"
+          },
+          "from_friend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Friend"
+          },
+          "flag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flag"
+          },
+          "flag_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flag Text"
           }
         },
         "type": "object",
@@ -39315,6 +39471,53 @@
         ],
         "title": "LyricsStatus",
         "description": "``GET /api/music/lyrics/status`` \u2014 the Music page's Jobs card. Counts\nand states only, never a lyric or a title."
+      },
+      "MakeOwnCopyRequest": {
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Library Id"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "to_path": {
+            "type": "string",
+            "maxLength": 4096,
+            "title": "To Path",
+            "default": ""
+          },
+          "to_library_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Library Id"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 3,
+            "title": "Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "library_id",
+          "path",
+          "device_id"
+        ],
+        "title": "MakeOwnCopyRequest"
       },
       "MediaMoveRequest": {
         "properties": {

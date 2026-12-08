@@ -197,6 +197,7 @@ const FhDirectFriend = ({ f, fire, onChanged }) => {
           </label>
           <div style={fhDirectMuted}><strong>Their house:</strong> {fhDirectPeerText(f)}</div>
           {f.last && <div style={fhDirectMuted}><strong>Last time:</strong> {String(f.last.text || '')}</div>}
+          {window.FhShareFriendRules && <window.FhShareFriendRules friendId={f.id} name={name} fire={fire}/>}
           <div style={fhDirectRow}>
             <Button icon="zap" disabled={testing || busy || !f.consent} onClick={test}>
               {testing ? 'Testing… this can take a few minutes' : `Test with ${name}`}
@@ -360,6 +361,7 @@ const FhDirectSettings = ({ data, fire, onChanged }) => {
             When a daily limit is reached, the share pauses and carries on the next day. An admin can change these.
           </div>
         </div>
+        {window.FhShareHouseRules && <window.FhShareHouseRules fire={fire}/>}
       </div>
     </details>
   );

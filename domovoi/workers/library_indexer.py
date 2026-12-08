@@ -612,6 +612,8 @@ async def index_paths(paths: Iterable[Path | str]) -> dict[str, int]:
             log.warning("library indexer: refusing to index %s", raw)
             continue
         wanted.append(resolved)
+    if wanted:
+        wanted = await _not_received(wanted, Path(settings.music_dir))
 
     inserted = skipped = 0
     added: list[Path] = []
@@ -703,6 +705,30 @@ def _audio_files(music_dir: Path) -> list[Path]:
             and p.is_file()]
 
 
+async def _not_received(paths: list[Path], music_dir: Path) -> list[Path]:
+    """``paths`` without the files received from a friend house whose
+    bytes are the friend's (FRIEND-SHARES 2.4 step 3, security F2): their
+    tags are never read here. One made one's own copy of is indexed like
+    any other. When the marks can't be read, nothing is indexed."""
+    from domovoi.friend_houses import received_files
+
+    raw = await received_files.raw_rels_now("core:music")
+    if raw is None:
+        return []
+    if not raw:
+        return paths
+    root = music_dir.expanduser().resolve(strict=False)
+    out = []
+    for p in paths:
+        try:
+            rel = Path(p).resolve(strict=False).relative_to(root).as_posix()
+        except ValueError:
+            rel = None
+        if rel is None or received_files.key(rel) not in raw:
+            out.append(p)
+    return out
+
+
 async def index_music_dir() -> dict[str, int]:
     """Walk ``MUSIC_DIR`` and INSERT ... ON CONFLICT DO NOTHING into
     library_tracks for every audio file. Returns counts:
@@ -726,7 +752,7 @@ async def index_music_dir() -> dict[str, int]:
     log.info("library indexer: walking %s", music_dir)
     scanned = inserted = skipped = errors = 0
     added: list[Path] = []
-    found = await asyncio.to_thread(_audio_files, music_dir)
+    found = await _not_received(await asyncio.to_thread(_audio_files, music_dir), music_dir)
 
     async with session_scope() as session:
         known = await _indexed_paths(session)

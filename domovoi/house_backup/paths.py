@@ -67,6 +67,7 @@ NOT_FULL_PATHS: tuple[tuple[str, str], ...] = (
     ("document_sessions", "rel_path"),
     ("media_items", "rel_path"),
     ("friend_share_items", "rel_path"),  # V110: inside its library_id, like media_items
+    ("friend_received_files", "rel_path"),  # V113: inside its library_id, like media_items
     ("photo_parked", "rel_path"),
     ("video_positions", "rel_path"),
     ("phone_backup_files", "rel_path"),

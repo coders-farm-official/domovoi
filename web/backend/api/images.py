@@ -41,6 +41,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from domovoi.friend_houses import received_files
 from domovoi import executors, image_safety
 from domovoi.admin_auth import require_device_media
 from domovoi.config import settings as core_settings
@@ -238,7 +239,10 @@ async def thumb(
         # stays the bare key, as before.
         key=base if size == "m" else f"{base}-{size}", kind="thumb", out=webp, sentinel=sentinel,
         media_type="image/webp", request_v=v if isinstance(v, str) else None, if_none_match=inm,
-        make=lambda: executors.run("pictures", _write_thumb, target, webp, THUMB_SIZES[size]),
+        # A picture received from a friend house is never opened here (F2).
+        make=lambda: received_files.unless_received(
+            lib.id, lib.root_path, target,
+            lambda: executors.run("pictures", _write_thumb, target, webp, THUMB_SIZES[size])),
         ident={"kind": "thumb", "library_id": library_id, "path": path, "size": size},
         est_bytes=min(nbytes, media_thumbs.THUMB_READ_CAP),
     )

@@ -466,6 +466,15 @@ async def _prune(session, seen: set[str], *, walked_any: bool, removed: set[str]
     return len(gone)
 
 
+def received_here(name: str, raw: set[str]) -> bool:
+    """Whether a top-level book (a file, or a folder of chapters) is, or
+    holds, a file received from a friend house."""
+    from domovoi.friend_houses.received_files import key
+
+    k = key(name)
+    return k in raw or any(r.startswith(k + "/") for r in raw)
+
+
 async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()) -> dict[str, int]:
     """Walk ``AUDIOBOOKS_DIR``, upsert every book and prune the ones that
     are gone. Top-level ``.m4b``/audio files are single-file books;
@@ -476,6 +485,17 @@ async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()
     root = Path(settings.audiobooks_dir).expanduser()
     if not root.exists() or not root.is_dir():
         log.info("audiobook indexer: AUDIOBOOKS_DIR=%s missing; skipping", root)
+        return {"scanned": 0, "inserted": 0, "errors": 0, "pruned": 0}
+
+    # A file received from a friend house whose bytes are the friend's is
+    # never read here (FRIEND-SHARES 2.4 step 3, security F2: ffprobe and
+    # the tag reader parse it), nor a book folder holding one. When the
+    # marks can't be read, nothing is read.
+    from domovoi.friend_houses import received_files
+
+    raw = await received_files.raw_rels_now("core:audiobooks")
+    if raw is None:
+        log.warning("audiobook indexer: the received-file marks can't be read; skipping this walk")
         return {"scanned": 0, "inserted": 0, "errors": 0, "pruned": 0}
 
     log.info("audiobook indexer: walking %s", root)
@@ -491,6 +511,8 @@ async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()
                     # library: the audio route would refuse to play it.
                     log.info("audiobook indexer: %s links out of AUDIOBOOKS_DIR; skipped", entry)
                     continue
+                if received_here(entry.name, raw):
+                    continue      # from a friend: not read, and no longer listed
                 if entry.is_file() and entry.suffix.lower() in _BOOK_FILE_EXTENSIONS:
                     seen.add(_path_key(entry))
                     meta = await _resolve_book_file(entry)

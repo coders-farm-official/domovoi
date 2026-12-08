@@ -386,6 +386,21 @@ checked until it's unpacked, so Files marks it "locked, can't be checked";
 Extract asks for its password. Who may zip and unzip is who may upload in
 that library.
 
+## Can I send files to a friend's house?
+
+Yes, since 1.6.0, once fast transfer is on for that friend: in **Files**, a
+row's **⋮** menu (or a selection) has **Send to a friend**, in every Files
+tab. A folder goes as one zip. The friend's house accepts it on a card, and
+the files arrive in their Documents → From <your house>. Programs, locked
+zips and old Office files are flagged on both sides, and pictures go without
+their location when the format allows it (JPEG, PNG, WebP).
+
+A file that came from a friend shows **From <friend>** in Files wherever you
+move it. Domovoi doesn't preview, read aloud, print or index it, and doesn't
+offer it for sending on; **Make my own copy** in its **⋮** menu makes a copy
+that's yours. That is a courtesy, not a lock: your friend can make their own
+copy of anything you send, too.
+
 ## Can my phone back up its photos and files to Domovoi?
 
 Yes, since 1.6.0, from the Domovoi app: open **Files** on the phone and

@@ -265,12 +265,16 @@ SHARE_TIERS = {
     ("GET", "/api/friend-houses/shares/senders"): "admin_read",
     ("DELETE", "/api/friend-houses/shares/senders/{friend_id}/{handle}"): "admin",
     ("PUT", "/api/friend-houses/direct/friends/{friend_id}/sharing"): "admin",
+    ("GET", "/api/friend-houses/direct/friends/{friend_id}/sharing"): "admin_read",
     ("POST", "/api/photos/share-preview"): "device",
     ("POST", "/api/photos/albums/{album_id}/share"): "device",
     ("DELETE", "/api/photos/albums/{album_id}/share/{friend_id}"): "device",
     ("POST", "/api/photos/albums/{album_id}/stop-following"): "device",
     ("POST", "/api/photos/send-to-friend"): "device",
     ("POST", "/api/photos/items/{item_id}/make-own-copy"): "device",
+    # Files (P3): device tier, and the CSRF header like every Files write.
+    ("POST", "/api/files/send-preview"): "device",
+    ("POST", "/api/files/send-to-friend"): "device",
 }
 
 
@@ -289,7 +293,7 @@ def test_every_share_route_wears_its_tier() -> None:
         assert want[tier] in deps, key
         others = set(want.values()) - {want[tier]}
         assert not deps & others, key
-        if tier == "admin":
+        if tier == "admin" or key[1].startswith("/api/files/"):
             assert require_requested_with in deps, key
         seen[key] = tier
     assert seen == SHARE_TIERS
