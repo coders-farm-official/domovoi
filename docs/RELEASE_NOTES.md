@@ -161,6 +161,13 @@ lands.
   registers a new one by itself on the home network. uvicorn's lines for
   `/v1/calls/listen` are no longer logged, and call ids in paths are
   logged as `{call_id}`.
+* Phone backup edits (V115): `phone_backup_uploads.replaces_sha256` and a
+  new route, `POST /api/phone-backup/remove`. `media_items.paired_jpeg_id`
+  now also points a JPEG copy (or an original JPEG) at the edit Photos
+  shows. The first walk after the update drops what was understood of a
+  photo's hidden members (a paired HEIC's date and captions, a JPEG copy
+  behind an edit, faces included), so nothing is counted twice; a member
+  shown again is understood again.
 * After a refused update (unsigned commit, wrong origin or branch), when the
   program files are at a commit the update unit never installed (a `git
   pull` by hand), Settings → About & updates says so and an admin can
