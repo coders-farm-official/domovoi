@@ -2598,6 +2598,33 @@ begin
   end;
 end;
 
+{ -- the program folder --------------------------------------------------- }
+
+{ Domovoi installs only in C:\Program Files\Domovoi. Inno's /DIR= still
+  works with the folder page off, and a folder elsewhere (D:\Domovoi, say:
+  anyone may make a folder at a drive's root, and own it) would hold
+  DomovoiHost.exe, the elevated helper and the copy that runs after a
+  restart, for whoever made it to swap (review 2026-12-08). '': fine;
+  otherwise what Setup stops with, before it changes anything. An
+  install recorded elsewhere (one made with /DIR= before) is refused too. }
+function AppDirProblem: String;
+var
+  Want, Got, Prev: String;
+begin
+  Result := '';
+  Want := ExpandConstant('{autopf}\Domovoi');
+  Got := RemoveBackslash(WizardDirValue);
+  if CompareText(Got, RemoveBackslash(Want)) <> 0 then
+  begin
+    Result := 'Domovoi always installs in ' + Want + ', and Setup was asked for ' + Got + ' (/DIR= on its command line). /DIR= isn''t supported: run Setup without it. Nothing was changed.';
+    Exit;
+  end;
+  { The AppId's {{ is Inno's escaped brace: ExpandConstant makes it one. }
+  if RegQueryStringValue(HKLM, ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1'), 'Inno Setup: App Path', Prev)
+    and (Prev <> '') and (CompareText(RemoveBackslash(Prev), RemoveBackslash(Want)) <> 0) then
+    Result := 'This PC has a Domovoi installed in ' + Prev + ', not in ' + Want + ', where Domovoi always installs. Uninstall that one first (Settings > Apps > Installed apps > Domovoi), then run Setup again. Nothing was changed.';
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Problem: String;
@@ -2607,6 +2634,20 @@ begin
   Result := True;
   if CurPageID = wpWelcome then
   begin
+    { The program folder first, before the checks (nothing changes before
+      PrepareToInstall, which checks it again). }
+    Problem := AppDirProblem;
+    if Problem <> '' then
+    begin
+      Log('Program folder: ' + Problem);
+      FailureText := Problem;
+      if not WizardSilent then
+        SuppressibleMsgBox(Problem, mbCriticalError, MB_OK, IDOK);
+      Result := False;
+      ForceCancel := True;
+      WizardForm.Close;
+      Exit;
+    end;
     if not PreflightDone then
       Result := RunPreflight;
     if not Result then
@@ -2806,6 +2847,15 @@ end;
   to replace its file, and starts at boot as it did). }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  { Again here, before any change (the update and every silent run pass
+    through it). }
+  Result := AppDirProblem;
+  if Result <> '' then
+  begin
+    Log('Program folder: ' + Result);
+    FailureText := Result;
+    Exit;
+  end;
   Result := PrepareToInstallSteps(NeedsRestart);
   if (Result = '') or UpdateMode or not ExistingHouse then
     Exit;

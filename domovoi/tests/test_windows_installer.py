@@ -1179,6 +1179,29 @@ def test_the_resume_entry_fits_what_windows_runs():
     assert len(short_log) - len(' /LOG=""') == len("C:\\Program Files\\Domovoi\\setup-logs\\resume.log")
 
 
+def test_setup_installs_only_in_program_files():
+    """Inno's /DIR= still works with the folder page off (review
+    2026-12-08): a folder at a drive's root that a standard user made and
+    owns would hold DomovoiHost.exe, the elevated helper and the resume
+    copy. Setup refuses any folder but {autopf}\\Domovoi, before it changes
+    anything, and an install recorded elsewhere too."""
+    s = SCRIPT.read_text(encoding="ascii")
+    setup = s.split("[Code]")[0]
+    assert "DefaultDirName={autopf}\\Domovoi" in setup and "DisableDirPage=yes" in setup and "UsePreviousAppDir=no" in setup
+    check = _pascal_block(s, "function AppDirProblem")
+    assert "Want := ExpandConstant('{autopf}\\Domovoi');" in check
+    assert "if CompareText(Got, RemoveBackslash(Want)) <> 0 then" in check and "Got := RemoveBackslash(WizardDirValue);" in check
+    assert "/DIR= isn''t supported" in check and "Nothing was changed." in check
+    assert "'Inno Setup: App Path', Prev)" in check and "CompareText(RemoveBackslash(Prev), RemoveBackslash(Want)) <> 0" in check
+    # Before the preflight on the first page, and first in PrepareToInstall.
+    nxt = _pascal_block(s, "function NextButtonClick")
+    welcome = nxt[nxt.index("if CurPageID = wpWelcome then"):]
+    assert welcome.index("Problem := AppDirProblem;") < welcome.index("Result := RunPreflight;")
+    assert "if not WizardSilent then\n        SuppressibleMsgBox(Problem, mbCriticalError, MB_OK, IDOK);" in welcome
+    prep = _pascal_block(s, "function PrepareToInstall(var NeedsRestart: Boolean): String;\nbegin")
+    assert prep.index("Result := AppDirProblem;") < prep.index("PrepareToInstallSteps(NeedsRestart)")
+
+
 def test_a_failed_finish_page_shows_all_its_text():
     """The finish page after a failure (2026-12-07 VM test): the setup
     code's hidden controls still took their room, so the logs' note ran

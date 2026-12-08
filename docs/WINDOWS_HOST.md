@@ -228,7 +228,11 @@ signature, before it runs it.
 `/SUPPRESSMSGBOXES`) needs the internet answer on its command line:
 `/internet=always`, `/internet=sometimes` or `/internet=never` (without
 it, Setup stops at that question and its log says so). `/ai=`,
-`/mediaroot=` and `/kit=` work the same way. When Windows has to restart
+`/mediaroot=` and `/kit=` work the same way. `/DIR=` is refused:
+Domovoi always installs in `C:\Program Files\Domovoi`, which only
+administrators can change (a folder elsewhere, such as one at a drive's
+root, may belong to someone else), and Setup stops before changing
+anything; so does a Setup run over a Domovoi installed elsewhere. When Windows has to restart
 partway, Setup comes back the way it was started: the switches above,
 `/SUPPRESSMSGBOXES`, `/NORESTART`, `/NOCANCEL` and `/LOG` carry over (a
 `/LOG=file` log goes on in `file-resume.log` beside it; Windows runs the
