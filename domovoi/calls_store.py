@@ -559,6 +559,15 @@ async def log_answered(s: Any, call_log_id: int, device_id: str) -> None:
     )
 
 
+async def log_direct(s: Any, call_log_id: int, future_proof: bool) -> None:
+    """A call from away: its audio went over the direct link (and whether
+    that link was Future-proof)."""
+    await s.execute(
+        text("UPDATE dropin_calls SET via = 'direct', future_proof = :fp WHERE id = :id"),
+        {"id": call_log_id, "fp": bool(future_proof)},
+    )
+
+
 async def log_not_opened(s: Any, call_log_id: int, outcome: str) -> None:
     """A rung call that never opened: missed, refused or cancelled."""
     status = _STATUS_FOR.get(outcome, "missed")

@@ -152,7 +152,9 @@ def on_event(event: dict[str, Any]) -> None:
         # Calls from away (1.6.0): the core's own, never the chat code.
         from domovoi import calls_away
 
-        svc.spawn(calls_away.handle(conn, req, device, request, ring_only=ring_only), "away-call")
+        hybrid = str(event.get("hybrid", "0")) == "1"
+        svc.spawn(calls_away.handle(conn, req, device, request, ring_only=ring_only, hybrid=hybrid),
+                  "away-call")
         return
     if request.op == wire.LEAVE:
         # Answered here, not by the web's chat code: it changes the phones,

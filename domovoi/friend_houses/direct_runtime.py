@@ -66,10 +66,12 @@ BUILD_TIMEOUT_SEC = 900.0
 SOURCES = (
     "package.json",
     "package-lock.json",
+    "src/call.js",
     "src/control.js",
     "src/link.js",
     "src/main.js",
     "src/nat.js",
+    "src/opus.js",
     "src/pq.js",
     "src/probe.js",
     "src/stun.js",

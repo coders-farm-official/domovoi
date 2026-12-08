@@ -9,9 +9,9 @@ recording when a phone could be rung (C4.3); ringing an away phone, its
 answer, and the plain "can't connect" with each reason; a call started from
 away never disturbing the room when it can't connect (CALLS.md 7).
 
-The audio itself is phase C3 (the helper's call mode): until then every
-call from away ends ``helper_down`` ("This house can't carry calls from
-away yet."), and ``call.listen``'s answer says ``"audio": false``.
+The audio is test_calls_away_media.py. Here no helper runs, so every call
+from away ends ``helper_down`` ("This house can't carry calls from away
+right now."), and ``call.listen``'s answer says ``"audio": false``.
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ def test_cant_connect_says_why_in_plain_words():
         assert words.endswith(".") and "_" not in words, code
     assert calls_away.REASONS["no_direct_path"] == ("This network doesn't give the phone an address the "
                                                     "house can reach.")
-    assert calls_away.REASONS["helper_down"] == "This house can't carry calls from away yet."
+    assert calls_away.REASONS["helper_down"] == "This house can't carry calls from away right now."
     assert calls_away.audio_ready() is False
 
 
@@ -286,10 +286,10 @@ async def test_a_call_started_from_away_never_disturbs_the_room_when_it_cant_con
     # One live away call per phone.
     await calls_away.handle(7, 3, "dad-phone", _req(start), ring_only=False)
     assert sent[-1][3]["code"] == "busy"
-    # Good addresses, but no helper call mode yet: helper_down, said plainly.
+    # Good addresses, but the helper isn't running here: helper_down, said plainly.
     await calls_away.handle(7, 4, "dad-phone", _req(_media([_c("8.8.8.8")], resp[3]["call_id"])),
                             ring_only=False)
-    assert sent[-1][3] == {"code": "helper_down", "detail": "This house can't carry calls from away yet."}
+    assert sent[-1][3] == {"code": "helper_down", "detail": "This house can't carry calls from away right now."}
     assert room.ws.sent_text == [] and room.ws.sent_bytes == [] and room.said == []
     # The ring-only link can't start a call, in the core too.
     await calls_away.handle(8, 1, "dad-phone", _req(start), ring_only=True)

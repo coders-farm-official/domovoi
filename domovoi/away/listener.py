@@ -745,7 +745,9 @@ class AwayState:
         self.emit("away", conn=str(conn.id), device=conn.device, noise=conn.noise.hex(), req=str(req),
                   request=json.dumps(request.to_json(), separators=(",", ":")),
                   picture=base64.b64encode(picture).decode("ascii") if picture else "",
-                  ring_only="1" if conn.ring_only else "0")
+                  ring_only="1" if conn.ring_only else "0",
+                  # 1.6.0: a DAC2 connection (a call's "Future-proof" needs it).
+                  hybrid="1" if getattr(conn.transport, "hybrid", False) else "0")
 
 
 def _declared_picture(pieces: wire.RequestPieces) -> wire.Picture | None:

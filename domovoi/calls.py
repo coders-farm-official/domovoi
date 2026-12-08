@@ -345,7 +345,11 @@ class CallRegistry:
                     self._settle(call)
 
     def reachable(self, device_ids: list[str]) -> list[str]:
-        return [d for d in device_ids if d in self.lines and not self.lines[d].closed]
+        # An away phone's line counts only while "Calls from away" is on
+        # (switched off, its open line stays but is never rung).
+        away_on = bool(getattr(settings, "calls_away_enabled", True))
+        return [d for d in device_ids if d in self.lines and not self.lines[d].closed
+                and (away_on or not getattr(self.lines[d], "away", False))]
 
     # ── limits ─────────────────────────────────────────────────────────
 

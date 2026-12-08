@@ -7,7 +7,8 @@ only the **signalling**. The listener checks each ``call.*`` request
 against a closed schema (``domovoi.away.wire``) and hands it to the core;
 the core answers it here, never the chat code. **Audio never goes over
 Tor**: it needs the direct link through the fast-transfer helper (phase C3,
-not built yet). Until a house can carry the audio (:func:`audio_ready`),
+domovoi/calls_away_media.py). When a house can't carry the audio
+(:func:`audio_ready`: the helper isn't running or can't load its codec),
 a call from away says plainly that it can't connect and why, and the room
 is never disturbed (CALLS.md 7).
 
@@ -31,9 +32,8 @@ is never disturbed (CALLS.md 7).
 * ``call.media``: the phone's direct-link keys and candidates. Every
   candidate must be a globally routable address that isn't one of the
   house's own (Security's C3, :func:`usable_phone_candidates`), or it is
-  dropped; none left is ``ERR no_direct_path``. The helper's call mode is
-  phase C3: until then ``ERR helper_down``, "This house can't carry calls
-  from away yet."
+  dropped; none left is ``ERR no_direct_path``. Then the direct link and
+  the call's leg in the room: domovoi/calls_away_media.py.
 """
 
 from __future__ import annotations
@@ -50,8 +50,9 @@ from domovoi.config import settings
 
 log = logging.getLogger(__name__)
 
-#: How long an answering away phone has to get its media through.
-AWAY_MEDIA_SEC = 30.0
+#: How long an answering away phone has to get its media through (the
+#: NAT probe, the step and the call's open).
+AWAY_MEDIA_SEC = 45.0
 #: How long a started call waits for its call.media.
 START_MEDIA_SEC = 20.0
 #: call.media per call: the first try and one reconnect.
@@ -72,7 +73,7 @@ REASONS = {
     "kids_room": "That's a kids' room. Only its parents or an admin can listen in, at home.",
     "not_allowed": "This connection can't do that.",
     "no_direct_path": "This network doesn't give the phone an address the house can reach.",
-    "helper_down": "This house can't carry calls from away yet.",
+    "helper_down": "This house can't carry calls from away right now.",
     "internet_off": "This house's internet setting doesn't allow calls from away.",
     "already_answered": "Another phone answered.",
     "not_ringing": "That call isn't ringing any more.",
@@ -95,10 +96,18 @@ def _app() -> Any:
 
 
 def audio_ready() -> bool:
-    """Whether this house can carry a call's audio from away (the helper's
-    call mode, phase C3). False in this build: every call from away ends
-    with ``helper_down`` before the room is disturbed."""
-    return False
+    """Whether this house can carry a call's audio from away: the
+    fast-transfer helper runs (Friend Houses and fast transfer on, the
+    internet answer not "never", not a Mac house) and loaded its Opus
+    codec. Otherwise every call from away ends with ``helper_down`` before
+    the room is disturbed."""
+    try:
+        from domovoi.friend_houses import direct_service as ds
+
+        h = ds.helper()
+    except Exception:  # noqa: BLE001
+        return False
+    return h is not None and getattr(h, "calls", False) is True
 
 
 # ─── The phone's addresses (Security's C3) ──────────────────────────────
@@ -268,7 +277,8 @@ async def _err(conn: int, req: int, code: str, detail: str | None = None, **extr
     await _reply(conn, req, "err", {"code": code, "detail": detail or REASONS.get(code, code), **extra}, end=True)
 
 
-async def handle(conn: int, req: int, device_id: str, request: Any, *, ring_only: bool) -> None:
+async def handle(conn: int, req: int, device_id: str, request: Any, *, ring_only: bool,
+                 hybrid: bool = False) -> None:
     """One ``call.*`` request from an away phone (the listener checked its
     shape and the phone's key). Always ends with RESP or ERR, except
     ``call.listen``, which stays open with EVENTs."""
@@ -301,7 +311,7 @@ async def handle(conn: int, req: int, device_id: str, request: Any, *, ring_only
         elif op == "call.start":
             await _start(app, conn, req, device_id, member, body["room_id"])
         elif op == "call.media":
-            await _media(app, conn, req, device_id, body)
+            await _media(app, conn, req, device_id, body, member=member, hybrid=hybrid)
         elif op == "call.result":
             await _result(app, conn, req, device_id, body)
         elif op == "call.hangup":
@@ -405,7 +415,8 @@ def _expire(away: _Away, now: float | None = None) -> None:
             away.calls.pop(cid, None)
 
 
-async def _media(app: Any, conn: int, req: int, device_id: str, body: dict[str, Any]) -> None:
+async def _media(app: Any, conn: int, req: int, device_id: str, body: dict[str, Any], *,
+                 member: tuple[int, str | None] = (0, None), hybrid: bool = False) -> None:
     reg = calls.registry(app)
     away = _state(app)
     call_id = body["call_id"]
@@ -432,9 +443,23 @@ async def _media(app: Any, conn: int, req: int, device_id: str, body: dict[str, 
         _fail(app, call_id, "helper_down")
         await _err(conn, req, "helper_down")
         return
-    # Phase C3: the helper's call mode (not built).
-    _fail(app, call_id, "helper_down")
-    await _err(conn, req, "helper_down")
+    from domovoi import calls_away_media
+
+    if calls_away_media.live_for(call_id) is not None:
+        await _err(conn, req, "busy", "This call is already connecting.")
+        return
+    if started is not None:
+        started.state = "media"
+    try:
+        await calls_away_media.run(
+            app, conn=conn, req=req, device_id=device_id, body=body, hybrid=hybrid,
+            started=started, rung=rung if started is None else None, kept=kept, member=member,
+            fail=lambda reason: _fail(app, call_id, reason),
+            err=lambda code, detail=None: _err(conn, req, code, detail))
+    finally:
+        cur = away.calls.get(call_id)
+        if cur is not None and cur.state != "connecting":
+            away.calls.pop(call_id, None)
 
 
 def _fail(app: Any, call_id: str, reason: str) -> None:
@@ -460,6 +485,12 @@ async def _result(app: Any, conn: int, req: int, device_id: str, body: dict[str,
 
 
 async def _hangup(app: Any, conn: int, req: int, device_id: str, call_id: str) -> None:
+    from domovoi import calls_away_media
+
+    media = calls_away_media.live_for(call_id)
+    if media is not None and media.device_id == device_id and media.link is not None:
+        # The leg tears down; the room hears the end chime.
+        media.link.gone("ended")
     away = _state(app)
     started = away.calls.get(call_id)
     if started is not None and started.device_id == device_id:
@@ -486,7 +517,9 @@ def connection_closed(conn: int) -> None:
     away = _state(app)
     away.ring_only_conns.pop(conn, None)
     for cid, c in list(away.calls.items()):
-        if c.conn == conn:
+        # A call whose audio is up goes on over the direct link (it ends
+        # with link_lost if that goes too); one still connecting goes.
+        if c.conn == conn and c.state == "connecting":
             away.calls.pop(cid, None)
 
 
@@ -500,6 +533,10 @@ def _device_in_a_live_call(app: Any, device_id: str) -> bool:
            for c in reg.calls.values()):
         return True
     if any(c.device_id == device_id for c in _state(app).calls.values()):
+        return True
+    from domovoi import calls_away_media
+
+    if any(m.device_id == device_id for m in calls_away_media._LIVE.values()):
         return True
     leg = calls.phone_leg_id(device_id)
     return leg in getattr(app.state, "active_dropins", {})
