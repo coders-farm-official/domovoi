@@ -68,8 +68,8 @@ lands.
 * **Faster direct connections between friend houses** (first part): the
   Friend Houses page turns it on, checks the router, explains what a helper
   may need to do, and has a Test button. Tor still carries every
-  coordination message; bulk data never falls back to Tor. Sending photos
-  and files comes later.
+  coordination message; bulk data never falls back to Tor. Photos and
+  files go over it (below).
 * **Photos with friend houses:** share an album with a friend house and
   their copy follows yours (one way), or send a few selected photos. Each
   photo is rebuilt from its pixels with only the date taken: no location,
@@ -81,6 +81,19 @@ lands.
   "Make my own copy" makes one that is yours. Faces in received photos
   are grouped under "From <friend>" in People, never named automatically.
   Photos shows a HEIC photo and its JPEG copy as one picture.
+* **Files with friend houses:** "Send to a friend" in any Files row's ⋮
+  menu (every tab, plugged-in drives and plugin folders included) or on a
+  selection; a folder goes as one zip, without links or files that look
+  like passwords or keys. Pictures sent as files go without their
+  location (JPEG, PNG, WebP), and the sheet says when a format keeps it.
+  Programs, locked zips and old Office files are flagged on both sides.
+  The friend accepts on a card that lists each file; files arrive in
+  Documents → From <friend>, are never opened by themselves, and the
+  house doesn't preview, read aloud, print or index a file from a friend
+  until someone makes their own copy. An admin can let a friend's files
+  in without asking, up to a size. Files' downloads now always carry the
+  sandbox header for anything that isn't a picture, sound, video, PDF or
+  plain text.
 * **Voice and chat:** "remember to …" without a time offers a reminder;
   "let them know …" goes to the person just asked about; "what time is it
   in the kitchen" answers locally; away chat can answer the web-lookup

@@ -391,6 +391,26 @@ but you can **Stop following**. On a received photo, **Make my own copy** saves 
 that's yours to share. Received photos' faces show in People under **From <friend>**, never named
 automatically.
 
+**Files with friend houses** *(once fast transfer is on for a friend)*: in [Files](#files), open a file's
+or a folder's **⋮** menu and press **Send to a friend** (or select several and press **Send to a
+friend**). It works in every Files tab, plugged-in drives and plugin folders included, never on the
+Music, Videos or other library pages. A folder goes as one zip, made when you send, without links or
+files that look like passwords or keys (the sheet says how many were left out). The sheet shows each
+item's size, anything the friend will see flagged ("Program", "Locked zip: can't be checked", "Old
+Office file: can't be checked"), and for pictures whether their location is removed: JPEG, PNG and
+WebP go without it; HEIC, camera RAW and videos keep theirs, and the sheet says so. You can add a short
+note. Files that came from a friend's house aren't sent on.
+
+When a friend sends files, the card in **Friend Houses → Shares** lists each one with its flags, says
+they'll be saved to **Documents → From <friend>** and how much room is left after. Domovoi checks the
+size and the type, not what's inside: the sender is responsible for what they send. Files arrive in
+**Documents → From <friend>** (or **Other**, for what isn't a document) and are never opened by
+themselves. A file from a friend shows **From <friend>** in Files, wherever you move it, and Domovoi
+doesn't make a preview of it, read it aloud, print it or open it in the editor: open or download it
+yourself, or use **Make my own copy** in its **⋮** menu, which makes a copy that's yours. An admin can
+let a friend's files in without asking, up to a size, under that friend's fast-transfer settings; never
+for a program, a locked zip or an old Office file, and never from a person they haven't allowed yet.
+
 **App:** on a room's page, tap **drop in from this phone** to talk to that
 room.
 
@@ -1420,6 +1440,9 @@ Podcasts, Audiobooks, and plugged-in drives.
   new folder beside it. Domovoi checks the zip first and refuses one that's
   too big or would put files outside that folder. A zip marked **locked,
   can't be checked** has a password: Extract asks for it.
+- **Dashboard:** **Send to a friend** in a row's **⋮** menu sends it to a
+  friend house (see Friend Houses). A file that came from one shows
+  **From <friend>**, and its **⋮** menu has **Make my own copy** instead.
 
 **Also**
 

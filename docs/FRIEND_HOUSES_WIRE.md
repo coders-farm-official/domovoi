@@ -191,7 +191,7 @@ a new key, after which those friends friend this house again.
 
 ## Share offers: `KIND_SHARE` (1.6.0)
 
-Photos (and later files) between friend houses are offered in a small
+Photos and files between friend houses are offered in a small
 signed envelope of kind 4, sent as a normal `MESSAGE` so it waits in the
 outbox like a text message. It is signed under its own context,
 `domovoi-fh-share-v1`, and a listener takes it only after a `CAPS` saying
@@ -202,6 +202,13 @@ themselves never travel over Tor: they move over fast transfer, where the
 first message on the share is its index (per item: size and the SHA-256 of
 its chunk-hash list), whose SHA-256 must equal the `hashlist` in the
 signed offer before anything else moves.
+
+Files (purpose 2) use the same offer: each item's name (at most 100
+bytes, cleaned again by the receiver), type, size and the flag the sender
+saw (0 none, 1 program, 2 locked zip, 3 zip inside a zip, 4 old-format
+Office file), with a zero photo id and no date; the note (at most 200
+characters) rides in the offer. Over fast transfer they move under the
+attempt purpose `files`, item by item, exactly as photos do.
 
 Shared albums ride the shared-state layer as a space of kind 2 (album),
 with the ops `share`, `add`, `remove`, `title` and `leave`; the receiving

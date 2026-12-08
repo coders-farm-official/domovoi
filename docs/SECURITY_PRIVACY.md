@@ -4396,6 +4396,70 @@ house over fast transfer. What protects each side:
   helper mounts read-only (a test pins the mount options); partial files in its inbox are deleted when a
   share ends, expires (14 days without progress) or is cancelled.
 
+### Files between friend houses (1.6.0)
+
+Any file or folder in Files can be sent to a friend house over fast
+transfer (⋮ "Send to a friend"; never from the Music, Videos or other
+library pages). What protects each side:
+
+* **Who:** the same people as photos: a linked adult or an admin sends;
+  children, shared screens and unlinked browsers never. The route answers
+  `404` while the feature is off for the caller, so it isn't discoverable.
+* **What goes:** each file as it is, from a snapshot in the helper's
+  read-only outbox (a hard link on the same disk, else a copy). A folder
+  goes as one zip made by the house's own writer: links and devices are
+  left out, and so are secret-shaped names (`.ssh`, `.env`, key files),
+  counted on the sheet. JPEG, PNG and WebP go **without their location**
+  by default (the GPS block is cut out of EXIF, XMP, IPTC and PNG text are
+  dropped, the picture data is copied byte for byte); HEIC, camera RAW,
+  TIFF and videos keep theirs, and the sheet says "Keeps its location"
+  before anything is sent. File names travel (they are what the friend
+  sees); folder paths and library names don't.
+* **Program flags** (shown to both sides, the receiver's check counts):
+  by name (`.exe .dll .bat .cmd .ps1 .vbs .js .jar .apk .msi .lnk .scr
+  .com .sh .app .docm .xlsm .pptm .hta .wsf .reg .url .desktop .pkg .dmg
+  .iso .img .vhd .xll .dotm .xltm .potm .ppam .xlam .one`), by content
+  (MZ/PE, ELF, Mach-O thin and fat, `#!`), an Office file with macros
+  (`vbaProject.bin`), a zip holding any of these (read through SafeZip,
+  never unpacked); "Locked zip: can't be checked", "Contains a zip: can't
+  be fully checked", and "Old Office file: can't be checked" for `.doc
+  .xls .ppt`. Flags inform; they don't block.
+* **Receiving:** a share bigger than this house's limits, or one that
+  would take the disk under its floor (5% or 10 GB), is refused before
+  anyone sees it, and the sender is told why. Otherwise a card waits for a
+  person: each item with its flags, where it lands, the free space after,
+  and "Domovoi checks the size and the type, not what's inside". An admin
+  can let a friend's files in without asking up to N GB a share (off by
+  default), never for a flagged item or a sender not allowed yet. Each
+  finished file is re-hashed against the signed index, checked for
+  programs again, named cleanly (no paths, device names, control or bidi
+  characters, leading dots; at most 100 bytes; " (2)" on a clash) and
+  moved into Documents → From <friend>, mode 0644: never executable,
+  never opened.
+* **The received mark** (`friend_received_files`) follows the file through
+  Files' moves; a zip, an import or an extract made from a marked file is
+  marked too. While a file is marked and its bytes are the friend's, the
+  house's own readers stay away **wherever it is**: no thumbnail or video
+  poster is made, the media catalogue leaves it out (no understanding, no
+  faces), the music indexer doesn't read its tags, and reading aloud,
+  printing, "Ask about this document" and the Documents editor's
+  server-side parsers refuse it. A person opens it in their own browser,
+  under the inline allowlist, or downloads it. Only "Make my own copy" makes
+  an unmarked copy. Photos received as photos (rebuilt from pixels here)
+  are marked too, for sending on, but the house reads them like its own.
+* **Nothing a friend sent renders on the dashboard's origin:** Files'
+  download is always an attachment with `nosniff`, and now also with
+  `Content-Security-Policy: sandbox` for any type the inline allowlist
+  doesn't vouch for; Documents' and Images' raw serves use the allowlist.
+  A test serves a received `.html`, `.svg` and `.xml` through each route
+  and checks none renders inline.
+* **Passing on** is a courtesy, not a lock, exactly as for photos: every
+  send path leaves marked files out (`409 received_item` when only those
+  were picked), and the sheet says the friend can make their own copy of
+  anything sent.
+* **Logged:** the share and its items (name, type, size, final SHA-256,
+  flag, where it landed), as for photos. Never contents.
+
 ### Faster direct connections between friend houses (1.6.0)
 
 "Fast transfer" lets two friend houses connect straight to each other over
