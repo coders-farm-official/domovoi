@@ -254,7 +254,17 @@ async def flush(house_key: bytes) -> int:
                     await shared_lists.mark_sent(msg_id)
                 else:
                     # Share offers and answers (1.6.0) last: small, signed,
-                    # and never the photos themselves.
+                    # and never the photos themselves. The friend's listener
+                    # takes a share envelope only after a CAPS saying fast
+                    # transfer on THIS connection, and a DFH2 call (or a
+                    # DFH1 call without the fallback's check) sends none: so
+                    # this house says its CAPS first. Session.send sends one
+                    # CAPS per connection at most (a fallback check's CAPS
+                    # already counts). queued_envelopes holds shares for a
+                    # friend whose own CAPS never said protocol 3.
+                    if share_envs:
+                        await sess.send(fs.Kind.CAPS, await fc.GATE_CAPS(
+                            fs.Friend(friend.house_key, friend.session_key)))
                     for msg_id, env in share_envs:
                         await sess.send(fs.Kind.MESSAGE, env)
                         kind, _ = await _await_ack(sess, msg_id)

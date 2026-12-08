@@ -195,8 +195,13 @@ Photos and files between friend houses are offered in a small
 signed envelope of kind 4, sent as a normal `MESSAGE` so it waits in the
 outbox like a text message. It is signed under its own context,
 `domovoi-fh-share-v1`, and a listener takes it only after a `CAPS` saying
-fast transfer (proto 3 or later), charged to the fast-transfer signalling
-budget. The body layout (offer and answer), its bounds and the order of
+fast transfer (proto 3 or later) on the same connection, charged to the
+fast-transfer signalling budget. So the sending house says its `CAPS` on
+that connection before its first share envelope (DFH2 calls and plain DFH1
+calls carry none of their own; a DFH1 fallback's check already did, and a
+session sends one `CAPS` at most), and it sends share envelopes only to a
+friend whose own `CAPS` said proto 3 or later: an older house never gets
+one. The body layout (offer and answer), its bounds and the order of
 refusals are in `domovoi/friend_houses/share_wire.py`. The photos
 themselves never travel over Tor: they move over fast transfer, where the
 first message on the share is its index (per item: size and the SHA-256 of

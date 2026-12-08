@@ -303,9 +303,17 @@ class Picked:
     received: int            # left out: came from a friend
     heic: int                # left out: a HEIC without its JPEG copy
     children: list[int]      # of ids: shows someone marked as a child (faces on)
+    too_big: int = 0         # left out: full size, over what a friend's house takes
 
 
-async def pick(s: Any, item_ids: list[int]) -> Picked:
+async def pick(s: Any, item_ids: list[int], *, resize: bool = True) -> Picked:
+    """The photos that may go, and what is left out and why. At full size
+    (``resize`` off) a photo over what a friend's house can take (its
+    decoder's 64 MiB) is left out here, with the sentence, rather than
+    prepared and refused there (Testing 2026-12-07); preparing checks the
+    rebuilt file again."""
+    from domovoi.friend_houses import photo_decoder
+
     rows = (await s.execute(text(
         "SELECT m.id, m.rel_path, m.paired_jpeg_id, "
         "  EXISTS (SELECT 1 FROM friend_shared_photos fp WHERE fp.item_id = m.id AND fp.direction = 'in') "
@@ -322,7 +330,11 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
         "    AND rf.rel_path = m.rel_path) "
         "FROM media_items m WHERE m.id = ANY(CAST(:ids AS bigint[])) AND m.kind = 'image' "
         "AND m.missing_since IS NULL ORDER BY m.id"), {"ids": item_ids})).all()
-    out, received, heic = [], 0, 0
+    sizes = {int(r[0]): int(r[1]) for r in await s.execute(text(
+        "SELECT id, size_bytes FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) "
+        "OR id IN (SELECT paired_jpeg_id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])))"),
+        {"ids": item_ids})}
+    out, received, heic, too_big = [], 0, 0, 0
     for item_id, rel, paired, is_received in rows:
         if is_received:
             received += 1
@@ -341,6 +353,9 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
             if mark or await _in_received_folder(s, item_id):
                 received += 1
                 continue
+        if not resize and sizes.get(int(item_id), 0) > photo_decoder.MAX_INPUT:
+            too_big += 1
+            continue
         if int(item_id) not in out:
             out.append(int(item_id))
     children: list[int] = []
@@ -348,7 +363,7 @@ async def pick(s: Any, item_ids: list[int]) -> Picked:
 
     if out and (await switches.read(s))["faces"]:
         children = await faces.items_showing_children(s, out)
-    return Picked(out, received, heic, children)
+    return Picked(out, received, heic, children, too_big)
 
 
 async def _in_received_folder(s: Any, item_id: int) -> bool:
@@ -362,9 +377,11 @@ async def _in_received_folder(s: Any, item_id: int) -> bool:
 def left_out_lines(p: Picked) -> list[str]:
     lines = []
     if p.received:
-        lines.append(pp.RECEIVED_LEFT_OUT.format(n=p.received))
+        lines.append(pp.received_left_out(p.received))
     if p.heic:
-        lines.append(pp.HEIC_LEFT_OUT.format(n=p.heic))
+        lines.append(pp.heic_left_out(p.heic))
+    if p.too_big:
+        lines.append(pp.too_big_left_out(p.too_big))
     return lines
 
 
@@ -399,7 +416,7 @@ async def _album_for(s: Any, actor: Actor, album_id: int) -> dict[str, Any]:
 
 
 async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[int] | None = None,
-                  friend_id: str | None = None) -> dict[str, Any]:
+                  friend_id: str | None = None, resize: bool = True) -> dict[str, Any]:
     """What the share sheet shows before anything is sent: counts, what is
     left out and why, the photos of children, an estimate, the lines."""
     async with _db() as s:
@@ -411,7 +428,7 @@ async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[i
             ids = await _album_item_ids(s, album_id)
         else:
             ids = list(item_ids or [])
-        p = await pick(s, ids)
+        p = await pick(s, ids, resize=resize)
         faces = await _faces_on(s)
         sizes = (await s.execute(text(
             "SELECT coalesce(sum(size_bytes), 0) FROM media_items WHERE id = ANY(CAST(:ids AS bigint[]))"),
@@ -424,9 +441,11 @@ async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[i
     est_small = len(p.ids) * 1_500_000
     return {
         "count": len(p.ids), "left_out": left_out_lines(p), "received": p.received, "heic": p.heic,
+        "too_big": p.too_big,
         "children": len(p.children),
-        "children_line": (f"{len(p.children)} photos show someone marked as a child. An adult here checks "
-                          "them before they go." if faces and p.children else
+        "children_line": (f"{pp.count(len(p.children), 'photo shows', 'photos show')} someone marked as a "
+                          f"child. An adult here checks {'it' if len(p.children) == 1 else 'them'} before "
+                          f"{'it goes' if len(p.children) == 1 else 'they go'}." if faces and p.children else
                           None if faces else "Check for photos of children before you send: Domovoi can't tell."),
         "estimate_bytes": {"smaller": min(int(sizes or 0), est_small), "full": int(sizes or 0)},
         "what_leaves": "Only the pictures and the date each was taken go. Locations, camera details, names "
@@ -500,15 +519,17 @@ async def send_photos(actor: Actor, friend_id: str, item_ids: list[int], *, resi
         raise ShareError("Send 1 to 500 photos at once.", 422)
     async with _LOCK, _db() as s:
         f = await _gate_send(s, actor, friend_id, accept_notice_now=accept_notice_now)
-        p = await pick(s, item_ids)
-        if not p.ids:
-            if p.received:
-                raise ShareError(pp.RECEIVED_LEFT_OUT.format(n=p.received), 409, RECEIVED_ITEM)
-            raise ShareError(pp.HEIC_LEFT_OUT.format(n=p.heic) if p.heic else "No photos to send.", 409)
         if resize is None:
             resize = (await read_settings(s))["resize_default"]
+        p = await pick(s, item_ids, resize=bool(resize))
+        if not p.ids:
+            if p.received:
+                raise ShareError(pp.received_left_out(p.received), 409, RECEIVED_ITEM)
+            if p.too_big:
+                raise ShareError(pp.too_big_left_out(p.too_big), 409, "too_big")
+            raise ShareError(pp.heic_left_out(p.heic) if p.heic else "No photos to send.", 409)
         share_id = await _new_out_share(s, actor, f, p.ids, children=p.children, resize=bool(resize),
-                                        space_id=None, left_out=p.received + p.heic)
+                                        space_id=None, left_out=p.received + p.heic + p.too_big)
     kick()
     return {"id": share_id.hex(), "count": len(p.ids), "left_out": left_out_lines(p),
             "checking": len(p.children)}
@@ -528,17 +549,20 @@ async def share_album(actor: Actor, album_id: int, friend_id: str, *, resize: bo
             "AND state = 'active' AND friend_id = :f"), {"a": album_id, "f": f.id})).first()
         if taken:
             raise ShareError(f"This album is already shared with {f.name}.", 409)
-        p = await pick(s, await _album_item_ids(s, album_id))
-        if not p.ids and p.received:
-            raise ShareError(pp.RECEIVED_LEFT_OUT.format(n=p.received), 409, RECEIVED_ITEM)
         if resize is None:
             resize = (await read_settings(s))["resize_default"]
+        p = await pick(s, await _album_item_ids(s, album_id), resize=bool(resize))
+        if not p.ids and p.received:
+            raise ShareError(pp.received_left_out(p.received), 409, RECEIVED_ITEM)
+        if not p.ids and p.too_big:
+            raise ShareError(pp.too_big_left_out(p.too_big), 409, "too_big")
         space_id = await shared_albums.start(s, f, album_id, a["name"])
         shares = []
         for chunk in _chunks(p.ids):
             shares.append(await _new_out_share(
                 s, actor, f, chunk, children=[i for i in p.children if i in chunk], resize=bool(resize),
-                space_id=space_id, left_out=p.received + p.heic if not shares else 0, album_name=a["name"]))
+                space_id=space_id, left_out=p.received + p.heic + p.too_big if not shares else 0,
+                album_name=a["name"]))
         await shared_albums.note_sent(s, f, space_id, p.ids)
     kick()
     return {"space_id": space_id.hex(), "shares": [x.hex() for x in shares], "count": len(p.ids),
@@ -665,6 +689,15 @@ async def _prepare_one(sid: bytes) -> None:
                 raise pp.PhotoRefused("gone")
             original = await asyncio.to_thread(pp.file_sha256, path)
             prepared = await asyncio.to_thread(pp.prepare, path, resize=resize)
+            from domovoi.friend_houses import photo_decoder
+
+            if len(prepared.data) > photo_decoder.MAX_INPUT:
+                # Rebuilt at full size, still over what a friend's house
+                # takes: left out, never offered.
+                async with _db() as s:
+                    await s.execute(text("UPDATE friend_shares SET left_out = left_out + 1 WHERE id = :i"),
+                                    {"i": sid})
+                raise pp.PhotoRefused("too big")
         except (pp.PhotoRefused, OSError):
             from domovoi.friend_houses import shared_albums
 
@@ -693,7 +726,7 @@ async def _prepare_one(sid: bytes) -> None:
         wire_items.append((int(idx), sw.Item(name, prepared.mime, len(prepared.data), "none", photo_id,
                                              prepared.taken, prepared.offset_min)))
     if not wire_items:
-        await _set_state(sid, "failed", reason="damaged")
+        await _set_state(sid, "failed", reason="too_big" if not resize else "damaged")
         return
     await _renumber(sid, [i for i, _ in wire_items])
     hashlist = __import__("hashlib").sha256(sw.index_bytes(entries)).digest()
@@ -761,10 +794,19 @@ async def _queue_state(s: Any, sid: bytes, house_key: bytes, state: str, reason:
 
 
 async def queued_envelopes(house_key: bytes) -> list[tuple[bytes, bytes]]:
+    """The share offers and answers waiting for one friend, oldest first.
+    Only for a friend whose house said fast transfer's protocol (3 or later)
+    in its own authenticated CAPS (``friend_houses_friends.peer_proto``): an
+    older or unknown house gets none (they wait), so nothing is sent that it
+    can't take, whatever this house's own CAPS says."""
+    from domovoi.friend_houses import session as fs
+
     async with _db() as s:
         rows = await s.execute(text(
-            "SELECT msg_id, envelope FROM friend_share_envelopes WHERE house_key = :h AND state = 'queued' "
-            "ORDER BY id"), {"h": house_key})
+            "SELECT e.msg_id, e.envelope FROM friend_share_envelopes e "
+            "JOIN friend_houses_friends f ON f.house_key = e.house_key "
+            "WHERE e.house_key = :h AND e.state = 'queued' AND f.state = 'active' "
+            "AND coalesce(f.peer_proto, 0) >= :p ORDER BY e.id"), {"h": house_key, "p": fs.PROTO_DIRECT})
         return [(bytes(r[0]), bytes(r[1])) for r in rows]
 
 
@@ -967,7 +1009,8 @@ async def _on_state(friend: Any, st: sw.State) -> bool:
                     await s.execute(text("UPDATE friend_share_items SET state = 'have' WHERE share_id = :i "
                                          "AND idx = ANY(CAST(:h AS int[]))"), {"i": st.share_id, "h": list(st.have)})
             elif st.state == "declined":
-                await _end(s, st.share_id, "declined", reason="declined", by=friend.local_name)
+                why = dw.REASON_CODES.get(_reason(st.reason)) if st.reason else None
+                await _end(s, st.share_id, "declined", reason=why or "declined", by=friend.local_name)
                 _stop_transfer(st.share_id)
             elif st.state in ("cancelled", "expired", "failed", "done"):
                 await _end(s, st.share_id, st.state, reason=dw.REASON_CODES.get(_reason(st.reason)),
@@ -1335,13 +1378,14 @@ def sentence(r: dict[str, Any]) -> str:
             return (f"{r.get('sender_name') or 'Someone'} at {friend} wants to send you {n} "
                     f"{'file' if n == 1 else 'files'} ({_size(r['total_bytes'])}).")
         what = "share an album" if r.get("space_id") else "send you photos"
-        return f"{r.get('sender_name') or 'Someone'} at {friend} wants to {what}: {n} photos, about {_size(r['total_bytes'])}."
+        return (f"{r.get('sender_name') or 'Someone'} at {friend} wants to {what}: "
+                f"{pp.count(n, 'photo', 'photos')}, about {_size(r['total_bytes'])}.")
     if state == "checking":
-        return f"Waiting for an adult to check {r.get('held', 0)} photos."
+        return f"Waiting for an adult to check {pp.count(r.get('held', 0), 'photo', 'photos')}."
     if state in ("waiting", "accepted"):
         return "Waiting for a direct connection." + (f" {why}" if why else "")
     if state == "moving":
-        return f"{'Sending' if out else 'Arriving'}: {done} of {n} {things}."
+        return f"{'Sending' if out else 'Arriving'}: {done} of {pp.count(n, things[:-1], things)}."
     if state == "paused":
         if out:
             return (f"Paused: today's limit for {friend} is used up. It will continue tomorrow. "
@@ -1354,6 +1398,10 @@ def sentence(r: dict[str, Any]) -> str:
             return f"Arrived in Documents → From {friend}."
         return "Arrived."
     if state == "declined":
+        # The friend's house said why (too big, no room, an update): say that,
+        # not "said no" (Testing 2026-12-07).
+        if out and why and reason not in ("declined", None):
+            return why
         return f"{friend} said no." if out else "Declined."
     if state == "cancelled":
         return f"Cancelled by {r.get('cancelled_by') or 'someone'}."
@@ -1587,7 +1635,8 @@ async def events() -> list[dict[str, Any]]:
             "at": at.isoformat(),
             "purpose": purpose,
             "text": (f"{sname or 'Someone'} at {fname} wants to {'send you' if purpose == 'files' else 'share'} "
-                     f"{n} {things}" if offer else f"{n} {things} from {fname} arrived"),
+                     f"{pp.count(n, things[:-1], things)}" if offer
+                     else f"{pp.count(n, things[:-1], things)} from {fname} arrived"),
         })
     return out
 
