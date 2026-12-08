@@ -260,14 +260,12 @@ _WEB_BACKEND_CORE_IMPORTS = (
     "domovoi.satellite_linux",
     "domovoi.kit_rooms",
     # Files and a file received from a friend house (1.6.0, FRIEND-SHARES
-    # P3): Files keeps the received mark right on every write, the
-    # thumbnails, the editor and printing read it, and "Make my own copy"
-    # checks who is asking (shares.actor_from_request) and copies through
-    # share_files, all lazily, in this process.
+    # P3): Files keeps the received mark right on every write, and the
+    # thumbnails, the editor and printing read it. Only these two pure
+    # modules: nothing that loads the house's keys or the share wire
+    # (shares, share_files) is preloaded; "Make my own copy" goes to the core.
     "domovoi.friend_houses.received_files",
     "domovoi.friend_houses.file_flags",
-    "domovoi.friend_houses.shares",
-    "domovoi.friend_houses.share_files",
 )
 
 

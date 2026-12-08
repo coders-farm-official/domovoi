@@ -197,7 +197,7 @@ def _zip_file(root: Path, rel: str) -> Path:
 # ─── the received mark (1.6.0, V113, security F1) ────────────────────────
 
 
-async def _mark_compress(lib: Any, items: list[Path], final: Path) -> None:
+async def _mark_compress(lib: Any, items: list[Path], final: Path) -> bool:
     """A zip made from a file received from a friend house, or from a
     folder or selection that holds one, is marked too: same friend, the
     worst item's flag."""
@@ -206,25 +206,30 @@ async def _mark_compress(lib: Any, items: list[Path], final: Path) -> None:
     root = lib.root_path
     sources = [(lib.id, p.relative_to(root).as_posix()) for p in items]
     rel = final.relative_to(root).as_posix()
-    await _marks(lambda s, rf: rf.derive(s, sources, lib.id, rel))
+    return await _marks(lambda s, rf: rf.derive(s, sources, lib.id, rel))
 
 
-async def _mark_extract(lib: Any, src: Path, final: Path) -> None:
+async def _mark_extract(lib: Any, src: Path, final: Path) -> bool:
     """Every file unpacked from a marked zip is marked."""
     from web.backend.api.files import _marks
 
     root = lib.root_path
     zip_rel = src.relative_to(root).as_posix()
 
-    def produced() -> list[str]:
-        return [p.relative_to(root).as_posix() for p in final.rglob("*") if p.is_file() and not p.is_symlink()]
+    def produced() -> dict[str, str]:
+        # Each unpacked file checked for programs on its own (the Program
+        # badge follows a program out of the zip: review of a5dddfa1c, 8).
+        from domovoi.friend_houses import file_flags
+
+        return {p.relative_to(root).as_posix(): file_flags.of_file(p)
+                for p in final.rglob("*") if p.is_file() and not p.is_symlink()}
 
     async def go(s: Any, rf: Any) -> None:
         if await rf.lookup(s, lib.id, zip_rel) is None:
             return
         await rf.derive_into(s, lib.id, zip_rel, lib.id, await anyio.to_thread.run_sync(produced))
 
-    await _marks(go)
+    return await _marks(go)
 
 
 # ─── archive info ────────────────────────────────────────────────────────
@@ -378,7 +383,12 @@ async def extract(request: Request, req: ExtractRequest) -> ExtractResponse:
 
         raise HTTPException(status_code=500, detail=os_error_detail("couldn't unpack that zip", e))
     log.info("files: unpacked a zip into %s (%d files)", lib.id, files)
-    await _mark_extract(lib, src, final)
+    if not await _mark_extract(lib, src, final):
+        from web.backend.api.files import MARK_FAILED, _remove_made
+
+        _remove_made(final)
+        listing_cache.invalidate(lib.id)
+        raise HTTPException(status_code=500, detail=MARK_FAILED)
     reindexed = await _after_write(lib, request)
     return ExtractResponse(saved=final.relative_to(lib.root_path).as_posix(), files=files, bytes=written,
                            skipped=skipped[:200], reindex_triggered=reindexed)
@@ -497,7 +507,12 @@ async def compress(request: Request, req: CompressRequest) -> CompressResponse:
     name = _zip_name(req, items)
     final, files, total = await anyio.to_thread.run_sync(_compress, items, root, parent, name, password)
     log.info("files: made a zip in %s (%d files%s)", lib.id, files, ", with a password" if password else "")
-    await _mark_compress(lib, items, final)
+    if not await _mark_compress(lib, items, final):
+        from web.backend.api.files import MARK_FAILED, _remove_made
+
+        _remove_made(final)
+        listing_cache.invalidate(lib.id)
+        raise HTTPException(status_code=500, detail=MARK_FAILED)
     reindexed = await _after_write(lib, request)
     return CompressResponse(saved=final.relative_to(root).as_posix(), files=files, bytes=total,
                             locked=bool(password), reindex_triggered=reindexed)

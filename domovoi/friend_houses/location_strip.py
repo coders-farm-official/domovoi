@@ -11,7 +11,10 @@ person would see change:
   up). An EXIF block that can't be walked safely goes whole.
 * **XMP** (which can repeat the location, and name places), **IPTC** and
   Photoshop blocks (JPEG APP13), and PNG text chunks: removed.
-* The compressed picture data is copied byte for byte.
+* The compressed picture data is copied byte for byte, and the file ends
+  where the main picture ends: what a camera adds after it (a second
+  picture for a multi-picture file, a motion photo's video, a gain map),
+  each of which can carry its own location, doesn't go.
 
 Formats it can't clean (HEIC, camera RAW, TIFF, videos) go as they are,
 and the send sheet says "Keeps its location" before anything is sent.
@@ -171,8 +174,8 @@ def _jpeg(data: bytes) -> bytes:
         if seg_len < 2 or i + seg_len > n:
             raise CantClean("bad segment length")
         payload = data[i + 2:i + seg_len]
-        if m == 0xDA:                       # start of scan: the rest is the picture, as it is
-            out += bytes([0xFF, m]) + data[i:]
+        if m == 0xDA:                       # start of scan: the picture, up to its end (EOI)
+            out += _scans(data, i - 2)
             return bytes(out)
         keep: bytes | None = payload
         if m == 0xE1:
@@ -186,6 +189,45 @@ def _jpeg(data: bytes) -> bytes:
             out += bytes([0xFF, m]) + struct.pack(">H", len(keep) + 2) + keep
         i += seg_len
     raise CantClean("no picture data")
+
+
+def _scans(data: bytes, at: int) -> bytes:
+    """From the first start-of-scan marker at ``at`` to the main picture's
+    end-of-image marker, inclusive: the compressed data as it is (stuffed
+    bytes and restart markers included), the tables between the scans of a
+    progressive picture kept, any APPn or comment block among them dropped,
+    and nothing after the end. CantClean when there is no end."""
+    out = bytearray()
+    n = len(data)
+    j = at
+    while j + 1 < n:
+        if data[j] != 0xFF:
+            k = data.find(b"\xff", j)
+            k = n if k < 0 else k
+            out += data[j:k]
+            j = k
+            continue
+        m = data[j + 1]
+        if m == 0x00 or 0xD0 <= m <= 0xD7:       # stuffing, restart: picture data
+            out += data[j:j + 2]
+            j += 2
+            continue
+        if m == 0xFF:                           # fill byte
+            out += b"\xff"
+            j += 1
+            continue
+        if m == 0xD9:                           # the main picture's end
+            out += b"\xff\xd9"
+            return bytes(out)
+        if j + 4 > n:
+            raise CantClean("truncated")
+        seg_len = struct.unpack_from(">H", data, j + 2)[0]
+        if seg_len < 2 or j + 2 + seg_len > n:
+            raise CantClean("bad segment length")
+        if not (0xE0 <= m <= 0xEF or m == 0xFE):
+            out += data[j:j + 2 + seg_len]      # a scan header, its tables, a restart interval
+        j += 2 + seg_len
+    raise CantClean("no end of picture")
 
 
 # ─── PNG ─────────────────────────────────────────────────────────────────

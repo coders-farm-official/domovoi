@@ -26,6 +26,7 @@ new upload carry no mark either.
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any, Iterable
 
 from sqlalchemy import text
@@ -45,22 +46,40 @@ def _norm(rel: str) -> str:
     return str(rel or "").replace("\\", "/").strip("/")
 
 
+def key(rel: str) -> str:
+    """How a path is compared with a mark: NFC and lower case. A volume that
+    ignores case or folds Unicode (APFS on a Mac; FAT, exFAT and NTFS
+    drives) opens "From X/Theirs.TXT" as the file marked "From X/theirs.txt",
+    so every gate compares this way, on every volume. On one that tells them
+    apart, a file named like a received one only in case is treated as
+    received too: the careful side (review of a5dddfa1c, item 5)."""
+    return unicodedata.normalize("NFC", _norm(rel)).lower()
+
+
+#: The same comparison in SQL (an index on V113 covers it).
+_KEY = "lower(normalize(rel_path, NFC))"
+_ASK = "lower(normalize(CAST(:r AS text), NFC))"
+
+
 async def lookup(s: Any, library_id: str, rel: str) -> dict[str, Any] | None:
-    """The mark on exactly this file, or None."""
-    r = (await s.execute(text(f"SELECT {_COLS} FROM friend_received_files WHERE library_id = :l AND rel_path = :r"),
-                         {"l": library_id, "r": _norm(rel)})).first()
+    """The mark on this file (however its path is spelled), or None."""
+    r = (await s.execute(text(
+        f"SELECT {_COLS} FROM friend_received_files WHERE library_id = :l AND {_KEY} = {_ASK} "
+        "ORDER BY rebuilt, id LIMIT 1"), {"l": library_id, "r": _norm(rel)})).first()
     return _row(r) if r is not None else None
 
 
 async def lookups(s: Any, library_id: str, rels: Iterable[str]) -> dict[str, dict[str, Any]]:
-    """The marks on these files (a browse page), by path."""
+    """The marks on these files (a browse page), by the path asked."""
     rels = [_norm(x) for x in rels]
     if not rels:
         return {}
+    cols = ", ".join(f"f.{c.strip()}" for c in _COLS.split(","))
     rows = await s.execute(text(
-        f"SELECT {_COLS} FROM friend_received_files WHERE library_id = :l AND rel_path = ANY(:r)"),
-        {"l": library_id, "r": rels})
-    return {r[2]: _row(r) for r in rows}
+        f"SELECT x, {cols} FROM unnest(CAST(:r AS text[])) AS x JOIN friend_received_files f "
+        f"ON f.library_id = :l AND lower(normalize(f.rel_path, NFC)) = lower(normalize(x, NFC)) "
+        "ORDER BY f.rebuilt DESC, f.id DESC"), {"l": library_id, "r": rels})
+    return {r[0]: _row(r[1:]) for r in rows}
 
 
 async def under(s: Any, library_id: str, rel: str) -> list[dict[str, Any]]:
@@ -72,8 +91,16 @@ async def under(s: Any, library_id: str, rel: str) -> list[dict[str, Any]]:
     else:
         rows = await s.execute(text(
             f"SELECT {_COLS} FROM friend_received_files WHERE library_id = :l "
-            "AND (rel_path = :r OR starts_with(rel_path, :p))"), {"l": library_id, "r": rel, "p": rel + "/"})
+            f"AND ({_KEY} = {_ASK} OR starts_with({_KEY}, {_ASK} || '/'))"), {"l": library_id, "r": rel})
     return [_row(r) for r in rows]
+
+
+def _tail(rel: str, prefix: str) -> str:
+    """``rel`` (a mark's path, inside ``prefix`` however that is spelled)
+    after ``prefix``: by segments, since case folding can change lengths."""
+    n = len([x for x in prefix.split("/") if x])
+    rest = rel.split("/")[n:]
+    return ("/" + "/".join(rest)) if rest else ""
 
 
 async def raw(s: Any, library_id: str, rel: str) -> bool:
@@ -84,9 +111,9 @@ async def raw(s: Any, library_id: str, rel: str) -> bool:
 
 
 async def raw_rels(s: Any, library_id: str) -> set[str]:
-    """Every file of this library whose bytes are a friend's (walkers skip
-    them)."""
-    return {str(r[0]) for r in await s.execute(text(
+    """Every file of this library whose bytes are a friend's, as
+    :func:`key` spells them (walkers skip a file when ``key(rel)`` is in it)."""
+    return {key(str(r[0])) for r in await s.execute(text(
         "SELECT rel_path FROM friend_received_files WHERE library_id = :l AND NOT rebuilt"), {"l": library_id})}
 
 
@@ -152,7 +179,7 @@ async def follow_move(s: Any, src_lib: str, src_rel: str, dst_lib: str, dst_rel:
         return 0
     rows = await under(s, src_lib, src_rel)
     for m in rows:
-        new = dst_rel + m["rel_path"][len(src_rel):]
+        new = dst_rel + _tail(m["rel_path"], src_rel)
         # Whatever stood at the new path before has gone (a move never
         # replaces a file): its stale mark goes too.
         await s.execute(text("DELETE FROM friend_received_files WHERE library_id = :l AND rel_path = :r "
@@ -168,8 +195,8 @@ async def drop(s: Any, library_id: str, rel: str) -> int:
     if not rel:
         return 0
     r = await s.execute(text(
-        "DELETE FROM friend_received_files WHERE library_id = :l AND (rel_path = :r OR starts_with(rel_path, :p))"),
-        {"l": library_id, "r": rel, "p": rel + "/"})
+        f"DELETE FROM friend_received_files WHERE library_id = :l AND ({_KEY} = {_ASK} "
+        f"OR starts_with({_KEY}, {_ASK} || '/'))"), {"l": library_id, "r": rel})
     return int(r.rowcount or 0)
 
 
@@ -201,23 +228,26 @@ async def derive_tree(s: Any, src_lib: str, src_rel: str, dst_lib: str, dst_rel:
     src_rel, dst_rel = _norm(src_rel), _norm(dst_rel)
     n = 0
     for m in await under(s, src_lib, src_rel):
-        await record(s, dst_lib, dst_rel + m["rel_path"][len(src_rel):], friend_id=m["friend_id"],
+        await record(s, dst_lib, dst_rel + _tail(m["rel_path"], src_rel), friend_id=m["friend_id"],
                      house_key=m["house_key"], friend_name=m["friend_name"], share_id=None, flag=m["flag"],
                      rebuilt=m["rebuilt"], derived_from=m["id"])
         n += 1
     return n
 
 
-async def derive_into(s: Any, src_lib: str, src_rel: str, dst_lib: str, rels: Iterable[str]) -> int:
+async def derive_into(s: Any, src_lib: str, src_rel: str, dst_lib: str,
+                      rels: Iterable[str] | dict[str, str]) -> int:
     """Files unpacked from a marked zip (an extract): every one of them is
-    marked (F1). Their bytes are the friend's, whatever the zip's flag."""
+    marked (F1). Their bytes are the friend's, whatever the zip's flag.
+    ``rels`` may map each path to its own flag (``file_flags.of_file``)."""
     m = await lookup(s, src_lib, src_rel)
     if m is None:
         return 0
+    flags = rels if isinstance(rels, dict) else {r: "none" for r in rels}
     n = 0
-    for rel in rels:
+    for rel, flag in flags.items():
         await record(s, dst_lib, rel, friend_id=m["friend_id"], house_key=m["house_key"],
-                     friend_name=m["friend_name"], share_id=None, flag="none", rebuilt=False, derived_from=m["id"])
+                     friend_name=m["friend_name"], share_id=None, flag=flag, rebuilt=False, derived_from=m["id"])
         n += 1
     return n
 

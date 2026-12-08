@@ -60,7 +60,9 @@ pytestmark = requires_db
 def _lib(lid: str, root: Path, **kw) -> MediaLibrary:
     base = dict(id=lid, label=lid, kind="core", icon="folder", kind_icon="folder", owner=None, root_path=root,
                 editable=True, importable=True, doc_editing=lid == "core:documents", reindex_kind=None,
-                present=True)
+                present=True,
+                # The real registry's view (files_security.build_core_libraries).
+                view="documents" if lid == "core:documents" else None)
     base.update(kw)
     return MediaLibrary(**base)
 
@@ -226,6 +228,47 @@ async def test_the_outbox_holds_clean_copies_and_the_offer_says_files(ff) -> Non
     assert [r[0] for r in rows] == staged
 
 
+async def test_files_from_documents_and_other_both_go(ff) -> None:
+    """Documents (view "documents") and Other (view "other") are one folder:
+    a file sent through either door is prepared (review item 1)."""
+    (ff.docs / "letter.pdf").write_bytes(b"%PDF-1.4")
+    (ff.docs / "setup.apk").write_bytes(b"PK\x03\x04")
+    items = [{"library_id": "core:documents", "path": "letter.pdf"}, {"library_id": "core:other", "path": "setup.apk"}]
+    got = await sf.send(ff.adult, "fthem", items, accept_notice_now=True)
+    sid = bytes.fromhex(got["id"])
+    await sf.prepare(sid)
+    rows = await _q("SELECT name, state, staged IS NOT NULL FROM friend_share_items WHERE share_id = :i ORDER BY idx",
+                    i=sid)
+    assert rows == [("letter.pdf", "pending", True), ("setup.apk", "pending", True)]
+
+
+async def test_a_promised_clean_that_cant_be_kept_doesnt_go(ff) -> None:
+    """The sheet says "Keeps its location" for a .jpg it can't clean, and a
+    file that was cleanable when picked but isn't when staged is refused,
+    never sent with its location (review item 6)."""
+    (ff.docs / "really a heic.jpg").write_bytes(b"\x00\x00\x00\x18ftypheic")
+    (ff.docs / "beach.jpg").write_bytes(_jpeg_with_gps())
+    pre = await sf.preview(ff.adult, _items("really a heic.jpg", "beach.jpg"))
+    assert [i["location"] for i in pre["items"]] == ["Keeps its location", "Location removed"]
+    got = await sf.send(ff.adult, "fthem", _items("really a heic.jpg", "beach.jpg"), accept_notice_now=True)
+    sid = bytes.fromhex(got["id"])
+    assert await _q("SELECT strip_location FROM friend_share_items WHERE share_id = :i ORDER BY idx", i=sid) == \
+        [(False,), (True,)]
+    (ff.docs / "beach.jpg").write_bytes(b"not a jpeg any more")
+    await sf.prepare(sid)
+    assert await _q("SELECT name FROM friend_share_items WHERE share_id = :i", i=sid) == [("really a heic.jpg",)]
+
+
+async def test_make_my_own_copy_by_id_keeps_the_files_rules(ff) -> None:
+    (ff.docs / "theirs.txt").write_text("theirs")
+    await _mark("core:documents", "theirs.txt")
+    with pytest.raises(shares.ShareError) as e:
+        await sf.make_own_copy_to(ff.adult, "core:documents", "theirs.txt", "", "removable:E")
+    assert e.value.code == 403
+    got = await sf.make_own_copy_to(ff.adult, "core:other", "theirs.txt", "", "core:documents")
+    assert got["path"] == "theirs (2).txt"
+
+
 async def test_a_file_marked_after_it_was_picked_doesnt_go(ff) -> None:
     (ff.docs / "a.txt").write_text("a")
     (ff.docs / "b.txt").write_text("b")
@@ -363,6 +406,66 @@ async def test_a_received_file_lands_cleanly_named_flagged_and_marked(ff) -> Non
                      i=offer.share_id)
     assert items == [(0, "done", "none"), (1, "done", "program"), (2, "refused", "none")]
     assert not list(inbox.iterdir())                       # nothing left behind
+
+
+async def test_a_file_whose_mark_cant_be_written_never_lands(ff, monkeypatch) -> None:
+    """The mark is written before the move, in one transaction: when it
+    fails, the friend's bytes don't stay in Files unmarked (review item 2)."""
+    datas = [b"hello"]
+    env, offer = _files_offer(ff, [("a.txt", datas[0])])
+    await _deliver(ff, env)
+    await shares.accept(ff.admin, offer.share_id.hex(), allow_sender=True)
+
+    async def broken(*a, **k):
+        raise RuntimeError("foreign key")
+
+    monkeypatch.setattr(rf, "record", broken)
+    inbox = ff.tmp / "fh" / "direct" / "in"
+    inbox.mkdir(parents=True, exist_ok=True)
+    (inbox / f"{offer.share_id.hex()}-0.part").write_bytes(datas[0])
+    ctx = {"friend_id": "fthem", "friend_name": "The Smiths", "house_key": ff.them.house_key,
+           "index": [(len(datas[0]), pp.hashlist_digest(datas[0]))], "purpose": "files"}
+    assert not await sf.land(offer.share_id, 0, ctx)
+    folder = ff.docs / "From The Smiths"
+    assert not folder.exists() or not list(folder.iterdir())
+    assert await _q("SELECT state FROM friend_share_items WHERE share_id = :i", i=offer.share_id) == [("refused",)]
+
+
+async def test_the_audiobook_indexer_never_reads_a_received_book(ff, monkeypatch) -> None:
+    from domovoi.config import settings
+    from domovoi.workers import audiobook_indexer as ai
+
+    books = ff.tmp / "Audiobooks"
+    (books / "Their Book").mkdir(parents=True)
+    (books / "Their Book" / "01.mp3").write_bytes(b"ID3")
+    (books / "theirs.m4b").write_bytes(b"x")
+    (books / "mine.m4b").write_bytes(b"x")
+    await _mark("core:audiobooks", "Their Book/01.mp3")
+    await _mark("core:audiobooks", "THEIRS.m4b")          # however it is spelled
+    monkeypatch.setattr(settings, "audiobooks_dir", str(books))
+    read = []
+
+    async def file(path):
+        read.append(path.name)
+        return {"title": path.stem, "author": None, "chapters": [], "duration_sec": None}
+
+    async def folder(path):
+        read.append(path.name)
+        return None
+
+    async def no_rooms(*a, **k):
+        return None
+
+    monkeypatch.setattr(ai, "_resolve_book_file", file)
+    monkeypatch.setattr(ai, "_resolve_book_folder", folder)
+    monkeypatch.setattr(ai, "update_rooms_for", no_rooms)
+    monkeypatch.setattr(ai, "_upsert_book", lambda *a, **k: _zero())
+    await ai.index_audiobooks_dir()
+    assert read == ["mine.m4b"]
+
+
+async def _zero() -> int:
+    return 0
 
 
 # ─── "Make my own copy" (2.4 step 5) ──────────────────────────────────────

@@ -195,6 +195,38 @@ def test_staging_a_picture_writes_it_without_its_location(tmp_path, monkeypatch)
     dest2 = tmp_path / "out" / "x-1.bin"
     sf._stage_file(src, dest2, strip_on=False)
     assert dest2.read_bytes() == src.read_bytes()
+    # A promised clean that can't be kept: the item doesn't go (review item 6).
+    fake = tmp_path / "fake.jpg"
+    fake.write_bytes(b"\x89PNG\r\n\x1a\n not a jpeg")
+    with pytest.raises(ls.CantClean):
+        sf._stage_file(fake, tmp_path / "out" / "x-2.bin", strip_on=True)
+    assert not (tmp_path / "out" / "x-2.bin").exists()
+    assert not sf._cleans(fake, fake.stat().st_size)
+
+
+def test_a_jpeg_ends_at_its_main_picture() -> None:
+    """Data after the main picture's end (a second picture of a
+    multi-picture file, a motion photo's video, a gain map) doesn't go: it
+    can carry its own location (review item 6)."""
+    from PIL import Image
+
+    main = _with_gps("JPEG")
+    second = _with_gps("JPEG").replace(b"Cam", b"Two")
+    raw = main + second + b"ftypmp4 motion photo video with Delft"
+    out = ls.strip(raw, "a.jpg")
+    assert out.endswith(b"\xff\xd9") and b"Two" not in out and b"Delft" not in out and b"ftyp" not in out
+    assert Image.open(io.BytesIO(out)).convert("RGB").tobytes() == \
+        Image.open(io.BytesIO(main)).convert("RGB").tobytes()
+
+
+def test_a_progressive_jpeg_keeps_every_scan() -> None:
+    from PIL import Image
+
+    im = Image.radial_gradient("L").convert("RGB")
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", progressive=True, exif=Image.Exif().tobytes())
+    out = ls.strip(buf.getvalue() + b"trailer", "p.jpg")
+    assert out == buf.getvalue()    # every scan and table, byte for byte; the trailer gone
 
 
 # ─── names (2.4 step 2) ───────────────────────────────────────────────────
@@ -242,10 +274,30 @@ def test_a_folders_zip_leaves_out_links_secrets_and_received_files(tmp_path, mon
         os.symlink(tmp_path, folder / "link")
     except (OSError, NotImplementedError):
         pass
-    members, secrets_n, received_n = sf._walk_folder(folder, root.resolve(), {"Trip/from friend.txt"}, "Trip")
+    members, secrets_n, received_n = sf._walk_folder(folder, root.resolve(), {"trip/from friend.txt"}, "Trip")
     names = sorted(a for _p, a in members)
     assert names == ["Trip/a.txt", "Trip/sub/b.txt"]
     assert secrets_n == 3 and received_n == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need extra rights on Windows")
+def test_a_folders_zip_never_follows_a_link_made_after_the_listing(tmp_path, monkeypatch) -> None:
+    """A member swapped for a link between the listing and the write is
+    left out, never followed (review item 9)."""
+    monkeypatch.setattr(sf, "_floor", lambda p: 0)
+    folder = tmp_path / "Trip"
+    folder.mkdir()
+    (folder / "a.txt").write_text("a")
+    (folder / "b.txt").write_text("b")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("the house's own secret")
+    members = [(folder / "a.txt", "Trip/a.txt"), (folder / "b.txt", "Trip/b.txt")]
+    (folder / "b.txt").unlink()
+    os.symlink(secret, folder / "b.txt")
+    dest = tmp_path / "out.bin"
+    assert sf._stage_folder(members, dest, 2, folder.resolve()) == 1
+    with zipfile.ZipFile(dest) as z:
+        assert z.namelist() == ["Trip/a.txt"]
 
 
 def test_an_item_list_that_doesnt_fit_one_offer_is_refused() -> None:

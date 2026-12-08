@@ -207,7 +207,7 @@ def _walk_folder(target: Path, root: Path, marked: set[str], base_rel: str) -> t
             except OSError:
                 continue
             full = f"{base_rel}/{arc}" if base_rel else arc
-            if full in marked:
+            if rf.key(full) in marked:
                 received_n += 1
                 continue
             members.append((p, f"{target.name}/{arc}"))
@@ -250,7 +250,7 @@ async def pick(s: Any, items: list[dict[str, Any]], *, strip_on: bool) -> Picked
             continue
         seen.add((lib.id, rel))
         if target.is_dir():
-            marked = {m["rel_path"] for m in await rf.under(s, lib.id, rel)}
+            marked = {rf.key(m["rel_path"]) for m in await rf.under(s, lib.id, rel)}
             try:
                 members, secrets_n, received_n = await asyncio.to_thread(
                     _walk_folder, target, lib.root_path.resolve(strict=False), marked, rel)
@@ -283,10 +283,23 @@ async def pick(s: Any, items: list[dict[str, Any]], *, strip_on: bool) -> Picked
             raise _err(f"{rel}: not found", 404) from None
         flag = await asyncio.to_thread(file_flags.of_file, target, target.name)
         location = ls.line_for(target.name, strip_on=strip_on)
-        if location == ls.REMOVED and size > ls.MAX_CLEAN_BYTES:
+        if location == ls.REMOVED and not await asyncio.to_thread(_cleans, target, size):
+            # The cleaner's own answer, so the sheet tells the truth: a .jpg
+            # that is really something else, or too big, keeps its location.
             location = ls.KEEPS
         out.items.append(Pick(lib, rel, target, False, sw.shorten_name(target.name), size, flag, location))
     return out
+
+
+def _cleans(path: Path, size: int) -> bool:
+    """Whether the location can be taken out of this picture (sync)."""
+    if size > ls.MAX_CLEAN_BYTES:
+        return False
+    try:
+        ls.strip(path.read_bytes(), path.name)
+        return True
+    except (ls.CantClean, OSError, ValueError, IndexError):
+        return False
 
 
 def _fits(p: Picked, note: str) -> None:
@@ -385,9 +398,9 @@ async def send(actor: Any, friend_id: str, items: list[dict[str, Any]], *, note:
         for idx, x in enumerate(p.items):
             await s.execute(text(
                 "INSERT INTO friend_share_items (share_id, idx, name, type, size_bytes, flag, state, library_id, "
-                "rel_path) VALUES (:s, :x, :n, :t, :z, :fl, 'pending', :l, :r)"),
+                "rel_path, strip_location) VALUES (:s, :x, :n, :t, :z, :fl, 'pending', :l, :r, :sl)"),
                 {"s": sid, "x": idx, "n": x.name, "t": type_of(x.name, folder=x.folder), "z": x.size,
-                 "fl": x.flag, "l": x.library.id, "r": x.rel})
+                 "fl": x.flag, "l": x.library.id, "r": x.rel, "sl": x.location == ls.REMOVED and not x.folder})
     log.info("Friend Houses: %s offered %d files to %s", actor.label, len(p.items), f.name)
     shares.kick()
     return {"id": sid.hex(), "count": len(p.items), "left_out": p.left_out(), "total_bytes": p.total}
@@ -402,19 +415,18 @@ def _floor(path: Path) -> int:
 
 
 def _stage_file(src: Path, dest: Path, *, strip_on: bool) -> None:
-    """One file into the outbox: without its location (a JPEG, PNG or
-    WebP, when the setting says so), else a hard link, else a copy with
-    the free space checked first. Sync (a worker thread)."""
-    if strip_on and ls.ext_of(src.name) in ls.CLEANABLE_EXTS and src.stat().st_size <= ls.MAX_CLEAN_BYTES:
-        try:
-            cleaned = ls.strip(src.read_bytes(), src.name)
-        except ls.CantClean:
-            cleaned = None
-        if cleaned is not None:
-            if shutil.disk_usage(dest.parent).free - len(cleaned) < _floor(dest.parent):
-                raise OSError("disk_full")
-            dest.write_bytes(cleaned)
-            return
+    """One file into the outbox: without its location when the send sheet
+    promised it (``strip_on``: it is cleaned, or CantClean and the item
+    doesn't go), else a hard link, else a copy with the free space checked
+    first. Sync (a worker thread)."""
+    if strip_on:
+        if src.stat().st_size > ls.MAX_CLEAN_BYTES:
+            raise ls.CantClean("too big to clean")
+        cleaned = ls.strip(src.read_bytes(), src.name)
+        if shutil.disk_usage(dest.parent).free - len(cleaned) < _floor(dest.parent):
+            raise OSError("disk_full")
+        dest.write_bytes(cleaned)
+        return
     try:
         os.link(src, dest)            # same disk: no extra space (the outbox reaches the helper read-only)
         return
@@ -425,15 +437,59 @@ def _stage_file(src: Path, dest: Path, *, strip_on: bool) -> None:
     shutil.copyfile(src, dest)
 
 
-def _stage_folder(members: list[tuple[Path, str]], dest: Path, size: int) -> None:
-    """A folder into the outbox as one zip (the house's own writer, no
-    password). Sync."""
-    from domovoi import zip_aes
+def _open_no_link(p: Path, inside: Path):
+    """``p`` opened for reading only if it is, at this moment, a regular
+    file and not a link, inside ``inside`` (resolved): checked with lstat,
+    opened with O_NOFOLLOW where the system has it, and the opened file
+    compared with what lstat saw, so a file swapped for a link after the
+    folder was listed is never followed (review of a5dddfa1c, item 9).
+    None for anything else. Sync."""
+    import stat as stat_mod
+
+    try:
+        st = os.lstat(p)
+        if not stat_mod.S_ISREG(st.st_mode):
+            return None
+        if not Path(os.path.realpath(p)).is_relative_to(inside):
+            return None
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino) or not stat_mod.S_ISREG(fst.st_mode):
+            os.close(fd)
+            return None
+    except OSError:
+        os.close(fd)
+        return None
+    return os.fdopen(fd, "rb"), st
+
+
+def _stage_folder(members: list[tuple[Path, str]], dest: Path, size: int, inside: Path | None = None) -> int:
+    """A folder into the outbox as one zip (no password), every member
+    opened without following a link (:func:`_open_no_link`). The members
+    written. Sync."""
+    import time as _time
+    import zipfile
 
     if shutil.disk_usage(dest.parent).free - size < _floor(dest.parent):
         raise OSError("disk_full")
-    with open(dest, "xb") as f:
-        zip_aes.write_plain_zip(f, members)
+    written = 0
+    with open(dest, "xb") as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+        for path, arcname in members:
+            got = _open_no_link(path, inside or path.parent.resolve(strict=False))
+            if got is None:
+                continue                       # a link now, or gone: left out
+            src, st = got
+            info = zipfile.ZipInfo(arcname, _time.localtime(max(st.st_mtime, 315532800))[:6])
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            with src, z.open(info, "w", force_zip64=st.st_size >= 2 ** 31) as out:
+                while chunk := src.read(1024 * 1024):
+                    out.write(chunk)
+            written += 1
+    return written
 
 
 async def prepare(sid: bytes) -> None:
@@ -452,18 +508,22 @@ async def prepare(sid: bytes) -> None:
             "SELECT house_key, person_id, person_name, note, friend_name FROM friend_shares WHERE id = :i"),
             {"i": sid})).first()
         rows = (await s.execute(text(
-            "SELECT idx, name, library_id, rel_path, type FROM friend_share_items WHERE share_id = :i ORDER BY idx"),
+            "SELECT idx, name, library_id, rel_path, type, strip_location FROM friend_share_items "
+            "WHERE share_id = :i ORDER BY idx"),
             {"i": sid})).all()
         settings = await shares.read_settings(s)
     if share is None:
         return
     house_key = bytes(share[0])
-    libs = {lib.id: lib for lib in (await libraries()).values() if lib.view is None}
+    # By the real id: Documents (view "documents") and Other (view "other")
+    # are one folder with one id; Other's record is left out so the id
+    # maps to the Documents record.
+    libs = {lib.id: lib for lib in (await libraries()).values() if lib.view != "other"}
     out = shares._outbox()
     out.mkdir(parents=True, exist_ok=True)
     entries: list[tuple[int, bytes]] = []
     kept: list[tuple[int, sw.Item]] = []
-    for idx, name, lib_id, rel, kind in rows:
+    for idx, name, lib_id, rel, kind, strip in rows:
         staged = f"{sid.hex()}-{int(idx)}.bin"
         dest = out / staged
         try:
@@ -478,9 +538,12 @@ async def prepare(sid: bytes) -> None:
                 raise FileNotFoundError(rel)      # gone, emptied, or marked as received since
             x = p.items[0]
             if x.folder:
-                await asyncio.to_thread(_stage_folder, x.members, dest, x.size)
+                await asyncio.to_thread(_stage_folder, x.members, dest, x.size,
+                                        x.path.resolve(strict=False))
             else:
-                await asyncio.to_thread(_stage_file, x.path, dest, strip_on=settings["strip_location_in_files"])
+                # The sheet's promise, not today's setting: "Location
+                # removed" goes cleaned or not at all.
+                await asyncio.to_thread(_stage_file, x.path, dest, strip_on=bool(strip))
             size = dest.stat().st_size
             digest = await asyncio.to_thread(pp.hashlist_digest, None, dest)
             sha = await asyncio.to_thread(pp.file_sha256, dest)
@@ -634,6 +697,7 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
 
     shares = _shares()
     part = shares._inbox() / f"{sid.hex()}-{idx}.part"
+    dest: Path | None = None
     try:
         size, digest = ctx["index"][idx]
         if part.stat().st_size != size:
@@ -653,8 +717,11 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
         folder = root / pp.clean_folder_name(f"From {ctx['friend_name']}", "From a friend")
         folder.mkdir(parents=True, exist_ok=True)
         dest = reserve(folder, name)
-        await asyncio.to_thread(_move_in, part, dest)
         rel = dest.relative_to(root).as_posix()
+        # The mark first, then the move, in one transaction: if marking fails
+        # nothing moves, and if anything fails after the move (the commit
+        # included) the file goes again (the except below). A friend's bytes
+        # are never left in Files without their mark.
         async with _db() as s:
             await rf.record(s, DOCUMENTS_LIBRARY_ID, rel, friend_id=ctx["friend_id"], house_key=ctx["house_key"],
                             friend_name=ctx["friend_name"], share_id=sid, flag=flag, rebuilt=False)
@@ -662,6 +729,9 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
                 "UPDATE friend_share_items SET state = 'done', library_id = :l, rel_path = :r, sha256 = :h, "
                 "flag = :fl WHERE share_id = :s AND idx = :x"),
                 {"l": DOCUMENTS_LIBRARY_ID, "r": rel, "h": sha, "fl": flag, "s": sid, "x": idx})
+            await asyncio.to_thread(_move_in, part, dest)
+            await s.flush()
+        dest = None  # committed: it stays
         try:
             from web.backend.api import listing_cache
 
@@ -671,6 +741,11 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
         return True
     except Exception as e:  # noqa: BLE001 — that file is refused; the share goes on
         log.info("Friend Houses: a received file was refused (%s)", type(e).__name__)
+        if dest is not None:
+            try:
+                dest.unlink(missing_ok=True)   # reserved or moved in, never marked: it goes
+            except OSError:
+                log.error("Friend Houses: a refused received file couldn't be removed")
         async with _db() as s:
             await s.execute(text("UPDATE friend_share_items SET state = 'refused' WHERE share_id = :i AND idx = :x "
                                  "AND state = 'pending'"), {"i": sid, "x": idx})
@@ -683,6 +758,19 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
 
 
 # ─── "Make my own copy" ───────────────────────────────────────────────────
+
+
+async def make_own_copy_to(actor: Any, library_id: str, rel: str, to_path: str, to_library_id: str) -> dict[str, Any]:
+    """:func:`make_own_copy` with the target named by id (the core's route):
+    an editable Files library, a removable drive only for an admin."""
+    target = (await libraries()).get(to_library_id)
+    if target is None:
+        raise _err("That folder isn't there any more.", 404)
+    if not target.editable:
+        raise _err("That library is read-only.", 403)
+    if target.kind == "removable" and not actor.admin:
+        raise _err("Writing onto a plugged-in drive needs an admin.", 403)
+    return await make_own_copy(actor, library_id, rel, to_path, target)
 
 
 async def make_own_copy(actor: Any, library_id: str, rel: str, to_path: str, lib_for_write: Any) -> dict[str, Any]:

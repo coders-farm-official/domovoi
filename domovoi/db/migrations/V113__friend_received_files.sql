@@ -35,8 +35,9 @@
 -- direction 'in') gets its row here too, so a Files move or copy of it
 -- keeps the mark (the TODO of the security review of 1d1a1e528, item 8).
 --
--- friend_share_items: the flag gains old_office, and a file's staged copy
--- in the outbox is named <share>-<index>.bin.
+-- friend_share_items: the flag gains old_office, a file's staged copy in
+-- the outbox is named <share>-<index>.bin, and strip_location says the
+-- sheet promised the file goes without its location.
 --
 -- IF NOT EXISTS throughout. No semicolon or double dash inside a
 -- statement: the test kits split this file naively.
@@ -57,14 +58,19 @@ CREATE TABLE IF NOT EXISTS friend_received_files (
     UNIQUE (library_id, rel_path)
 );
 
-CREATE INDEX IF NOT EXISTS friend_received_files_prefix_idx
-    ON friend_received_files (library_id, rel_path text_pattern_ops);
+-- Paths are compared NFC and lower case (a Mac's APFS and FAT, exFAT and
+-- NTFS drives open a file however its name is cased or composed).
+CREATE INDEX IF NOT EXISTS friend_received_files_key_idx
+    ON friend_received_files (library_id, lower(normalize(rel_path, NFC)) text_pattern_ops);
 CREATE INDEX IF NOT EXISTS friend_received_files_friend_idx
     ON friend_received_files (house_key);
 
 ALTER TABLE friend_share_items DROP CONSTRAINT IF EXISTS friend_share_items_flag_check;
 ALTER TABLE friend_share_items ADD CONSTRAINT friend_share_items_flag_check
     CHECK (flag IN ('none', 'program', 'locked', 'nested', 'old_office'));
+-- strip_location: the send sheet promised "Location removed" for this
+-- file: it goes cleaned, or not at all.
+ALTER TABLE friend_share_items ADD COLUMN IF NOT EXISTS strip_location BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE friend_share_items DROP CONSTRAINT IF EXISTS friend_share_items_staged_check;
 ALTER TABLE friend_share_items ADD CONSTRAINT friend_share_items_staged_check
     CHECK (staged IS NULL OR staged ~ '^[0-9a-f]{32}-[0-9]{1,3}\.(jpg|png|bin)$');

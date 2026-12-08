@@ -388,10 +388,10 @@ async def sync_library(s: Any, lib: Library, *, bucket: ratelimit.TokenBucket | 
 
     raw = await received_files.raw_rels(s, lib.id)
     if raw:
-        found = {rel: v for rel, v in found.items() if rel not in raw}
-        had = (await s.execute(text(
-            "SELECT rel_path FROM media_items WHERE library_id = :l AND rel_path = ANY(:r)"),
-            {"l": lib.id, "r": sorted(raw)})).scalars().all()
+        found = {rel: v for rel, v in found.items() if received_files.key(rel) not in raw}
+        had = [rel for rel in (await s.execute(text(
+            "SELECT rel_path FROM media_items WHERE library_id = :l"), {"l": lib.id})).scalars().all()
+            if received_files.key(rel) in raw]
         for rel in had:
             stats["excluded"] += await delete_under(s, lib.id, rel, park=True)
     stats["files"] = len(found)

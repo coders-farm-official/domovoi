@@ -21505,7 +21505,7 @@
           "files"
         ],
         "summary": "Make Own Copy",
-        "description": "\"Make my own copy\" of a file received from a friend house\n(FRIEND-SHARES 2.4 step 5): a deliberate copy into a folder the caller\nmay write, with no received mark, so it can be sent like the person's\nown files and the house's readers treat it like any other. The\noriginal keeps its mark. A linked person only (a shared screen or an\nunlinked browser can't), and the Files write rules for the target.",
+        "description": "\"Make my own copy\" of a file received from a friend house\n(FRIEND-SHARES 2.4 step 5): a deliberate copy into a folder the caller\nmay write, with no received mark, so it can be sent like the person's\nown files and the house's readers treat it like any other. The\noriginal keeps its mark. A linked person only (a shared screen or an\nunlinked browser can't), and the Files write rules for the target: here\n(the device block, a removable drive for an admin, an editable library),\nthen the core, which decides who is asking and makes the copy\n(``POST /v1/admin/friend-houses/files/make-own-copy``).",
         "operationId": "make_own_copy_api_files_make_own_copy_post",
         "requestBody": {
           "content": {

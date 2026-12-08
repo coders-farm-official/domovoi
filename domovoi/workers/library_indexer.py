@@ -724,7 +724,7 @@ async def _not_received(paths: list[Path], music_dir: Path) -> list[Path]:
             rel = Path(p).resolve(strict=False).relative_to(root).as_posix()
         except ValueError:
             rel = None
-        if rel not in raw:
+        if rel is None or received_files.key(rel) not in raw:
             out.append(p)
     return out
 

@@ -4413,8 +4413,14 @@ library pages). What protects each side:
   by default (the GPS block is cut out of EXIF, XMP, IPTC and PNG text are
   dropped, the picture data is copied byte for byte); HEIC, camera RAW,
   TIFF and videos keep theirs, and the sheet says "Keeps its location"
-  before anything is sent. File names travel (they are what the friend
-  sees); folder paths and library names don't.
+  before anything is sent. The cleaner runs when the sheet is made, so a
+  `.jpg` that is really something else says "Keeps its location"; a file
+  the sheet promised to clean goes cleaned or not at all. A JPEG ends where
+  its main picture ends: a second picture, a motion photo's video or a
+  gain map after it (each can carry its own location) doesn't go. A
+  folder's files are opened without following links at the moment they
+  are zipped. File names travel (they are what the friend sees); folder
+  paths and library names don't.
 * **Program flags** (shown to both sides, the receiver's check counts):
   by name (`.exe .dll .bat .cmd .ps1 .vbs .js .jar .apk .msi .lnk .scr
   .com .sh .app .docm .xlsm .pptm .hta .wsf .reg .url .desktop .pkg .dmg
@@ -4430,7 +4436,11 @@ library pages). What protects each side:
   person: each item with its flags, where it lands, the free space after,
   and "Domovoi checks the size and the type, not what's inside". An admin
   can let a friend's files in without asking up to N GB a share (off by
-  default), never for a flagged item or a sender not allowed yet. Each
+  default), never for a flagged item or a sender not allowed yet. That
+  decision is made before anything moves, on the names and on the flags
+  the sender's house reports, so a locked zip, a zip inside a zip or a
+  program under an innocent name can come in without asking; it is
+  flagged by its content when it lands, and is never opened. Each
   finished file is re-hashed against the signed index, checked for
   programs again, named cleanly (no paths, device names, control or bidi
   characters, leading dots; at most 100 bytes; " (2)" on a clash) and
@@ -4438,12 +4448,20 @@ library pages). What protects each side:
   never opened.
 * **The received mark** (`friend_received_files`) follows the file through
   Files' moves; a zip, an import or an extract made from a marked file is
-  marked too. While a file is marked and its bytes are the friend's, the
+  marked too; a Files write whose mark can't be written is undone (a move
+  put back, a zip, import or extract removed), and an arriving file is
+  marked before it is moved into place. Paths are compared in NFC and lower
+  case, so a volume that ignores case or folds Unicode (a Mac's APFS, FAT,
+  exFAT and NTFS drives) can't reach a marked file by another spelling. While a file is marked and its bytes are the friend's, the
   house's own readers stay away **wherever it is**: no thumbnail or video
   poster is made, the media catalogue leaves it out (no understanding, no
   faces), the music indexer doesn't read its tags, and reading aloud,
-  printing, "Ask about this document" and the Documents editor's
-  server-side parsers refuse it. A person opens it in their own browser,
+  printing, "Ask about this document", co-editing and the Documents
+  editor's server-side parsers refuse it; the audiobook indexer doesn't
+  read a received book. The web print route knows which Files file it
+  prints only from what the page sends with the bytes: Files hides Print on
+  a received file, and the route refuses one it is told about, but bytes
+  sent without that note are printed like any upload. A person opens it in their own browser,
   under the inline allowlist, or downloads it. Only "Make my own copy" makes
   an unmarked copy. Photos received as photos (rebuilt from pixels here)
   are marked too, for sending on, but the house reads them like its own.

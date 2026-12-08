@@ -47,7 +47,9 @@ DEV = "browser-test"
 def _lib(lid: str, root, **kw) -> MediaLibrary:
     base = dict(id=lid, label=lid, kind="core", icon="folder", kind_icon="folder", owner=None, root_path=root,
                 editable=True, importable=True, doc_editing=lid == "core:documents", reindex_kind=None,
-                present=True)
+                present=True,
+                # The real registry's view (files_security.build_core_libraries).
+                view="documents" if lid == "core:documents" else None)
     base.update(kw)
     return MediaLibrary(**base)
 
@@ -193,28 +195,140 @@ def test_an_import_copies_the_mark(house) -> None:
     assert ("core:documents", "Stuff/mine.pdf") not in marks
 
 
-def test_make_my_own_copy_is_for_a_linked_person_and_has_no_mark(house, monkeypatch) -> None:
-    from domovoi.friend_houses import shares
+def test_make_my_own_copy_applies_the_files_rules_then_asks_the_core(house, monkeypatch) -> None:
+    """The web applies the Files write rules and forwards to the core (which
+    decides who is asking and copies: test_friend_shares_files); it loads
+    nothing of the share code itself (review of a5dddfa1c, item 7)."""
+    sent = []
 
-    (house["docs"] / "theirs.txt").write_text("t")
-    _mark("core:documents", "theirs.txt")
-    body = {"library_id": "core:documents", "path": "theirs.txt", "to_path": "", "device_id": DEV}
+    async def post(path, body=None, timeout=30.0, headers=None):
+        sent.append((path, body))
+        return 200, {"library_id": "core:documents", "path": "theirs (2).txt", "name": "theirs (2).txt"}
+
+    monkeypatch.setattr(files_api, "post_admin", post)
+    body = {"library_id": "core:other", "path": "theirs.txt", "to_path": "", "device_id": DEV}
     with _client() as c:
-        r = c.post("/api/files/make-own-copy", json=body)
-        assert r.status_code == 403            # an unlinked browser
         assert c.post("/api/files/make-own-copy", json=body, headers={"X-Requested-With": ""}).status_code == 403
-
-        async def linked(_request):
-            return shares.Actor(7, "Sam")
-
-        monkeypatch.setattr(shares, "actor_from_request", linked)
         r = c.post("/api/files/make-own-copy", json=body)
         assert r.status_code == 200, r.text
-        assert r.json()["path"] == "theirs (2).txt"
-        entries = {e["name"]: e for e in c.get("/api/files/browse",
-                                                params={"library_id": "core:documents"}).json()["entries"]}
-    assert entries["theirs.txt"]["from_friend"] == "The Smiths"
-    assert entries["theirs (2).txt"]["from_friend"] is None
+        refused = c.post("/api/files/make-own-copy", json={**body, "to_library_id": "removable:E"})
+        assert refused.status_code == 403          # a read-only drive: refused here, never forwarded
+    assert sent == [("/v1/admin/friend-houses/files/make-own-copy",
+                     {"library_id": "core:other", "path": "theirs.txt", "to_path": "", "to_library_id": "core:other"})]
+
+
+def test_the_web_preloads_only_the_marks_modules() -> None:
+    from web.backend import plugin_host
+
+    pre = set(plugin_host._WEB_BACKEND_CORE_IMPORTS)
+    assert {"domovoi.friend_houses.received_files", "domovoi.friend_houses.file_flags"} <= pre
+    assert not {m for m in pre if m.startswith("domovoi.friend_houses.")} - {
+        "domovoi.friend_houses.received_files", "domovoi.friend_houses.file_flags"}
+
+
+# ─── a write that can't keep the mark is undone (review item 2) ───────────
+
+
+def _break(monkeypatch, name: str) -> None:
+    async def broken(*a, **k):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(rf, name, broken)
+
+
+def test_a_zip_extract_or_import_whose_mark_fails_is_undone(house, monkeypatch) -> None:
+    docs, usb = house["docs"], house["usb"]
+    (docs / "theirs.txt").write_text("t")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("pack/a.txt", "a")
+    (docs / "pack.zip").write_bytes(buf.getvalue())
+    (usb / "x.pdf").write_bytes(b"%PDF")
+    _mark("core:documents", "theirs.txt")
+    _mark("core:documents", "pack.zip")
+    _mark("removable:E", "x.pdf")
+    before = sorted(p.name for p in docs.iterdir())
+    for name in ("derive", "derive_into", "derive_tree"):
+        _break(monkeypatch, name)
+    with _client() as c:
+        r = c.post("/api/files/compress", json={"library_id": "core:documents", "paths": ["theirs.txt"],
+                                                 "device_id": DEV})
+        assert r.status_code == 500
+        r = c.post("/api/files/extract", json={"library_id": "core:documents", "path": "pack.zip", "device_id": DEV})
+        assert r.status_code == 500
+        r = c.post("/api/files/import", json={"source_library_id": "removable:E", "source_path": "x.pdf",
+                                               "target_library_id": "core:documents", "target_path": "",
+                                               "device_id": DEV})
+        assert r.status_code == 500
+    assert sorted(p.name for p in docs.iterdir()) == before
+
+
+def test_a_move_whose_mark_fails_is_put_back(house, monkeypatch) -> None:
+    docs = house["docs"]
+    (docs / "theirs.txt").write_text("t")
+    (docs / "elsewhere").mkdir()
+    _mark("core:documents", "theirs.txt")
+    _break(monkeypatch, "follow_move")
+    with _client() as c:
+        r = c.post("/api/files/move", json={"source_library_id": "core:documents", "paths": ["theirs.txt"],
+                                             "target_library_id": "core:documents", "target_path": "elsewhere",
+                                             "device_id": DEV})
+    assert r.json()["moved"] == [] and "couldn't keep track" in r.json()["failed"][0]
+    assert (docs / "theirs.txt").is_file() and not (docs / "elsewhere" / "theirs.txt").exists()
+    assert ("core:documents", "theirs.txt") in _marks()
+
+
+def test_an_extracted_program_keeps_its_flag(house) -> None:
+    docs = house["docs"]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("pack/setup.exe", b"MZ\x90\x00")
+        z.writestr("pack/readme.txt", "hi")
+    (docs / "pack.zip").write_bytes(buf.getvalue())
+    _mark("core:documents", "pack.zip", "program")
+    with _client() as c:
+        saved = c.post("/api/files/extract", json={"library_id": "core:documents", "path": "pack.zip",
+                                                    "device_id": DEV}).json()["saved"]
+    marks = _marks()
+    assert marks[("core:documents", f"{saved}/setup.exe")] == "program"
+    assert marks[("core:documents", f"{saved}/readme.txt")] == "none"
+
+
+def test_a_path_spelled_in_another_case_or_unicode_form_is_still_received(house) -> None:
+    """Case-insensitive and Unicode-folding volumes (review item 5)."""
+    import unicodedata
+
+    docs = house["docs"]
+    (docs / "From X").mkdir()
+    nfc = unicodedata.normalize("NFC", "caf\u00e9.html")
+    (docs / "From X" / nfc).write_text("<p>x</p>")
+    _mark("core:documents", f"From X/{nfc}")
+    nfd = unicodedata.normalize("NFD", "CAF\u00c9.HTML")
+
+    async def look():
+        async with session_scope() as s:
+            return (await rf.lookup(s, "core:documents", f"from x/{nfd}"),
+                    await rf.raw(s, "core:documents", f"FROM X/{nfc.upper()}"))
+
+    found, raw = asyncio.run(look())
+    assert found is not None and raw
+    import sys
+
+    if sys.platform in ("win32", "darwin"):
+        # This disk opens the file under the other spelling: every gate holds.
+        with _client() as c:
+            r = c.get(f"/api/documents/doc/From%20X/{nfc.upper()}")
+            assert r.status_code == 409
+
+
+def test_co_editing_never_opens_a_received_document(house) -> None:
+    docs = house["docs"]
+    (docs / "From X").mkdir()
+    (docs / "From X" / "page.html").write_text("<p>hi</p>")
+    _mark("core:documents", "From X/page.html")
+    with _client() as c:
+        r = c.get("/api/collab/doc", params={"path": "From X/page.html"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "received_item"
 
 
 # ─── F2: the house's readers stay away ────────────────────────────────────

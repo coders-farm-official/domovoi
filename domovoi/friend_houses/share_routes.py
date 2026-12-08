@@ -411,6 +411,28 @@ async def files_preview(request: Request):
         return _err(e)
 
 
+@router.post("/files/make-own-copy", dependencies=WRITE)
+async def files_make_own_copy(request: Request):
+    """"Make my own copy" of a received file: ``{library_id, path, to_path,
+    to_library_id}``. A linked person; the target must be an editable
+    Files library (a removable drive: an admin). The dashboard's
+    ``POST /api/files/make-own-copy`` applies the Files write rules first."""
+    from domovoi.friend_houses import share_files, shares
+
+    body = await _json(request, {"library_id", "path", "to_path", "to_library_id"})
+    vals = [body.get(k) for k in ("library_id", "path")]
+    if any(not isinstance(v, str) or not 1 <= len(v) <= 4096 for v in vals) \
+            or not isinstance(body.get("to_path", ""), str) \
+            or not isinstance(body.get("to_library_id", body.get("library_id")), str):
+        raise HTTPException(status_code=400, detail="That request wasn't understood.")
+    try:
+        return await share_files.make_own_copy_to(
+            await _actor(request), body["library_id"], body["path"], body.get("to_path", ""),
+            body.get("to_library_id") or body["library_id"])
+    except shares.ShareError as e:
+        return _err(e)
+
+
 @router.post("/files/send", dependencies=WRITE)
 async def files_send(request: Request):
     """Files ⋮ "Send to a friend": ``{friend_id, items, note?,

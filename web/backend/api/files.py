@@ -1893,7 +1893,10 @@ async def import_media(request: Request, req: ImportRequest) -> ImportResponse:
         raise HTTPException(status_code=500, detail=os_error_detail("copy failed", e))
 
     src_rel = src.relative_to(source.root_path).as_posix()
-    await _marks(lambda s, rf: rf.derive_tree(s, source.id, src_rel, target.id, copied[0]))
+    if not await _marks(lambda s, rf: rf.derive_tree(s, source.id, src_rel, target.id, copied[0])):
+        _remove_made(dest)
+        listing_cache.invalidate(target.id)
+        raise HTTPException(status_code=500, detail=MARK_FAILED)
     listing_cache.invalidate(target.id)
     # The copy filled the file cache: hand it back now (Memory use,
     # domovoi/smart_memory.py).
@@ -2037,7 +2040,16 @@ async def move(request: Request, req: MoveRequest) -> MoveResponse:
             # A received file stays marked wherever it goes (F1, F2).
             old_rel = src.relative_to(source.root_path).as_posix()
             new_rel = moved[-1]
-            await _marks(lambda s, rf, a=old_rel, b=new_rel: rf.follow_move(s, source.id, a, target.id, b))
+            follow = (lambda s, rf, a=old_rel, b=new_rel: rf.follow_move(s, source.id, a, target.id, b))
+            if not await _marks(follow) and not await _marks(follow):
+                # Twice refused: the move is put back, where its mark still is.
+                try:
+                    shutil.move(str(dest), str(src))
+                    moved.pop()
+                    failed.append(f"{rel}: {MARK_FAILED}")
+                except OSError as e:
+                    log.error("files: a moved file's mark and its move back both failed: %s", type(e).__name__)
+                continue
             if DOCUMENTS_LIBRARY_ID in (source.id, target.id):
                 await _collab_follow_move(source, target, src, dest)
         except OSError as e:
@@ -2071,17 +2083,36 @@ async def _collab_follow_move(source: MediaLibrary, target: MediaLibrary,
         await collab.forget_paths([old_rel])
 
 
-async def _marks(fn: Any) -> None:
+#: What a write answers when the received mark couldn't be kept on what it
+#: made: what it made is gone again (security review of a5dddfa1c, item 2).
+MARK_FAILED = "That couldn't be done: Domovoi couldn't keep track of a file from a friend's house. Try again."
+
+
+async def _marks(fn: Any) -> bool:
     """Keep the received marks (V113) right after a Files write: ``fn(s,
-    received_files)``. A failure is logged, never fails the write that is
-    already done."""
+    received_files)``, in one transaction. False (and an error logged)
+    when it failed: the caller undoes what it made, or puts back what it
+    moved, so a friend's file never sits in Files without its mark."""
     from domovoi.friend_houses import received_files
 
     try:
         async with session_scope() as s:
             await fn(s, received_files)
+        return True
     except Exception as e:  # noqa: BLE001
-        log.warning("files: received marks not updated: %s", type(e).__name__)
+        log.error("files: received marks not updated: %s", type(e).__name__)
+        return False
+
+
+def _remove_made(p: Path) -> None:
+    """Undo a file or folder a write just made (its mark couldn't be kept)."""
+    try:
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+    except OSError as e:
+        log.error("files: couldn't undo a write after its mark failed: %s", type(e).__name__)
 
 
 async def _each(fn: Any, s: Any, pairs: list[tuple[str, str]]) -> None:
@@ -2107,17 +2138,21 @@ async def make_own_copy(request: Request, req: MakeOwnCopyRequest) -> dict[str, 
     may write, with no received mark, so it can be sent like the person's
     own files and the house's readers treat it like any other. The
     original keeps its mark. A linked person only (a shared screen or an
-    unlinked browser can't), and the Files write rules for the target."""
-    from domovoi.friend_houses import share_files, shares
+    unlinked browser can't), and the Files write rules for the target: here
+    (the device block, a removable drive for an admin, an editable library),
+    then the core, which decides who is asking and makes the copy
+    (``POST /v1/admin/friend-houses/files/make-own-copy``)."""
+    from web.backend.api.friend_shares import _headers
+    from web.backend.domovoi_client import bridge_response
 
-    actor = await shares.actor_from_request(request)
     target = await _writable_library(request, req.to_library_id or req.library_id, req.device_id)
-    try:
-        out = await share_files.make_own_copy(actor, req.library_id, req.path, req.to_path, target)
-    except shares.ShareError as e:
-        raise HTTPException(status_code=e.code, detail=str(e))
-    listing_cache.invalidate(target.id)
-    return out
+    status, body = await post_admin(
+        "/v1/admin/friend-houses/files/make-own-copy",
+        {"library_id": req.library_id, "path": req.path, "to_path": req.to_path,
+         "to_library_id": target.public_id}, timeout=120.0, headers=_headers(request))
+    if status == 200:
+        listing_cache.invalidate(target.id)
+    return bridge_response(status, body)
 
 
 def _is_under(candidate: Path, ancestor: Path) -> bool:
