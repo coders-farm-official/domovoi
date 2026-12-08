@@ -105,6 +105,8 @@ const SHELL_ASSETS = [
   '/music_mix.jsx',
   // Settings → Household → People: a person's phone backup card.
   '/phone_backup.jsx',
+  // Calls: a person's ringing switches, a room's ask-first, the call list.
+  '/calls.jsx',
   '/media_understanding.jsx',
   '/queue_history.jsx',
   // Settings → System → Backup & move.

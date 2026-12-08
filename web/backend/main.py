@@ -58,6 +58,7 @@ from web.backend.api import printers as printers_api
 from web.backend.api import guest_wifi as guest_wifi_api
 from web.backend.api import phone_backup as phone_backup_api
 from web.backend.api import kids_rooms as kids_rooms_api
+from web.backend.api import calls as calls_api
 from web.backend.api import house_backup as house_backup_api
 from web.backend.api import files_security
 from web.backend.api import greetings as greetings_api
@@ -603,6 +604,8 @@ app.include_router(guest_wifi_api.router)
 app.include_router(phone_backup_api.router)
 # Kids' rooms (1.6.0): settings and the listen log; listening is the core's /v1/kids-listen.
 app.include_router(kids_rooms_api.router)
+# Calls (1.6.0): ring keys, ringing choices, ask-first, the call log.
+app.include_router(calls_api.router)
 app.include_router(house_backup_api.router)
 app.include_router(offline_kit_api.router)
 # Friend Houses: proxies to the core's /v1/admin/friend-houses (security tier at both hops).

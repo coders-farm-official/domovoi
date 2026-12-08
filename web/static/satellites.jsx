@@ -1609,6 +1609,7 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         <div className="mono" style={{ fontSize: 11, color: 'var(--fg-faint)', marginTop: 6 }}>
           live two-way audio — say "hang up" or use the button to end
         </div>
+        {typeof window.RoomCallHistory === 'function' && <window.RoomCallHistory room={s.room_id}/>}
       </div>
 
       <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: '110px 1fr', rowGap: 8, fontSize: 12, borderBottom: '1px solid var(--border-soft)' }}>
@@ -5204,6 +5205,8 @@ const RoomDrawer = ({ room, row = null, rooms = [], sats = [], admin, focus = nu
           {shown === 'notes'         && <RoomNotesBody room={roomId}/>}
           {shown === 'timers'        && <RoomTimersBody room={roomId} fire={fire}/>}
           {shown === 'settings'      && <RoomQuietHoursSettings room={roomId} fire={fire}/>}
+          {shown === 'settings'      && typeof window.RoomCallsSettings === 'function'
+                                     && <window.RoomCallsSettings room={roomId} admin={admin} fire={fire}/>}
           {shown === 'settings'      && <SatCaptureControl s={row} fire={fire} refresh={refresh}/>}
           {shown === 'settings'      && room && <KidsRoomSettings room={roomId} admin={admin} fire={fire}/>}
           {shown === 'satellites' && opened && (
