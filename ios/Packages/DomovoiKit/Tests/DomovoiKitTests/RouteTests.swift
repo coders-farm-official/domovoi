@@ -71,7 +71,17 @@ final class RouteTests: XCTestCase {
            let videos = entries.firstIndex(where: { $0.name == "Videos" }) {
             entries.insert(("Photos", "Photos"), at: videos + 1)
         }
-        XCTAssertEqual(19, entries.count, "Friend houses (394473e2) and Photos (1ff2f0d7)")
+        // Routines and Recipes (1.6.0) are built on both apps in parallel:
+        // until the Kotlin has them, their rows go after Friend houses, where
+        // this table puts them (the dashboard's Tools: Lists, Routines,
+        // Recipes, Files). The day the Kotlin has them, it says itself.
+        for (name, label) in [("Recipes", "Recipes"), ("Routines", "Routines")]
+            where !entries.contains(where: { $0.name == name }) {
+            if let friends = entries.firstIndex(where: { $0.name == "FriendHouses" }) {
+                entries.insert((name, label), at: friends + 1)
+            }
+        }
+        XCTAssertEqual(21, entries.count, "Friend houses (394473e2), Photos (1ff2f0d7), Routines and Recipes (1.6.0)")
         XCTAssertEqual(entries.map(\.name), Route.allCases.map(\.name), "names, in declaration order")
         XCTAssertEqual(entries.map(\.label), Route.allCases.map(\.label), "labels, in declaration order")
         // The one place the two diverge, said out loud so a change to either

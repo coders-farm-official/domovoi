@@ -244,7 +244,8 @@ final class ShellNavigationTests: XCTestCase {
         XCTAssertEqual([.settings, .manual], sections.system)
         // The workspace order is the web's grouped order, with the gated
         // screens absent until their plugin is, and People gone to Settings.
-        XCTAssertEqual([.chat, .music, .podcasts, .audiobooks, .videos, .photos, .news, .calendar, .lists, .files],
+        XCTAssertEqual([.chat, .music, .podcasts, .audiobooks, .videos, .photos, .news, .calendar, .lists,
+                        .routines, .recipes, .files],
                        sections.workspace)
         XCTAssertFalse(sections.workspace.contains(.satellites))
         XCTAssertFalse(sections.workspace.contains(.containers))
@@ -261,7 +262,7 @@ final class ShellNavigationTests: XCTestCase {
             [
                 .item(.chat),
                 .group(media, [.music, .podcasts, .audiobooks, .videos, .photos]),
-                .group(tools, [.news, .calendar, .lists, .files]),
+                .group(tools, [.news, .calendar, .lists, .routines, .recipes, .files]),
             ],
             tree
         )

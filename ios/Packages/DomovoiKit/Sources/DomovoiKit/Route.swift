@@ -53,6 +53,13 @@ public enum Route: String, CaseIterable, Sendable {
     /// launcher, and not rendered, unless `GET /api/friend-houses` says it
     /// is on there (``Capabilities/friendHouses``, ``FriendHousesGate``).
     case friendHouses = "FriendHouses"
+    /// Routines (1.6.0, the web's `#routines`): the list, Run now and each
+    /// one's log; making and changing them stays on the dashboard. Tools,
+    /// beside Lists. Core, so ungated.
+    case routines = "Routines"
+    /// Recipes (1.6.0, the web's `#recipes`): the dashboard's page for now,
+    /// which this screen opens. Tools.
+    case recipes = "Recipes"
     case stations = "Stations"
     case files = "Files"
     case settings = "Settings"
@@ -107,6 +114,9 @@ public enum Route: String, CaseIterable, Sendable {
         case .lists: return "checklist"
         // Android's `HolidayVillage` (two houses); the nearest Apple ships.
         case .friendHouses: return "house.and.flag.fill"
+        // The dashboard's `workflow` and `chef-hat`; the nearest Apple ships.
+        case .routines: return "point.3.filled.connected.trianglepath.dotted"
+        case .recipes: return "fork.knife"
         case .stations: return "antenna.radiowaves.left.and.right"
         case .files: return "folder.fill"
         case .settings: return "gearshape.fill"
@@ -153,7 +163,7 @@ public let sharedScreenHidden: Set<Route> = [.people, .chat, .files, .news]
 public let workspaceRoutes: [Route] = [
     .chat,
     .music, .podcasts, .audiobooks, .videos, .photos, .stations, .images,
-    .news, .calendar, .lists, .friendHouses, .files,
+    .news, .calendar, .lists, .friendHouses, .routines, .recipes, .files,
 ]
 
 /// The phone bar's default, left to right: home · music · videos · chat

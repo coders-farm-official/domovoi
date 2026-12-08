@@ -285,6 +285,10 @@ struct RoomKioskView<Footer: View>: View {
             if let wifi = s.guestWifi {
                 RoomGuestWifiCard(wifi: wifi, compact: s.compact, palette: c)
             }
+            // The recipe step cooking here (1.6.0), in large type.
+            if let cooking = s.cooking {
+                RoomCookingCard(cooking: cooking, compact: s.compact, palette: c)
+            }
             // Results someone just asked for come first after a ringing timer.
             if let media = s.media {
                 RoomMediaCard(media: media, compact: s.compact, palette: c, loadImage: { path in await model.art(path) })

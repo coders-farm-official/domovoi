@@ -183,6 +183,15 @@ struct RouteScreen: View {
             // `images` only), and the local shell never offers it
             // (``localTabs(phoneCanChat:sharedScreen:savedBooks:)``).
             ListsScreenView(model: model)
+        case .routines:
+            // slot: routines
+            // 1.6.0: the list, Run now and the log; editing stays on the
+            // dashboard, which the screen links to.
+            RoutinesView(model: model)
+        case .recipes:
+            // slot: recipes
+            // 1.6.0: the dashboard's page for now.
+            RecipesView(model: model)
         case .friendHouses:
             // slot: friend-houses
             // ``FriendHousesScreenView``: "Message and share lists with friends’

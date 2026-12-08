@@ -187,6 +187,32 @@ public struct RoomFeedGuestWifi: Equatable, Sendable {
     }
 }
 
+/// The recipe step this room is cooking (1.6.0, the `cooking` part of
+/// `room_display`, domovoi/recipes/cooking.py): while a saved recipe is read
+/// aloud here ("let's cook banana bread"); gone with a frame whose
+/// `cooking` is null ("stop cooking", or six idle hours). The words are the
+/// recipe's, drawn as text, never markup.
+public struct RoomFeedCooking: Equatable, Sendable {
+    public var recipeID: Int64
+    public var title: String
+    /// From 1.
+    public var step: Int
+    /// How many steps.
+    public var of: Int
+    public var text: String
+    /// The heading the step sits under, or nil.
+    public var section: String?
+
+    public init(recipeID: Int64, title: String, step: Int, of: Int, text: String, section: String?) {
+        self.recipeID = recipeID
+        self.title = title
+        self.step = step
+        self.of = of
+        self.text = text
+        self.section = section
+    }
+}
+
 /// One `room_display` frame, as the room keeps it (Android's `RoomFeed`).
 public struct RoomFeed: Equatable, Sendable {
     public var nowPlaying: RoomFeedNowPlaying?
@@ -203,6 +229,8 @@ public struct RoomFeed: Equatable, Sendable {
     public var media: RoomFeedMedia?
     /// The guest Wi-Fi card (1.6.0); nil: none, or an older core.
     public var guestWifi: RoomFeedGuestWifi?
+    /// The recipe step cooking here (1.6.0); nil: none, or an older core.
+    public var cooking: RoomFeedCooking?
 
     public init(
         nowPlaying: RoomFeedNowPlaying?,
@@ -211,7 +239,8 @@ public struct RoomFeed: Equatable, Sendable {
         receivedAt: Int64 = 0,
         sentAtMS: Int64? = nil,
         media: RoomFeedMedia? = nil,
-        guestWifi: RoomFeedGuestWifi? = nil
+        guestWifi: RoomFeedGuestWifi? = nil,
+        cooking: RoomFeedCooking? = nil
     ) {
         self.nowPlaying = nowPlaying
         self.timers = timers
@@ -220,6 +249,7 @@ public struct RoomFeed: Equatable, Sendable {
         self.sentAtMS = sentAtMS
         self.media = media
         self.guestWifi = guestWifi
+        self.cooking = cooking
     }
 }
 
@@ -274,7 +304,8 @@ public protocol RoomDisplaySource: AnyObject, Sendable {
 ///                       "items":[{"kind":"image"|"video","thumb":"/v1/room-media/{token}",
 ///                                 "caption":..,"date":"YYYY-MM-DD","at_s":N}]},
 ///      "guest_wifi": null | {"ssid":..,"password":..|null,"security":..,"security_label":..,   (1.6.0)
-///                            "qr_text":..,"qr":["#..#",..],"expires_in_ms":N}}
+///                            "qr_text":..,"qr":["#..#",..],"expires_in_ms":N},
+///      "cooking": null | {"recipe_id":N,"title":..,"step":N,"of":N,"text":..,"section":..|null}}   (1.6.0)
 ///
 /// `media` (``RoomFeedMedia``): the results of "show me photos of the beach"
 /// said here, at most six, for `expires_in_ms`; null otherwise, and gone with
@@ -324,13 +355,35 @@ public enum RoomDisplayFeed {
         // The same for the guest Wi-Fi card (1.6.0).
         var guestWifi: RoomFeedGuestWifi?
         if case .object(let w)? = o["guest_wifi"] { guestWifi = Self.guestWifi(w) }
+        // And the recipe step (1.6.0).
+        var cooking: RoomFeedCooking?
+        if case .object(let k)? = o["cooking"] { cooking = Self.cooking(k) }
         return RoomFeed(
             nowPlaying: nowPlaying,
             timers: timers,
             ringing: ringing,
             sentAtMS: long(o, "sent_at_ms"),
             media: media,
-            guestWifi: guestWifi
+            guestWifi: guestWifi,
+            cooking: cooking
+        )
+    }
+
+    /// A step's longest text kept (a recipe's step is a paragraph at most).
+    static let maxStepText = 2_000
+
+    private static func cooking(_ o: [String: RoomJSON]) -> RoomFeedCooking? {
+        guard let id = long(o, "recipe_id"), let step = long(o, "step"), let of = long(o, "of"),
+              step >= 1, of >= step, of <= 10_000,
+              let words = str(o, "text")?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty
+        else { return nil }
+        return RoomFeedCooking(
+            recipeID: id,
+            title: text(o, "title") ?? "",
+            step: Int(step),
+            of: Int(of),
+            text: String(words.prefix(maxStepText)),
+            section: text(o, "section")
         )
     }
 

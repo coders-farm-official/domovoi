@@ -459,6 +459,41 @@ struct RoomArtTile: View {
     }
 }
 
+/// The recipe step this room is cooking (1.6.0, the `cooking` part,
+/// ``RoomDisplayModel/State/cooking``): "Banana bread · Step 3 of 7 ·
+/// Bake", the step's words in large type, to be read from across a
+/// kitchen, and what the cook can say. The words are the recipe's, drawn
+/// verbatim (never Markdown).
+struct RoomCookingCard: View {
+    let cooking: RoomDisplayModel.Cooking
+    let compact: Bool
+    let palette: RoomPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+            Text(verbatim: cooking.heading)
+                .font(.system(size: compact ? 16 : 20))
+                .foregroundStyle(palette.text2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: cooking.text)
+                .font(.system(size: compact ? 30 : 40, weight: .semibold))
+                .foregroundStyle(palette.text1)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(RoomDisplayModel.cookingHint)
+                .font(.system(size: compact ? 14 : 16))
+                .foregroundStyle(palette.text2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(compact ? 16 : 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("room-cooking")
+    }
+}
+
 /// The guest Wi-Fi card on the room's screen (1.6.0): for the two minutes
 /// after someone here said "show" to the house's offer (the `guest_wifi`
 /// part, ``RoomDisplayModel/State/guestWifi``). The code to scan, the
