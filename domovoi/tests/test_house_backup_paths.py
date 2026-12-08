@@ -130,7 +130,13 @@ def _j(*parts: str) -> str:
 
 
 async def _seed(s, A: dict[str, str], *, extra_track: str | None = None) -> dict[str, int]:
-    """House A's rows, as A's database held them."""
+    """House A's rows, as A's database held them. The rewrite walks whole
+    tables, so rows other tests left in the shared lane database (a
+    plugin's install_dir, a track) would change the counts: start every
+    rewritten table empty."""
+    tables = sorted({t for t, _ in P.REWRITE_COLUMNS})
+    await s.execute(text("TRUNCATE " + ", ".join(tables) + " CASCADE"))
+    await s.commit()
     ids = {}
     for rel in SONGS:
         await s.execute(text("INSERT INTO library_tracks (file_path, title) VALUES (:p, :t)"),
