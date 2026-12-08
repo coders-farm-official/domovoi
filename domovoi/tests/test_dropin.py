@@ -278,7 +278,9 @@ async def test_a_late_yes_opens_nothing():
     app = make_app()
     for data in ({"initiator_room": "office", "expires_at": time.time() - 1},
                  {"initiator_room": "office"},
-                 {"initiator_room": "office", "expires_at": "soon"}):
+                 {"initiator_room": "office", "expires_at": "soon"},
+                 {"initiator_room": "office", "expires_at": "nan"},
+                 {"initiator_room": "office", "expires_at": float("inf")}):
         r = await DropInHandler().handle_confirmation(
             "core.dropin_invite", data, True, ctx_for("kitchen", app), None)
         assert r.dropin_action is None
@@ -329,7 +331,8 @@ async def test_the_ask_carries_the_ring_window(monkeypatch):
     except RuntimeError:
         pass
     assert parked["kind"] == "core.dropin_invite"
-    assert before + 29 <= parked["data"]["expires_at"] <= time.time() + 31
+    allowance = streaming.DROPIN_ASK_PROMPT_ALLOWANCE_SEC
+    assert before + 30 + allowance - 1 <= parked["data"]["expires_at"] <= time.time() + 30 + allowance + 1
 
 
 async def test_confirmation_decline():

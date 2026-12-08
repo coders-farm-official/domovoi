@@ -24,6 +24,7 @@ exempts ``"no"`` handlers).
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 
@@ -74,9 +75,10 @@ def _invite_expired(data: dict) -> bool:
     without one (before this rule) counts as expired: opening two rooms'
     microphones is never the safe guess."""
     try:
-        return time.time() > float(data["expires_at"])
+        deadline = float(data["expires_at"])
     except (KeyError, TypeError, ValueError):
         return True
+    return not math.isfinite(deadline) or time.time() > deadline
 
 
 class DropInHandler(Handler):

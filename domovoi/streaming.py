@@ -9839,6 +9839,11 @@ class StreamSession:
 # ─── Ringing a room before a call opens ──────────────────────────────────
 
 
+#: Extra seconds a drop-in ask stays answerable beyond the ring timeout:
+#: the prompt may wait for another announcement and takes time to speak.
+DROPIN_ASK_PROMPT_ALLOWANCE_SEC = 20.0
+
+
 async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -> bool:
     """Ask ``target``'s room whether it will take a call from
     ``initiator_room``, and open nothing.
@@ -9876,9 +9881,15 @@ async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -
                     "initiator_room": initiator_room,
                     "peer_label": peer_label,
                     # The ask runs out with the caller's ring (F-2): a "yes"
-                    # after this opens nothing (DropInHandler).
+                    # after this opens nothing (DropInHandler). Stamped
+                    # before the prompt waits for the announce lock and is
+                    # spoken, while a phone's own ring timer starts after
+                    # this returns: DROPIN_ASK_PROMPT_ALLOWANCE_SEC covers
+                    # that, so the room is never told "ended" while the
+                    # caller still rings.
                     "expires_at": time.time() + float(
-                        getattr(settings, "dropin_ring_timeout_sec", 30.0)),
+                        getattr(settings, "dropin_ring_timeout_sec", 30.0))
+                    + DROPIN_ASK_PROMPT_ALLOWANCE_SEC,
                 },
             )
         # Keep the target's in-memory session_id aligned so its followup
