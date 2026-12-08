@@ -273,7 +273,8 @@ def away_message(doc: Any) -> bytes:
 
 def away_doc(kind: str, *, device_id: str, noise_pub: str, tor_auth_pub: str, onion: str,
              port: int, house_noise_pub: str, proto: int, issued_at: int,
-             challenge: str | None = None, pq_id_commitment: str | None = None) -> dict[str, Any]:
+             challenge: str | None = None, pq_id_commitment: str | None = None,
+             calls: bool = False) -> dict[str, Any]:
     """An away chat document (design note AWAY-ENROLL-SIGNING §3/§4): the
     phone's two keys as the house stored them (``noise_pub`` unpadded
     base64url, ``tor_auth_pub`` upper-case base32 without padding), the
@@ -301,6 +302,10 @@ def away_doc(kind: str, *, device_id: str, noise_pub: str, tor_auth_pub: str, on
         # that, and the commitment (sticky from first sight, H2).
         doc["pq"] = 1
         doc["pq_id_commitment"] = pq_id_commitment
+    if calls:
+        # Calls from away (1.6.0, CALLS.md 8.2): this house carries them
+        # now (the switches on, the helper running with its codec).
+        doc["calls"] = 1
     return doc
 
 

@@ -125,7 +125,7 @@ async def tell_core(request: Request | None) -> bool:
 
 #: What the core last said about the hybrid protocol (``pq`` in
 #: ``/v1/away/state``): only then are the signed documents v2 (PQ-HYBRID 5.3).
-_CORE: dict[str, bool] = {"pq": False}
+_CORE: dict[str, bool] = {"pq": False, "calls": False}
 
 
 async def core_state(device_id: str) -> tuple[str | None, int | None]:
@@ -145,6 +145,7 @@ async def core_state(device_id: str) -> tuple[str | None, int | None]:
         if r.status_code == 200:
             said = r.json()
             _CORE["pq"] = said.get("pq") is True
+            _CORE["calls"] = said.get("calls") is True
             state = said.get("state")
             if state not in STATES:
                 return None, None
@@ -205,7 +206,10 @@ def _signed(identity: server_identity.ServerIdentity, kind: str, device_id: str,
         kind, device_id=device_id, noise_pub=away_keys.b64url(noise_pub), tor_auth_pub=tor_auth_pub,
         onion=onion, port=PORT, house_noise_pub=house_noise_pub,
         proto=wire.PROTO_PQ if commitment else wire.PROTO,
-        issued_at=int(time.time()), challenge=challenge, pq_id_commitment=commitment)
+        issued_at=int(time.time()), challenge=challenge, pq_id_commitment=commitment,
+        # "calls": 1 in the status document while the house carries calls
+        # from away (CALLS.md 8.2); the enrolment document never says it.
+        calls=kind == server_identity.AWAY_STATUS_KIND and _CORE["calls"])
     return identity.signed_away(doc)
 
 
