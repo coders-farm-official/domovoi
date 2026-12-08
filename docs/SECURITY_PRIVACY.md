@@ -5436,9 +5436,16 @@ its router mapping (UPnP) for the call only.
 **The sound from the internet is decoded in the helper**, never in the
 core: the helper is already the sandbox for bytes from the internet (its
 own container, not root, read-only, no capabilities, memory-capped). It
-decodes Opus with opusscript 0.1.1 (MIT; libopus compiled to WebAssembly,
-BSD-3-Clause; its readme says libopus 1.4, from xiph/opus commit
-82ac57d9f1aaf575800cf17373348e45b7ce6c0d, the bump point for later).
+decodes Opus with libopus compiled to plain WebAssembly (BSD-3-Clause),
+the `wasm/opus.wasm` of @evan/opus 1.0.3 (MIT), loaded by the helper's own
+small loader: it gives the module only a few do-nothing imports (no files,
+no network, no clock), refuses any other import, and calls libopus's C
+functions directly. Nothing in it generates code from strings, so the
+helper keeps running with that switched off (`node
+--disallow-code-generation-from-strings`; opusscript, tried first, needed
+it). The package's own JavaScript and its prebuilt native programs are
+removed before the image is built. The libopus version is the one the
+module reports, printed by CI's test inside the image.
 Every message is checked before decoding: a 10-byte header, a body of at
 most 400 bytes, a replay and duplicate guard, at most 120 messages a second
 looked at, and 50 bad ones end the call. A packet the decoder refuses is

@@ -534,6 +534,10 @@ def test_the_helper_image_carries_libopus_notice():
     notice = (drt.HELPER_ROOT / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
     assert "Copyright 2001-2011 Xiph.Org" in notice and "Redistributions in binary form" in notice
     lock = _json.loads((drt.HELPER_ROOT / "package-lock.json").read_text(encoding="utf-8"))
-    entry = lock["packages"]["node_modules/opusscript"]
-    assert entry["version"] == "0.1.1" and entry["license"] == "MIT"
-    assert "opusscript" in notice and entry["version"] in notice
+    entry = lock["packages"]["node_modules/@evan/opus"]
+    assert entry["version"] == "1.0.3" and entry["license"] == "MIT"
+    assert "@evan/opus" in notice and entry["version"] in notice
+    assert "node_modules/opusscript" not in lock["packages"]
+    # Only its libopus .wasm goes into the image: no native addon, no JS.
+    vendor = (drt.HELPER_ROOT.parents[1] / "scripts" / "dev" / "fh_direct_vendor.sh").read_text(encoding="utf-8")
+    assert 'rm -rf "$EVAN/node"' in vendor and "a native addon is left in @evan/opus" in vendor

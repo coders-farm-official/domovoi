@@ -2,8 +2,8 @@
 // Calls from away (src/call.js, src/opus.js, the helper's call orders):
 // the datagram header and its refusals, the replay guard, the jitter
 // buffer, a call session's bounds (bad messages, decoder errors, the
-// packets-a-second cap, a quiet link), the Opus round trip when opusscript
-// is vendored, and a real call between two helpers on loopback.
+// packets-a-second cap, a quiet link), the Opus loader and round trip when
+// libopus is vendored, and a real call between two helpers on loopback.
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -309,7 +309,7 @@ test('a share is paced to the call cap while a call is live', async () => {
   assert.ok(slept > 10000, String(slept)) // ~10 MB at 4 Mbit/s is ~20 s
 })
 
-test('Opus round trip: 640 bytes in, a small packet, 640 bytes out', { skip: !opus.available() && 'opusscript is not vendored here' }, () => {
+test('Opus round trip: 640 bytes in, a small packet, 640 bytes out', { skip: !opus.available() && 'opus is not vendored here' }, () => {
   const c = new opus.OpusCodec()
   try {
     const pcm = Buffer.alloc(PCM_BYTES)
@@ -435,11 +435,12 @@ test('a call attempt never aims at this house, on any port (its own and its publ
 })
 
 // The helper runs as `node --disallow-code-generation-from-strings`
-// (Dockerfile.fh-direct). opusscript is libopus in WebAssembly behind
-// Emscripten's glue: this proves both load and round-trip under that flag,
-// in a child started exactly so, and that the flag really is in force there.
+// (Dockerfile.fh-direct). opusscript's Emscripten glue failed there
+// (EvalError); our loader (src/opus.js) must not: this proves it loads and
+// round-trips under that flag, in a child started exactly so, and that the
+// flag really is in force there.
 test('Opus loads and round-trips under the helper\'s --disallow-code-generation-from-strings',
-  { skip: !opus.available() && 'opusscript is not vendored here', timeout: 30000 }, () => {
+  { skip: !opus.available() && 'opus is not vendored here', timeout: 30000 }, () => {
     const { spawnSync } = require('node:child_process')
     const path = require('node:path')
     const src = path.resolve(__dirname, '..', 'src')
@@ -456,7 +457,8 @@ test('Opus loads and round-trips under the helper\'s --disallow-code-generation-
       const back = c.decode(packet)
       c.delete()
       const h = new Helper({ port: 0, write: () => {}, log: () => {} })
-      process.stdout.write(JSON.stringify({ evalBlocked, packet: packet.length, back: back.length, calls: h.callsAvailable }))
+      process.stdout.write(JSON.stringify({ evalBlocked, packet: packet.length, back: back.length, calls: h.callsAvailable,
+        version: opus.version() }))
       process.exit(0)
     `
     const r = spawnSync(process.execPath, ['--disallow-code-generation-from-strings', '-e', script],
@@ -467,4 +469,61 @@ test('Opus loads and round-trips under the helper\'s --disallow-code-generation-
     assert.ok(got.packet > 0 && got.packet <= call.BODY_MAX, JSON.stringify(got))
     assert.equal(got.back, PCM_BYTES)
     assert.equal(got.calls, true) // the helper says it can carry calls
+    console.log(`  the vendored codec: ${got.version}`)
+  })
+
+// The loader (src/opus.js): our own, over a plain libopus .wasm.
+const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+
+test('the Opus loader refuses a module that wants an import it does not give', () => {
+  // (type () -> ()) imported as env.evil
+  const bytes = Uint8Array.from([...WASM_HEADER, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x02, 0x0c, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x04, 0x65, 0x76, 0x69, 0x6c, 0x00, 0x00])
+  assert.throws(() => opus.instantiate(bytes), /env\.evil/)
+  // An empty module: none of libopus's functions.
+  assert.throws(() => opus.instantiate(Uint8Array.from(WASM_HEADER)), /has no memory/)
+})
+
+test('no string code generation anywhere in the helper\'s own code', () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const dir = path.resolve(__dirname, '..', 'src')
+  for (const f of fs.readdirSync(dir).filter(n => n.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\/\/.*$/gm, '')
+    assert.doesNotMatch(src, /\beval\s*\(|new\s+Function\b|\bFunction\s*\(/, f)
+  }
+})
+
+test('the vendored @evan/opus is its libopus .wasm only: no native addon, no JavaScript',
+  { skip: !opus.available() && 'opus is not vendored here' }, () => {
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const root = path.dirname(path.dirname(require.resolve('@evan/opus/wasm/opus.wasm')))
+    const files = []
+    const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(path.join(d, e.name)) : files.push(path.relative(root, path.join(d, e.name)).split(path.sep).join('/')) }
+    walk(root)
+    assert.deepEqual(files.filter(f => f.endsWith('.node') || f.endsWith('.js') || f.endsWith('.mjs')), [])
+    assert.ok(files.includes('wasm/opus.wasm'))
+    assert.match(String(opus.version()), /^libopus /)
+  })
+
+test('a decoder fed junk throws or answers one frame; a 60 ms packet or an oversize one is refused',
+  { skip: !opus.available() && 'opus is not vendored here' }, () => {
+    const c = new opus.OpusCodec()
+    try {
+      const crypto = require('node:crypto')
+      for (let i = 0; i < 2000; i++) {
+        const junk = crypto.randomBytes(1 + (i % 400))
+        try { assert.equal(c.decode(junk).length, PCM_BYTES) } catch (err) { assert.ok(err instanceof Error) }
+      }
+      // TOC 0x18: config 3 (SILK narrowband, 60 ms), one frame: more than
+      // the 20 ms this decoder takes, so libopus refuses it.
+      assert.throws(() => c.decode(Buffer.from([0x18])))
+      assert.throws(() => c.decode(Buffer.alloc(401, 1)), /packet size/)
+      // Still a working codec after all that.
+      const pcm = Buffer.alloc(PCM_BYTES)
+      assert.equal(c.decode(c.encode(pcm)).length, PCM_BYTES)
+    } finally {
+      c.delete()
+    }
   })

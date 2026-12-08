@@ -166,8 +166,8 @@ lands.
   `CALLS_AWAY_ENABLED` (on, now also a dashboard switch) and
   `CALLS_RING_LINK_MAX_AGE_H` (24). The listener's image changes (wire and
   listener sources). The fast-transfer helper gains a call mode and a new
-  dependency, opusscript 0.1.1 (MIT, libopus in WebAssembly, no install
-  scripts): its vendored files and pin change. A live call slows fast
+  dependency, @evan/opus 1.0.3 (MIT; only its libopus WebAssembly is kept,
+  no install scripts): its vendored files and pin change. A live call slows fast
   transfers to 4 Mbit/s while it lasts.
 * Calls (V114): `devices.ring_key_pub` / `ring_key_at`, the `call_prefs`
   table, `rooms.calls_ask_first`, and the call log's columns on

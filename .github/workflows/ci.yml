@@ -589,7 +589,7 @@ jobs:
           echo "$out" | grep -q '"ev":"hello"' || { echo "::error::the helper didn't answer hello"; exit 1; }
       # call.test.js includes Opus under the entrypoint's own
       # --disallow-code-generation-from-strings (a child node started so);
-      # it must not skip here, where opusscript is vendored.
+      # it must not skip here, where libopus (@evan/opus's wasm) is vendored.
       - name: The helper's tests inside the image (Debian's Node.js, the vendored modules)
         run: |
           out=$(docker run --rm --network none --memory 1g --memory-swap 1g \
@@ -597,8 +597,8 @@ jobs:
             --test /opt/fh-direct/test/units.test.js /opt/fh-direct/test/transfer.test.js /opt/fh-direct/test/link.test.js /opt/fh-direct/test/pq.test.js /opt/fh-direct/test/call.test.js 2>&1) \
             || { echo "$out"; exit 1; }
           echo "$out"
-          if echo "$out" | grep -q "opusscript is not vendored here"; then
-            echo "::error::the Opus tests skipped inside the image: opusscript isn't in its node_modules"; exit 1
+          if echo "$out" | grep -q "opus is not vendored here"; then
+            echo "::error::the Opus tests skipped inside the image: @evan/opus's wasm isn't in its node_modules"; exit 1
           fi
 
   # TRANSPORT.md 13 (P1): two houses behind two simulated NATs connect, or

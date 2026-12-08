@@ -17,7 +17,9 @@
 #   2. npm ci --ignore-scripts: exactly the lockfile, integrity hashes
 #      checked, no package's own scripts run;
 #   3. nothing banned in node_modules at any depth (hyperswarm, hyperdht,
-#      dht-rpc, blind-relay, @hyperswarm/dht: TRANSPORT.md 1.2);
+#      dht-rpc, blind-relay, @hyperswarm/dht: TRANSPORT.md 1.2), and of
+#      @evan/opus only its plain libopus wasm/opus.wasm kept (no native
+#      addon, no JavaScript of its own);
 #   4. a byte-for-byte reproducible tar: names sorted, one fixed time, owner
 #      and group 0, modes normalised, and npm's own bookkeeping file
 #      (node_modules/.package-lock.json, which differs between npm
@@ -45,6 +47,20 @@ for p in hyperswarm hyperdht dht-rpc blind-relay @hyperswarm/dht; do
     exit 1
   fi
 done
+
+# @evan/opus: only wasm/opus.wasm (libopus, BSD-3-Clause) is used, by the
+# helper's own loader (src/opus.js). Its prebuilt native addons (node/*.node),
+# its SIMD build and its JavaScript never go into the image.
+EVAN=$HELPER/node_modules/@evan/opus
+if [ -d "$EVAN" ]; then
+  rm -rf "$EVAN/node" "$EVAN/tests" "$EVAN/wasm/simd.wasm" "$EVAN/wasm/index.js" "$EVAN/wasm/index.mjs" \
+    "$EVAN/lib.js" "$EVAN/lib.mjs" "$EVAN/lib.d.ts"
+  if find "$EVAN" -name '*.node' | grep -q .; then
+    echo "::error::a native addon is left in @evan/opus"
+    exit 1
+  fi
+  test -f "$EVAN/wasm/opus.wasm" || { echo "::error::@evan/opus has no wasm/opus.wasm"; exit 1; }
+fi
 
 rm -f "$HELPER/node_modules/.package-lock.json"
 tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \

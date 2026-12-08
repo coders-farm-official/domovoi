@@ -6,11 +6,14 @@ own licence file is inside node_modules/<name>/ in the image. This file adds
 the notice for code carried inside a module in compiled form, which has no
 licence file of its own there.
 
-libopus (inside opusscript 0.1.1, compiled to WebAssembly)
-----------------------------------------------------------
-opusscript (MIT) carries libopus as WebAssembly. Its readme says libopus 1.4;
-its source pins xiph/opus at commit 82ac57d9f1aaf575800cf17373348e45b7ce6c0d.
-libopus's licence (its COPYING file at that commit):
+libopus (node_modules/@evan/opus/wasm/opus.wasm, compiled to WebAssembly)
+--------------------------------------------------------------------------
+@evan/opus 1.0.3 (MIT, Copyright (c) Evan) ships libopus compiled to plain
+WebAssembly. The helper loads only that file, with its own loader
+(src/opus.js); the package's JavaScript and prebuilt native addons are
+removed when the modules are vendored. The libopus version is the one the
+module itself reports (opus_get_version_string; CI's in-image test prints
+it). libopus's licence (its COPYING file):
 
 Copyright 2001-2011 Xiph.Org, Skype Limited, Octasic,
                     Jean-Marc Valin, Timothy B. Terriberry,
