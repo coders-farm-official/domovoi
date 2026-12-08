@@ -433,3 +433,38 @@ test('a call attempt never aims at this house, on any port (its own and its publ
     await h.shutdown()
   }
 })
+
+// The helper runs as `node --disallow-code-generation-from-strings`
+// (Dockerfile.fh-direct). opusscript is libopus in WebAssembly behind
+// Emscripten's glue: this proves both load and round-trip under that flag,
+// in a child started exactly so, and that the flag really is in force there.
+test('Opus loads and round-trips under the helper\'s --disallow-code-generation-from-strings',
+  { skip: !opus.available() && 'opusscript is not vendored here', timeout: 30000 }, () => {
+    const { spawnSync } = require('node:child_process')
+    const path = require('node:path')
+    const src = path.resolve(__dirname, '..', 'src')
+    const script = `
+      let evalBlocked = false
+      try { eval('1') } catch (e) { evalBlocked = e instanceof EvalError }
+      const opus = require(${JSON.stringify(path.join(src, 'opus.js'))})
+      const { Helper } = require(${JSON.stringify(path.join(src, 'main.js'))})
+      const c = new opus.OpusCodec()
+      const pcm = Buffer.alloc(opus.PCM_BYTES)
+      for (let i = 0; i < 320; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i / 5)), i * 2)
+      let packet
+      for (let i = 0; i < 5; i++) packet = c.encode(pcm)
+      const back = c.decode(packet)
+      c.delete()
+      const h = new Helper({ port: 0, write: () => {}, log: () => {} })
+      process.stdout.write(JSON.stringify({ evalBlocked, packet: packet.length, back: back.length, calls: h.callsAvailable }))
+      process.exit(0)
+    `
+    const r = spawnSync(process.execPath, ['--disallow-code-generation-from-strings', '-e', script],
+      { encoding: 'utf8', timeout: 25000 })
+    assert.equal(r.status, 0, r.stderr)
+    const got = JSON.parse(r.stdout)
+    assert.equal(got.evalBlocked, true) // the flag is on in the child
+    assert.ok(got.packet > 0 && got.packet <= call.BODY_MAX, JSON.stringify(got))
+    assert.equal(got.back, PCM_BYTES)
+    assert.equal(got.calls, true) // the helper says it can carry calls
+  })
