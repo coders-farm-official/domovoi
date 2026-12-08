@@ -170,6 +170,8 @@ Name: "{autoprograms}\Domovoi"; Filename: "{app}\DomovoiTray.exe"; Parameters: "
 [UninstallDelete]
 ; The copy Setup runs after a restart (CreateRunOnceEntry), if one was made.
 Type: filesandordirs; Name: "{app}\resume"
+; The short log of a resume whose command line had to be short (ResumeLogPath).
+Type: filesandordirs; Name: "{app}\setup-logs"
 
 [Messages]
 ConfirmUninstall=Remove Domovoi from this PC now?%n%nIt removes the hidden account domovoi-svc, the DomovoiHost service, Domovoi's firewall rules and C:\ProgramData\Domovoi. Your data is kept or deleted as you just chose.%n%nFiles in your media folders are kept; a media folder is removed only if it is empty.
@@ -2071,45 +2073,26 @@ begin
       Result := False;
 end;
 
-{ The short log of ResumeSwitches' LogMode 1, in a folder of its own that
-  no uninstall removes, so it outlives Setup's own undo too. }
-function ResumeLogDir: String;
-begin
-  Result := ExpandConstant('{commonappdata}\Domovoi-setup');
-end;
-
+{ The short log of ResumeSwitches' LogMode 1: under C:\Program Files\Domovoi,
+  which only administrators can change (review 2026-12-08: a folder in
+  C:\ProgramData, where anyone may make one first, could be swapped for a
+  link the elevated Setup then writes through). It goes with the program
+  ([UninstallDelete]), Setup's own undo included: after an undo the short
+  log is gone. }
 function ResumeLogPath: String;
 begin
-  Result := ResumeLogDir + '\resume.log';
+  Result := ExpandConstant('{app}\setup-logs\resume.log');
 end;
 
-{ That folder, ready for the log: made if missing (never a link), owned by
-  Administrators and open to SYSTEM and Administrators only (anyone may
-  make a folder in C:\ProgramData, so one that was there is taken over),
-  and an older resume.log deleted (a link planted there goes, not what it
-  points at). False: no short log. }
+{ Its folder, made if missing (never a link; MakeResumeDir). False: no
+  short log. }
 function PrepareResumeLogDir: Boolean;
 var
-  Dir: String;
   Code: Integer;
 begin
-  Result := False;
-  Dir := ResumeLogDir;
-  if not MakeResumeDir(Dir, Code) then
-    Exit;
-  if not Exec(ExpandConstant('{sys}\icacls.exe'), AddQuotes(Dir) + ' /setowner *S-1-5-32-544', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-  begin
-    Log('Resume log: could not give ' + Dir + ' to Administrators (' + IntToStr(Code) + ')');
-    Exit;
-  end;
-  if not Exec(ExpandConstant('{sys}\icacls.exe'), AddQuotes(Dir) + ' /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-  begin
-    Log('Resume log: could not make ' + Dir + ' administrators-only (' + IntToStr(Code) + ')');
-    Exit;
-  end;
-  if FileExists(ResumeLogPath) or (GetFileAttributesW(ResumeLogPath) <> $FFFFFFFF) then
-    DeleteFile(ResumeLogPath);
-  Result := GetFileAttributesW(ResumeLogPath) = $FFFFFFFF;
+  Result := MakeResumeDir(ExtractFileDir(ResumeLogPath), Code);
+  if not Result then
+    Log('Resume log: no folder ' + ExtractFileDir(ResumeLogPath) + ' (' + IntToStr(Code) + '); the resume runs without a log');
 end;
 
 { The way this Setup was started, for the run after the restart: a silent

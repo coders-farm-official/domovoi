@@ -233,8 +233,9 @@ partway, Setup comes back the way it was started: the switches above,
 `/SUPPRESSMSGBOXES`, `/NORESTART`, `/NOCANCEL` and `/LOG` carry over (a
 `/LOG=file` log goes on in `file-resume.log` beside it; Windows runs the
 entry only up to 260 characters, so a long one logs to
-`C:\ProgramData\Domovoi-setup\resume.log` (administrators only; it
-outlives an uninstall, so delete it when you like) instead, or not at all;
+`C:\Program Files\Domovoi\setup-logs\resume.log` (administrators
+only; it goes with the program, also when Setup removes what it did)
+instead, or not at all;
 a command that still doesn't fit stops Setup before the restart, saying
 so. The tray's update comes back as the update it was, without running
 its Linux part a second time). With message
@@ -461,8 +462,12 @@ what is already gone.
   nothing from you (data kept, removed at the next restart); plain
   `/SILENT`, as Setup's own undo runs it, shows them. An uninstall that
   stopped or isn't finished, or that left Domovoi's firewall rules, says
-  so under `/SILENT` and `/VERYSILENT` too; only `/SUPPRESSMSGBOXES` (an
-  unattended uninstall) leaves that to the log and the exit code.
+  so under `/SILENT` and `/VERYSILENT` too. Under `/SUPPRESSMSGBOXES`
+  (an unattended uninstall) nothing is shown: an uninstall that stopped
+  or isn't finished keeps Domovoi in Installed apps, and one that
+  finished leaves its exit code at 0 even with firewall rules left, so
+  check the helper's record, `%TEMP%\domovoi-uninstall-<time>.log`, for
+  `leftover:` lines (it lists each with the command that removes it).
 - **The distro's disk, when WSL no longer lists the distro**
   (`C:\ProgramData\Domovoi\distro\ext4.vhdx` is there, but the service says
   there is nothing to unregister): if DomovoiHost never recorded an import

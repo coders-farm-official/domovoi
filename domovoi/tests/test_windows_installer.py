@@ -1162,17 +1162,21 @@ def test_the_resume_entry_fits_what_windows_runs():
     update_switches = " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-"
     update = exe + update_switches + " /update=1" + ' /updateresult="' + run + '\\result.txt"' + " /linuxoutcome=nothing_new" + " /resume=1"
     assert len(update) <= limit, len(update)
-    short_log = ' /LOG="C:\\ProgramData\\Domovoi-setup\\resume.log"'
+    short_log = ' /LOG="C:\\Program Files\\Domovoi\\setup-logs\\resume.log"'
     install = (exe + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" + short_log + " /resume=1 /internet=sometimes /ai=yes"
                + ' /mediaroot="C:\\Users\\Public\\Domovoi"' + " /nodenylogon=1")
     assert len(install) <= limit, len(install)
-    # The short log outlives Setup's own undo: not under {app}, in an
-    # administrators-only folder Setup takes over, never through a link.
-    assert "Result := ExpandConstant('{commonappdata}\\Domovoi-setup');" in _pascal_block(s, "function ResumeLogDir")
-    assert "Result := ResumeLogDir + '\\resume.log';" in _pascal_block(s, "function ResumeLogPath")
-    prep = _pascal_block(s, "function PrepareResumeLogDir")
-    assert prep.index("MakeResumeDir(Dir, Code)") < prep.index("/setowner *S-1-5-32-544") < prep.index("/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F'") < prep.index("DeleteFile(ResumeLogPath)")
-    assert "Domovoi-setup" not in s.split("[UninstallDelete]")[1].split("[Code]")[0] if "[UninstallDelete]" in s else True
+    # The short log is under {app} (C:\Program Files\Domovoi: only
+    # administrators can make or change anything there), never in a
+    # folder ordinary users can make first (review 2026-12-08), and it
+    # goes with the program.
+    assert "Result := ExpandConstant('{app}\\setup-logs\\resume.log');" in _pascal_block(s, "function ResumeLogPath")
+    assert "MakeResumeDir(ExtractFileDir(ResumeLogPath), Code)" in _pascal_block(s, "function PrepareResumeLogDir")
+    code = s.split("[Code]", 1)[1]
+    assert "Domovoi-setup" not in s and "{commonappdata}\\Domovoi-setup" not in code
+    assert "icacls" not in _pascal_block(s, "function PrepareResumeLogDir")
+    assert 'Type: filesandordirs; Name: "{app}\\setup-logs"' in s.split("[UninstallDelete]")[1].split("[Messages]")[0]
+    assert len(short_log) - len(' /LOG=""') == len("C:\\Program Files\\Domovoi\\setup-logs\\resume.log")
 
 
 def test_a_failed_finish_page_shows_all_its_text():
