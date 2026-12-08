@@ -43,6 +43,11 @@ function linkPair () {
   return [a, b]
 }
 
+// One message's trip over linkPair (the far end's 'message' runs).
+function settle () {
+  return new Promise(resolve => setImmediate(resolve))
+}
+
 function clock (t = 1000) {
   const c = () => c.t
   c.t = t
@@ -82,24 +87,92 @@ test('the replay guard: a repeat or one too far behind is dropped', () => {
 test('the jitter buffer fills, plays in order, marks a lost packet, drops a late one', () => {
   const now = clock()
   const j = new call.JitterBuffer({ now })
-  const push = (seq) => { j.push(seq, seq * 320, Buffer.from([seq])); now.t += 20 }
+  const push = (n) => { j.push(n * 320, Buffer.from([n])); now.t += 20 }
   push(0)
   assert.equal(j.pop(), undefined) // filling to 80 ms
   push(1); push(3); push(4)
   assert.deepEqual([...j.pop()], [0])
   assert.deepEqual([...j.pop()], [1])
   assert.equal(j.pop(), null) // 2 never came
-  assert.equal(j.push(2, 640, Buffer.from([2])), false) // after its turn
+  assert.equal(j.push(640, Buffer.from([2])), false) // after its turn
   assert.deepEqual([...j.pop()], [3])
   assert.equal(j.counts.lost, 1)
   assert.equal(j.counts.late, 1)
   assert.ok(j.targetMs >= call.JITTER_MIN_MS && j.targetMs <= call.JITTER_MAX_MS)
 })
 
-test('the jitter buffer never holds more than twice its largest depth', () => {
+test('the jitter buffer never runs far past its depth: the oldest go', () => {
   const j = new call.JitterBuffer({ now: clock() })
-  for (let s = 0; s < 500; s++) j.push(s, s * 320, Buffer.from([1]))
-  assert.ok(j.packets.size <= call.JITTER_MAX_MS / call.FRAME_MS * 2)
+  for (let n = 0; n < 500; n++) j.push(n * 320, Buffer.from([n & 0xff]))
+  assert.ok(j.bufferedMs <= j.targetMs + call.JITTER_SLACK_MS, String(j.bufferedMs))
+  assert.ok(j.counts.dropped > 0)
+  // What's left is the newest, in order.
+  const out = []
+  for (let i = 0; i < 20; i++) { const b = j.pop(); if (b) out.push(b[0]) }
+  assert.deepEqual(out, [...out].sort((x, y) => x - y))
+  assert.equal(out.at(-1), 499 & 0xff)
+})
+
+test('a far end whose clock runs a little fast settles at the depth, not the cap', () => {
+  // 50.5 packets a second against 50 played: before, the buffer crept to
+  // its 400 ms cap and stayed there.
+  const now = clock()
+  const j = new call.JitterBuffer({ now })
+  let ts = 0
+  let sent = 0
+  for (let ms = 0; ms < 60000; ms += 1) {
+    now.t = 1000 + ms
+    while (sent < (ms * 50.5) / 1000) { j.push(ts, Buffer.from([1])); ts += 320; sent += 1 }
+    if (ms % 20 === 0) j.pop()
+  }
+  assert.ok(j.bufferedMs <= j.targetMs + call.JITTER_SLACK_MS, String(j.bufferedMs))
+  assert.ok(j.bufferedMs < 200, String(j.bufferedMs))
+})
+
+test('reports and keepalives between audio leave no hole in the play-out', async () => {
+  const [la, lb] = linkPair()
+  const got = []
+  const a = new call.CallSession(la, fakeCodec(), { onPcm: () => {}, onEnd: () => {}, timers: false })
+  const b = new call.CallSession(lb, fakeCodec(), { onPcm: f => got.push(f), onEnd: () => {}, timers: false })
+  for (let i = 1; i <= 30; i++) {
+    a.pushPcm(Buffer.alloc(PCM_BYTES, i))
+    if (i % 5 === 0) a.sendReport()
+    if (i % 7 === 0) a._send(KIND.KEEPALIVE, 0)
+    await settle()
+    b.tick()
+  }
+  for (let i = 0; i < 10; i++) b.tick()
+  assert.equal(b.jitter.counts.lost, 0)
+  assert.ok(got.length >= 20)
+  assert.deepEqual(got.map(f => f[0]), got.map((_, i) => i + 1)) // no silent frame in between
+  a.end('ended')
+  b.end('ended')
+})
+
+test('the audio clock moves on a frame the encoder skipped (DTX): the gap is in place', async () => {
+  const [la, lb] = linkPair()
+  const got = []
+  const quiet = { encode: pcm => (pcm[0] === 3 ? Buffer.alloc(0) : Buffer.from([pcm[0]])), decode: p => Buffer.alloc(PCM_BYTES, p[0]) }
+  const a = new call.CallSession(la, quiet, { onPcm: () => {}, onEnd: () => {}, timers: false })
+  const b = new call.CallSession(lb, fakeCodec(), { onPcm: f => got.push(f), onEnd: () => {}, timers: false })
+  for (let i = 1; i <= 8; i++) { a.pushPcm(Buffer.alloc(PCM_BYTES, i)); await settle(); b.tick() }
+  for (let i = 0; i < 8; i++) b.tick()
+  assert.deepEqual(got.slice(0, 5).map(f => f[0]), [1, 2, 0, 4, 5])
+  a.end('ended')
+  b.end('ended')
+})
+
+test('a jump of the far end clock starts the buffer again', () => {
+  const j = new call.JitterBuffer({ now: clock() })
+  for (let n = 0; n < 5; n++) j.push(n * 320, Buffer.from([1]))
+  j.push(5000 * 320, Buffer.from([2]))
+  assert.equal(j.next, 5000)
+  assert.equal(j.packets.size, 1)
+  // A wrap of the u32 clock (after ~74 h) is a jump too, not "late".
+  const w = new call.JitterBuffer({ now: clock() })
+  w.push(0xFFFFFFFF - 319, Buffer.from([1]))
+  assert.equal(w.push(0, Buffer.from([2])), true)
+  assert.equal(w.counts.late, 0)
 })
 
 test('a call session: frames out, frames in, in order, through the codec', async () => {
@@ -107,9 +180,8 @@ test('a call session: frames out, frames in, in order, through the codec', async
   const got = []
   const a = new call.CallSession(la, fakeCodec(), { onPcm: () => {}, onEnd: () => {}, timers: false })
   const b = new call.CallSession(lb, fakeCodec(), { onPcm: f => got.push(f), onEnd: () => {}, timers: false })
-  for (let i = 1; i <= 6; i++) assert.equal(a.pushPcm(Buffer.alloc(PCM_BYTES, i)), true)
+  for (let i = 1; i <= 6; i++) { assert.equal(a.pushPcm(Buffer.alloc(PCM_BYTES, i)), true); await settle(); b.tick() }
   assert.equal(a.pushPcm(Buffer.alloc(100)), false) // only 640-byte frames
-  await new Promise(resolve => setImmediate(resolve))
   for (let i = 0; i < 6; i++) b.tick()
   assert.ok(got.length >= 2)
   assert.deepEqual(got.map(f => f[0]), got.map((_, i) => i + 1))
@@ -123,8 +195,7 @@ test('a decoder error never escapes: the packet plays as silence and is counted'
   const got = []
   const a = new call.CallSession(la, fakeCodec(), { onPcm: () => {}, onEnd: () => {}, timers: false })
   const b = new call.CallSession(lb, fakeCodec({ throwOn: 2 }), { onPcm: f => got.push(f), onEnd: () => {}, timers: false })
-  for (let i = 1; i <= 5; i++) a.pushPcm(Buffer.alloc(PCM_BYTES, i))
-  await new Promise(resolve => setImmediate(resolve))
+  for (let i = 1; i <= 5; i++) { a.pushPcm(Buffer.alloc(PCM_BYTES, i)); await settle(); b.tick() }
   for (let i = 0; i < 5; i++) b.tick()
   assert.equal(b.counts.decodeErrors, 1)
   assert.equal(b.ended, false)
@@ -133,8 +204,8 @@ test('a decoder error never escapes: the packet plays as silence and is counted'
   // A codec answering the wrong size is the same.
   const odd = new call.CallSession(new EventEmitter(), { encode: () => Buffer.from([1]), decode: () => Buffer.alloc(10) },
     { onPcm: f => got.push(f), onEnd: () => {}, timers: false })
-  odd.jitter.push(0, 0, Buffer.from([1])); odd.jitter.push(1, 320, Buffer.from([1]))
-  odd.jitter.push(2, 640, Buffer.from([1])); odd.jitter.push(3, 960, Buffer.from([1]))
+  odd.jitter.push(0, Buffer.from([1])); odd.jitter.push(320, Buffer.from([1]))
+  odd.jitter.push(640, Buffer.from([1])); odd.jitter.push(960, Buffer.from([1]))
   odd.tick()
   assert.equal(odd.counts.decodeErrors, 1)
 })
@@ -200,7 +271,10 @@ test('a phone candidate must be globally routable', () => {
   for (const ok of ['8.8.8.8', '2a00:1450:4001:80b::200e']) assert.equal(nat.usablePhone(ok), true, ok)
   for (const no of ['10.0.0.1', '192.168.1.2', '172.16.0.1', '100.64.0.1', '127.0.0.1', '169.254.1.1',
     '192.0.2.1', '198.51.100.1', '203.0.113.1', '198.18.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255',
-    'fe80::1', 'fd00::1', '::1', '2001:db8::1', '::ffff:8.8.8.8']) {
+    'fe80::1', 'fd00::1', '::1', '2001:db8::1', '::ffff:8.8.8.8',
+    // Tunnels and translators that can carry a private IPv4 address.
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2', '2002:c0a8:0101::1', '64:ff9b::7f00:1', '64:ff9b::c0a8:101',
+    '64:ff9b:1::a00:1']) {
     assert.equal(nat.usablePhone(no), false, no)
   }
   assert.equal(nat.usablePhone('127.0.0.1', { loopbackOk: true }), true)
@@ -332,4 +406,30 @@ test('call-open without a link, or with no codec, is refused', async () => {
   await h.handle(JSON.stringify({ id: 2, op: 'call-audio', call: 'cd'.repeat(16), pcm: Buffer.alloc(PCM_BYTES).toString('base64') }))
   assert.equal(out.length, 1)
   await h.shutdown()
+})
+
+test('a call attempt never aims at this house, on any port (its own and its public addresses)', async () => {
+  const out = []
+  const h = new Helper({
+    port: 0, write: o => out.push(o), log: () => {}, router: noRouter, loopbackOk: true,
+    localAddresses: () => ({ lan: ['192.168.1.5'], ipv6: ['2a00:1450:4001::5'] }), codec: () => fakeCodec()
+  })
+  h.start()
+  try {
+    h.publicAddresses = new Set(['8.8.4.4'])
+    const attempt = crypto.randomBytes(16).toString('hex')
+    await h.handle(JSON.stringify({ id: 1, op: 'prepare', attempt }))
+    const order = (remote) => JSON.stringify({
+      id: 2, op: 'attempt', attempt, initiator: false, remote_key: 'cd'.repeat(32), remote_token: 'ef'.repeat(32),
+      remote, step: 'punch', delay_ms: 0, purpose: 'call'
+    })
+    await h.handle(order([{ family: 4, kind: 'stun', address: '8.8.4.4', port: 1234 },
+      { family: 6, kind: 'ipv6', address: '2a00:1450:4001::5', port: 999 }]))
+    const r = out.find(x => x.id === 2)
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'no_packets')
+    assert.equal(h.live.size, 0) // no attempt was even made
+  } finally {
+    await h.shutdown()
+  }
 })

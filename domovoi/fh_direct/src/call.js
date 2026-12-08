@@ -42,6 +42,10 @@ const LINK_LOST_MS = 10000
 const JITTER_MIN_MS = 40
 const JITTER_MAX_MS = 200
 const JITTER_START_MS = 80
+// How far past its depth the jitter buffer may run before the oldest goes.
+const JITTER_SLACK_MS = 60
+// A jump of the audio clock this big (in frames, 10 s) starts the buffer again.
+const RESET_FRAMES = 500
 
 class CallBad extends Error {}
 
@@ -115,51 +119,69 @@ class SeqGuard {
   }
 }
 
-// The jitter buffer: audio packets by seq, played out one per 20 ms tick in
-// order. Its depth adapts between 40 and 200 ms (starting at 80) to the
-// arrival jitter it sees. A packet that arrives after its turn is late and
-// dropped, never played out of order. `pop` answers a packet's body, or
-// null for a lost one (the caller plays silence for it).
+// The jitter buffer: audio packets by their place on the audio clock
+// (ts / SAMPLES: one per 20 ms frame), never by seq, which also counts
+// keepalives and reports. Played out one per 20 ms tick, in order. Its
+// depth adapts between 40 and 200 ms (starting at 80) to the arrival jitter
+// it sees; when what it holds runs JITTER_SLACK_MS past that depth (the far
+// end's clock a little fast, a burst after a stall) the oldest goes, so it
+// never sits at its cap. A packet that arrives after its turn is late and
+// dropped, never played out of order. A jump of more than RESET_FRAMES
+// either way (the far end restarted its clock, or it wrapped after ~74 h)
+// starts again from that packet. `pop` answers a packet's body, or null
+// for one that never came (the caller plays silence for it).
 class JitterBuffer {
   constructor ({ now = () => Date.now() } = {}) {
     this.now = now
-    this.packets = new Map()
-    this.next = null // the next seq to play
+    this.packets = new Map() // frame -> body
+    this.next = null // the next frame to play
+    this.newest = null
     this.targetMs = JITTER_START_MS
     this.jitterMs = 0
     this.lastArrival = null
     this.lastTs = null
     this.started = false
-    this.counts = { received: 0, lost: 0, late: 0 }
+    this.counts = { received: 0, lost: 0, late: 0, dropped: 0 }
   }
 
-  push (seq, ts, body) {
+  push (ts, body) {
     const t = this.now()
     if (this.lastArrival !== null && this.lastTs !== null) {
       // RFC 3550's interarrival jitter, in ms.
-      const d = Math.abs((t - this.lastArrival) - (ts - this.lastTs) / 16)
+      const d = Math.abs((t - this.lastArrival) - (((ts - this.lastTs) | 0) / 16))
       this.jitterMs += (d - this.jitterMs) / 16
       this.targetMs = Math.max(JITTER_MIN_MS, Math.min(JITTER_MAX_MS, Math.round(this.jitterMs * 3 + JITTER_MIN_MS)))
     }
     this.lastArrival = t
     this.lastTs = ts
-    if (this.next !== null && seq < this.next) {
+    const frame = Math.floor((ts >>> 0) / SAMPLES)
+    if (this.next !== null && Math.abs(frame - this.next) > RESET_FRAMES) {
+      this.packets.clear()
+      this.next = null
+      this.newest = null
+      this.started = false
+    }
+    if (this.next !== null && frame < this.next) {
       this.counts.late += 1
       return false
     }
-    if (this.packets.size >= JITTER_MAX_MS / FRAME_MS * 2) {
-      // Far ahead of the play-out: drop the oldest held, never grow.
-      const oldest = Math.min(...this.packets.keys())
-      this.packets.delete(oldest)
-    }
-    this.packets.set(seq, body)
+    if (this.packets.has(frame)) return false
+    this.packets.set(frame, body)
     this.counts.received += 1
-    if (this.next === null) this.next = seq
+    if (this.next === null) this.next = frame
+    if (this.newest === null || frame > this.newest) this.newest = frame
+    // Held well past the depth: the oldest go (a hole is just skipped).
+    while (this.packets.size > 1 && this.bufferedMs > this.targetMs + JITTER_SLACK_MS) {
+      if (this.packets.delete(this.next)) this.counts.dropped += 1
+      this.next += 1
+    }
     return true
   }
 
+  // How much audio it holds: from the next frame to the newest.
   get bufferedMs () {
-    return this.packets.size * FRAME_MS
+    if (this.next === null || !this.packets.size) return 0
+    return (this.newest - this.next + 1) * FRAME_MS
   }
 
   // One 20 ms tick: undefined while it is filling to its depth, then a
@@ -231,6 +253,10 @@ class CallSession {
   // A 640-byte frame of the room, from core.
   pushPcm (frame) {
     if (this.ended || !Buffer.isBuffer(frame) || frame.length !== PCM_BYTES) return false
+    // The audio clock moves with every frame of time, sent or not (DTX,
+    // an encoder refusal): the far end sees the gap where it belongs.
+    const ts = this.ts
+    this.ts = (this.ts + SAMPLES) >>> 0
     let packet
     try {
       packet = this.codec.encode(frame)
@@ -238,8 +264,7 @@ class CallSession {
       return false
     }
     if (!packet || !packet.length || packet.length > BODY_MAX) return false
-    this._send(KIND.AUDIO, this.ts, Buffer.from(packet))
-    this.ts = (this.ts + SAMPLES) >>> 0
+    this._send(KIND.AUDIO, ts, Buffer.from(packet))
     return true
   }
 
@@ -264,7 +289,7 @@ class CallSession {
     if (!this.guard.accept(msg.seq)) return
     this.lastHeard = t
     this.counts.received += 1
-    if (msg.kind === KIND.AUDIO) this.jitter.push(msg.seq, msg.ts, Buffer.from(msg.body))
+    if (msg.kind === KIND.AUDIO) this.jitter.push(msg.ts, Buffer.from(msg.body))
     else if (msg.kind === KIND.REPORT) this.onReport(parseReport(msg.body))
     else if (msg.kind === KIND.BYE) this.end('ended', { tellFar: false })
   }
@@ -329,6 +354,6 @@ class CallSession {
 
 module.exports = {
   CVER, KIND, HEADER, BODY_MAX, PCM_BYTES, SAMPLES, FRAME_MS, SEQ_WINDOW, BAD_MAX, PACKETS_PER_SEC_MAX,
-  KEEPALIVE_MS, REPORT_MS, LINK_LOST_MS, JITTER_MIN_MS, JITTER_MAX_MS, JITTER_START_MS,
+  KEEPALIVE_MS, REPORT_MS, LINK_LOST_MS, JITTER_MIN_MS, JITTER_MAX_MS, JITTER_START_MS, JITTER_SLACK_MS, RESET_FRAMES,
   CallBad, encode, parse, report, parseReport, SeqGuard, JitterBuffer, CallSession
 }

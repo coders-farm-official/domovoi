@@ -51,6 +51,7 @@ class Helper {
     // Calls from away (1.6.0): call hex -> { session, attempt hex, codec }.
     // `codec` (tests) makes one codec per call; else Opus, when it loads.
     this.calls = new Map()
+    this.publicAddresses = new Set() // from the last NAT probe
     this.newCodec = codec || (() => new opus.OpusCodec())
     this.callsAvailable = codec ? true : opus.available()
   }
@@ -129,6 +130,8 @@ class Helper {
       if (a) answers.push(a)
     })
     report.mapped = answers[0] ? { address: answers[0].address, port: answers[0].port } : null
+    // The house's public faces, kept for a call's phone check (any port).
+    this.publicAddresses = new Set([report.external, report.mapped && report.mapped.address].filter(Boolean))
     // Two servers asked and neither answered: outgoing UDP is blocked here
     // (TRANSPORT.md 5, "This network doesn't allow direct connections"),
     // unless the router took a mapping, which says otherwise.
@@ -167,6 +170,14 @@ class Helper {
     const p = this.prepared.get(k)
     if (!p) throw Object.assign(new Error('unknown attempt'), { code: 'cancelled' })
     if (!this.bound) throw Object.assign(new Error('port'), { code: 'helper_down' })
+    if (o.purpose === 'call') {
+      // A phone's candidates (CALLS.md 8.2): never this house, on any port
+      // (its LAN and IPv6 addresses, its public and mapped ones). Core
+      // checked this; here again. Nothing left: no step at all.
+      const own = new Set([...this._own(), ...this.publicAddresses])
+      o.remote = o.remote.filter(c => !own.has(c.address))
+      if (!o.remote.length) return { ev: 'step', ok: false, step: o.step, reason: 'no_packets' }
+    }
     let live = this.live.get(k)
     if (!live) {
       const attempt = this.ep.attempt({
