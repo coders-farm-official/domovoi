@@ -173,10 +173,13 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
                 raise ds.ShareStopped(why)
             return {"in": 0, "out": int(out.get("bytes") or 0)}
 
-        _SENT[sid] = {"friend_id": friend_id, "bytes": 0,
+        _SENT[sid] = {"friend_id": friend_id, "bytes": 0, "sid": sid, "unrecorded": 0,
                       "room": max(0, (house.limit("house_out_day_gb") or 0) * dr.GB - used["house_out"])}
         got = await ds.run_initiator(f, purpose_of(purpose), total, work)
-        paused = bool(_SENT.pop(sid, {}).get("paused"))
+        sent_ctx = _SENT.pop(sid, {})
+        if sent_ctx:
+            _record_sent(sent_ctx, all_of_it=True)
+        paused = bool(sent_ctx.get("paused"))
         if got.get("ok"):
             async with _db() as s:
                 st = (await s.execute(text("SELECT state FROM friend_shares WHERE id = :i"), {"i": sid})).scalar()
@@ -200,7 +203,9 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
         log.warning("Friend Houses: sending a share failed (%s)", type(e).__name__)
     finally:
         _OUT.pop(sid, None)
-        _SENT.pop(sid, None)
+        left = _SENT.pop(sid, None)
+        if left:
+            _record_sent(left, all_of_it=True)  # moved before a cancel or a crash: it counts
 
 
 # ─── the receiver ─────────────────────────────────────────────────────────
@@ -387,6 +392,42 @@ def on_helper_event(msg: dict[str, Any]) -> None:
             _spawn(land_bounded(land, bytes.fromhex(sid), item, ctx))
 
 
+USAGE_EVERY_BYTES = 2 * 1024 * 1024
+
+
+async def add_usage(friend_id: str, direction: str, n: int) -> None:
+    """Today's bytes for the daily limits, as they move (not when an
+    attempt ends: what moved before a cancel or a crash counts too)."""
+    if n <= 0 or not friend_id:
+        return
+    async with _db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_direct_usage (day, friend_id, direction, bytes) "
+            "VALUES (current_date, :f, :d, :n) ON CONFLICT (day, friend_id, direction) "
+            "DO UPDATE SET bytes = friend_houses_direct_usage.bytes + EXCLUDED.bytes"),
+            {"f": friend_id, "d": direction, "n": int(n)})
+
+
+def _record_sent(ctx: dict[str, Any], *, all_of_it: bool = False) -> None:
+    n = ctx.get("unrecorded", 0)
+    if n and (all_of_it or n >= USAGE_EVERY_BYTES):
+        ctx["unrecorded"] = 0
+        _spawn(add_usage(ctx["friend_id"], "out", n))
+        if ctx.get("sid"):
+            _spawn(_sent_progress(ctx["sid"], n))
+
+
+async def _sent_progress(sid: bytes, n: int) -> None:
+    """The sender's progress moves as bytes go (Testing r17: "Sending: 0 of
+    8 photos." the whole way): bytes_done, from which the page counts the
+    photos sent."""
+    async with _db() as s:
+        await s.execute(text(
+            "UPDATE friend_shares SET bytes_done = least(total_bytes, bytes_done + :n), updated_at = now(), "
+            "expires_at = now() + make_interval(days => :d) WHERE id = :i AND direction = 'out'"),
+            {"n": int(n), "d": _shares().EXPIRE_DAYS, "i": sid})
+
+
 def _on_sent(msg: dict[str, Any]) -> None:
     """The sender's progress: past today's house limit for sending, the
     share pauses and continues tomorrow (FRIEND-SHARES 3.3)."""
@@ -399,6 +440,8 @@ def _on_sent(msg: dict[str, Any]) -> None:
     if ctx is None or ctx.get("paused") or not isinstance(n, int) or not 0 < n <= 2 * pp.CHUNK:
         return
     ctx["bytes"] += n
+    ctx["unrecorded"] = ctx.get("unrecorded", 0) + n
+    _record_sent(ctx)
     if ctx["bytes"] > ctx["room"]:
         ctx["paused"] = True
         _cancel_attempt(ctx["friend_id"])
@@ -489,6 +532,8 @@ async def _flush_have(sid: bytes, ctx: dict[str, Any]) -> None:
             "UPDATE friend_shares SET bytes_done = least(total_bytes, bytes_done + :n), updated_at = now(), "
             "expires_at = now() + make_interval(days => :d) WHERE id = :i"),
             {"n": moved, "d": _shares().EXPIRE_DAYS, "i": sid})
+    # Today's bytes in, as they arrive.
+    await add_usage(ctx.get("friend_id") or "", "in", moved)
 
 
 # ─── landing a photo ──────────────────────────────────────────────────────

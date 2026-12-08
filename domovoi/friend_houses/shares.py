@@ -1463,7 +1463,12 @@ _LIST_SQL = (
     "sh.created_at, sh.updated_at, sh.finished_at, sh.expires_at, sh.hashlist_sha256 IS NOT NULL AS ready, "
     "(SELECT count(*) FROM friend_share_items i WHERE i.share_id = sh.id AND i.state IN ('done', 'have')) AS items_done, "
     "(SELECT count(*) FROM friend_share_items i WHERE i.share_id = sh.id AND i.state = 'held') AS held, "
-    "sh.sender_handle, sh.person_id, sh.seen_at "
+    "sh.sender_handle, sh.person_id, sh.seen_at, "
+    # The sender's photos sent so far: those whose sizes, in order, fit in
+    # the bytes sent (the receiver's own "done" says what landed).
+    "(SELECT count(*) FROM (SELECT sum(i.size_bytes) OVER (ORDER BY i.idx) AS cum FROM friend_share_items i "
+    "  WHERE i.share_id = sh.id AND i.state NOT IN ('have', 'refused')) c WHERE c.cum <= sh.bytes_done) "
+    "AS items_sent "
     "FROM friend_shares sh ")
 
 
@@ -1507,7 +1512,9 @@ def _row(r: Any, *, sender_known: bool | None = None, left: int | None = None) -
         "album": bool(d["space_id"]), "space_id": bytes(d["space_id"]).hex() if d["space_id"] else None,
         "person": d["person_name"] if d["direction"] == "out" else None,
         "sender_name": d["sender_name"], "state": d["state"], "reason": d["reason"],
-        "item_count": int(d["item_count"]), "items_done": int(d["items_done"]),
+        "item_count": int(d["item_count"]),
+        "items_done": int(d["items_done"]) + (int(d["items_sent"] or 0)
+                                              if d["direction"] == "out" and d["state"] == "moving" else 0),
         "total_bytes": int(d["total_bytes"]), "bytes_done": int(d["bytes_done"]),
         "note": d["note"], "resize": bool(d["resize"]), "album_name": d["album_name"],
         "album_id": d["local_album_id"], "left_out": int(d["left_out"]),

@@ -260,7 +260,8 @@ async def _record_start(a: dr.Attempt, f: FriendInfo) -> None:
 
 
 async def _record_end(a: dr.Attempt, *, outcome: str, step: str | None, reason: str | None,
-                      remote_kind: str | None, bytes_in: int, bytes_out: int, labels: list[str]) -> None:
+                      remote_kind: str | None, bytes_in: int, bytes_out: int, labels: list[str],
+                      count_usage: bool = True) -> None:
     async with _db() as s:
         await s.execute(text(
             "UPDATE friend_houses_direct_attempts SET ended_at = now(), outcome = :o, step = :s, reason = :r, "
@@ -274,7 +275,7 @@ async def _record_end(a: dr.Attempt, *, outcome: str, step: str | None, reason: 
             "UPDATE friend_houses_direct_friends SET last_outcome = :o, last_step = :s, last_reason = :r, "
             "last_kind = :k, last_at = now(), updated_at = now() WHERE friend_id = :f"),
             {"o": outcome, "s": step, "r": reason, "k": remote_kind, "f": a.friend_id})
-        for direction, n in (("in", bytes_in), ("out", bytes_out)):
+        for direction, n in ((("in", bytes_in), ("out", bytes_out)) if count_usage else ()):
             if n > 0:
                 await s.execute(text(
                     "INSERT INTO friend_houses_direct_usage (day, friend_id, direction, bytes) "
@@ -1215,6 +1216,7 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
                 if photos:
                     from domovoi.friend_houses import share_transfer
 
+                    result["usage_counted"] = True
                     got = await share_transfer.receive(h, live)
                     result.update(outcome="connected", **{"in": int(got.get("bytes") or 0), "out": 0})
                     a.move("finish")
@@ -1270,8 +1272,11 @@ async def _end(live: _Live, report: dict[str, Any], result: dict[str, Any]) -> N
         reason = dw.REASON_CODES.get(a.reason or dw.Reason.NO_PACKETS)
         outcome = "cancelled" if a.phase is dr.Phase.CANCELLED else "failed"
     try:
+        # A share counts its bytes itself as they move (share_transfer), so
+        # what moved before a cancel or a crash counts too (Testing r17).
         await _record_end(a, outcome=outcome, step=result["step"], reason=reason, remote_kind=result["kind"],
-                          bytes_in=result["in"], bytes_out=result["out"], labels=_labels(report))
+                          bytes_in=result["in"], bytes_out=result["out"], labels=_labels(report),
+                          count_usage=not result.get("usage_counted"))
     except Exception as e:  # noqa: BLE001
         log.warning("fast transfer: an attempt couldn't be recorded (%s)", type(e).__name__)
 
@@ -1559,6 +1564,7 @@ async def run_initiator(f: FriendInfo, purpose: dw.Purpose, size: int, work) -> 
     result = {"outcome": "failed", "step": None, "reason": None, "kind": None, "in": 0, "out": 0}
     try:
         h = await _connect_out(f, house, a, live, purpose, size, report, result, None)
+        result["usage_counted"] = purpose is not dw.Purpose.TEST
         moved = await work(h, live)
         result.update(outcome="connected", **{"in": int(moved.get("in") or 0), "out": int(moved.get("out") or 0)})
         a.move("finish")

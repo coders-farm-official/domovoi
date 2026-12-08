@@ -1107,3 +1107,49 @@ async def test_r17_the_reason_shows_on_both_sides_and_an_admin_is_lower_case(fh,
     await shares.cancel(fh.admin, out["id"])
     card = next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"] if c["id"] == out["id"])
     assert card["text"] == "Cancelled by an admin."
+
+
+async def test_r17_bytes_count_toward_today_as_they_move(fh) -> None:
+    import asyncio
+
+    async def today(direction):
+        r = await _q("SELECT coalesce(sum(bytes), 0) FROM friend_houses_direct_usage WHERE day = current_date "
+                     "AND friend_id = 'fthem' AND direction = :d", d=direction)
+        return int(r[0][0])
+
+    # Sending: counted as the helper reports chunks, and what's left at the
+    # end (a cancel, a crash) too.
+    sid = secrets.token_bytes(16)
+    st._SENT[sid] = {"friend_id": "fthem", "bytes": 0, "room": 10 ** 12}
+    try:
+        for _ in range(5):
+            st.on_helper_event({"ev": "share-sent", "share": sid.hex(), "bytes": pp.CHUNK})
+        await asyncio.gather(*list(st._LANDING))
+        assert await today("out") == 4 * pp.CHUNK            # recorded every 4 MiB
+        st._record_sent(st._SENT[sid], all_of_it=True)
+        await asyncio.gather(*list(st._LANDING))
+        assert await today("out") == 5 * pp.CHUNK
+    finally:
+        st._SENT.pop(sid, None)
+    # Receiving: counted with the have-list, the real bytes.
+    ctx = {"friend_id": "fthem", "dirty": {0}, "have": {0: bytearray([1])}, "new_bytes": 1234}
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    await st._flush_have(bytes.fromhex(out["id"]), ctx)
+    assert await today("in") == 1234
+
+
+async def test_r17_the_senders_progress_moves(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    await _q("UPDATE friend_share_items SET size_bytes = 1000 WHERE share_id = :i", i=sid)
+    await _q("UPDATE friend_shares SET state = 'moving', total_bytes = 2000 WHERE id = :i", i=sid)
+
+    async def text_now():
+        return next(c for c in (await shares.listing(fh.admin, direction="out"))["shares"]
+                    if c["id"] == out["id"])["text"]
+
+    assert await text_now() == "Sending: 0 of 2 photos."
+    await st._sent_progress(sid, 1200)
+    assert await text_now() == "Sending: 1 of 2 photos."
+    await st._sent_progress(sid, 900)
+    assert await text_now() == "Sending: 2 of 2 photos."
