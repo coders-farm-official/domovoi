@@ -281,8 +281,8 @@ const DOC_DOWNLOADS = [
 ];
 const DocRow = ({ doc, selected, onToggleSelect,
                   onOpenDoc, onOpenSheet, onOpenText, onOpenDrawing, onDelete,
-                  onDragStartEntry, fire }) => {
-  const cat = doc.category || 'text';
+                  onDragStartEntry, fire, onRowMenu, rowMenuItems }) => {
+  const cat = doc.from_friend ? 'newtab-friend' : (doc.category || 'text');
   // A formatted document is a "Document": its name, never ".html".
   const formatted = FILES_FORMATTED_EXTS.has(doc.ext);
   const icon = cat === 'newtab' ? (doc.ext === '.pdf' ? 'file-text' : 'image')
@@ -301,6 +301,11 @@ const DocRow = ({ doc, selected, onToggleSelect,
     primary = { label: 'Edit', icon: 'edit-3', onClick: () => onOpenDrawing(doc) };
   } else if (cat === 'text') {
     primary = { label: 'Edit', icon: 'edit', onClick: () => onOpenText(doc.rel_path) };
+  } else if (cat === 'newtab-friend') {
+    // From a friend's house: never opened in the editor here (the house
+    // doesn't read it); the browser shows it, or it downloads.
+    primary = { label: 'Open', icon: 'external-link', title: 'open in a new tab (or download)',
+      onClick: () => openDocInNewTab(doc.rel_path) };
   } else if (cat === 'download') {
     primary = { label: 'Download', icon: 'download',
       title: 'legacy office format — download to edit elsewhere',
@@ -328,6 +333,7 @@ const DocRow = ({ doc, selected, onToggleSelect,
         </div>
         <div style={{ fontSize: 11, color: 'var(--fg-faint)' }} className="mono">
           {formatted ? 'Document · ' : ''}{fmtBytes(doc.size)} · {liveRelTime(new Date(doc.modified_at * 1000).toISOString())}
+          <FilesFromFriend entry={doc}/>
         </div>
       </div>
       <div className="files-row-acts">
@@ -335,10 +341,10 @@ const DocRow = ({ doc, selected, onToggleSelect,
                 onClick={primary.onClick}>{primary.label}</Button>
         {/* Print (printers.jsx): only with a saved printer and a printable
             kind of file; a Word file gets the "save it as PDF" line. */}
-        {window.PrintFileButton && (
+        {window.PrintFileButton && !doc.from_friend && (
           <window.PrintFileButton libraryId="core:documents" path={doc.rel_path} name={doc.name + doc.ext}/>
         )}
-        {formatted ? (
+        {formatted && !doc.from_friend ? (
           <FilesActionMenu label="Download" icon="download" title="download this document"
                            items={DOC_DOWNLOADS}
                            onPick={(k) => {
@@ -350,13 +356,18 @@ const DocRow = ({ doc, selected, onToggleSelect,
                                });
                              }
                            }}/>
-        ) : cat !== 'download' && (
+        ) : (cat !== 'download' || doc.from_friend) && (
           <Button icon="download" title="download"
                   onClick={() => downloadDoc(doc.rel_path)}>Download</Button>
         )}
         <Button icon="trash-2" title="delete" onClick={() => onDelete(doc)}>Delete</Button>
-        {/* A chat about this file (chat_documents.jsx): the kinds Chat reads. */}
-        {window.ChatDocs && <window.ChatDocs.AskButton relPath={doc.rel_path} name={doc.name + doc.ext}/>}
+        {/* A chat about this file (chat_documents.jsx): the kinds Chat reads.
+            Never one from a friend's house: the house doesn't read it. */}
+        {window.ChatDocs && !doc.from_friend && <window.ChatDocs.AskButton relPath={doc.rel_path} name={doc.name + doc.ext}/>}
+        {onRowMenu && rowMenuItems && rowMenuItems.length > 0 && (
+          <FilesActionMenu label="" icon="more-vertical" caret={false} title="more"
+                           items={rowMenuItems} onPick={(key) => onRowMenu(key)}/>
+        )}
       </div>
     </div>
   );
@@ -515,6 +526,7 @@ const entryToDoc = (entry) => {
     rel_path: entry.rel, name: base, ext,
     size: entry.size, modified_at: entry.mtime,
     category: docCategory(ext), locked_by: entry.locked_by,
+    from_friend: entry.from_friend || null, flag_text: entry.flag_text || null,
   };
 };
 
@@ -775,20 +787,40 @@ const ImportMenu = ({ importables, disabled, onPick }) => {
  * Download, Delete (editable), and Import (removable source). Documents-
  * library FILE rows use DocRow instead (editing affordance). */
 /* The row's ⋮ menu (1.6.0): Compress to .zip, and Extract here on a .zip
- * (files_archive.jsx). Only where this device may write here. */
-const filesRowMenuItems = (entry) => {
-  const items = [{ key: 'compress', label: 'Compress to .zip', icon: 'archive',
-                   hint: 'Optional password' }];
-  if (!entry.is_dir && extOf(entry.name) === '.zip') {
-    items.push({ key: 'extract', label: 'Extract here', icon: 'folder-open',
-                 hint: entry.locked ? 'Locked: asks for the password' : 'Into a new folder beside it' });
+ * (files_archive.jsx), where this device may write here. "Send to a
+ * friend" (FRIEND-SHARES 2.1) on every file and folder of every tab when
+ * /libraries says this person may send (`canSend`), never on a file that
+ * came from a friend's house: that one gets "Make my own copy" instead. */
+const filesRowMenuItems = (entry, { canWrite = true, canSend = false } = {}) => {
+  const items = [];
+  if (canWrite) {
+    items.push({ key: 'compress', label: 'Compress to .zip', icon: 'archive', hint: 'Optional password' });
+    if (!entry.is_dir && extOf(entry.name) === '.zip') {
+      items.push({ key: 'extract', label: 'Extract here', icon: 'folder-open',
+                   hint: entry.locked ? 'Locked: asks for the password' : 'Into a new folder beside it' });
+    }
+  }
+  if (entry.from_friend) {
+    if (canWrite) {
+      items.push({ key: 'own-copy', label: 'Make my own copy', icon: 'copy', hint: 'It becomes yours' });
+    }
+  } else if (canSend) {
+    items.push({ key: 'send-friend', label: 'Send to a friend', icon: 'send', hint: 'To a friend house' });
   }
   return items;
 };
 
+/* The received badge (1.6.0): "From <friend>", and the program flag. */
+const FilesFromFriend = ({ entry }) => (entry.from_friend ? (
+  <span data-testid="files-from-friend" title="It came from a friend house. Domovoi doesn’t open it or read it.">
+    {' · '}From {entry.from_friend}{entry.flag_text ? ` · ${entry.flag_text}` : ''}
+  </span>
+) : null);
+
 const BrowserRow = ({ entry, libraryId, selected, onToggleSelect, editable, removable,
                       importables, onOpen, onDownload, onDelete, onImport,
-                      onDragStartEntry, onDropMove, downloadOnly, onRowMenu }) => {
+                      onDragStartEntry, onDropMove, downloadOnly, onRowMenu,
+                      canWrite = false, canSend = false }) => {
   const isDir = entry.is_dir;
   // A folder accepts a drop; a file doesn't (there's nothing to drop it into).
   const drop = useDropTarget(isDir && !!onDropMove, () => onDropMove(entry));
@@ -823,6 +855,7 @@ const BrowserRow = ({ entry, libraryId, selected, onToggleSelect, editable, remo
             <span title="Locked with a password: what’s inside can’t be checked until it’s unpacked"
                   data-testid="files-zip-locked"> · locked, can’t be checked</span>
           )}
+          <FilesFromFriend entry={entry}/>
         </div>
       </div>
       <div className="files-row-acts">
@@ -834,7 +867,8 @@ const BrowserRow = ({ entry, libraryId, selected, onToggleSelect, editable, remo
         {!isDir && !downloadOnly && entry.kind === 'image' && (
           <Button icon="external-link" title="open in a new tab" onClick={openImage}>Open</Button>
         )}
-        {!isDir && !downloadOnly && window.PrintFileButton && (
+        {/* A file from a friend's house is never printed or read here. */}
+        {!isDir && !downloadOnly && !entry.from_friend && window.PrintFileButton && (
           <window.PrintFileButton libraryId={libraryId} path={entry.rel} name={entry.name}/>
         )}
         <Button icon="download" title="download" onClick={onDownload}>Download</Button>
@@ -844,12 +878,13 @@ const BrowserRow = ({ entry, libraryId, selected, onToggleSelect, editable, remo
         {editable && (
           <Button icon="trash-2" title="delete" onClick={onDelete}>Delete</Button>
         )}
-        {!isDir && libraryId === 'core:documents' && window.ChatDocs && (
+        {!isDir && libraryId === 'core:documents' && !entry.from_friend && window.ChatDocs && (
           <window.ChatDocs.AskButton relPath={entry.rel} name={entry.name}/>
         )}
-        {onRowMenu && window.FilesArchive && (
+        {onRowMenu && filesRowMenuItems(entry, { canWrite: canWrite && !!window.FilesArchive, canSend }).length > 0 && (
           <FilesActionMenu label="" icon="more-vertical" caret={false} title="more"
-                           items={filesRowMenuItems(entry)} onPick={(key) => onRowMenu(entry, key)}/>
+                           items={filesRowMenuItems(entry, { canWrite: canWrite && !!window.FilesArchive, canSend })}
+                           onPick={(key) => onRowMenu(entry, key)}/>
         )}
       </div>
     </div>
@@ -1453,6 +1488,10 @@ const FilesPage = () => {
   const [confirmState, setConfirmState] = React.useState(null);   // {entries}
   // Compress / Extract (files_archive.jsx): {kind: 'compress', entries} | {kind: 'extract', entry}.
   const [zipAsk, setZipAsk] = React.useState(null);
+  // "Send to a friend" (friend_shares.jsx): whether this person may send at
+  // all (/libraries' can_send_to_friend), and the open sheet's items.
+  const [canSend, setCanSend] = React.useState(false);
+  const [sendItems, setSendItems] = React.useState(null);
   const fileInputRef = React.useRef(null);
   const folderInputRef = React.useRef(null);
   // What's currently being dragged: {libraryId, paths, label}. A ref, not
@@ -1482,6 +1521,7 @@ const FilesPage = () => {
       const libs = r.libraries || [];
       setLibraries(libs);
       setDocumentExts(r.document_exts || []);
+      setCanSend(r.can_send_to_friend === true && !!window.FhShareFilesSheet);
       setActiveId((prev) => (prev && libs.some((l) => l.id === prev)) ? prev
         : (libs.length ? libs[0].id : null));
       setLibsRefusal(null);
@@ -1795,6 +1835,16 @@ const FilesPage = () => {
   };
 
   const DrawingOverlayCmp = window.DrawingSuite && window.DrawingSuite.DrawingOverlay;
+  const onRowMenu = (entry, key) => {
+    if (key === 'extract') setZipAsk({ kind: 'extract', entry });
+    else if (key === 'compress') setZipAsk({ kind: 'compress', entries: [entry] });
+    else if (key === 'send-friend') setSendItems([{ library_id: activeId, path: entry.rel }]);
+    else if (key === 'own-copy' && window.fhShareFilesOwnCopy) {
+      window.fhShareFilesOwnCopy(activeId, entry, DeviceIdentity.id())
+        .then((r) => { if (r) { fire(`Your own copy: ${r.name}`); refresh(); } })
+        .catch((e) => fire(String((e && e.body && e.body.detail) || (e && e.message) || e).slice(0, 120)));
+    }
+  };
   const nSel = selected.size;
   // Two different "no": the LIBRARY is read-only (editable=false), or THIS
   // DEVICE has been blocked by an admin (writable=false). Upload / move /
@@ -1898,6 +1948,12 @@ const FilesPage = () => {
                 <Button icon="archive" disabled={busy != null}
                         onClick={() => setZipAsk({ kind: 'compress', entries: entriesFor(selected) })}>Compress</Button>
               )}
+              {canSend && entriesFor(selected).some((e) => !e.from_friend) && (
+                <Button icon="send" disabled={busy != null}
+                        onClick={() => setSendItems(entriesFor(selected).map((e) => ({ library_id: activeId, path: e.rel })))}>
+                  Send to a friend
+                </Button>
+              )}
               {canUpload && (
                 <Button icon="trash-2" disabled={busy != null}
                         onClick={() => requestDelete(entriesFor(selected))}>Delete</Button>
@@ -1969,7 +2025,9 @@ const FilesPage = () => {
                         fire={fire}
                         onOpenDrawing={(d) => setDrawing(d)}
                         onDragStartEntry={canWrite ? onDragStartEntry : null}
-                        onDelete={(d) => requestDelete([entries.find((e) => e.rel === d.rel_path)])}/>
+                        onDelete={(d) => requestDelete([entries.find((e) => e.rel === d.rel_path)])}
+                        rowMenuItems={filesRowMenuItems(entry, { canWrite: canWrite && !!window.FilesArchive, canSend })}
+                        onRowMenu={(key) => onRowMenu(entry, key)}/>
               );
             }
             return (
@@ -1984,8 +2042,8 @@ const FilesPage = () => {
                           onDragStartEntry={canWrite ? onDragStartEntry : null}
                           onDropMove={canWrite ? onDropIntoEntry : null}
                           downloadOnly={isOther}
-                          onRowMenu={canWrite ? ((e, key) => setZipAsk(key === 'extract'
-                            ? { kind: 'extract', entry: e } : { kind: 'compress', entries: [e] })) : null}/>
+                          canWrite={canWrite} canSend={canSend}
+                          onRowMenu={onRowMenu}/>
             );
           })
         )}
@@ -2022,6 +2080,10 @@ const FilesPage = () => {
         <window.FilesArchive.ExtractDialog libraryId={activeId} entry={zipAsk.entry} fire={fire}
                                            onClose={() => setZipAsk(null)}
                                            onDone={() => { setZipAsk(null); refresh(); }}/>
+      )}
+      {sendItems && window.FhShareFilesSheet && (
+        <window.FhShareFilesSheet items={sendItems}
+                                  onClose={(done) => { setSendItems(null); if (done) { fire(done); clearSelection(); } }}/>
       )}
       <FilesDeleteConfirm state={confirmState} busy={busy === 'deleting'}
                            onCancel={() => setConfirmState(null)}
