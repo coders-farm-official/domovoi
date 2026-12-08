@@ -60,6 +60,9 @@ lands.
   Videos › Phone backups), visible to the household, never
   deleted by the phone, with a per-person limit an admin can change. The
   phone apps follow.
+* **Android app: no precise location.** The app no longer asks for precise
+  location; it was used only to read the Wi-Fi network's name, so a phone
+  chat now says plainly that it can't see which Wi-Fi it's on.
 * **Kids' room listen-in:** an admin marks a kids' room and picks its
   parents; they and admins can listen in from a phone at home, with talk
   back, a chime by default, the satellite light on, 30-minute sessions and a

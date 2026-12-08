@@ -1973,9 +1973,10 @@ airplane mode too. It needs a 64-bit phone with 8 GB of memory or more.
   headphones; and the songs, videos and saved books on the phone. "who am
   I" answers with the person set in **This phone belongs to**.
 - **With your permission**, asked the first time, with the reason: the
-  phone's own calendar ("what's on my calendar today"), roughly where you
-  are ("where am I"), and the Wi-Fi network's name, which needs precise
-  location. Say no and it says it can't, and doesn't ask again.
+  phone's own calendar ("what's on my calendar today") and roughly where
+  you are ("where am I"). Say no and it says it can't, and doesn't ask
+  again. It can't see the Wi-Fi network's name: the app doesn't ask for
+  precise location.
 - **It does things on the phone:** see [Doing things from a phone
   chat](#node:phone-actions). **Photos:** see [Photos in a phone
   chat](#node:phone-pictures).

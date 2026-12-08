@@ -104,9 +104,9 @@ Notes:
 - **Phone chat extras and permissions.** Pictures in a phone chat show only on
   a phone whose GPU can run the model's photo reader (the app tries it once
   and remembers), whatever the Android version. A phone chat can also ask,
-  when needed and always optionally, for approximate location, precise
-  location (only for the Wi-Fi network's name), contacts, the calendar and the
-  camera; on every supported Android version these are asked at the time, and
+  when needed and always optionally, for approximate location, contacts,
+  the calendar and the camera (never precise location, so it can't read the
+  Wi-Fi network's name, since 1.6.0); on every supported Android version these are asked at the time, and
   a refusal is remembered. Timers and alarms go to the Clock app (the
   install-time `SET_ALARM` permission, no prompt).
 - **Room mode** (the phone as a satellite for a room: voice, plus the room
