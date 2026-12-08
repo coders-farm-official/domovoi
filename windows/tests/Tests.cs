@@ -1496,6 +1496,56 @@ static partial class Tests
             Func<UninstallStep, string> distro = s => s.Kind == UninstallKind.UnregisterDistro ? "not unregistered" : null;
             Eq(1, RunPlan(plan, distro, 1, out left, out ran), "a critical step still stops");
         });
+        Run("uninstall disk: kept unless it is certainly a first install's own throwaway (2026-12-07 VM test)", delegate
+        {
+            // diskExists, imported, adopted, setupUndo
+            Eq(DiskFate.None, UninstallDisk.Decide(false, false, false, true), "no disk");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, false), "imported");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, true), "imported, Setup's undo");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, false), "brought back from kept data, never imported");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, true), "the undo of an install that brought kept data back");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, false, false), "never imported, not Setup's undo (keep or remove everything)");
+            Eq(DiskFate.Drop, UninstallDisk.Decide(true, false, false, true), "never imported, nothing brought back, Setup's undo: the only drop");
+            // The undo of an adopting install runs as keep-data, so even an
+            // imported, registered distro is released, not unregistered.
+            True(UninstallDisk.KeepData(false, true, true), "adopted + Setup's undo: keep data");
+            True(!UninstallDisk.KeepData(false, true, false), "adopted, the household's own Remove everything: as asked");
+            True(!UninstallDisk.KeepData(false, false, true), "a fresh first install's undo: remove");
+            True(UninstallDisk.KeepData(true, false, false), "keep asked: keep");
+            // No install record, or one that can't be read: adopted, so
+            // Setup's undo keeps the disk.
+            True(UninstallDisk.Adopted(null), "no record: counts as brought back");
+            True(!UninstallDisk.Adopted(FullLedger()), "a record without it: nothing brought back");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: kept");
+            True(UninstallDisk.KeepData(false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: keep data");
+        });
+        Run("helper arguments: every line the uninstaller sends parses, its switches set (2026-12-08 VM test)", delegate
+        {
+            // DomovoiSetup.iss CurUninstallStepChanged: 'uninstall' or
+            // 'uninstall --keep-data', then ' --setup-undo' for Setup's own
+            // undo; the dry run by hand.
+            foreach (string line in new[] { "uninstall", "uninstall --keep-data", "uninstall --setup-undo", "uninstall --keep-data --setup-undo", "uninstall --dry-run", "uninstall --dry-run --keep-data" })
+            {
+                var a = new Domovoi.Windows.Helper.Args(line.Split(' '));
+                True(a.Flag("--setup-undo") == line.Contains("--setup-undo"), line + ": --setup-undo");
+                True(a.Flag("--keep-data") == line.Contains("--keep-data"), line + ": --keep-data");
+                True(a.Flag("--dry-run") == line.Contains("--dry-run"), line + ": --dry-run");
+            }
+            True(Array.IndexOf(Domovoi.Windows.Helper.Args.ValueLess, "--setup-undo") >= 0, "--setup-undo takes no value");
+            // A switch that takes a value still needs one.
+            bool threw = false;
+            try { new Domovoi.Windows.Helper.Args(new[] { "adopt-kept", "--dir" }); } catch (ArgumentException) { threw = true; }
+            True(threw, "--dir without a value is refused");
+        });
+        Run("install record: adopted_kept survives a round trip, and an old record has none", delegate
+        {
+            var l = FullLedger();
+            l.AdoptedKept = true;
+            True(Ledger.FromJson(l.ToJson()).AdoptedKept, "kept through JSON");
+            var d = FullLedger().ToJson();
+            d.Remove("adopted_kept");
+            True(!Ledger.FromJson(d).AdoptedKept, "a record from before: false");
+        });
         Run("runner: blocked plans stop at once", delegate
         {
             var l = FullLedger();

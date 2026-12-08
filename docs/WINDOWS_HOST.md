@@ -474,13 +474,26 @@ what is already gone.
   `leftover:` lines (it lists each with the command that removes it).
 - **The distro's disk, when WSL no longer lists the distro**
   (`C:\ProgramData\Domovoi\distro\ext4.vhdx` is there, but the service says
-  there is nothing to unregister): if DomovoiHost never recorded an import
-  as finished, it is a half-finished import and is deleted with
-  `C:\ProgramData\Domovoi`. If it did record one, the disk holds your
-  database and the server's identity, so it is neither deleted nor left in
-  the way: it is moved to `C:\ProgramData\Domovoi-kept-<date>-<time>\ext4.vhdx`
-  (administrators only), the uninstall carries on, and its last message
-  names that folder. Delete it when you no longer need it.
+  there is nothing to unregister), or when the data is kept: the disk may
+  hold your database and the server's identity, so it is neither deleted
+  nor left in the way: it is moved to
+  `C:\ProgramData\Domovoi-kept-<date>-<time>\ext4.vhdx` (administrators
+  only), the uninstall carries on, and its last message names that
+  folder. Delete it when you no longer need it. That holds even when
+  DomovoiHost never recorded the import as finished, and with **Remove
+  everything** too (1.5.1). Only Setup's own undo of a first install that
+  failed may let such a disk go with `C:\ProgramData\Domovoi`, and only
+  when that install brought nothing back. A Setup that brought back data
+  kept from the last install records it in the install record
+  (`adopted_kept`) before it moves the disk, and from then on every
+  uninstall keeps that disk; Setup's undo of such an install runs as
+  **Keep my data** (and so does an undo that finds no readable install
+  record).
+- **Remove everything and a disk WSL no longer lists:** if WSL no longer
+  lists the distro but its disk is still there, a disk that was never
+  imported, or that came back from kept data, is moved to a
+  `Domovoi-kept-*` folder even under **Remove everything**, and the
+  uninstall says where.
 
 **Keep my data, or remove everything** (1.5.0). The uninstaller asks first:
 

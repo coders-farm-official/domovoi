@@ -3182,6 +3182,11 @@ begin
       Params := 'uninstall --keep-data'
     else
       Params := 'uninstall';
+    { Setup's own undo of a first install: the only uninstall that may let a
+      never-imported disk go (the helper's UninstallDisk keeps it otherwise,
+      and keeps whatever Setup brought back from kept data). }
+    if ExpandConstant('{param:setupundo|0}') = '1' then
+      Params := Params + ' --setup-undo';
     if not ExecAndLogOutput(HelperExe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code, @UninstallOutput) then
       Code := -1;
   except

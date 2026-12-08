@@ -113,6 +113,15 @@ namespace Domovoi.Windows.Helper
                 throw new InvalidOperationException(full + " is not a folder of Domovoi's kept data (" + Paths.KeptPrefix + "<time>, made by the uninstaller)");
             if (File.Exists(Paths.DistroDisk))
                 throw new InvalidOperationException(Paths.DistroDisk + " is already there; Setup won't replace a disk");
+            // Recorded before the disk moves, in the install record (admin-
+            // written, outside the folders the hidden account can change):
+            // from now on the uninstaller keeps this disk, whether or not
+            // the import ever finishes (UninstallDisk.Decide).
+            Ledger l = Steps.LoadLedger();
+            if (l == null) throw new InvalidOperationException("no install record yet (the prepare step makes it)");
+            l.AdoptedKept = true;
+            Steps.SaveLedger(l);
+            o.LogOnly("recorded in the install record: this install brings back kept data (adopted_kept)");
             // Every account may make folders in ProgramData: the kept folder
             // is checked again on one held handle (no link, the path asked
             // for, Administrators' own and closed to everyone else), and the

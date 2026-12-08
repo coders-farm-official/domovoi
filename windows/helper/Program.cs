@@ -35,7 +35,7 @@
 //   existing-house                                  read-only: house=yes when a Domovoi with data is here (Steps.ExistingHouse)
 //   adopt-kept --dir DIR                            S3-4: move a kept distro disk back in
 //   kept-data | check-backup --file FILE            S3-4, read-only: kept data; a backup's shape
-//   uninstall [--dry-run] [--keep-data]             exit 3: done, with leftovers
+//   uninstall [--dry-run] [--keep-data] [--setup-undo]   exit 3: done, with leftovers (--setup-undo: Setup's own undo, UninstallDisk)
 //   copy-logs --kind install|uninstall --dest DIR [--uninstall-log FILE] [--note ID]   (ID: the tray's note, common\LogsFolder.cs)
 
 using System;
@@ -151,7 +151,7 @@ namespace Domovoi.Windows.Helper
                     case "linux-update": return Update.LinuxUpdate(o, a.Flag("--wait"), a.Opt("--run"));
                     case "run-update": return Update.RunUpdate(o, a.Req("--from"), a.Req("--run"), a.Req("--tag"), a.Opt("--commit"), a.Flag("--linuxfirst"));
                     case "saved-answers": Update.SavedAnswers(o); return 0;
-                    case "uninstall": return Uninstall.Run(o, dry, a.Flag("--keep-data"));
+                    case "uninstall": return Uninstall.Run(o, dry, a.Flag("--keep-data"), a.Flag("--setup-undo"));
                     case "adopt-kept": KeptData.Adopt(o, a.Req("--dir")); return 0;
                     case "kept-data": KeptData.Find(o); return 0;
                     case "check-backup": o.Kv("fingerprint", BackupShape.Fingerprint(KeptData.ReadBackup(a.Req("--file")))); return 0;
@@ -172,6 +172,18 @@ namespace Domovoi.Windows.Helper
 
     sealed class Args
     {
+        // The switches that take no value; every other --name takes the next
+        // argument as its value. A switch missing here makes the helper stop
+        // with "needs a value" (2026-12-08 VM test: --setup-undo, so Setup's
+        // own undo stopped at once); tests/Tests.cs parses the uninstaller's
+        // own lines, and test_windows_installer.py checks every switch
+        // DomovoiSetup.iss passes against this list.
+        public static readonly string[] ValueLess =
+        {
+            "--dry-run", "--ports-only", "--skip-internet", "--have-image", "--no-deny-logon", "--installing", "--wait",
+            "--linuxfirst", "--offline", "--need-wsl", "--keep-data", "--import-in-place", "--setup-undo",
+        };
+
         readonly Dictionary<string, string> values = new Dictionary<string, string>();
         readonly HashSet<string> flags = new HashSet<string>();
 
@@ -181,7 +193,7 @@ namespace Domovoi.Windows.Helper
             {
                 string k = argv[i];
                 if (!k.StartsWith("--", StringComparison.Ordinal)) throw new ArgumentException("unexpected argument: " + k);
-                if (k == "--dry-run" || k == "--ports-only" || k == "--skip-internet" || k == "--have-image" || k == "--no-deny-logon" || k == "--installing" || k == "--wait" || k == "--linuxfirst" || k == "--offline" || k == "--need-wsl" || k == "--keep-data" || k == "--import-in-place") { flags.Add(k); continue; }
+                if (Array.IndexOf(ValueLess, k) >= 0) { flags.Add(k); continue; }
                 if (i + 1 >= argv.Length) throw new ArgumentException(k + " needs a value");
                 values[k] = argv[++i];
             }

@@ -46,6 +46,12 @@ namespace Domovoi.Windows
         public int JobAttempt;
         // Uninstall runs so far (UninstallRunner.MaxRuns).
         public int UninstallRuns;
+        // Setup brought kept data back into this install (adopt-kept,
+        // S3-4): the distro's disk is the household's, imported or not
+        // (2026-12-07 VM test: an import that failed after the adoption
+        // left it unrecorded, and an uninstall deleted it). Set before the
+        // disk moves; never cleared.
+        public bool AdoptedKept;
         public string Updated;
 
         public MediaFolderRecord MediaFor(string path)
@@ -86,6 +92,7 @@ namespace Domovoi.Windows
             d["job_generation"] = JobGeneration;
             d["job_attempt"] = JobAttempt;
             d["uninstall_runs"] = UninstallRuns;
+            d["adopted_kept"] = AdoptedKept;
             d["updated"] = Updated;
             return d;
         }
@@ -123,6 +130,7 @@ namespace Domovoi.Windows
             l.JobGeneration = Json.Int(d, "job_generation") ?? 0;
             l.JobAttempt = Json.Int(d, "job_attempt") ?? 0;
             l.UninstallRuns = Json.Int(d, "uninstall_runs") ?? 0;
+            l.AdoptedKept = Json.Bool(d, "adopted_kept") ?? false;
             l.Updated = Json.Str(d, "updated");
             return l;
         }
