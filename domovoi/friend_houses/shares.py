@@ -784,6 +784,9 @@ async def _queue(s: Any, sid: bytes, house_key: bytes, body: bytes, keys: Any) -
     await s.execute(text(
         "INSERT INTO friend_share_envelopes (share_id, house_key, msg_id, envelope) VALUES (:s, :h, :m, :e)"),
         {"s": sid, "h": house_key, "m": env.msg_id, "e": env.to_bytes()})
+    # Every queued envelope wakes a delivery (Testing r17: some waited for
+    # the five-minute retry pass).
+    _flush_soon(house_key)
 
 
 async def _queue_state(s: Any, sid: bytes, house_key: bytes, state: str, reason: int = 0,
@@ -817,11 +820,23 @@ async def mark_sent(msg_id: bytes) -> None:
                              "attempts = attempts + 1 WHERE msg_id = :m"), {"m": msg_id})
 
 
+#: A queued envelope's own delivery try waits this long, so the
+#: transaction that queued it has committed when the flush reads the queue.
+FLUSH_AFTER_SEC = 1.0
+
+
 def _flush_soon(house_key: bytes) -> None:
+    """Deliver what was just queued for this friend, shortly (after the
+    queuing transaction commits). Never lost: a flush already running goes
+    round again (messages.flush)."""
     from domovoi.friend_houses import messages
 
+    async def later() -> None:
+        await asyncio.sleep(FLUSH_AFTER_SEC)
+        await messages._flush_now(house_key)
+
     try:
-        _service().spawn(messages._flush_now(house_key), "friend-shares-flush")
+        _service().spawn(later(), "friend-shares-flush")
     except RuntimeError:
         pass
 

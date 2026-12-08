@@ -65,6 +65,9 @@ async def _queue_ops(s: Any, space_id: bytes, house_key: bytes, ops: list[sp.Op]
                 {"s": space_id, "a": keys.house_key, "o": op.op_id, "l": op.lamport, "op": op.op,
                  "u": None if op.item_uid == sp.NO_ITEM else op.item_uid, "v": op.value,
                  "env": env.to_bytes() if i == 0 else None, "m": env.msg_id})
+    from domovoi.friend_houses import shares
+
+    shares._flush_soon(house_key)
 
 
 async def _next(s: Any, space_id: bytes, n: int = 1) -> int:
