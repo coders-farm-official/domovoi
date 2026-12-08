@@ -274,8 +274,11 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
         meta = {}
         for w in waiting:
             r = (await s.execute(text(
-                "SELECT friend_name, album_name, local_album_id, space_id, resize, house_key FROM friend_shares "
-                "WHERE id = :i"), {"i": w["id"]})).first()
+                "SELECT sh.friend_name, coalesce(sp.their_title, sp.title), sh.local_album_id, sh.space_id, "
+                "sh.resize, sh.house_key FROM friend_shares sh LEFT JOIN friend_houses_spaces sp "
+                "ON sp.id = sh.space_id WHERE sh.id = :i"), {"i": w["id"]})).first()
+            # The album's folder is the friend's own title for it, never
+            # this house's "From <friend>: ..." album name (Testing r17).
             meta[w["id"].hex()] = {"friend_name": r[0], "album_name": r[1], "album_id": r[2],
                                    "space_id": bytes(r[3]) if r[3] else None, "resize": bool(r[4]),
                                    "house_key": bytes(r[5]), "purpose": purpose}
@@ -595,6 +598,20 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
                 pass
 
 
+def album_folder_name(title: str | None, friend_name: str) -> str:
+    """``Pictures/From <friend>/<this>/``: the friend's title for the album
+    (one-off photos: "Photos"), cleaned like a file name, without a "From
+    <friend>" its folder already says, never cut short below 100 bytes
+    (Testing r17: "From Maple House/From Maple House Summer 200/")."""
+    raw = " ".join(str(title or "").split())
+    for lead in (f"From {friend_name}:", f"From {friend_name} -", f"From {friend_name}"):
+        rest = raw[len(lead):]
+        if raw.lower().startswith(lead.lower()) and (not rest or lead[-1] in ":-" or rest[0] in " :-"):
+            raw = rest.strip(" :-")
+            break
+    return pp.clean_folder_name(raw or "Photos", "Photos")
+
+
 def reserve_name(folder: Path, taken: int, ext: str) -> Path:
     """A date-based name in ``folder`` that nothing else holds, claimed by
     creating it exclusively: two photos taken in the same minute and landing
@@ -618,7 +635,7 @@ async def _store(sid: bytes, idx: int, ctx: dict[str, Any], photo_id: bytes, tak
     if root is None:
         raise ValueError("no Pictures folder")
     friend_dir = pp.clean_folder_name(f"From {ctx['friend_name']}", "From a friend")
-    album_dir = pp.clean_folder_name(ctx.get("album_name") or "Photos", "Album")
+    album_dir = album_folder_name(ctx.get("album_name"), ctx["friend_name"])
     folder = root / friend_dir / album_dir
     async with _db() as s:
         removed = (await s.execute(text(

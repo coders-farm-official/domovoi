@@ -297,8 +297,10 @@ async def _land(fh, offer: sw.Offer, datas: list[bytes]) -> None:
     sid = offer.share_id
     inbox = fh.tmp / "fh" / "direct" / "in"
     inbox.mkdir(parents=True, exist_ok=True)
-    rows = (await _q("SELECT friend_name, album_name, local_album_id, space_id, resize FROM friend_shares "
-                     "WHERE id = :i", i=sid))[0]
+    # As share_transfer.receive reads it: the album's title is the friend's.
+    rows = (await _q("SELECT sh.friend_name, coalesce(sp.their_title, sp.title), sh.local_album_id, sh.space_id, "
+                     "sh.resize FROM friend_shares sh LEFT JOIN friend_houses_spaces sp ON sp.id = sh.space_id "
+                     "WHERE sh.id = :i", i=sid))[0]
     ctx = {"friend_id": "fthem", "friend_name": rows[0], "album_name": rows[1], "album_id": rows[2],
            "space_id": bytes(rows[3]) if rows[3] else None, "resize": rows[4], "house_key": fh.them.house_key,
            "index": [(len(d), pp.hashlist_digest(d)) for d in datas]}
@@ -346,7 +348,7 @@ async def test_a_received_photo_lands_rebuilt_in_its_cleaned_folder(fh) -> None:
     rel = row[1]
     # The friend's name came with a slash and a bidi override: cleaned like a
     # file name (F6), so the photo lands exactly two folders down.
-    assert rel == "From ..The Smiths/From ..The Smiths/2025-07-04 1015.jpg" and "‮" not in rel
+    assert rel == "From ..The Smiths/Photos/2025-07-04 1015.jpg" and "‮" not in rel
     stored = (fh.lib.root / rel).read_bytes()
     assert b"SecretCam" not in stored
     album_id = (await _q("SELECT local_album_id FROM friend_shares WHERE id = :i", i=offer.share_id))[0][0]
@@ -1153,3 +1155,15 @@ async def test_r17_the_senders_progress_moves(fh) -> None:
     assert await text_now() == "Sending: 1 of 2 photos."
     await st._sent_progress(sid, 900)
     assert await text_now() == "Sending: 2 of 2 photos."
+
+
+
+def test_r17_the_album_folder_is_the_friends_title_not_cut_short() -> None:
+    assert st.album_folder_name("Summer 2006", "Maple House") == "Summer 2006"
+    assert st.album_folder_name("From Maple House: Summer 2006", "Maple House") == "Summer 2006"
+    assert st.album_folder_name(None, "Maple House") == "Photos"
+    assert st.album_folder_name("From Maple House", "Maple House") == "Photos"
+    long = "Our trip to the coast and the mountains, summer of 2006, with the whole family"
+    assert st.album_folder_name(long, "Maple House") == long          # 80 characters: whole
+    assert st.album_folder_name("a/b: c", "Maple House") == "a b c"
+    assert st.album_folder_name("From Maple Houses Trip", "Maple House") == "From Maple Houses Trip"
