@@ -1386,6 +1386,11 @@ def test_an_exact_full_name_wins_and_speech_forms_find_people():
     assert found.kind == "person" and found.key[0] == 2 and found.rest == "dinner's ready"
     found = house_names.split_known("amber bee i'm home")
     assert found.kind == "person" and found.key[0] == 3
+    # STT's own dot after "Jr." (Testing, 8286a300c): the name still ends
+    # there, and the intercom drops the punctuation before the message.
+    found = house_names.split_known("joe jr. dinner's ready")
+    assert found.kind == "person" and found.key[0] == 2
+    assert found.rest.lstrip(" .,:;!?") == "dinner's ready"
     found = house_names.split_known("joe dinner's ready")
     assert found.key[0] == 1
 

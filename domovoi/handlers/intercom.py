@@ -1265,6 +1265,10 @@ class IntercomHandler(Handler):
         else:
             target = (groups.get("target") or "").strip()
             raw_message = groups.get("message") or ""
+        # Speech-to-text often ends a name's abbreviation with its own dot
+        # ("Tell Joe Jr. Dinner's ready"): punctuation straight after the
+        # name isn't part of the message.
+        raw_message = raw_message.lstrip(" .,:;!?")
         if dictation.cancels(raw_message):
             # "tell Bassett House update your stuff, never mind": taken back.
             return Response(text=dictation.CANCELLED_SEND, session_id=ctx.session_id,
