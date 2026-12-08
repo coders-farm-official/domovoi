@@ -189,6 +189,17 @@ A house restored without its key (from a backup made before 1.6.0) does not quie
 one when friends (or phones) may have pinned the old commitment: it says so, and an admin can make
 a new key, after which those friends friend this house again.
 
+## The removal notice: `KIND_UNFRIEND` (1.6.0)
+
+Envelope kind 5. Its body is one byte, its version (1); it is signed under
+its own context, `domovoi-fh-unfriend-v1`. A house sends it when it removes
+a friend (never when it blocks one), only to a friend whose own `CAPS` said
+proto 3 or later, after its own `CAPS` on that connection; the listener
+takes it only after such a `CAPS` (like `KIND_SHARE`), on the fast-transfer
+signalling budget. The receiving house drops the friendship if, and only
+if, the sender is a current friend; anything else is acknowledged and
+changes nothing. See `domovoi/friend_houses/goodbye.py`.
+
 ## Share offers: `KIND_SHARE` (1.6.0)
 
 Photos and files between friend houses are offered in a small

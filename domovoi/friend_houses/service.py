@@ -342,6 +342,10 @@ class _Peer:
     # The plugins this friend may mail (its "apps" in friends.json): set by
     # write_listener_files from the toggle and the allowed pairs.
     apps: tuple[str, ...] = ()
+    # A house this one removed whose removal notice is still on its way
+    # (goodbye.py): only the client key to reach it is kept; it can't reach
+    # this house, and the listener doesn't know it.
+    outbound_only: bool = False
 
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
@@ -357,6 +361,12 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
                    f.house_key, False) for f in friends]
     peers += [_Peer(r["id"], r["reach_public"], None, None, r["session_key"], r["house_key"], True)
               for r in asked if r["reach_public"] is not None]
+    from domovoi.friend_houses import goodbye
+
+    current = {p.house_key for p in peers}
+    peers += [_Peer("bye" + bytes(h).hex()[:24], b"", bytes(rp), bytes(ok), bytes(sk), bytes(h), False,
+                    outbound_only=True)
+              for h, sk, ok, rp in await goodbye.pending_houses() if bytes(h) not in current]
     return peers, {i["id"]: i["expires_at"].timestamp() for i in invites}
 
 
@@ -693,12 +703,14 @@ def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer]) -> None:
     """Make Tor's key folders say exactly what the friend list says."""
     wanted_ids = {p.id for p in peers}
     held_ids = {p.id for p in peers if p.reach_private is not None and p.onion_key is not None}
+    wanted_ids = {p.id for p in peers if not p.outbound_only}
     for stale in folder.authorized() - wanted_ids:
         folder.deauthorize(stale)
     for stale in folder.held() - held_ids:
         folder.drop_key_for(stale)
     for p in peers:
-        folder.authorize(p.id, p.reach_public)
+        if not p.outbound_only:
+            folder.authorize(p.id, p.reach_public)
         if p.id in held_ids:
             assert p.reach_private is not None and p.onion_key is not None
             folder.hold_key_for(p.id, p.onion_key, p.reach_private)
@@ -890,7 +902,7 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None)
     tc._chmod(folder, 0o700)
     doc: dict[str, dict] = {}
     pins = pins or {}
-    for p in sorted(peers, key=lambda p: not p.pending):  # pending first, friends last
+    for p in sorted((p for p in peers if not p.outbound_only), key=lambda p: not p.pending):  # pending first
         entry: dict[str, Any] = {"house": p.house_key.hex(), "pending": p.pending,
                                  "apps": [] if p.pending else sorted(set(p.apps))}
         f = pins.get(p.session_key) if not p.pending else None
@@ -943,7 +955,8 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                         type(e).__name__)
             pins, versions = _LAST_PINS["pins"], {}
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
-                       p.pending, tuple(apps.get(p.id, ())) if not p.pending else ()) for p in peers]
+                       p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only)
+                 for p in peers]
         folder = _write_friend_list(peers, pins)
         _write_invites(invites, versions)
         await _write_phones(folder)
@@ -1238,6 +1251,9 @@ def handle_event(event: dict) -> None:
         # A share offer or answer (1.6.0, FRIEND-SHARES): its own handler,
         # never stored as a person's message.
         _event(_store_and_answer(event, share=True), "friend-houses-share")
+    elif kind == "unfriend":
+        # A friend removed this house (1.6.0, goodbye.py).
+        _event(_store_and_answer(event, unfriend=True), "friend-houses-unfriend")
     elif kind in ("away", "away_closed"):
         # Away chat (1.5.0): a phone's request, or its connection ended.
         # Its own lane and its own bounds (domovoi/away/bridge.py), never
@@ -1258,7 +1274,7 @@ def handle_event(event: dict) -> None:
             pass
 
 
-async def _store_and_answer(event: dict, *, share: bool = False) -> None:
+async def _store_and_answer(event: dict, *, share: bool = False, unfriend: bool = False) -> None:
     """Store a message (or a share offer or answer), then tell the listener
     whether to acknowledge it. The ack goes only after the row is
     committed: a crash in between means the sender sends it again, and the
@@ -1267,7 +1283,11 @@ async def _store_and_answer(event: dict, *, share: bool = False) -> None:
 
     stored = False
     try:
-        if share:
+        if unfriend:
+            from domovoi.friend_houses import goodbye
+
+            stored = await goodbye.on_event(event)
+        elif share:
             from domovoi.friend_houses import shares
 
             stored = await shares.on_event(event)
@@ -1471,6 +1491,10 @@ async def _retry_loop() -> None:
         await asyncio.sleep(RETRY_EVERY_SEC)
         await _after_reconcile(friending.deliver_pending)
         await _after_reconcile(messages.flush_all)
+        # Removal notices still on their way (goodbye.py), for up to a week.
+        from domovoi.friend_houses import goodbye
+
+        await _after_reconcile(goodbye.deliver)
         # Presence: ping friends not heard from in 10 minutes, and tell any
         # still waiting for this house's new address (after a block).
         await _after_reconcile(presence.check_all)

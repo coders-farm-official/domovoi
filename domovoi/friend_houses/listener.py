@@ -615,16 +615,18 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                     if refusals[0] >= NOT_ALLOWED_PER_CONNECTION:
                         break  # L9: a friend looping unlisted apps is cut off
                     continue
-                if head.kind == fe.KIND_SHARE:
-                    # A share offer or answer (1.6.0): only after a CAPS
-                    # saying fast transfer, on DIRECT signalling's budget,
-                    # never people's messages'.
+                if head.kind in (fe.KIND_SHARE, fe.KIND_UNFRIEND):
+                    # A share offer or answer, or a removal notice (1.6.0):
+                    # only after a CAPS saying protocol 3 on this
+                    # connection, on DIRECT signalling's budget, never
+                    # people's messages'.
                     if proto is None or proto < fs.PROTO_DIRECT:
                         break
                     if not state.direct_budgets.spend(house_key):
                         break
                     env = fe.parse(body, sender=sess.peer_house_key, recipient=state.keys.house_key)
-                    emit("share", house=house, envelope=env.to_bytes().hex())
+                    emit("share" if head.kind == fe.KIND_SHARE else "unfriend", house=house,
+                         envelope=env.to_bytes().hex())
                     if await state.stored(env.msg_id):
                         await sess.send(fs.Kind.MESSAGE_ACK, env.msg_id)
                     continue

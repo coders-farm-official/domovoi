@@ -97,6 +97,10 @@ lands.
   may need to do, and has a Test button. Tor still carries every
   coordination message; bulk data never falls back to Tor. Photos and
   files go over it (below).
+* **Removing a friend tells their house:** it shows "<house> removed you as
+  a friend" and drops the friendship too (told when it comes back if it's
+  off, for up to a week; houses before 1.6.0 aren't told). What already
+  arrived stays in both houses. Blocking tells them nothing.
 * **Photos with friend houses:** share an album with a friend house and
   their copy follows yours (one way), or send a few selected photos. Each
   photo is rebuilt from its pixels with only the date taken: no location,

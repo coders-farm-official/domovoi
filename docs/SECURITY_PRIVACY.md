@@ -4267,6 +4267,22 @@ to the chat model.
 Removing a friend keeps the conversation, marked "no longer a friend", so
 it can be read or exported before it is deleted.
 
+**Removing tells the other house (1.6.0).** Before anything here is torn
+down, this house sends the friend one signed notice (an envelope of its own
+kind, signed under its own context, with no content but its version): the
+other house learns only that this house removed it, and when (it already
+knows who this house is). It drops the friendship on its side and shows
+"<house> removed you as a friend"; messages, shared photos and files that
+already arrived stay at both houses, and shares still on their way end. The
+notice is tried for a few seconds while the friend's keys are still here;
+an offline friend gets it when it comes back, for at most seven days, during
+which this house keeps only what reaching that one house takes (its keys,
+Tor's client key for its onion, how it accepts calls, and the signed
+notice), never a way for it to reach this house. A house older than 1.6.0
+is never sent it (it couldn't read it). A notice from a house that isn't a
+current friend, or one that arrives again, changes nothing. **Blocking
+sends nothing.**
+
 **Blocking** is removing, plus three things. The house's key is kept on a
 blocked list, and anything signed by it is refused: it can't ask to be a
 friend again with a new file, and this house won't send it a request. By

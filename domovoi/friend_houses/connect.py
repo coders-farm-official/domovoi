@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import struct
 import sys
+from typing import Any
 from pathlib import Path
 
 from domovoi.friend_houses import identity as fid
@@ -160,8 +161,11 @@ async def open_session(
     me: fs.Hello,
     friend: fs.Friend,
     timeout: float = CONNECT_TIMEOUT_SEC,
+    plan: Any = None,
 ) -> fs.Session:
-    """A session with a friend house, through the local Tor daemon."""
+    """A session with a friend house, through the local Tor daemon.
+    ``plan``: how to call when the house is no longer a friend here (a
+    removal notice, goodbye.py); otherwise read from its friend row."""
     if sys.platform == "win32":  # pragma: no cover — the daemon runs on Linux
         raise Unreachable("Friend Houses runs on the Linux side of the server")
 
@@ -178,12 +182,12 @@ async def open_session(
         return reader, writer
 
     try:
-        return await asyncio.wait_for(dial(_connect, keys=keys, me=me, friend=friend), timeout)
+        return await asyncio.wait_for(dial(_connect, keys=keys, me=me, friend=friend, plan=plan), timeout)
     except asyncio.TimeoutError as exc:
         raise Unreachable("timed out reaching the friend house") from exc
 
 
-async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend) -> fs.Session:
+async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend, plan: Any = None) -> fs.Session:
     """The calling rules of PQ-HYBRID 5.2 over ``connect()`` (a fresh
     stream each time it is called):
 
@@ -196,7 +200,8 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend)
       PONG (:func:`fs.caps_gate`), except to a friend recorded as older
       than 1.5.0 before this house upgraded.
     """
-    plan = await PLAN(friend.house_key)
+    if plan is None:
+        plan = await PLAN(friend.house_key)
     if plan is not None:
         friend = plan.friend
     me_v2 = await HYBRID_HELLO() if plan is not None and plan.hybrid_first else None

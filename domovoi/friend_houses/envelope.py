@@ -76,7 +76,13 @@ KIND_PLUGIN = 3
 # domovoi/friend_houses/share_wire.py's, signed under CTX_SHARE. Its own
 # budget (DIRECT signalling's), never people's messages'.
 KIND_SHARE = 4
-KINDS = frozenset({KIND_TEXT, KIND_SPACE, KIND_PLUGIN, KIND_SHARE})
+# "This house removed you as a friend" (1.6.0, goodbye.py): a one-byte body
+# (version 1), signed under CTX_UNFRIEND. Sent only to a house whose CAPS
+# said protocol 3 or later, and taken only after such a CAPS on the
+# connection, like a share.
+KIND_UNFRIEND = 5
+UNFRIEND_BODY = b"\x01"
+KINDS = frozenset({KIND_TEXT, KIND_SPACE, KIND_PLUGIN, KIND_SHARE, KIND_UNFRIEND})
 #: The kinds that are people's messages and lists (the 60-an-hour budget).
 PEOPLE_KINDS = frozenset({KIND_TEXT, KIND_SPACE})
 TEXT_MAX_CHARS = 2000            # Limits p4
@@ -107,8 +113,12 @@ class BadEnvelope(ValueError):
 
 
 def context(kind: int) -> bytes:
-    """The signing context of a kind: shares have their own."""
-    return fid.CTX_SHARE if kind == KIND_SHARE else fid.CTX_MESSAGE
+    """The signing context of a kind: shares and removal notices have their own."""
+    if kind == KIND_SHARE:
+        return fid.CTX_SHARE
+    if kind == KIND_UNFRIEND:
+        return fid.CTX_UNFRIEND
+    return fid.CTX_MESSAGE
 
 
 def _check_share(body: bytes) -> None:
@@ -319,6 +329,8 @@ def signed(keys: fid.HouseKeys, *, kind: int, to: bytes, body: bytes, epoch: byt
         parse_plugin_body(body)
     if kind == KIND_SHARE:
         _check_share(body)
+    if kind == KIND_UNFRIEND and body != UNFRIEND_BODY:
+        raise ValueError("a removal notice's body is its version only")
     if msg_id is not None and len(msg_id) != 16:
         raise ValueError("msg_id is 16 bytes")
     draft = Envelope(kind, keys.house_key, to, msg_id or secrets.token_bytes(16), epoch, seq,
@@ -359,6 +371,8 @@ def parse(data: bytes, *, sender: bytes, recipient: bytes) -> Envelope:
         parse_plugin_body(body)  # kind-specific bounds (review D12)
     elif kind == KIND_SHARE:
         _check_share(body)
+    elif kind == KIND_UNFRIEND and body != UNFRIEND_BODY:
+        raise BadEnvelope("removal notice body")
     return Envelope(kind, frm, to, msg_id, epoch, seq, sent_at, body, signature)
 
 

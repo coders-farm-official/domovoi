@@ -354,6 +354,10 @@ everyone in the household; making and managing friends is under **Friends and co
 Both houses then show the same 6-digit code: call them and check it
 matches, if you like. Adding a friend needs Domovoi 1.5.0 or later on both
 houses; friends you already have keep working either way.
+Removing a friend tells their house: it shows "<your house> removed you as a friend" and drops you
+too (if their house is off, it's told when it comes back, for up to a week; a house older than 1.6.0
+isn't told). Messages, photos and files that already arrived stay in both houses. Blocking tells
+them nothing.
 To send one a message, say "message" and its name with the message, like
 "message the Smiths dinner's at six" (or "tell the Smiths …" when AI
 features are on): Domovoi reads it back and sends it when you say yes. It says "Sent" once
