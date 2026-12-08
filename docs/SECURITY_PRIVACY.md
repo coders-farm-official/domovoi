@@ -5407,19 +5407,40 @@ asks first: it fails closed, and never opens the microphone unasked.
 
 **Limits.** A room starts at most 10 calls in 10 minutes (refused ones
 count); one room rings one person at most 6 times an hour; a phone calls
-rooms at most 20 times an hour. (Calls from away are a
-later part of 1.6.0.)
+rooms at most 20 times an hour.
 
-**Calls from away** (being built). A phone that is away asks for calls over
-its away chat link (Tor, the same keys and checks as away chat): ringing,
-answering and starting a call are signalling only. **The sound never goes
-over Tor**: it will travel on a direct, encrypted link between the phone
-and the house, and until that is in, every call from away says plainly that
-it can't connect, and the room is never disturbed. Before the house would
-ever send a packet to an address a phone offers, the address must be a
-public internet address that isn't the house's own: never one on the home
-network, a carrier's shared range, or a local or special one, so a phone
-(or a stolen one) can't aim the house at the home network. A call from away
+**Calls from away.** A phone that is away asks for calls over its away
+chat link (Tor, the same keys and checks as away chat): ringing, answering
+and starting a call are signalling only. **The sound never goes over
+Tor**: it travels on a direct, encrypted link between the phone and the
+house's fast-transfer helper, keyed for that call only and checked against
+the key the phone sent over Tor. When the away connection is the hybrid
+one (DAC2) and the helper mixed the call's extra secret into the link's
+keys, the phone shows "Future-proof"; otherwise no label. Keys, tokens and
+addresses live in memory for the call and are never stored or logged; the
+call log notes only that the call went "direct" and whether it was
+Future-proof. A call that can't connect says why, and the room is never
+disturbed. Before the house would ever send a packet to an address a phone
+offers, the address must be a public internet address that isn't the
+house's own: never one on the home network, a carrier's shared range, or a
+local or special one, so a phone (or a stolen one) can't aim the house at
+the home network. The core checks this, again after it learns its own
+public addresses, and the helper checks it a third time. The house opens
+its router mapping (UPnP) for the call only.
+
+**The sound from the internet is decoded in the helper**, never in the
+core: the helper is already the sandbox for bytes from the internet (its
+own container, not root, read-only, no capabilities, memory-capped). It
+decodes Opus with opusscript 0.1.1 (MIT; libopus compiled to WebAssembly,
+BSD-3-Clause; its readme says libopus 1.4, from xiph/opus commit
+82ac57d9f1aaf575800cf17373348e45b7ce6c0d, the bump point for later).
+Every message is checked before decoding: a 10-byte header, a body of at
+most 400 bytes, a replay and duplicate guard, at most 120 messages a second
+looked at, and 50 bad ones end the call. A packet the decoder refuses is
+dropped and counted (that 20 ms plays as silence); it can't stop the
+helper. The core gets only 20 ms frames of exactly 640 bytes and checks
+their length and nothing else. While a call is live, any fast transfer is
+slowed to 4 Mbit/s so the call keeps its room. A call from away
 into a room opens that room's microphone with the light and the chime as
 the only notice, unless the room's "Ask first" is on (an owner decision,
 CALLS.md 10). Android's optional "Ring this phone when I'm away" keeps a
@@ -5427,8 +5448,9 @@ ring-only link open: it can only ring, answer and end calls, never start a
 call or chat, it is renewed with a fresh handshake every 24 hours (never
 during a call), and nothing records when it was up. While it is on, the
 networks the phone uses can see that it is using Tor all the time, though
-not what for. An admin can turn calls from away off
-(`CALLS_AWAY_ENABLED=false`).
+not what for. An admin can turn calls from away off (Settings → Drop-in → "Calls
+from away", `CALLS_AWAY_ENABLED=false`): away phones then can't call or be
+rung, and calls going on end within a second.
 
 **What it can't do.** Someone holding Mom's unlocked phone is Mom to the
 house. The other end could record the call with another device: software

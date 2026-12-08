@@ -3209,32 +3209,36 @@ carries `peer_label` set to the person who answered.
 | `GET /api/calls/people` | admin (Bearer or the dashboard cookie) | `{"people":[{"person_id","name","is_child",…the choices…,"phones_that_can_ring"}]}` |
 | `PUT /api/calls/people/{person_id}` | admin (Bearer) | Body `{"ringing_off": bool}`: turn ringing off for one person. `404 person_not_found` |
 | `GET /api/calls/rooms/{room_id}` | household read | `{"room_id","ask_first"}` |
-| `PUT /api/calls/rooms/{room_id}` | admin (Bearer) | Body `{"ask_first": bool}`: the room's "Ask first for calls from away and in quiet hours", **off by default**. On: during the room's quiet hours a call into it rings the room first ("The kitchen wants to drop in. Should I let them in?", or "Sam is calling from a phone. Should I let them in?"), whatever `DROPIN_ACCEPT_MODE` says. Calls from away (a later phase) ask too |
-| `GET /api/calls/history?room=&limit=&before_id=` | an admin (every call), or a household member (a keyed, non-shared device claimed by a person: the calls they made or received); else `403 not_a_household_member` | `{"calls":[…],"scope":"all" \| "mine"}`, newest first. Call: `id`, `kind` (`room_room`, `phone_room`, `room_person`), `from` (`{"kind":"room","room_id","name","person_id","person_name"}` or `{"kind":"phone","person_id","name","device_name"}`), `to` (`room`, `person` or `phone`), `answered_by` (`{"device_name"}` or null), `status`, `outcome` (the table above, and `declined` for a phone's call a room said no to), `via` (`lan`), `future_proof`, `started_at`, `answered_at`, `ended_at`, `duration_sec`, `live` |
+| `PUT /api/calls/rooms/{room_id}` | admin (Bearer) | Body `{"ask_first": bool}`: the room's "Ask first for calls from away and in quiet hours", **off by default**. On: during the room's quiet hours a call into it rings the room first ("The kitchen wants to drop in. Should I let them in?", or "Sam is calling from a phone. Should I let them in?"), whatever `DROPIN_ACCEPT_MODE` says. A phone's call from away asks too, at any hour |
+| `GET /api/calls/history?room=&limit=&before_id=` | an admin (every call), or a household member (a keyed, non-shared device claimed by a person: the calls they made or received); else `403 not_a_household_member` | `{"calls":[…],"scope":"all" \| "mine"}`, newest first. Call: `id`, `kind` (`room_room`, `phone_room`, `room_person`), `from` (`{"kind":"room","room_id","name","person_id","person_name"}` or `{"kind":"phone","person_id","name","device_name"}`), `to` (`room`, `person` or `phone`), `answered_by` (`{"device_name"}` or null), `status`, `outcome` (the table above, and `declined` for a phone's call a room said no to), `via` (`lan`, or `direct` for a call from away), `future_proof` (a call from away whose link was Future-proof), `started_at`, `answered_at`, `ended_at`, `duration_sec`, `live` |
 
 The log keeps who called, from which room or phone, whom, when and how it
 ended; never audio, an address, a key or a token. It is kept as long as
 voice history.
 
-#### Calls from away (1.6.0, phases C2 and C2b: the signalling)
+#### Calls from away (1.6.0: the signalling, C2 and C2b; the audio, C3)
 
 `domovoi/calls_away.py` (the core's answers), `domovoi/away/wire.py` (the
 schema), `domovoi/away/listener.py` (the ring-only link). New `op`s inside
 the away chat link (AWAY-CHAT-WIRE.md section 4; DAC1 or DAC2, no `proto`
 change). An older house answers them `ERR bad_request` ("unknown op"): hide
-away calling there. **Audio never goes over Tor**: it needs the direct link
-through the fast-transfer helper (phase C3, not in this build). Until then
-`call.listen`'s answer says `"audio": false` and every call from away ends
-with `ERR helper_down`; the apps should show away calling only when
-`audio` is true.
+away calling there. **Audio never goes over Tor**: it goes on a direct link
+through the fast-transfer helper (`domovoi/calls_away_media.py`,
+`domovoi/fh_direct/src/call.js`). That needs the helper running (Friend
+Houses and fast transfer on, the internet answer not "never", not a Mac
+house) with its Opus codec. When it isn't, `call.listen`'s answer says
+`"audio": false` and every call from away ends with `ERR helper_down`; the
+apps show away calling only when `audio` is true. While it is, the signed
+away **status** document carries `"calls": 1` (the enrolment document
+never does).
 
 | `REQ` | Body (closed: any other key is `ERR bad_request`) | Answer |
 |---|---|---|
-| `call.listen` | `{"op": "call.listen", "ring_only"?: bool}` | `RESP {"calls": 1, "audio": false, "ring_timeout_sec": 30}`, and the request **stays open**: `EVENT`s `{"type": "ring", "call_id", "from": {"kind": "room", "room_id", "label"}, "ring_until"}` and `{"type": "ring_cancel", "call_id", "reason": "answered_elsewhere" \| "caller_ended" \| "timeout"}`, exactly as on the home line (§3.13d). A newer listen of the same phone (home or away) ends the older one with the last `EVENT` `{"type": "listen_ended", "reason": "replaced"}`. |
-| `call.answer` | `{"op", "call_id"}` | `RESP {}`, or `ERR already_answered` / `not_ringing`. Then send `call.media` within 30 s. |
+| `call.listen` | `{"op": "call.listen", "ring_only"?: bool}` | `RESP {"calls": 1, "audio": bool, "ring_timeout_sec": 30}`, and the request **stays open**: `EVENT`s `{"type": "ring", "call_id", "from": {"kind": "room", "room_id", "label"}, "ring_until"}` and `{"type": "ring_cancel", "call_id", "reason": "answered_elsewhere" \| "caller_ended" \| "timeout"}`, exactly as on the home line (§3.13d). A newer listen of the same phone (home or away) ends the older one with the last `EVENT` `{"type": "listen_ended", "reason": "replaced"}`. |
+| `call.answer` | `{"op", "call_id"}` | `RESP {}`, or `ERR already_answered` / `not_ringing`. Then send `call.media`; the room's call must be connected within 45 s. |
 | `call.decline` | `{"op", "call_id", "reason"?: "declined" \| "busy"}` | `RESP {}` |
 | `call.start` | `{"op", "room_id", "client_id"}` (a lower-case UUID): a phone calls a room, **from the app's open screen on an unlocked phone only** | `RESP {"call_id", "state": "connecting"}` (nothing reaches the room yet), or `ERR` below. Then send `call.media` within 20 s. |
-| `call.media` | `{"op", "call_id", "pub", "token_half", "pq_half", "candidates"}`: `pub`, `token_half`, `pq_half` 32 bytes each, unpadded base64url (43 characters); `candidates` at most 16 of `{"family": 4 \| 6, "kind": "lan" \| "ipv6" \| "upnp" \| "forward" \| "stun" \| "guess" \| "cached", "address", "port"}` | C3 will answer `RESP {"pub", "token_half", "pq_half", "candidates", "stun", "outside_lookups", "go_delay_ms"}`. In this build: `ERR no_direct_path` when no candidate passes the filter below, else `ERR helper_down`. At most 2 per call (`ERR rate`). |
+| `call.media` | `{"op", "call_id", "pub", "token_half", "pq_half", "candidates"}`: `pub`, `token_half`, `pq_half` 32 bytes each, unpadded base64url (43 characters); `candidates` at most 16 of `{"family": 4 \| 6, "kind": "lan" \| "ipv6" \| "upnp" \| "forward" \| "stun" \| "guess" \| "cached", "address", "port"}` | `RESP {"pub", "token_half", "pq_half", "candidates", "stun": [{"host", "port"}], "outside_lookups": bool, "go_delay_ms", "step": "punch" \| "dial"}` (the house's key, token half and `pq_half`, the same encoding; its internet-facing candidates, never its LAN addresses), and the request **stays open** for the call: `EVENT`s `{"type": "connected", "future_proof": bool}`, `{"type": "room_ringing", "label"}` (an ask-first room is being asked), `{"type": "open", "label"}` (the room is in the call), and last `{"type": "ended", "reason"}`, which ends it. `reason`: `ended`, `link_lost`, `damaged`, `no_direct_path`, `helper_down`, `calls_off`, `calls_away_off`, `declined`, `no_answer`, `target_busy`, `failed`. Before the `RESP`: `ERR no_direct_path` when no candidate passes the filter below, `ERR helper_down`, `ERR busy` (this call is already connecting). At most 2 per call (`ERR rate`). |
 | `call.result` | `{"op", "call_id", "connected": true, "step": "dial" \| "ipv6" \| "punch"}` or `{"op", "call_id", "connected": false, "reason": "no_direct_path" \| "link_lost" \| "timeout" \| "udp_blocked" \| "cancelled" \| "failed"}` | `RESP {}` |
 | `call.hangup` | `{"op", "call_id"}` | `RESP {}` |
 
@@ -3244,6 +3248,28 @@ link-local, reserved, broadcast or IPv4-mapped IPv6 (the friend-house
 rule), and only a **globally routable** address (no 10/8, 172.16/12,
 192.168/16, 100.64/10, fc00::/7), never one of the house's own, the family
 matching the address, each once. Dropped ones are counted, never probed.
+After the house's NAT probe the list is filtered again with its public and
+mapped addresses, and the helper checks every address once more itself.
+
+**The direct link** (CALLS.md 4): the phone is the initiator, the house
+the responder. The attempt id is the call id's first 16 bytes (the call
+id is 32 bytes, base64url). Both ends run `step` after `go_delay_ms`, with
+TRANSPORT.md's probes, tokens and key checks. The psk mixed into the
+link's keys is `HKDF-SHA256(salt = the call id's 32 bytes, ikm =
+pq_half_phone || pq_half_house, info = "domovoi-call-direct-pq-v1")`.
+Audio is Opus (16 kHz mono, VOIP, 20 ms frames, 24 kbit/s, FEC and DTX) in
+secret-stream's unordered messages, each with the 10-byte call header
+(`cver` 1, `kind` 1 audio / 2 keepalive / 3 report / 4 bye, `seq` u32 BE,
+`ts` u32 BE, then the body: an Opus packet of 1 to 400 bytes, or a report
+of loss %, late %, jitter ms and buffer ms as u8, u8, u16, u16). A
+keepalive every second when there is nothing else to send, a report every
+2 s, and no message for 10 s ends the call (`link_lost`). 50 bad messages
+end it (`damaged`); at most 120 messages a second are looked at.
+**`future_proof`** is true only when the helper mixed the psk into the
+link's keys (secret-stream derives its message keys from the mixed
+handshake hash) and this away connection is DAC2. Show "Future-proof" then
+and no label otherwise. A call whose link is lost isn't reconnected in
+this build: it ends.
 
 **`ERR` codes**, each with `detail` in plain words the app may show as it
 is: `calls_off` ("Calls are turned off in this house."), `calls_away_off`
@@ -3252,7 +3278,7 @@ is: `calls_off` ("Calls are turned off in this house."), `calls_away_off`
 cancels echo."), `room_busy`, `kids_room`, `not_allowed` (the ring-only
 link), `no_direct_path` ("This network doesn't give the phone an address
 the house can reach."), `helper_down` ("This house can't carry calls from
-away yet."), `already_answered`, `not_ringing`, `busy` (one live away call
+away right now."), `already_answered`, `not_ringing`, `busy` (one live away call
 per phone, two for the house), `rate` (`retry_after`; 20 calls into rooms
 an hour per phone), `not_a_member` (an unclaimed phone or a shared screen),
 `unavailable`.
