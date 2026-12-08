@@ -432,6 +432,9 @@ async def search(s: Any, query: Query, *, kind: str | None = None, start: dateti
     # A file not seen at the last walk (deleted or moved away, kept for its
     # grace period in case it comes back) is not listed (1.6.0).
     where: list[str] = ["m.missing_since IS NULL"]
+    # One photo, one hit: a HEIC, its JPEG copy and its edit are listed as
+    # the member Photos shows (V112, V116; catalog.pair_photos).
+    where.append("m.paired_jpeg_id IS NULL")
     if kind and query.kind and kind != query.kind:
         # Asked for one kind ("clip" on the photos-only Photos page): the
         # words want the other, so nothing matches, rather than every photo.

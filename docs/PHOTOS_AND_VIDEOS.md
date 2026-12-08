@@ -272,8 +272,10 @@ what travels and what never does.
   Photos pairs them by name in one folder, in any case (`IMG_1.HEIC`,
   `IMG_1.jpg`, `IMG_1-edited.jpg`; or `IMG_1.HEIC`, `IMG_1.HEIC.jpg`,
   `IMG_1.HEIC-edited.jpg` when `IMG_1.jpg` was already another photo) and
-  shows one picture: the edit, else the JPEG copy, else the original. Files
-  shows all three. Thumbnails, understanding, faces and friend shares use
+  shows one picture: the edit, else the JPEG copy, else the original,
+  everywhere it lists photos (Timeline, search, More like this, On this
+  day and the Home card, Places, a person's photos, favorites and Liked
+  by). Files shows all three. Thumbnails, understanding, faces and friend shares use
   the picture shown, so a face is counted once; when the edit is removed
   (Revert on the phone), the JPEG copy is understood again. What people did
   follows the picture shown: hearts, albums, album covers, and faces

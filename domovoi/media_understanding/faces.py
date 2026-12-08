@@ -1117,6 +1117,8 @@ async def items_for_person(s: Any, person_id: int, *, confirmed_only: bool = Fal
         "bool_and(f.confirmed) AS confirmed, count(f.id) AS faces "
         "FROM media_faces f JOIN media_items i ON i.id = f.item_id "
         "WHERE f.person_id = :p AND (NOT :c OR f.confirmed) AND (CAST(:k AS TEXT) IS NULL OR i.kind = :k) "
+        # One photo, one hit: only the member Photos shows (V116).
+        "AND i.paired_jpeg_id IS NULL "
         "GROUP BY i.id ORDER BY i.taken_at DESC NULLS LAST, i.mtime DESC, i.id DESC LIMIT :l OFFSET :o"),
         {"p": person_id, "c": confirmed_only, "k": kind, "l": limit, "o": offset})).mappings().all()
     out = []
