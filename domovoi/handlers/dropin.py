@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -65,6 +66,17 @@ _END_RE = re.compile(
     r"|end(?: the)? (?:call|drop[- ]?in)"
     r"|stop(?: the)? (?:call|drop[- ]?in))$"
 )
+
+
+def _invite_expired(data: dict) -> bool:
+    """Whether a drop-in ask is too old to accept: past its ``expires_at``
+    (the caller's ring window, ``dropin_ring_timeout_sec``). An ask parked
+    without one (before this rule) counts as expired: opening two rooms'
+    microphones is never the safe guess."""
+    try:
+        return time.time() > float(data["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return True
 
 
 class DropInHandler(Handler):
@@ -176,6 +188,16 @@ class DropInHandler(Handler):
                 )
             initiator_room = data.get("initiator_room")
             label = pretty_room(initiator_room or "")
+            if _invite_expired(data):
+                # Testing F-2: a "yes" long after the ask opened both rooms'
+                # microphones. The ask lasts as long as the caller's ring;
+                # after that a yes connects nothing.
+                return Response(
+                    text=(f"That call from the {label} has ended. "
+                          f"If you want to talk, call the {label} back."),
+                    session_id=ctx.session_id,
+                    matched_handler=self.name,
+                )
             return Response(
                 text=f"Okay, connecting you with the {label}.",
                 session_id=ctx.session_id,

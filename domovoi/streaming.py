@@ -9875,6 +9875,10 @@ async def ring_target_for_dropin(initiator_room: str, target: "StreamSession") -
                 data={
                     "initiator_room": initiator_room,
                     "peer_label": peer_label,
+                    # The ask runs out with the caller's ring (F-2): a "yes"
+                    # after this opens nothing (DropInHandler).
+                    "expires_at": time.time() + float(
+                        getattr(settings, "dropin_ring_timeout_sec", 30.0)),
                 },
             )
         # Keep the target's in-memory session_id aligned so its followup
