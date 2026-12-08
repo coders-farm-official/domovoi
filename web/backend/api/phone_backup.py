@@ -41,12 +41,22 @@ admin's.
    ``POST /uploads/{id}/finish`` checks the sha256 and puts the file in
    place, ``DELETE /uploads/{id}`` gives up.
 
-**Nothing is ever deleted on the house by a phone.** A file changed on
-the phone keeps its earlier version beside it ("IMG_1 (earlier).jpg"); a
-renamed one appears under its new name too (a hard link: no extra
-space). Identical bytes are stored once across the household (hard links
-made after an upload is checked, never told to the phone, so a phone
-learns nothing about another person's files it couldn't see in Files).
+**Nothing is ever deleted on the house by a phone**, but for its own
+edits. A file changed on the phone keeps its earlier version beside it
+("IMG_1 (earlier).jpg"); a renamed one appears under its new name too (a
+hard link: no extra space). Identical bytes are stored once across the
+household (hard links made after an upload is checked, never told to the
+phone, so a phone learns nothing about another person's files it couldn't
+see in Files).
+
+**Edits** (V115, HEIC-ON-PHONE §2b and §6). A phone backs up the latest
+edit of a photo as "<stem>-edited.jpg" beside the original. A new edit
+names the bytes it takes the place of (``replaces_sha256``) and Revert
+asks ``POST /remove``; both only when :func:`replaceable` holds: the name
+is an edit's, this phone's backup wrote that file for this person in
+this folder with exactly those bytes, and nobody changed it on the house
+since. An original, a JPEG copy or any other file is never replaced or
+removed.
 
 **Limits.** Each person has one (:func:`ensure_limit`): by default the
 smaller of 50 GB and a tenth of the free space when it is first needed,
@@ -699,6 +709,92 @@ async def _manifest_row(s: Any, folder_id: int, rel: str) -> Any:
         "FROM phone_backup_files WHERE folder_id = :f AND rel_path = :r"), {"f": folder_id, "r": rel})).first()
 
 
+# ─── Edits: the phone's own, replaced or removed (V115) ──────────────────
+
+#: The end of an edit's stem: "IMG_1-edited.jpg" (any case).
+EDIT_MARK = "-edited"
+
+
+def is_edit_name(rel: str) -> bool:
+    """Whether the last segment's stem ends in ``-edited`` (any case)."""
+    stem = os.path.splitext(PurePosixPath(rel).name)[0]
+    return stem.casefold().endswith(EDIT_MARK)
+
+
+def not_replaceable(detail: str) -> BackupRefused:
+    return BackupRefused(409, "not_replaceable", detail)
+
+
+NOT_AN_EDIT = ("Only an edit (a name ending in -edited) can take the place of a backed-up file or be "
+               "removed by a phone.")
+NOT_THIS_EDIT = ("The house has no edit from this phone with those bytes under that name, so it was "
+                 "left as it is.")
+CHANGED_ON_HOUSE = ("That file was changed on the house since this phone backed it up, so the house "
+                    "keeps it as it is.")
+
+
+async def replaceable(s: Any, folder: Folder, rel: str, replaces: str) -> tuple[Any, Path]:
+    """The manifest row and the stored file a phone may replace or remove,
+    or ``409 not_replaceable``. All three must hold: (a) ``rel`` is an
+    edit's name; (b) this phone's backup wrote it for this person in this
+    folder (``folder`` is already the caller's own) with exactly the bytes
+    ``replaces``; (c) the stored file is still the one it wrote (its stamp,
+    as :func:`_intact` checks)."""
+    if not is_edit_name(rel):
+        raise not_replaceable(NOT_AN_EDIT)
+    row = await _manifest_row(s, folder.id, rel)
+    if row is None or row.sha256 != replaces:
+        raise not_replaceable(NOT_THIS_EDIT)
+    p = await anyio.to_thread.run_sync(_intact, present_roots().get(row.library), row.stored_rel,
+                                       row.stored_stamp)
+    if p is None:
+        raise not_replaceable(CHANGED_ON_HOUSE)
+    return row, p
+
+
+async def freed_by(s: Any, person_id: int, folder_id: int, rel: str, row: Any) -> int:
+    """What replacing ``row`` frees from the person's use: its size, unless
+    the same bytes are also backed up elsewhere for them (use counts each
+    distinct content once)."""
+    other = (await s.execute(text(
+        "SELECT 1 FROM phone_backup_files f JOIN phone_backup_folders fo ON fo.id = f.folder_id "
+        "JOIN phone_backup_devices d ON d.id = fo.backup_device_id "
+        "WHERE d.person_id = :p AND f.sha256 = :h AND NOT (f.folder_id = :f AND f.rel_path = :r) LIMIT 1"),
+        {"p": person_id, "h": row.sha256, "f": folder_id, "r": rel})).first()
+    return 0 if other is not None else int(row.size_bytes)
+
+
+def place_over(root: Path, target: Path, stamp: str, *, part: Path | None = None,
+               link_from: Path | None = None, mtime: float | None = None) -> Placed:
+    """Put ``part`` (moved) or a hard link to ``link_from`` in the place of
+    ``target``, the phone's own edit, with no "(earlier)" file. Only this
+    name changes: a hard link of the old bytes elsewhere (dedupe) stays as
+    it is. Raises :class:`BackupRefused` (not_replaceable) when ``target``
+    is no longer exactly the file written (``stamp``)."""
+    if stamp_of(target) != stamp:
+        raise not_replaceable(CHANGED_ON_HOUSE)
+    if link_from is not None:
+        tmp = staging_dir(root) / f".link-{secrets.token_hex(8)}"
+        os.link(link_from, tmp)
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
+    else:
+        assert part is not None
+        os.replace(part, target)
+        if mtime is not None:
+            try:
+                os.utime(target, (mtime, mtime))
+            except OSError:
+                pass
+    new_stamp = stamp_of(target)
+    if new_stamp is None:
+        raise OSError("the file was not stored as a regular file")
+    return Placed(target.relative_to(root).as_posix(), new_stamp)
+
+
 # ─── Routes: status and folders ──────────────────────────────────────────
 
 
@@ -812,6 +908,9 @@ class FileIn(BaseModel):
     #: Its modification time on the phone, in milliseconds since 1970.
     mtime_ms: Optional[int] = Field(None, ge=0, le=32503680000000)
     sha256: str = Field(..., min_length=64, max_length=64)
+    #: An edit only (V115): the sha256 of this phone's earlier edit at this
+    #: path, which these bytes take the place of (no "(earlier)" file).
+    replaces_sha256: Optional[str] = Field(None, min_length=64, max_length=64)
 
 
 class CheckIn(BaseModel):
@@ -829,7 +928,9 @@ def _sha_or_400(sha: str) -> str:
 @router.post("/check", dependencies=PHONE_WRITE)
 async def check(request: Request, body: CheckIn) -> dict[str, Any]:
     """Which of these files the house still needs. ``linked`` files were
-    copied on the house from this person's own backup of the same bytes."""
+    copied on the house from this person's own backup of the same bytes.
+    A file with ``replaces_sha256`` (an edit) is ``have``, ``upload`` with
+    ``"replaces": true``, or ``refused`` with ``not_replaceable``."""
     caller = await paced_caller(request)
     pictures = pictures_root()
     roots = present_roots()
@@ -840,10 +941,11 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
         folder = await folder_for(s, caller, body.folder_id)
         for f in body.files:
             sha = f.sha256.lower()
+            replaces = f.replaces_sha256.lower() if f.replaces_sha256 is not None else None
             out: dict[str, Any] = {"path": f.path}
             problem = rel_problem(f.path)
             lib = library_for(f.path)
-            if not _SHA.match(sha):
+            if not _SHA.match(sha) or (replaces is not None and not _SHA.match(replaces)):
                 out.update(status="refused", code="bad_hash", detail="sha256 must be 64 hex characters.")
             elif problem:
                 out.update(status="refused", code="bad_name", detail=problem)
@@ -858,6 +960,14 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
                 if (mine is not None and mine.sha256 == sha and await anyio.to_thread.run_sync(
                         _intact, roots.get(mine.library), mine.stored_rel, mine.stored_stamp)):
                     out["status"] = "have"
+                elif replaces is not None:
+                    # An edit taking the place of this phone's earlier one:
+                    # uploaded, never linked here (the finish replaces).
+                    try:
+                        await replaceable(s, folder, f.path, replaces)
+                        out.update(status="upload", replaces=True)
+                    except BackupRefused as e:
+                        out.update(status="refused", code=e.code, detail=str(e.detail))
                 else:
                     source = await _person_copy(s, caller.person_id, sha, f.size, roots)
                     placed = None
@@ -982,9 +1092,13 @@ _SWEPT: float | None = None
 @router.post("/uploads", dependencies=PHONE_WRITE)
 async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
     """Start (or resume) one file. The same folder, path and sha256 again
-    answers the same upload with how much of it already arrived."""
+    answers the same upload with how much of it already arrived (with
+    ``replaces_sha256`` as sent this time: without it, a resumed edit
+    finishes as a plain upload). An edit's ``replaces_sha256`` is checked
+    here (``409 not_replaceable``) and again by the finish."""
     caller = await paced_caller(request)
     sha = _sha_or_400(body.sha256)
+    replaces = _sha_or_400(body.replaces_sha256) if body.replaces_sha256 is not None else None
     check_rel_path(body.path)
     if body.size > MAX_FILE_BYTES:
         raise BackupRefused(413, "too_big", f"Files over {fmt_size(MAX_FILE_BYTES)} aren't backed up.",
@@ -997,6 +1111,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
     staging = await anyio.to_thread.run_sync(staging_dir, root)
     async with session_scope() as s:
         folder = await folder_for(s, caller, body.folder_id)
+        replaced = (await replaceable(s, folder, body.path, replaces))[0] if replaces is not None else None
         await _drop_stale(s, caller.device_id, present_roots())
         row = (await s.execute(text(
             "SELECT id, received, size_bytes, part_name, library FROM phone_backup_uploads "
@@ -1019,6 +1134,8 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
                 _HASHERS.pop(row.id, None)
                 row = (await s.execute(text("SELECT id, received, size_bytes FROM phone_backup_uploads "
                                             "WHERE id = :i"), {"i": row.id})).first()
+            await s.execute(text("UPDATE phone_backup_uploads SET replaces_sha256 = :rh, updated_at = now() "
+                                 "WHERE id = :i"), {"rh": replaces, "i": row.id})
             return {**_upload_json(row), "resumed": int(row.received) > 0}
         if row is not None:      # same content, a different size: a broken client; start again
             await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})
@@ -1033,7 +1150,9 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
         if not await person_has_sha(s, caller.person_id, sha):
             used = await used_bytes(s, caller.person_id)
             pending = await pending_bytes(s, caller.person_id)
-            if used + pending + body.size > limit:
+            # An edit counts as its size less the edit it replaces.
+            freed = await freed_by(s, caller.person_id, folder.id, body.path, replaced) if replaced else 0
+            if used + pending + body.size - freed > limit:
                 raise BackupRefused(403, "limit_reached", limit_message(limit), limit_bytes=limit,
                                     used_bytes=used, changed_by="admin")
         _assert_room(root, body.size)
@@ -1042,10 +1161,11 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
         await anyio.to_thread.run_sync(lambda: open(staging / part_name, "xb").close())
         await s.execute(text(
             "INSERT INTO phone_backup_uploads (id, folder_id, device_id, rel_path, sha256, size_bytes, "
-            "phone_mtime, part_name, library) VALUES (:i, :f, :d, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) "
-            "IS NULL THEN NULL ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, :p, :lib)"),
+            "phone_mtime, part_name, library, replaces_sha256) VALUES (:i, :f, :d, :r, :h, :n, "
+            "CASE WHEN CAST(:m AS BIGINT) IS NULL THEN NULL ELSE to_timestamp(CAST(:m AS BIGINT) / 1000.0) END, "
+            ":p, :lib, :rh)"),
             {"i": upload_id, "f": folder.id, "d": caller.device_id, "r": body.path, "h": sha,
-             "n": body.size, "m": body.mtime_ms, "p": part_name, "lib": lib})
+             "n": body.size, "m": body.mtime_ms, "p": part_name, "lib": lib, "rh": replaces})
     _HASHERS[upload_id] = (hashlib.sha256(), 0)
     return {"upload_id": upload_id, "received": 0, "size": body.size, "chunk_max_bytes": CHUNK_MAX,
             "resumed": False}
@@ -1053,7 +1173,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
 
 async def _own_upload(s: Any, caller: Caller, upload_id: str) -> Any:
     row = (await s.execute(text(
-        "SELECT id, folder_id, rel_path, sha256, size_bytes, received, part_name, library, "
+        "SELECT id, folder_id, rel_path, sha256, size_bytes, received, part_name, library, replaces_sha256, "
         "CAST(EXTRACT(EPOCH FROM phone_mtime) * 1000 AS BIGINT) AS mtime_ms "
         "FROM phone_backup_uploads WHERE id = :i AND device_id = :d"),
         {"i": upload_id[:64], "d": caller.device_id})).first()
@@ -1168,11 +1288,49 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
                                                       "Start it again.")
         segs = check_rel_path(row.rel_path)
         mtime = (int(row.mtime_ms) / 1000.0) if row.mtime_ms is not None else None
+        replaced = False
         async with session_scope() as s:
             previous = await _manifest_row(s, folder.id, row.rel_path)
             if previous is not None and previous.sha256 == row.sha256 and await anyio.to_thread.run_sync(
                     _intact, roots.get(previous.library), previous.stored_rel, previous.stored_stamp):
                 placed = None                      # already there (a retried finish)
+            elif row.replaces_sha256 is not None:
+                # An edit in the place of this phone's earlier one: the
+                # three conditions again, now. Refused, the upload stays
+                # (the phone sends it again without replaces_sha256).
+                try:
+                    old, target = await replaceable(s, folder, row.rel_path, str(row.replaces_sha256))
+                    if old.library != lib:
+                        raise not_replaceable(NOT_THIS_EDIT)
+                except BackupRefused:
+                    if hasher is not None:
+                        _HASHERS[upload_id] = hasher
+                    raise
+                source = await _household_copy(s, row.sha256, size, roots)
+                placed = None
+                try:
+                    if source is not None:
+                        try:
+                            placed = await anyio.to_thread.run_sync(functools.partial(
+                                place_over, root, target, old.stored_stamp, link_from=source))
+                        except OSError:
+                            placed = None
+                    if placed is None:
+                        placed = await anyio.to_thread.run_sync(functools.partial(
+                            place_over, root, target, old.stored_stamp, part=part, mtime=mtime))
+                except BackupRefused:
+                    if hasher is not None:
+                        _HASHERS[upload_id] = hasher
+                    raise
+                except OSError as e:
+                    if getattr(e, "errno", None) == 28:
+                        raise BackupRefused(507, "house_full", "The house ran out of space, so this "
+                                                               "wasn't backed up.")
+                    raise BackupRefused(500, "write_failed", "The house couldn't store this file.")
+                # The row now names the new bytes only: no "(earlier)" row.
+                await record(s, folder, row.rel_path, row.sha256, size,
+                             int(row.mtime_ms) if row.mtime_ms is not None else None, placed, lib=lib)
+                replaced = True
             else:
                 # The same bytes anywhere in the household's backups: a hard
                 # link instead of a second copy. Never told to the phone.
@@ -1207,7 +1365,68 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
     # ``stored`` is relative to ``library``'s folder (Pictures or Videos).
     return {"status": "saved", "stored": stored, "library": stored_lib,
             "house_path": house_path(stored.split("/"), stored_lib),
-            "kept_earlier": bool(placed and placed.earlier_rel), "used_bytes": used, "limit_bytes": limit}
+            "kept_earlier": bool(placed and placed.earlier_rel), "replaced": replaced,
+            "used_bytes": used, "limit_bytes": limit}
+
+
+class RemoveIn(BaseModel):
+    folder_id: int
+    #: The edit's path inside the folder, as it was backed up.
+    path: str = Field(..., min_length=1, max_length=MAX_PATH_CHARS)
+    #: The bytes the phone backed up there.
+    sha256: str = Field(..., min_length=64, max_length=64)
+
+
+@router.post("/remove", dependencies=PHONE_WRITE)
+async def remove_edit(request: Request, body: RemoveIn) -> dict[str, Any]:
+    """Revert: remove this phone's own edit (V115), under the same three
+    conditions as a replace (:func:`replaceable`). ``404 no_file`` when
+    nothing is there (a repeat call too); ``409 not_replaceable`` when a
+    condition fails. An original, a copy or any other file is never
+    removed; a hard link of the same bytes elsewhere stays."""
+    caller = await paced_caller(request)
+    sha = _sha_or_400(body.sha256)
+    check_rel_path(body.path)
+    pictures = pictures_root()
+    if not is_edit_name(body.path):
+        raise not_replaceable(NOT_AN_EDIT)
+    no_file = BackupRefused(404, "no_file", "There's no backed-up edit there any more.")
+    async with session_scope() as s:
+        folder = await folder_for(s, caller, body.folder_id)
+        await s.execute(text("SELECT pg_advisory_xact_lock(hashtext('phone_backup_remove'), :f)"),
+                        {"f": folder.id})
+        row = await _manifest_row(s, folder.id, body.path)
+        if row is None:
+            raise no_file
+        if row.sha256 != sha:
+            raise not_replaceable(NOT_THIS_EDIT)
+        root = present_roots().get(row.library)
+        if root is None:
+            raise _no_folder(row.library)
+
+        def _remove() -> str:
+            p = _stored_path(root, row.stored_rel)
+            if p is None:
+                return "changed"
+            if not p.exists() and not p.is_symlink():
+                return "gone"
+            if stamp_of(p) != row.stored_stamp:
+                return "changed"
+            p.unlink()
+            return "removed"
+
+        outcome = await anyio.to_thread.run_sync(_remove)
+        if outcome == "changed":
+            raise not_replaceable(CHANGED_ON_HOUSE)
+        await s.execute(text("DELETE FROM phone_backup_files WHERE folder_id = :f AND rel_path = :r"),
+                        {"f": folder.id, "r": body.path})
+        limit, _ = await ensure_limit(s, caller.person_id, pictures)
+        used = await used_bytes(s, caller.person_id)
+    if outcome == "gone":
+        # Deleted on the house already: the row is dropped, nothing removed.
+        raise no_file
+    _invalidate(str(row.library))
+    return {"status": "removed", "used_bytes": used, "limit_bytes": limit}
 
 
 @router.delete("/uploads/{upload_id}", dependencies=PHONE_WRITE)
