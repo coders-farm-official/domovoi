@@ -43,7 +43,8 @@ const val WANT_DEVICE_KEY = "want_device_key"
  * search and a photo's details, Photos organizing (hearts, albums), the
  * device's own row ("this is me", the registration itself:
  * `device_key_ok` is only true when the registration presents it), and away
- * chat's setup (`/api/away`: enrol, turn off, status). Nothing
+ * chat's setup (`/api/away`: enrol, turn off, status), and phone backup
+ * (`/api/phone-backup`). Nothing
  * else: the key proves nothing anywhere else, so it goes nowhere else.
  */
 object DeviceKeyRoutes {
@@ -71,6 +72,9 @@ object DeviceKeyRoutes {
         // Claim approval (1.5.0): an approver's answer, proven by its key
         // (the asker's own routes are under /api/devices).
         "/api/claim-requests",
+        // Phone backup (1.6.0, API_REFERENCE §3.13b): the house backs up
+        // only a paired phone it knows by its key, into its owner's place.
+        "/api/phone-backup",
     )
 
     /** The room plays that replace a room's queue (music.py `_note_room_start`). */
