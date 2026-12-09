@@ -695,3 +695,8 @@ def test_unmarking_the_room_logs_its_own_end_reason():
     assert kids_listen.end_reason_for(kids_room.NOT_KIDS_ROOM) == "not_kids_room"
     assert kids_listen.end_reason_for("not_allowed") == "not_allowed"
     assert kids_listen.end_reason_for("shared_screen") == "not_allowed"
+
+
+def test_the_log_keeps_not_kids_room():
+    from domovoi import kids_room
+    assert "not_kids_room" in kids_room.END_REASONS
