@@ -362,6 +362,8 @@ struct HomeView: View {
         // "Is my house OK?" (1.6.0): where the web has it, above the
         // attention card.
         HomeHouseCheckView(doc: houseCheck?.doc, shared: shared) { model.openSettingsTab("health") }
+        // Phone backup (1.6.0): only on a person's own paired phone.
+        PhoneBackupCard()
 
         HomeAttentionView(
             state: home.attention(

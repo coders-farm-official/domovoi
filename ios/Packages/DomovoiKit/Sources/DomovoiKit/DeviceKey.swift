@@ -61,6 +61,9 @@ public enum DeviceKeyRoutes {
         // listen to, and whether its person may read the listen log
         // (kids_room.py `listener_from`, `log_reader`).
         "/api/kids-rooms",
+        // Phone backup (1.6.0): every route needs the phone's own key in
+        // the header (§3.13b, "Who may call").
+        "/api/phone-backup",
     ]
 
     /// The kids' room listen-in socket, `/v1/kids-listen/{room_id}` (1.6.0):

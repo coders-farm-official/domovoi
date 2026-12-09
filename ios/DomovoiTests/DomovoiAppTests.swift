@@ -52,9 +52,11 @@ final class DomovoiAppTests: XCTestCase {
         XCTAssertTrue(calendars.contains("only if you turn on Phone"), calendars)
         XCTAssertNil(info["NSCalendarsWriteOnlyAccessUsageDescription"])
 
-        // `audio` only: calendar sharing adds no background mode (no
-        // `fetch`, so no BGAppRefreshTask) — it syncs while the app is open.
-        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio"])
+        // `audio`, and `processing` for phone backup's BGProcessingTask
+        // (1.6.0). Calendar sharing adds no background mode (no `fetch`, so
+        // no BGAppRefreshTask): it syncs while the app is open.
+        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio", "processing"])
+        XCTAssertEqual(info["BGTaskSchedulerPermittedIdentifiers"] as? [String], ["com.domovoi.app.phone-backup"])
         XCTAssertEqual(info["UIFileSharingEnabled"] as? Bool, true)
         XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool, true)
     }

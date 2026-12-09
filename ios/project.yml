@@ -219,8 +219,9 @@ targets:
 
         NSPhotoLibraryUsageDescription:
           Domovoi shows your own photos and videos so you can play them here
-          or send one to your house. You choose what it can see, and it never
-          sends them anywhere else.
+          or send one to your house, and backs them up to your house if you
+          turn on Phone backup. You choose what it can see, and it never sends
+          them anywhere else.
 
         NSPhotoLibraryAddUsageDescription:
           Domovoi saves a photo or video from your house into your photos when
@@ -289,14 +290,24 @@ targets:
 
         # ---- background and files ------------------------------------------
         #
-        # `audio` only. Room mode stays on screen in v1 (owner answer Q9 and
-        # App Review guideline 2.5.4: a background mode is for its purpose and
-        # nothing else), and iOS cannot restart a microphone from the
-        # background anyway. Room mode adds NO background mode: it listens
-        # only while its screen is up, stops when the app leaves the
-        # foreground, and asks for a tap to resume (ROOMMODE-MAP §3).
+        # `audio`, and `processing` for phone backup (1.6.0) alone. Room mode
+        # stays on screen in v1 (owner answer Q9 and App Review guideline
+        # 2.5.4: a background mode is for its purpose and nothing else), and
+        # iOS cannot restart a microphone from the background anyway. Room
+        # mode adds NO background mode: it listens only while its screen is
+        # up, stops when the app leaves the foreground, and asks for a tap to
+        # resume (ROOMMODE-MAP §3).
+        #
+        # `processing` is the BGProcessingTask phone backup asks for once the
+        # person turns it on: the system runs it when it likes (usually on
+        # the charger), with the network, and the screen says so ("Backed up
+        # when the phone lets the app run."). Its one identifier is below.
         UIBackgroundModes:
           - audio
+          - processing
+
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.domovoi.app.phone-backup
 
         # Saved music, videos, audiobooks and files show up under
         # "On My iPhone > Domovoi" in the Files app, so a person can get at
