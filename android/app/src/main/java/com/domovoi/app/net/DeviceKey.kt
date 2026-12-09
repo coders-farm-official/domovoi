@@ -43,7 +43,9 @@ const val WANT_DEVICE_KEY = "want_device_key"
  * search and a photo's details, Photos organizing (hearts, albums), the
  * device's own row ("this is me", the registration itself:
  * `device_key_ok` is only true when the registration presents it), and away
- * chat's setup (`/api/away`: enrol, turn off, status). Nothing
+ * chat's setup (`/api/away`: enrol, turn off, status), the shares between
+ * friend houses (`/api/friend-houses/shares`, and a received file's "Make
+ * my own copy"). Nothing
  * else: the key proves nothing anywhere else, so it goes nowhere else.
  */
 object DeviceKeyRoutes {
@@ -71,6 +73,10 @@ object DeviceKeyRoutes {
         // Claim approval (1.5.0): an approver's answer, proven by its key
         // (the asker's own routes are under /api/devices).
         "/api/claim-requests",
+        // Photos and files between friend houses (1.6.0): who is asking
+        // decides who may answer an offer, cancel, see a share or send
+        // (friend_shares.py forwards the key to the core).
+        "/api/friend-houses/shares",
     )
 
     /** The room plays that replace a room's queue (music.py `_note_room_start`). */
@@ -78,6 +84,9 @@ object DeviceKeyRoutes {
         // An admin sign-in is bound to the phone its key proves (core-0189).
         "/api/auth/login",
         "/api/auth/setup",
+        // "Make my own copy" of a received file: the core decides who is
+        // asking from the key (files.py make_own_copy).
+        "/api/files/make-own-copy",
         "/api/music/play",
         "/api/music/play-playlist",
         "/api/music/play-track",
