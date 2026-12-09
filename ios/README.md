@@ -412,10 +412,10 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   `native/domovoi-calls` (`ios/Vendor/domovoi-calls`, module
   `DomovoiCallsFFI`) behind `DirectCallMedia`, bound in
   `DirectCallNative.swift`. **Shown only in a build that links it:**
-  `AwayCallGate.phoneCarriesAudio` is `DirectCallNative.available`, and
-  until the `domovoi-calls-1.0.0` release is published the vendor package is
-  an empty stand-in, so a normal build offers no away calling. To build with
-  it now: `export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip`
+  `AwayCallGate.phoneCarriesAudio` is `DirectCallNative.available`. A normal
+  build links it: SwiftPM fetches the published `domovoi-calls-1.0.0`
+  release and checks its checksum. A local build instead (Debug only):
+  `export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip`
   after `native/domovoi-calls/build-ios.sh` (`ios/Vendor/README.md`). With
   it, the Tor engine also runs while the app is on screen away from home and
   the house's signed status says `"calls": 1` (for `call.listen`), not only

@@ -789,8 +789,9 @@ final class AwayCallsModelTests: XCTestCase {
 // MARK: - the native library itself (only where the build links it)
 
 /// The real `dc_opus_*` and `dc_link_*` through ``DirectCallNative``: in a
-/// build with `DOMOVOI_CALLS_XCFRAMEWORK` (or the published release). In a
-/// build with the stand-in module each case says so and passes.
+/// normal build (the published release) or one with
+/// `DOMOVOI_CALLS_XCFRAMEWORK`. In a build with the stand-in module (a new
+/// version not published yet) each case says so and skips.
 final class DirectCallNativeTests: XCTestCase {
 
     private func media() throws -> any DirectCallMedia {

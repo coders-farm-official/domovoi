@@ -8,11 +8,11 @@ import DomovoiCallsFFI
 /// `dc_opus_*` (see `DirectCallMedia.swift`'s header and the library's
 /// README, "Using it from the apps").
 ///
-/// Linked through `ios/Vendor/domovoi-calls` on iOS. Until its release is
-/// published that package is an empty stand-in module, so
-/// `canImport(DomovoiCallsFFI)` is false, ``available`` is false and away
-/// calling stays hidden, unless `DOMOVOI_CALLS_XCFRAMEWORK` names a local
-/// build (`ios/Vendor/README.md`).
+/// Linked through `ios/Vendor/domovoi-calls` on iOS: the published release,
+/// or a local build `DOMOVOI_CALLS_XCFRAMEWORK` names (`ios/Vendor/README.md`).
+/// Where the module is missing (not iOS, or a new version not published yet,
+/// when that package is an empty stand-in) `canImport(DomovoiCallsFFI)` is
+/// false, ``available`` is false and away calling stays hidden.
 public enum DirectCallNative {
 
     #if canImport(DomovoiCallsFFI)
