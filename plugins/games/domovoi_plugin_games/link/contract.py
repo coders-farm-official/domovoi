@@ -21,7 +21,13 @@ import json
 import zlib
 from typing import Any
 
-V = 1
+V = 1                              # the envelope's version: every message carries it
+# What a house's hello says it plays (link.can_play compares it). Kept apart
+# from V so an older house still reads our hello and both sides name the
+# mismatch ("one of you needs to update") instead of waiting on a hello
+# that never validates. 2: deal seeds are 128 bits (R8-MAIN151-2), so an
+# older guest would replay a revealed deal from the wrong seed.
+PROTO = 2
 PAYLOAD_MAX = 16 * 1024            # Friend Houses plugin mail
 ID = {"type": "string", "minLength": 1, "maxLength": 64}
 # A player as a table's host names it: a local id, or "<house_id>|<id>"

@@ -227,6 +227,21 @@ def test_klondike_session_draw_option_and_moves() -> None:
     assert KlondikeGame().create(ME, {}, 9).engine.draw_n == 1
 
 
+def test_event_log_keeps_a_short_tail_and_counts_every_event() -> None:
+    """Draws and new games never end: the log the core holds stays short,
+    while log_n still counts every event the page plays out (R8-MAIN151-6)."""
+    s = KlondikeGame().create(ME, {}, 9)
+    first = s.view("me")["log_n"]
+    for i in range(1000):
+        s.apply("me", {"kind": "new_game" if i % 100 == 99 else "draw"})
+    g = s.engine
+    assert len(g.log) <= so.LOG_KEEP
+    v = s.view("me")
+    assert v["log_n"] == first + 1000 == g.log_n
+    assert v["log"] == g.log[-8:] and v["log"][-1]["event"] == "deal"
+    assert len(g.history) <= so.UNDO_LIMIT
+
+
 def test_freecell_session_has_no_stock() -> None:
     s = FreeCellGame().create(ME, {}, 9)
     with pytest.raises(RuleError):

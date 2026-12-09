@@ -481,6 +481,19 @@ Programs are named by the kernel's `comm` only (`/proc/<pid>/comm`, at most
 an argument can carry a password or a token. Nothing in it changes
 anything on the host.
 
+**Which AI models the house runs is a household read (R8-MAIN151-7).**
+The Models page's reads named every installed model, which were loaded
+right now, the Ollama server's exact version (which tells someone which
+Ollama advisories apply) and every model being pulled, to anyone on the
+network. `GET /api/models/installed`, `/api/models/jobs` and
+`/api/models/catalog` (whose Whisper rows say which models this host has
+cached) take `require_device_read` now, as `GET /api/models/ai` already
+answered only its on/off switch to anyone else. The role slots, the
+hardware and "Answers at once" (`/api/models/active`, `/hardware`, `/slots`)
+were never answered by this process alone: it forwards the caller's
+credentials and the core decides (an admin read and two device reads), so
+a refused caller gets the core's `401` and nothing else.
+
 **So is who is home, and the calendar (2026-10-08).** The `/ws/state`
 push needed a household credential because it carries presence, calendar
 titles and satellite details — but the same state answered any LAN host
@@ -1284,6 +1297,15 @@ add-by-URL):
 Podcast subscribe/poll, news feed attach/re-test and the radio plugin's
 station writes (favorite, play, a stream-URL edit, the simulcast lookup)
 sit on the device tier; model pull, cancel and delete on the admin tier.
+
+A podcast subscribe by feed URL reads the feed once before storing it (to
+refuse a web page). That read is paced by the same per-source limit (an
+admin passes; anyone else gets the 10-a-minute budget, `429` past it, with
+no allowlist: the address is checked by the rules below first), at most
+**3 run at once** house-wide (one more is `503` "busy, try again"), and the
+fetch itself has the 6-second budget the subscribe waits, so a slow server
+can't hold one of the web process's shared threads after the answer went
+back.
 
 **Where the server will go** (`domovoi/net_safety.py`, used by every
 fetcher — the podcast poller, the news fetcher, the radio stream relays
@@ -2706,7 +2728,14 @@ admin; the first answer wins (one conditional update), a "no" blocks the
 pair for an hour, a request lives 5 minutes (a "Someone new" one, which
 only an admin answers, until an admin answers or the asker cancels, at
 most 7 days, and its yes is collected within as long) and an approved one is
-collected within 10. The asker's first read after the yes links it and
+collected within 10. Because a "Someone new" ask waits so long, and a script
+holding the household token can register fresh device ids that each pass
+the per-device limit, those asks are also capped (R8-MAIN151-3): at most
+**20 wait house-wide** (one more is `429 too_many_waiting`, "too many people
+are already waiting for an admin to add them", until an admin answers some
+or they run out) and at most **5 an hour from one network address** (`429
+too_many_requests`), whatever device ids it uses. The admin's list shows
+the oldest 100 waiting asks with a `total`. The asker's first read after the yes links it and
 mints its claim key through the claim route's own write, returned once,
 to the asker alone (anyone else reading the request gets 404). Every
 route is device tier, so a LAN stranger sees nothing; the realtime events
@@ -6841,6 +6870,18 @@ allowance and could read this API with the dashboard's cookie attached.
 The plugin-install proxy also refuses a body over 64 MB (`413`) rather than
 buffering it, since the core — not this process — is what decides whether
 the caller may install anything.
+
+**A wrongly shaped request never comes back.** On both processes a `422`
+for a body or query in the wrong shape keeps where and why (`loc`, `msg`,
+`type`) and leaves out the value itself (pydantic's `input`, and its
+`ctx`): a too-short new admin password, or a secret posted in the wrong
+shape, does not come back in the answer, and so never reaches a toast, the
+browser console or a proxy that logs bodies. These hand-written refusals
+say what is wrong in words, without the value sent or a server folder: a
+document path outside the Documents folder, a podcast file outside the
+Podcasts folder, an unknown board or microphone on a satellite card; the
+log keeps the detail. Other hand-written refusals may still quote back an
+id or a name the caller sent (an unknown room, plugin or list, say).
 
 ## HARDENING BACKLOG — deferred in v1, on purpose
 

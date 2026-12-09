@@ -436,6 +436,35 @@ namespace Domovoi.Windows
                 && fileName.Length > SetAsidePrefix.Length && fileName.IndexOfAny(new[] { '\\', '/' }) < 0;
         }
 
+        // Whether a set-aside disk is known to be the house Setup brought
+        // back (kept.json household, KeptName rank 0): the install record
+        // says brought back, and the disk was set aside at or after the
+        // adoption (its name's UTC time against adoptedAt, the same form).
+        // A disk set aside earlier in the same install (a fresh import of
+        // its own, killed midway, before the kept data came back) is only a
+        // maybe (2026-12-08 security review, note 5). A record from before
+        // adopted_at: as before, a house. A name that isn't DomovoiHost's
+        // form (14 digits): a maybe.
+        public static bool SetAsideHouse(bool adopted, string adoptedAt, string fileName)
+        {
+            if (!adopted) return false;
+            DateTime at;
+            if (!TryUtc(adoptedAt, out at)) return true;
+            DateTime aside;
+            if (!IsSetAside(fileName) || !TryUtc(fileName.Substring(SetAsidePrefix.Length), out aside)) return false;
+            return aside >= at;
+        }
+
+        public const string TimeFormat = "yyyyMMddHHmmss";
+
+        static bool TryUtc(string s, out DateTime t)
+        {
+            t = DateTime.MinValue;
+            return s != null && s.Length == TimeFormat.Length
+                && DateTime.TryParseExact(s, TimeFormat, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out t);
+        }
+
         // The keep-data uninstall instead of the asked "remove everything":
         // Setup's own undo of an install that brought kept data back keeps
         // it (the distro stopped, not unregistered, and its disk moved

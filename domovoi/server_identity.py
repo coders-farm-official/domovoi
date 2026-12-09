@@ -846,6 +846,11 @@ def _write_identity(path: Path, identity: ServerIdentity) -> None:
 
 
 _CACHE: dict[str, ServerIdentity] = {}
+# Held over the read-or-generate path of load_or_create. The core calls it on
+# the event loop and from worker threads (asyncio.to_thread, d6eeb1038): two
+# first calls at once must not each generate a key, one landing in the file
+# and the other in the cache (R8-MAIN151-9).
+_CREATE_LOCK = threading.Lock()
 
 
 def load_or_create(path: Path | None = None) -> ServerIdentity:
@@ -858,18 +863,22 @@ def load_or_create(path: Path | None = None) -> ServerIdentity:
     cached = _CACHE.get(key)
     if cached is not None:
         return cached
-    identity = _read_identity(target)
-    if identity is None:
-        _refuse_a_foreign_document(target)
-        seed = secrets.token_bytes(32)
-        identity = ServerIdentity(seed=seed, public=public_key_for(seed), path=target)
-        _write_identity(target, identity)
-        log.info(
-            "generated this server's identity %s (%s backend) at %s",
-            identity.fingerprint, _backend(), target,
-        )
-    _CACHE[key] = identity
-    return identity
+    with _CREATE_LOCK:
+        cached = _CACHE.get(key)              # another caller got here first
+        if cached is not None:
+            return cached
+        identity = _read_identity(target)
+        if identity is None:
+            _refuse_a_foreign_document(target)
+            seed = secrets.token_bytes(32)
+            identity = ServerIdentity(seed=seed, public=public_key_for(seed), path=target)
+            _write_identity(target, identity)
+            log.info(
+                "generated this server's identity %s (%s backend) at %s",
+                identity.fingerprint, _backend(), target,
+            )
+        _CACHE[key] = identity
+        return identity
 
 
 def load_existing(path: Path | None = None) -> ServerIdentity | None:
