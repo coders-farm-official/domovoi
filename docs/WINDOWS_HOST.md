@@ -498,9 +498,15 @@ what is already gone.
   it may hold a house. Its folder's `kept.json` says whether it is known
   to (brought back from kept data) or may be a half-finished import; Setup
   offers kept folders that hold a known house first (a set-aside house
-  before one imported after it: on a PC an older Setup set a brought-back
-  house aside and imported an empty one, the empty one's folder is
-  newer), newest first, then the rest.
+  before one imported after it), newest first, then the rest. One case it
+  can't tell: a house brought back by the 1.5.0 Setup, whose import
+  failed and which a later Setup then set aside. 1.5.0 didn't record that
+  it brought the data back, so that disk's folder is marked as a possible
+  half-finished import and offered **after** the newer folder of the
+  empty house imported in its place, and Setup offers only that one. On
+  such a PC, find the house's folder by its `kept.json` (`why` says "set
+  aside by DomovoiHost") and run Setup with
+  `/usekept="C:\ProgramData\Domovoi-kept-<time>"` to bring it back.
 - **A brought-back disk whose import failed** (1.5.1): run Setup again and
   it imports that same disk in place again (the install record says it
   was brought back, so Setup doesn't need the kept folder, which is gone
