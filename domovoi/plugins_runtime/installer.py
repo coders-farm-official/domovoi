@@ -804,7 +804,7 @@ class StagedInstall:
     manifest: PluginManifest
     tree_hash: str
     source_ref: str | None
-    install_source: str              # 'zip' | 'github'
+    install_source: str              # 'zip' | 'github' | 'git'
     preview: dict[str, Any] = field(default_factory=dict)
     upgrade_of: str | None = None    # slug when this staging is an upgrade
     # An upgrade's _upgrade_owned_dists: what its pip install may move.
@@ -1843,7 +1843,7 @@ async def _uninstall_after_cleanup(
     #      else a row names is not ours to delete either.
     if row.bundled:
         await reg.tombstone_plugin(slug)
-    elif row.install_source in ("zip", "github") and _ships_bundled(slug):
+    elif row.install_source in ("zip", "github", "git") and _ships_bundled(slug):
         # A zip or GitHub install of a slug Domovoi also bundles: its files
         # go, but the row stays as a tombstone. Deleting it would let the
         # next boot register the bundled copy, undoing this uninstall.
