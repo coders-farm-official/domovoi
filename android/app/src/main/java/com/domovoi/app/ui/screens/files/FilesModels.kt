@@ -51,9 +51,22 @@ data class FileEntry(
     /** 1.6.0: the friend house this file came from (it is marked as
      *  received: "Make my own copy", never "Send to a friend"), or null. */
     @SerialName("from_friend") val fromFriend: String? = null,
+    /** Its flag (program, locked, nested, old_office), or null. */
+    val flag: String? = null,
     /** Its program flag's line ("A program: …"), or null. */
     @SerialName("flag_text") val flagText: String? = null,
 )
+
+/** A file marked as received from a friend house. The house's editors
+ *  refuse it (409 `received_item`), so it is never edited here: it opens
+ *  as its raw file, as the dashboard opens it. */
+internal fun isReceived(e: FileEntry): Boolean = !e.isDir && !e.fromFriend.isNullOrBlank()
+
+/** A received file the house flags as a program: "Open it anyway?" before
+ *  it opens. */
+internal fun asksBeforeOpening(e: FileEntry): Boolean = isReceived(e) && e.flag == RECEIVED_PROGRAM_FLAG
+
+internal const val RECEIVED_PROGRAM_FLAG = "program"
 
 /** The received badge's words (the web's FilesFromFriend): "From The
  *  Smiths", and the flag line when there is one; null for this house's

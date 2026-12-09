@@ -99,7 +99,9 @@ internal fun openWith(name: String, kind: String): OpenWith {
  * the tap doesn't do:
  * - a folder opens;
  * - a file one of the in-app editors takes ([docEditor]: the server's own
- *   document editor; or the sheet/text editor where [editsInApp]) is edited;
+ *   document editor; or the sheet/text editor where [editsInApp]) is edited,
+ *   unless it was [received] from a friend house (the editors refuse it:
+ *   it opens raw instead);
  * - in the server's Other library everything downloads ([downloadOnly]);
  * - an image is viewed;
  * - on the server, every other file outside Documents is downloaded
@@ -115,12 +117,13 @@ internal fun primaryVerb(
     docEditor: Boolean,
     downloadOnly: Boolean,
     opensByDownload: Boolean,
+    received: Boolean = false,
 ): String {
     if (isDir) return "Open"
-    if (docEditor) return "Edit"
+    if (docEditor && !received) return "Edit"
     val how = openWith(name, kind)
     return when {
-        editsInApp && (how == OpenWith.SheetEditor || how == OpenWith.TextEditor) -> "Edit"
+        !received && editsInApp && (how == OpenWith.SheetEditor || how == OpenWith.TextEditor) -> "Edit"
         downloadOnly -> "Download"
         kind == "image" -> "View"
         opensByDownload -> "Download"

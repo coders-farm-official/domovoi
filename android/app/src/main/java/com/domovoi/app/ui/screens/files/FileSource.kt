@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.domovoi.app.AppContainer
 import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.apiErrorMessage
 import com.domovoi.app.net.DeleteResult
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.net.ImportResult
@@ -36,7 +37,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Request
-import java.io.IOException
 
 /** What the text editor gets for a file. */
 internal sealed interface TextLoad {
@@ -272,7 +272,11 @@ internal class ServerFileSource(private val app: AppContainer) : FileSource {
                     }.getOrNull()
                     TextLoad.Unpreviewable(reason ?: "binary")
                 }
-                !resp.isSuccessful -> throw IOException("${resp.code} ${resp.message}")
+                // The house's own refusal, with its body, so the editor
+                // shows its sentence (a received file's 409), never "409 Conflict".
+                !resp.isSuccessful -> throw ApiException(
+                    resp.code, apiErrorMessage(resp.code, resp.message, body), body = body.take(4096),
+                )
                 else -> TextLoad.Ready(
                     runCatching {
                         DomovoiJson.parseToJsonElement(body).jsonObject["text"]?.jsonPrimitive?.contentOrNull

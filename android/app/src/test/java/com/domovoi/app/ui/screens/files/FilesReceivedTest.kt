@@ -40,6 +40,70 @@ class FilesReceivedTest {
         assertFalse(offersOwnCopy(folder.copy(fromFriend = "The Smiths"), onPhone = false, canWrite = true))
     }
 
+    @Test fun aProgramIsAskedAboutFirstAndNothingElseIs() {
+        val (program, notes, ours, folder) = DomovoiJson.decodeFromString(FileBrowse.serializer(), browse).entries
+        assertEquals("program", program.flag)
+        assertTrue(isReceived(program))
+        assertTrue(isReceived(notes))
+        assertFalse(isReceived(ours))
+        assertFalse(isReceived(folder.copy(fromFriend = "The Smiths")))
+        assertTrue(asksBeforeOpening(program))
+        assertFalse(asksBeforeOpening(notes))
+        assertFalse(asksBeforeOpening(notes.copy(flag = "locked")))
+        // The house's own program, with no received mark: no question.
+        assertFalse(asksBeforeOpening(ours.copy(flag = "program")))
+    }
+
+    @Test fun theOpenAnywayQuestionIsPlainWords() {
+        assertEquals("Open it anyway?", com.domovoi.app.friendhouses.FhShareWords.OPEN_ANYWAY_TITLE)
+        val body = com.domovoi.app.friendhouses.FhShareWords.openAnywayBody("setup.exe", "The Smiths")
+        assertTrue(body, body.contains("setup.exe") && body.contains("The Smiths") && body.contains("only open it if you expected it", ignoreCase = true))
+        assertFalse(body.contains("program\"") || body.contains("flag"))
+        assertTrue(com.domovoi.app.friendhouses.FhShareWords.openAnywayBody("x", null).contains("a friend house"))
+    }
+
+    /** A received file is never offered as "Edit": the house's editors
+     *  refuse it (409 received_item), so its row opens it raw instead. */
+    @Test fun aReceivedFileIsNeverEdited() {
+        val (program, notes, ours, _) = DomovoiJson.decodeFromString(FileBrowse.serializer(), browse).entries
+        fun verb(e: FileEntry, docEditor: Boolean) = primaryVerb(
+            e.name, e.kind, e.isDir, editsInApp = true, docEditor = docEditor,
+            downloadOnly = false, opensByDownload = false, received = isReceived(e),
+        )
+        assertEquals("Edit", verb(ours, docEditor = false))
+        assertEquals("Edit", verb(ours.copy(name = "ours.md"), docEditor = true))
+        assertEquals("Open", verb(notes, docEditor = false))
+        assertEquals("Open", verb(notes.copy(name = "notes.md"), docEditor = true))
+        assertEquals("Open", verb(notes.copy(name = "sums.csv"), docEditor = false))
+        assertEquals("Open", verb(program, docEditor = false))
+        assertEquals("View", verb(notes.copy(name = "cat.png", kind = "image"), docEditor = false))
+    }
+
+    @Test fun aReceivedFileIsNeitherAskedAboutInChatNorPrinted() {
+        val (_, notes, ours, _) = DomovoiJson.decodeFromString(FileBrowse.serializer(), browse).entries
+        assertTrue(askable(ours, phoneChats = false, serverChats = true))
+        assertFalse(askable(notes, phoneChats = false, serverChats = true))
+        val src = filesScreenSource()
+        assertTrue(src.contains("selectedId == OTHER_LIBRARY_ID || isReceived(e)) PrintOffer.None"))
+    }
+
+    /** The tap checks for a received file before any editor is chosen. */
+    @Test fun theTapAsksOrOpensRawBeforeAnyEditor() {
+        val src = filesScreenSource()
+        val body = src.substringAfter("fun onEntryPrimary(e: FileEntry)").substringBefore("fun doDelete(")
+        val received = body.indexOf("if (asksBeforeOpening(e)) openAnywayEntry = e else openRaw(e)")
+        assertTrue(received > 0)
+        assertTrue(received < body.indexOf("docEditorRel = e.rel"))
+        assertTrue(received < body.indexOf("textEditorRel = e.rel"))
+        assertTrue(received < body.indexOf("sheetEditorRel = e.rel"))
+        assertTrue(src.contains("title = FhShareWords.OPEN_ANYWAY_TITLE"))
+    }
+
+    private fun filesScreenSource(): String {
+        val repo = java.io.File(System.getProperty("domovoi.repo.dir") ?: error("domovoi.repo.dir is not set"))
+        return java.io.File(repo, "android/app/src/main/java/com/domovoi/app/ui/screens/files/FilesScreen.kt").readText()
+    }
+
     /** No "Send to a friend" in the phone's Files at all (sending files is
      *  the dashboard's in 1.6.0), so never one on a received file. */
     @Test fun theFilesViewOffersNoSendToAFriend() {
