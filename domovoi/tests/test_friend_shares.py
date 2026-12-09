@@ -1334,3 +1334,24 @@ async def test_r19_bytes_sent_before_a_stop_still_count_at_the_sender(fh, monkey
     r = await _q("SELECT coalesce(sum(bytes), 0) FROM friend_houses_direct_usage WHERE day = current_date "
                  "AND friend_id = 'fthem' AND direction = 'out'")
     assert int(r[0][0]) == 3 * pp.CHUNK
+
+
+async def test_r20_core_shutdown_writes_the_senders_unrecorded_bytes(fh) -> None:
+    """r20 (and r18): after a core restart the sender's 'out' was short by
+    exactly what it had sent since its last 2 MiB write (1,054,028 bytes):
+    the share's task wrote it only after the core had stopped. Shutdown now
+    writes it, after the helper stopped."""
+    import asyncio
+
+    sid = secrets.token_bytes(16)
+    st._SENT[sid] = {"friend_id": "fthem", "bytes": 0, "room": 10 ** 12, "unrecorded": 0}
+    try:
+        for _ in range(3):
+            st.on_helper_event({"ev": "share-sent", "share": sid.hex(), "bytes": pp.CHUNK})
+        await asyncio.gather(*list(st._LANDING))
+        await ds.shutdown()
+        r = await _q("SELECT coalesce(sum(bytes), 0) FROM friend_houses_direct_usage WHERE day = current_date "
+                     "AND friend_id = 'fthem' AND direction = 'out'")
+        assert int(r[0][0]) == 3 * pp.CHUNK
+    finally:
+        st._SENT.pop(sid, None)

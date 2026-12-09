@@ -452,6 +452,13 @@ def _record_sent(ctx: dict[str, Any], *, all_of_it: bool = False) -> None:
             _spawn(_sent_progress(ctx["sid"], n))
 
 
+async def flush_usage() -> None:
+    """Every share being sent: what is still unrecorded, written now (core
+    shutdown, after the helper stopped, so nothing more comes)."""
+    for ctx in list(_SENT.values()):
+        await _record_sent_now(ctx)
+
+
 async def _record_sent_now(ctx: dict[str, Any]) -> None:
     """What is still unrecorded, written now (awaited, shielded from the
     task's own cancel), not spawned."""

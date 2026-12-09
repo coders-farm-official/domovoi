@@ -670,6 +670,17 @@ async def shutdown() -> None:
     _STATE["helper"] = None
     if h is not None:
         await h.stop()
+    # What the helper reported sending since the last 2 MiB write, written
+    # now, while the database is still there (Testing r18/r20: a core
+    # restart left the sender's usage short by exactly that, 1,054,028
+    # bytes: the share's own task recorded it only after the core had
+    # stopped).
+    from domovoi.friend_houses import share_transfer
+
+    try:
+        await share_transfer.flush_usage()
+    except Exception:  # noqa: BLE001 — usage is best effort
+        log.exception("fast transfer: recording usage at shutdown failed")
 
 
 # ─── NAT probe, candidates, the router mapping ────────────────────────────
@@ -918,6 +929,9 @@ async def send_status(friend_id: str, *, force: bool = False, _retry: int = 0) -
         finally:
             await sig.close()
         _STATUS_SENT[friend_id] = (body, now)
+        if _retry:
+            # Measurable retries (Testing r20); no addresses, only the name.
+            log.info("fast transfer: status to %s sent after %d tries", f.name, _retry + 1)
     except Exception as e:  # noqa: BLE001 — STATUS is soft state: tried again with backoff
         log.info("fast transfer: a friend's status couldn't be sent (%s); trying again later", type(e).__name__)
         _status_retry(friend_id, _retry)

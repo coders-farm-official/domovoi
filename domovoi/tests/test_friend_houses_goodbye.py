@@ -66,8 +66,14 @@ async def _proto(n: int | None, *, knows: bool = True) -> None:
 
     async with fm._db() as s:
         await s.execute(text("UPDATE friend_houses_friends SET state = 'active', peer_proto = :p, "
-                             "peer_caps = :c WHERE id = 'fthem'"),
-                        {"p": n, "c": [plugin_wire.FEATURE_UNFRIEND] if knows else []})
+                             "peer_caps = :c, peer_caps_at = CASE WHEN :heard THEN now() ELSE NULL END "
+                             "WHERE id = 'fthem'"),
+                        {"p": n, "c": [plugin_wire.FEATURE_UNFRIEND] if knows else [], "heard": n is not None})
+
+
+def _tag(house, code: str = "1234") -> bytes:
+    """The friendship's tag as both houses derive it (the fixture's code)."""
+    return goodbye.friendship_tag(code, house.us.house_key, house.them.house_key)
 
 
 def _their_listener(tmp_path, them, us, *, pq_ok: bool) -> fl.State:
@@ -156,7 +162,7 @@ async def test_removing_a_friend_tells_its_house_then_drops_it(
     assert "unfriend" in kinds and kinds.index("caps") < kinds.index("unfriend")
     got = next(e for e in seen if e["event"] == "unfriend")
     env = fe.parse(bytes.fromhex(got["envelope"]), sender=house.us.house_key, recipient=house.them.house_key)
-    assert env.kind == fe.KIND_UNFRIEND and env.body == fe.UNFRIEND_BODY
+    assert env.kind == fe.KIND_UNFRIEND and env.body == fe.unfriend_body(_tag(house))
     assert await _goodbyes() == []                     # delivered: nothing kept
     assert await _friend_row() is None                 # and then dropped here
 
@@ -168,7 +174,7 @@ async def test_when_the_friend_removes_this_house_it_is_dropped_here_and_what_ar
             "INSERT INTO friend_houses_messages (house_key, friend_id, friend_name, direction, msg_id, epoch, seq, "
             "sent_at, body, envelope, state) VALUES (:h, 'fthem', 'The Smiths', 'in', :m, :e, 1, 1, 'hi', '\\x00', "
             "'read')"), {"h": house.them.house_key, "m": secrets.token_bytes(16), "e": b"\x09" * 8})
-    env = fe.signed(house.them, kind=fe.KIND_UNFRIEND, to=house.us.house_key, body=fe.UNFRIEND_BODY,
+    env = fe.signed(house.them, kind=fe.KIND_UNFRIEND, to=house.us.house_key, body=fe.unfriend_body(_tag(house)),
                     epoch=b"\x09" * 8, seq=2, sent_at=int(time.time()))
     event = {"event": "unfriend", "house": house.them.house_key.hex(), "envelope": env.to_bytes().hex()}
     assert await goodbye.on_event(event)
@@ -188,7 +194,7 @@ async def test_when_the_friend_removes_this_house_it_is_dropped_here_and_what_ar
 async def test_an_unknown_sender_or_a_forged_notice_changes_nothing(tmp_path, house) -> None:  # noqa: F811
     await _proto(4)
     stranger = fid.create(tmp_path / "x.json")
-    env = fe.signed(stranger, kind=fe.KIND_UNFRIEND, to=house.us.house_key, body=fe.UNFRIEND_BODY,
+    env = fe.signed(stranger, kind=fe.KIND_UNFRIEND, to=house.us.house_key, body=fe.unfriend_body(_tag(house)),
                     epoch=b"\x09" * 8, seq=1, sent_at=int(time.time()))
     assert await goodbye.on_event({"event": "unfriend", "house": stranger.house_key.hex(),
                                    "envelope": env.to_bytes().hex()})
@@ -204,7 +210,7 @@ async def test_an_unknown_sender_or_a_forged_notice_changes_nothing(tmp_path, ho
     assert await _friend_row() is not None
 
 
-@pytest.mark.parametrize("proto", [None, 2, 3, 4])
+@pytest.mark.parametrize("proto", [2, 3, 4])
 async def test_an_older_friend_gets_no_notice_and_no_error(house, monkeypatch, proto) -> None:  # noqa: F811
     """Whatever its protocol (a 1.6.0 test build already said 3 and 4
     without knowing the kind, r19): no word, no notice."""
@@ -231,7 +237,7 @@ async def test_their_listener_refuses_a_notice_after_a_caps_without_the_word(
     _dial_into(monkeypatch, server.sockets[0].getsockname()[1], house, hybrid_first=False)
     seen: list = []
     stop = asyncio.Event()
-    env = goodbye.notice_envelope(house.us, to=house.them.house_key, epoch=b"\x01" * 8, seq=99)
+    env = goodbye.notice_envelope(house.us, to=house.them.house_key, epoch=b"\x01" * 8, seq=99, tag=_tag(house))
     async with server:
         task = asyncio.create_task(_their_core(state, capsys, seen, stop))
         try:
@@ -399,6 +405,8 @@ async def test_an_offline_friend_gets_the_notice_when_it_comes_back(
     async with server:
         task = asyncio.create_task(_their_core(state, capsys, seen, stop))
         try:
+            async with fm._db() as s:   # its backed-off time came
+                await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
             assert await goodbye.deliver() == 1
         finally:
             stop.set()
@@ -413,3 +421,203 @@ async def test_an_offline_friend_gets_the_notice_when_it_comes_back(
             "expires_at) VALUES (:h, 'x', :k, :k, :m, '\\x00', now() - interval '1 minute')"),
             {"h": secrets.token_bytes(32), "k": secrets.token_bytes(32), "m": secrets.token_bytes(16)})
     assert await goodbye.deliver() == 0 and await _goodbyes() == []
+
+
+# ─── Testing r20 ─────────────────────────────────────────────────────────
+
+
+async def _goodbye_row():
+    async with fm._db() as s:
+        return (await s.execute(text(
+            "SELECT attempts, sent_once, word_known, reach_public IS NOT NULL, next_at > now() "
+            "FROM friend_houses_goodbyes"))).first()
+
+
+async def test_r20_a_stale_notice_never_ends_the_next_friendship(tmp_path, house, monkeypatch, capsys) -> None:  # noqa: F811
+    """The exact repro: friends, the word known, A removes B, B applies it
+    but its ack is lost (B's last friend gone, the connection reset), A
+    and B become friends again at once, the retry pass runs. B keeps the
+    new friendship; A's queued notice went with the new friendship."""
+    from domovoi.friend_houses import store
+
+    await _proto(4)
+    # B's side (this database): the notice for the friendship with code
+    # 1234 is applied once...
+    old = goodbye.notice_envelope(house.them, to=house.us.house_key, epoch=b"\x09" * 8, seq=7, tag=_tag(house))
+    event = {"event": "unfriend", "house": house.them.house_key.hex(), "envelope": old.to_bytes().hex()}
+    reconciled: list = []
+
+    async def reconcile(*a, **k):
+        reconciled.append(1)
+
+    spawned: list = []
+    monkeypatch.setattr(fr, "_service", lambda: SimpleNamespace(reconcile=reconcile,
+                                                                spawn=lambda c, n: spawned.append(c)))
+    assert await goodbye.on_event(event)
+    assert await _friend_row() is None
+    # ...and the listener's files change only after the ack could leave.
+    assert reconciled == [] and len(spawned) == 1
+    spawned.pop().close()
+    # (c) A repeat of the applied notice: acknowledged, nothing else.
+    assert await goodbye.on_event(event)
+    # Friends again at once: a new friendship, a new code.
+    async with fm._db() as s:
+        await store.insert_friend(
+            s, id="fthem", house_key=house.them.house_key, session_key=house.them.session_key,
+            onion_key=bytes([5]) * 32, statement=house.them.address_statement(bytes([5]) * 32, 1).to_bytes(),
+            statement_at=1, reach_public=b"\x01" * 32, reach_private=b"\x02" * 32,
+            local_name="The Smiths", code="567890", added_by="test")
+    # (a) A sends the old notice again (its ack was lost): never applied to
+    # the new friendship.
+    assert await goodbye.on_event(event)
+    assert await _friend_row() is not None
+    # A notice for THIS friendship still works.
+    new = goodbye.notice_envelope(house.them, to=house.us.house_key, epoch=b"\x09" * 8, seq=8,
+                                  tag=_tag(house, "567890"))
+    assert await goodbye.on_event({"event": "unfriend", "house": house.them.house_key.hex(),
+                                   "envelope": new.to_bytes().hex()})
+    assert await _friend_row() is None
+    for c in spawned:
+        c.close()
+
+
+async def test_r20_friending_again_drops_a_queued_notice_and_retries_back_off_and_end(house, monkeypatch) -> None:  # noqa: F811
+    """(b) A's side: a notice queued for B goes when they become friends
+    again. (d) Retries back off, stop after MAX_ATTEMPTS, and a notice that
+    went out once counts as applied when B then refuses A at the handshake."""
+    from domovoi.friend_houses import store
+
+    await _proto(4)
+    calls: list = []
+
+    async def offline(*a, **k):
+        calls.append(1)
+        raise fc.Unreachable("onion descriptor not found")
+
+    monkeypatch.setattr(fc, "open_session", offline)
+    assert await fr.unfriend("fthem")
+    attempts, sent_once, word, leaving, later = await _goodbye_row()
+    assert attempts == 1 and not sent_once and word and not leaving and later   # backed off
+    assert await goodbye.deliver() == 0 and len(calls) == 1                      # not due yet
+    async with fm._db() as s:
+        await store.insert_friend(
+            s, id="fthem2", house_key=house.them.house_key, session_key=house.them.session_key,
+            onion_key=bytes([5]) * 32, statement=house.them.address_statement(bytes([5]) * 32, 1).to_bytes(),
+            statement_at=1, reach_public=b"\x01" * 32, reach_private=b"\x02" * 32,
+            local_name="The Smiths", code="567890", added_by="test")
+    assert await _goodbyes() == []                                               # (b)
+    # (d) went out once, its ack lost; B now refuses A at the handshake.
+    async with fm._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_friends WHERE id = 'fthem2'"))
+        await s.execute(text(
+            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope, "
+            "sent_once) VALUES (:h, 'x', :k, :k, :m, '\\x00', TRUE)"),
+            {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16)})
+
+    async def refused(*a, **k):
+        raise fs.SessionRefused("not a friend")
+
+    monkeypatch.setattr(fc, "open_session", refused)
+    assert await goodbye.deliver() == 1 and await _goodbyes() == []
+    # The most tries: then it goes, delivered or not.
+    async with fm._db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope, "
+            "attempts) VALUES (:h, 'x', :k, :k, :m, '\\x00', :a)"),
+            {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16),
+             "a": goodbye.MAX_ATTEMPTS})
+    assert await goodbye.deliver() == 0 and await _goodbyes() == []
+
+
+async def test_r20_removed_before_the_word_came_the_notice_waits_and_goes_when_it_does(
+        tmp_path, house, monkeypatch, capsys) -> None:  # noqa: F811
+    """A friendship's first moments: no CAPS from the friend yet. The notice
+    is queued waiting for the word; this house says its own CAPS; the
+    removed house may call for CAPS and PING only (anything else closes);
+    its CAPS with the word sends the notice; without it, nothing is sent."""
+    from domovoi.friend_houses import plugin_wire, service
+
+    await _proto(None, knows=False)
+    said: list = []
+
+    async def say_caps(h):
+        said.append(h)
+        return True
+
+    monkeypatch.setattr(goodbye, "say_caps", say_caps)
+    assert await fr.unfriend("fthem")
+    assert said == [house.them.house_key]
+    attempts, sent_once, word, leaving, _later = await _goodbye_row()
+    assert not word and leaving and attempts == 0
+    assert await goodbye.deliver() == 0                 # waits for the word
+    # Tor and the listener: it may call this house, as "leaving".
+    peers, _inv = await service._inputs()
+    (bye,) = [p for p in peers if p.house_key == house.them.house_key]
+    assert bye.leaving and not bye.outbound_only and bye.reach_public == b"\x01" * 32
+    monkeypatch.setattr(service, "_listener_folder", lambda: tmp_path / "lf")
+    folder = service._write_friend_list([bye], {})
+    entry = json.loads((folder / fl.FRIENDS_FILE).read_text())[house.them.session_key.hex()]
+    assert entry["leaving"] is True and entry["apps"] == []
+    # Its listener-side rights: CAPS and PING, nothing else.
+    us_state = fl.State(folder, house.us, pq_ok=False)
+    onion = bytes([8]) * 32
+    (folder / fl.HELLO_FILE).write_bytes(fs.Hello(house.us.address_statement(onion, int(time.time())),
+                                                  b"\x01" * 8).to_bytes())
+    assert house.them.session_key not in us_state.friends()
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, us_state), "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    them_hello = fs.Hello(house.them.address_statement(bytes([5]) * 32, int(time.time())), b"\x02" * 8)
+
+    async def connect():
+        return await asyncio.open_connection("127.0.0.1", port)
+
+    async with server:
+        sess = await fs.initiate(*(await connect()), keys=house.them, me=them_hello,
+                                 friend=fs.Friend(house.us.house_key, house.us.session_key))
+        try:
+            await sess.send(fs.Kind.CAPS, plugin_wire.encode_caps([]))
+            assert await sess.ping() >= 0
+            msg = fe.text_message(house.them, to=house.us.house_key, text="hi", epoch=b"\x02" * 8, seq=1,
+                                  sent_at=1)
+            await sess.send(fs.Kind.MESSAGE, msg.to_bytes())
+            with pytest.raises((fs.SessionRefused, ConnectionError, OSError, asyncio.IncompleteReadError)):
+                await sess.recv(timeout=5)
+        finally:
+            await sess.close()
+    events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    assert [e["event"] for e in events] == ["caps"]     # no "connected", no message
+    # Its CAPS with the word: the notice goes (delivery seam).
+    delivered: list = []
+
+    async def deliver(h=None):
+        delivered.append(h)
+        return 1
+
+    async def reconcile(*a, **k):
+        return None
+
+    monkeypatch.setattr(goodbye, "deliver", deliver)
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    await goodbye.on_caps(house.them.house_key, (plugin_wire.FEATURE_UNFRIEND,))
+    assert delivered == [house.them.house_key]
+    attempts, sent_once, word, leaving, _later = await _goodbye_row()
+    assert word and not leaving                         # its way in goes with the next reconcile
+    # Without the word (an older house): the wait ends, nothing is sent.
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_goodbyes SET word_known = FALSE"))
+    await goodbye.on_caps(house.them.house_key, ())
+    assert await _goodbyes() == []
+
+
+async def test_r20_a_new_friendship_says_its_caps_at_once_on_both_sides(house, monkeypatch) -> None:  # noqa: F811
+    from domovoi.friend_houses import plugin_sender
+
+    woken: list = []
+    monkeypatch.setattr(plugin_sender, "wake", woken.append)
+    spawned: list = []
+    monkeypatch.setattr(fr, "_service", lambda: SimpleNamespace(spawn=lambda c, n: spawned.append(c)))
+    fr._caps_soon("fthem")
+    fr._caps_soon("fthem", delay=0.0)
+    for c in spawned:
+        await c
+    assert woken == ["fthem", "fthem"]
