@@ -1,7 +1,10 @@
 """Plugin update checks: is there a newer release on the plugin's GitHub repo?
 
-Owner decision 2026-11-22. For each installed plugin whose source repo is
-known, the core asks GitHub's REST API for the repo's releases (its tags
+Owner decisions 2026-11-22 and 2026-12-09. ONLY when an admin clicks
+(**Check for updates** for one plugin, **Check all** for every one): no
+worker, no timer, no check at boot, so the house contacts nothing about
+plugins until someone asks. For each plugin whose source repo is known,
+the core asks GitHub's REST API for the repo's releases (its tags
 when it has no releases) and compares the newest ``vX.Y.Z`` with the
 installed version, by semver. The Plugins page shows the answer; updating
 is the ordinary GitHub install path at that tag (``POST
@@ -13,12 +16,12 @@ Where the repo comes from:
 
 * a plugin installed from GitHub: its registry row's ``source_ref``
   (``https://github.com/<owner>/<repo>[@ref]@<ref>``, written by
-  :func:`domovoi.plugins_runtime.installer.download_github_zip`). Checked
-  by itself, once a day (``origin = "github"``);
+  :func:`domovoi.plugins_runtime.installer.download_github_zip`)
+  (``origin = "github"``; **Check all** includes it);
 * a plugin installed from a zip: the manifest's ``[plugin] homepage``, only
-  when it is a ``https://github.com/<owner>/<repo>`` address. Checked only
-  when an admin asks (**check GitHub for updates**; ``origin =
-  "homepage"``): the household didn't choose GitHub for it;
+  when it is a ``https://github.com/<owner>/<repo>`` address, checked only
+  by its own button (``origin = "homepage"``): the household didn't choose
+  GitHub for it;
 * bundled and dev-mode plugins, and anything else: never.
 
 Updating: the page asks the upgrade route for the release's own
@@ -60,8 +63,9 @@ GitHub, hold the update to the same pin. Installing the plugin from
 another repo address (an admin's deliberate choice) pins that repo
 afresh.
 
-The answers live in this process's memory: a restart checks again on the
-worker's first tick.
+The answers live in this process's memory, each with the time of the
+click that produced it: a restart forgets them, and nothing asks again
+until the next click.
 
 Plugins from other git hosts (1.6.0, ``install_source = "git"``) are
 checked by :mod:`domovoi.plugins_runtime.git_source` (``git ls-remote``),
@@ -96,12 +100,6 @@ API_BASE = "https://api.github.com"
 ALLOWED_HOSTS = frozenset({"api.github.com", "codeload.github.com"})
 CHECK_HOSTS = frozenset({"api.github.com"})
 
-CHECK_INTERVAL_SEC = 24 * 3600.0
-#: The daily check of GitHub-installed plugins (owner decision 2026-11-22,
-#: workers/plugin_update_check.py). False makes every update check
-#: click-only, as the checks of plugins from other git hosts always are
-#: (1.6.0, git_source.py).
-GITHUB_DAILY_CHECK = True
 REQUEST_TIMEOUT_SEC = 20.0
 NOTES_MAX_CHARS = 8000
 USER_AGENT = "domovoi-plugin-update-check (+github.com/coders-farm-official/domovoi)"
@@ -190,7 +188,7 @@ _REPO_URL = re.compile(
 class SourceRepo:
     owner: str
     repo: str
-    origin: str  # "github" (checked by itself) | "homepage" (on request)
+    origin: str  # "github" (in Check all) | "homepage" (its own button only)
 
     @property
     def full_name(self) -> str:
@@ -597,12 +595,11 @@ class Checker:
         self,
         records: Iterable[Any],
         *,
-        force: bool = False,
         only_slug: str | None = None,
     ) -> dict[str, dict[str, Any]]:
-        """Check every plugin that is due. ``force`` (an admin's **check
-        now**) ignores the daily interval; ``only_slug`` checks that one
-        plugin, a zip install with a GitHub homepage included."""
+        """An admin's click: every GitHub-installed plugin, or with
+        ``only_slug`` that one plugin (a zip install with a GitHub homepage
+        included). Nothing calls this on a schedule."""
         async with self._lock:
             todo: list[tuple[Any, SourceRepo]] = []
             now = time.time()
@@ -618,13 +615,7 @@ class Checker:
                     continue  # a homepage repo is checked on request only
                 prior = self.results.get(rec.slug)
                 if prior and not _same_install(prior, rec, repo):
-                    prior = None  # updated or reinstalled since: the old answer is stale
-                    self.results.pop(rec.slug, None)
-                if (
-                    not force and prior and prior.get("state") != INTERNET_OFF
-                    and now - float(prior.get("checked_at") or 0) < CHECK_INTERVAL_SEC
-                ):
-                    continue
+                    self.results.pop(rec.slug, None)  # updated or reinstalled since: stale
                 todo.append((rec, repo))
             if not todo:
                 return self.results
@@ -691,7 +682,6 @@ class Checker:
             out[rec.slug]["origin"] = repo.origin
         return {
             "plugins": out,
-            "interval_sec": CHECK_INTERVAL_SEC,
             "last_run_at": self.last_run_at,
             "rate_limited_until": self.blocked_until if self.rate_limited() else None,
             "internet_off": egress.internet_turned_off(),
@@ -989,9 +979,10 @@ async def api_updates(request: Request) -> dict[str, Any]:
     "/v1/plugins/updates/check", dependencies=[Depends(require_admin)]
 )
 async def api_check_now(request: Request) -> dict[str, Any]:
-    """**Check now** (admin): every GitHub-installed plugin, or one plugin
-    (``{"slug": ...}``: also a zip install with a GitHub homepage). 409
-    under ``INTERNET_ACCESS=never``, with no request made."""
+    """**Check for updates** (admin, on click only): every GitHub-installed
+    plugin, or one plugin (``{"slug": ...}``: also a zip install with a
+    GitHub homepage). 409 under ``INTERNET_ACCESS=never``, with no request
+    made."""
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001 - an empty body checks everything
@@ -1008,7 +999,7 @@ async def api_check_now(request: Request) -> dict[str, Any]:
         raise HTTPException(
             status_code=404, detail=f"plugin {slug!r} has no GitHub repo to check"
         )
-    await CHECKER.run(records, force=True, only_slug=slug)
+    await CHECKER.run(records, only_slug=slug)
     return CHECKER.view(records)
 
 
@@ -1042,7 +1033,10 @@ async def api_check_source(slug: str) -> dict[str, Any]:
     parsed = git_source.parse_source_ref(rec.source_ref)
     if parsed is not None and egress.internet_turned_off() and not egress.is_local_host(parsed[0].host):
         raise egress.http_exception("checking for plugin updates")
-    await git_source.run_checks([rec])
+    try:
+        await git_source.run_checks([rec])
+    except git_source.CheckRunning:
+        raise HTTPException(status_code=409, detail="A check for updates is already running.")
     return _full_view(records)
 
 
@@ -1052,10 +1046,16 @@ async def api_check_source(slug: str) -> dict[str, Any]:
 async def api_check_all_sources() -> dict[str, Any]:
     """**Check all** (admin): every plugin installed from a git link, one
     at a time, grouped by host, under one overall time limit
-    (git_source.CHECK_ALL_DEADLINE_SEC). Under ``never`` a repo off this
-    network reads ``internet_off``. Never upgrades anything."""
+    (git_source.CHECK_ALL_DEADLINE_SEC), then every GitHub-installed plugin
+    (api.github.com). Under ``never`` a repo off this network reads
+    ``internet_off`` and GitHub is not asked. One run at a time for the
+    house (409 while one runs). Never upgrades anything."""
     from domovoi.plugins_runtime import git_source
 
     records = await _records()
-    await git_source.run_checks(records)
+    try:
+        await git_source.run_checks(records)
+    except git_source.CheckRunning:
+        raise HTTPException(status_code=409, detail="A check for updates is already running.")
+    await CHECKER.run(records)
     return _full_view(records)

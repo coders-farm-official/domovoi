@@ -220,7 +220,7 @@ async def test_network_failure_is_cant_check(monkeypatch, checker):
 async def test_internet_off_makes_no_request(gh, checker):
     gh.set(REL, json=[_release("v2.0.0")])
     with egress.override_policy("never"):
-        out = await checker.run([Rec("weather", "1.0.0")], force=True)
+        out = await checker.run([Rec("weather", "1.0.0")])
     assert gh.requests == []
     assert out["weather"]["state"] == uc.INTERNET_OFF
 
@@ -255,20 +255,18 @@ async def test_a_redirect_off_github_is_refused(monkeypatch, checker):
 async def test_etag_is_reused(gh, checker):
     gh.set(REL, json=[_release("v1.3.0")], headers={"ETag": '"abc"'})
     rec = Rec("weather", "1.0.0")
-    first = await checker.run([rec], force=True)
-    second = await checker.run([rec], force=True)
+    first = await checker.run([rec])
+    second = await checker.run([rec])
     assert _releases(gh)[1].headers["if-none-match"] == '"abc"'
     assert gh.etag_hits == 1
     assert second["weather"]["latest"] == first["weather"]["latest"] == "1.3.0"
 
 
-async def test_daily_interval_without_force(gh, checker):
+async def test_every_click_asks_again(gh, checker):
+    """No interval: each run is an admin's click, so each one asks."""
     gh.set(REL, json=[_release("v1.0.0")])
     rec = Rec("weather", "1.0.0")
     await checker.run([rec])
-    await checker.run([rec])
-    assert len(_releases(gh)) == 1
-    checker.results["weather"]["checked_at"] = time.time() - uc.CHECK_INTERVAL_SEC - 1
     await checker.run([rec])
     assert len(_releases(gh)) == 2
 
@@ -292,7 +290,7 @@ async def test_homepage_repo_only_on_request(gh, checker):
     await checker.run([rec])
     assert gh.requests == []
     assert checker.view([rec])["plugins"]["zipped"]["state"] == uc.NOT_CHECKED
-    out = await checker.run([rec], force=True, only_slug="zipped")
+    out = await checker.run([rec], only_slug="zipped")
     assert out["zipped"]["state"] == uc.UPDATE_AVAILABLE
 
 
@@ -475,7 +473,7 @@ async def test_check_says_how_the_update_installs(gh, checker):
     u = (await checker.run([Rec("weather", "1.0.0")]))["weather"]
     assert (u["install_from"], u["asset"]) == ("release_asset", "weather-1.2.0.zip")
     gh.set(REL, json=[{**_release("v1.2.0"), "assets": [{"name": "weather-1.2.0.zip"}]}])
-    u = (await checker.run([Rec("weather", "1.0.0")], force=True))["weather"]
+    u = (await checker.run([Rec("weather", "1.0.0")]))["weather"]
     assert (u["install_from"], u["asset"]) == ("source", None)
 
 
@@ -600,12 +598,12 @@ async def test_a_moved_repo_is_flagged_not_offered(gh, checker):
 
     gh.set("/repos/acme/domovoi-plugin-weather", json={"id": 999, "owner": {"id": 1}})
     gh.set(REL, json=[_release("v999.0.0")])
-    u = (await checker.run([rec], force=True))["weather"]
+    u = (await checker.run([rec]))["weather"]
     assert u["state"] == uc.REPO_CHANGED and "github_url" not in u
 
     gh.set("/repos/acme/domovoi-plugin-weather", status=301, json={"url": "x"},
            headers={"Location": "https://api.github.com/repositories/4242"})
-    assert (await checker.run([rec], force=True))["weather"]["state"] == uc.REPO_CHANGED
+    assert (await checker.run([rec]))["weather"]["state"] == uc.REPO_CHANGED
     # The identity read is never followed through the redirect.
     assert not any(r.url.path.startswith("/repositories/") for r in gh.requests)
 
@@ -616,7 +614,7 @@ async def test_a_reinstall_from_another_repo_pins_afresh(gh, checker):
     other = Rec("weather", "1.0.0", source_ref="https://github.com/acme/other-weather@v1.0.0")
     gh.set("/repos/acme/other-weather", json={"id": 5, "owner": {"id": 6}})
     gh.set("/repos/acme/other-weather/releases", json=[_release("v1.0.0")])
-    assert (await checker.run([other], force=True))["weather"]["state"] == uc.UP_TO_DATE
+    assert (await checker.run([other]))["weather"]["state"] == uc.UP_TO_DATE
     assert (await uc.load_pins())["weather"]["repo"] == "acme/other-weather"
 
 

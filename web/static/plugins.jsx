@@ -806,18 +806,30 @@ const PluginUpgradeControls = ({ p, onUpgradeZip, onUpgradeUrl, internetOff = fa
 };
 
 /* ---- Update checks (GET /api/plugins/updates) ------------------ */
-/* The core asks each GitHub-installed plugin's repo for a newer vX.Y.Z
- * once a day (api.github.com only, never with the internet off). A zip
- * install whose homepage is a GitHub repo is checked only when asked.
- * "Update to X.Y.Z" is the ordinary GitHub upgrade at that tag: the same
+/* Every plugin update check runs ONLY when someone clicks (owner decision
+ * 2026-12-09): "Check for updates" on a plugin, or "Check all". Nothing is
+ * asked by itself, so an answer, the "update" badge included, exists only
+ * after a click and says when that click was ("checked today at 14:05").
+ * A GitHub install asks api.github.com (never with the internet off); a
+ * zip install whose homepage is a GitHub repo, the same, by its own button.
+ * "Update to X.Y.Z" is the ordinary upgrade at that tag: the same
  * download, checks and trust screen, nothing installs by itself.
  * Release notes are plain text from the server, rendered as a text node
  * (never as HTML). A repo that can't be read is never called up to date. */
-const checkedAgo = (sec) => (typeof sec === 'number' ? relTime(new Date(sec * 1000)) : null);
+const checkedAgo = (sec) => {
+  if (typeof sec !== 'number') return null;
+  const t = new Date(sec * 1000);
+  const hhmm = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const today = new Date();
+  const yesterday = new Date(today.getTime() - 86400000);
+  if (t.toDateString() === today.toDateString()) return `today at ${hhmm}`;
+  if (t.toDateString() === yesterday.toDateString()) return `yesterday at ${hhmm}`;
+  return `${t.toLocaleDateString([], { day: 'numeric', month: 'short' })} at ${hhmm}`;
+};
 
 const UpdateBadge = ({ u }) => {
-  if (!u || u.state !== 'update_available') return null;
-  return <Pill tone="warn">update {u.latest}</Pill>;
+  if (!u || u.state !== 'update_available' || typeof u.checked_at !== 'number') return null;
+  return <Pill tone="warn">update {u.latest} · checked {checkedAgo(u.checked_at)}</Pill>;
 };
 
 /* A plugin installed from a git link (1.6.0): checked ONLY when someone
@@ -910,29 +922,28 @@ const PluginUpdatePanel = ({ p, u, onUpdate, onCheck, checking = false, internet
       </div>
     );
   }
-  if (u.state === 'up_to_date') return line(`up to date · ${u.repo}${ago ? ` · checked ${ago}` : ''}`);
+  const at = ago ? ` · checked ${ago}` : '';
+  let state;
+  if (u.state === 'up_to_date') state = line(`up to date · ${u.repo}${at}`);
   // Calm on purpose: a private repo is normal (the check sends no
   // credentials), and nothing is offered that can't work.
-  if (u.state === 'unreachable') return line(`can't check for updates (private or unreachable) · ${u.repo}`);
+  else if (u.state === 'unreachable') state = line(`can't check for updates (private or unreachable) · ${u.repo}${at}`);
   // M6: the address now answers for another repository; nothing is offered.
-  if (u.state === 'repo_changed') return line(`the repository moved or changed owner · ${u.repo} · no update is offered: reinstall from its new address if you trust it`, 'warn');
-  if (u.state === 'rate_limited') return line("can't check for updates right now (GitHub's limit) · it tries again later", 'warn');
-  if (u.state === 'internet_off') return line(`can't check for updates · ${NEEDS_INTERNET_TEXT}`);
-  // not_checked: a GitHub install waits for the daily check; a zip install
-  // with a GitHub homepage is checked only when someone asks.
-  if (u.origin === 'homepage') {
-    return (
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Button icon="github" disabled={internetOff || checking}
-                title={internetOff ? NEEDS_INTERNET_TEXT : undefined}
-                onClick={() => onCheck(p.slug)}>
-          {checking ? 'checking…' : 'check GitHub for updates'}
-        </Button>
-        <span className="meta mono">{u.repo}</span>
-      </div>
-    );
-  }
-  return line(`not checked for updates yet · ${u.repo}`);
+  else if (u.state === 'repo_changed') state = line(`the repository moved or changed owner · ${u.repo} · no update is offered: reinstall from its new address if you trust it`, 'warn');
+  else if (u.state === 'rate_limited') state = line("can't check for updates right now (GitHub's limit) · try again later", 'warn');
+  else if (u.state === 'internet_off') state = line(`can't check for updates · ${NEEDS_INTERNET_TEXT}`);
+  else state = line(`not checked for updates · ${u.repo}`);
+  // Every answer here came from a click; the button asks again.
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <Button icon="refresh-cw" disabled={internetOff || checking}
+              title={internetOff ? NEEDS_INTERNET_TEXT : 'asks GitHub now'}
+              onClick={() => onCheck(p.slug)}>
+        {checking ? 'checking…' : 'Check for updates'}
+      </Button>
+      {state}
+    </div>
+  );
 };
 
 /* ---- One installed-plugin row --------------------------------- */
@@ -1091,9 +1102,9 @@ const PluginsPage = () => {
   const { data: updData, refresh: refreshUpdates } = useApiObject(
     '/api/plugins/updates', { eventTypes: ['plugins.changed'], quiet: true });
   const updates = (updData && updData.plugins) || {};
-  const hasAutoChecked = Object.values(updates).some((u) => u && u.origin === 'github');
-  // Plugins from a git link: checked only when someone clicks (1.6.0).
-  const hasGitSources = Object.values(updates).some((u) => u && u.origin === 'git');
+  // Plugins Check all covers: GitHub installs and git links. A zip with a
+  // GitHub homepage only by its own button.
+  const hasCheckable = Object.values(updates).some((u) => u && (u.origin === 'github' || u.origin === 'git'));
   const [checking, setChecking] = React.useState(null);  // null | '*' | slug
   // Returns the re-reads, so the restart card can wait for them (onSettled).
   const refresh = () => Promise.all([refreshList(), refreshVersion(), refreshUpdates()]);
@@ -1131,7 +1142,7 @@ const PluginsPage = () => {
     }
     catch (e) { reportMutationFailure(fire, 'enable', e); }
   };
-  // "check now" (admin, gated by the core): every GitHub install, or one plugin.
+  // "Check for updates" on one GitHub-sourced plugin (admin, gated by the core).
   const onCheckUpdates = async (slug = null) => {
     setChecking(slug || '*');
     try {
@@ -1150,7 +1161,7 @@ const PluginsPage = () => {
     try {
       const res = await apiPost(slug ? `/api/plugins/${slug}/check-source` : '/api/plugins/sources/check-all', {});
       const found = Object.values((res && res.plugins) || {})
-        .filter((u) => u.origin === 'git' && u.state === 'update_available');
+        .filter((u) => u.state === 'update_available');
       fire(found.length ? `${found.length} update${found.length === 1 ? '' : 's'} available` : 'checked for updates');
       refreshUpdates();
     }
@@ -1201,23 +1212,12 @@ const PluginsPage = () => {
       </Card>
 
       <Card title="installed" sub={`${plugins.length} plugin${plugins.length === 1 ? '' : 's'} registered`}
-            action={(hasAutoChecked || hasGitSources) && (
-              <div style={{ display: 'flex', gap: 8 }}>
-                {hasAutoChecked && (
-                  <Button icon="refresh-cw" disabled={internetOff || checking !== null}
-                          title={internetOff ? NEEDS_INTERNET_TEXT : 'ask GitHub now (it also checks once a day)'}
-                          onClick={() => onCheckUpdates(null)}>
-                    {checking === '*' ? 'checking…' : 'check GitHub for updates'}
-                  </Button>
-                )}
-                {hasGitSources && (
-                  <Button icon="refresh-cw" disabled={checking !== null}
-                          title="ask each plugin's git repo now, one at a time"
-                          onClick={() => onCheckSources(null)}>
-                    {checking === 'git*' ? 'checking…' : 'Check all'}
-                  </Button>
-                )}
-              </div>
+            action={hasCheckable && (
+              <Button icon="refresh-cw" disabled={checking !== null}
+                      title="asks each plugin's repo now, one at a time; nothing is checked by itself"
+                      onClick={() => onCheckSources(null)}>
+                {checking === 'git*' ? 'checking…' : 'Check all'}
+              </Button>
             )}>
         {plugins.length === 0 ? (
           <Empty title="no plugins installed"

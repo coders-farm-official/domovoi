@@ -928,7 +928,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     #   timer_watcher → routine_scheduler → playback_state_sweeper → media_plays_pruner →
     #   up_next_extender → music_listens_pruner →
     #   memory_extractor → lyrics_index → news_fetcher → wake_word_trainer →
-    #   podcast_feed_poller → calendar_feed_refresher → plugin_update_check →
+    #   podcast_feed_poller → calendar_feed_refresher →
     #   audiobook_indexer →
     #   room_book_positions →
     #   command_capture_pruner → support_session_pruner →
@@ -990,11 +990,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.workers.calendar_feed_refresher import CalendarFeedRefresher
 
     WORKERS.add_worker(CalendarFeedRefresher(), owner="core")
-    # Plugin update checks: a GitHub-installed plugin's repo, once a day,
-    # api.github.com only, never under "never" (workers/plugin_update_check.py).
-    from domovoi.workers.plugin_update_check import PluginUpdateChecker
-
-    WORKERS.add_worker(PluginUpdateChecker(), owner="core")
+    # No plugin update worker (owner decision 2026-12-09): plugin update
+    # checks run only when an admin clicks Check for updates or Check all
+    # (domovoi/plugins_runtime/update_check.py, git_source.py).
     # Update notices (1.5.0): a new signed Domovoi release, looked for once
     # a day and at start, only under the internet answer Yes and with
     # "Check for updates by itself" ticked (workers/update_notice_check.py).
