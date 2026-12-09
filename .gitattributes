@@ -53,6 +53,10 @@ native/domovoi-tor/vendor/** -text
 # checkout reads the same lines.
 android/native/domovoi-tor/** text eol=lf
 ios/Vendor/domovoi-tor/** text eol=lf
+# Calls from away's native library (native/domovoi-calls, under native/**
+# above): the same for what the apps hold its binaries to.
+android/native/domovoi-calls/** text eol=lf
+ios/Vendor/domovoi-calls/** text eol=lf
 # The iPhone's copy of the Tor crates' notices: published byte for byte on the
 # domovoi-tor release (release-assets.sh), as android/licences/** above.
 ios/licences/notices/domovoi-tor/** -text

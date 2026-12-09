@@ -1573,10 +1573,6 @@ class Settings(BaseSettings):
     # every 30 min (every 2 h when the internet answer is "sometimes"),
     # backing off after failures; never under "never".
     calendar_feed_tick_sec: float = 300.0
-    # Plugin update checks (domovoi/plugins_runtime/update_check.py): how
-    # often the checker looks for a plugin that is due. Each GitHub-installed
-    # plugin's repo is asked once a day; never under "never".
-    plugin_update_check_tick_sec: float = 3600.0
     # Update notices (domovoi/update_notice.py, 1.5.0): look for a new
     # signed Domovoi release once a day and at start, only when this is on
     # AND the internet answer is Yes (always). Nothing is ever installed by

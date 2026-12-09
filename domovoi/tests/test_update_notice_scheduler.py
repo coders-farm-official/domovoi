@@ -257,12 +257,12 @@ def test_the_kit_modules_never_import_the_update_check():
     assert out.stdout.strip() == ""
 
 
-def test_the_worker_is_registered_after_the_plugin_update_check():
+def test_the_worker_is_registered_after_the_calendar_feed_refresher():
     import inspect
 
     from domovoi import main
 
     src = inspect.getsource(main)
-    assert src.index("WORKERS.add_worker(PluginUpdateChecker()") < src.index("UpdateNoticeChecker()")
+    assert src.index("WORKERS.add_worker(CalendarFeedRefresher()") < src.index("UpdateNoticeChecker()")
     assert "settings_source=_update_notice_worker" in src
     assert UpdateNoticeChecker.requires_online is False and UpdateNoticeChecker.stub_suppressed is True

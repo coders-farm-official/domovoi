@@ -1200,7 +1200,7 @@ class PluginLoader:
         from domovoi.plugins_runtime.update_check import compare, parse_version
 
         slug = manifest.slug
-        if row.install_source not in ("zip", "github"):
+        if row.install_source not in ("zip", "github", "git"):
             return False
         have, ship = parse_version(row.version), parse_version(manifest.version)
         if have is None or ship is None:
@@ -1261,7 +1261,7 @@ class PluginLoader:
                               slug, old_dir, parked, e)
             raise
 
-        source = "GitHub" if row.install_source == "github" else "a zip"
+        source = {"github": "GitHub", "git": "a git repo"}.get(row.install_source, "a zip")
         log.info(
             "plugin %s: using the bundled %s (was installed from %s, %s)",
             slug, manifest.version, source, row.version,

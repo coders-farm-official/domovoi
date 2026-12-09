@@ -698,6 +698,67 @@
         }
       }
     },
+    "/api/plugins/sources/check-all": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Check All Sources",
+        "description": "**Check all** for plugins installed from a git link (one at a time,\none overall time limit). Admin-gated by the core; never automatic.",
+        "operationId": "check_all_sources_api_plugins_sources_check_all_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/{slug}/check-source": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Check Source",
+        "description": "**Check for updates** for one plugin installed from a git link\n(``git ls-remote --tags``, no code downloaded). Admin-gated by the\ncore; never automatic.",
+        "operationId": "check_source_api_plugins__slug__check_source_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/plugins/{slug}/purge-preview": {
       "get": {
         "tags": [

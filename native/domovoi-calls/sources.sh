@@ -1,0 +1,215 @@
+# shellcheck shell=bash
+# The pinned sources of libdomovoi_calls and how each is compiled, shared by
+# build-host.sh, build-android.sh and build-ios.sh (sourced, never run).
+#
+# Every source is a git submodule of the repository under third_party/, at
+# exactly the commit below (domovoi/tests/test_calls_native_pins.py holds
+# them together with the gitlinks). A build checks each: at the pin, with no
+# local change. A checkout without the submodules (`git submodule update
+# --init native/domovoi-calls` fetches them) gets each one cloned at its pin
+# into target/sources/ instead, unless DC_NO_FETCH=1 (F-Droid: the
+# submodules are there).
+#
+# The versions are the house's: libudx is the commit udx-native 1.22.2 (the
+# helper's package-lock.json) builds, libuv the release that libudx commit
+# asks for, libsodium the commit sodium-native 5.2.2 builds, and libopus the
+# release the helper's own codec is (scripts/dev/fh_direct_opus.sh; the git
+# tag's celt/, silk/, src/ and include/ files are byte for byte the release
+# tarball's, SHA-256 65c1d2f7...a7ce1, which that script pins).
+#
+# No CMake: each library's own source list (its CMakeLists or .mk files at
+# the pin) is written out below, compiled with fixed flags, in a fixed
+# order, so a build anywhere with the pinned compiler gives the same bytes.
+
+DC_VERSION=1.0.0
+
+#   name | repository | commit | what it is
+DC_PINS=(
+  "libsodium|https://github.com/jedisct1/libsodium|79a59b7a0ace344ccf02e82e8609c88974e76a3b|libsodium 1.0.21 (ISC), the commit sodium-native 5.2.2 builds"
+  "opus|https://github.com/xiph/opus|ddbe48383984d56acd9e1ab6a090c54ca6b735a6|libopus 1.5.2 (BSD-3-Clause), tag v1.5.2"
+  "libuv|https://github.com/libuv/libuv|5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b|libuv 1.51.0 (MIT), tag v1.51.0"
+  "libudx|https://github.com/holepunchto/libudx|040a316f300aa47ed5223de53eea91d90d00748b|libudx (Apache-2.0), the commit udx-native 1.22.2 builds"
+)
+
+dc_die() {
+  echo "domovoi-calls: $*" >&2
+  exit 1
+}
+
+# dc_sources HERE: sets DC_SRC_<name> for each pin, checked.
+dc_sources() {
+  local here=$1 spec name url commit desc dir var head
+  for spec in "${DC_PINS[@]}"; do
+    IFS='|' read -r name url commit desc <<<"$spec"
+    var=DC_SRC_$(echo "$name" | tr '[:lower:]' '[:upper:]')
+    dir=$here/third_party/$name
+    if [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+      git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 \
+        || dc_die "$name: $dir has files but is no git checkout, so its commit can't be checked"
+      head=$(git -C "$dir" rev-parse HEAD)
+      [ "$head" = "$commit" ] \
+        || dc_die "$name: the submodule at $dir is at $head, not the pinned $commit (git submodule update --init native/domovoi-calls)"
+      [ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ] \
+        || dc_die "$name: the submodule at $dir has local changes"
+    else
+      [ "${DC_NO_FETCH:-0}" = 1 ] && dc_die "$name: no source (git submodule update --init native/domovoi-calls)"
+      dir=$here/target/sources/$name
+      if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        git -C "$dir" init -q
+        git -C "$dir" fetch -q --depth 1 "$url" "$commit"
+        git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+      fi
+      [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ] || dc_die "$name: couldn't fetch $commit"
+    fi
+    printf -v "$var" '%s' "$dir"
+  done
+}
+
+# A make variable's .c files from one of libopus's .mk lists.
+_dc_mk() {
+  sed -n "/^$2 = \\\\\$/,/^\$/p" "$1" | grep '\.c' | tr -d ' \t\\'
+}
+
+# dc_list PLATFORM: "group path" lines (group: sodium, opus, uv, udx, dc),
+# PLATFORM android, ios, macos or linux (the last two: tests).
+dc_list() {
+  local platform=$1 f
+  (cd "$DC_SRC_LIBSODIUM" && find src/libsodium -name '*.c' | LC_ALL=C sort) | sed 's/^/sodium /'
+  for f in $(_dc_mk "$DC_SRC_OPUS/celt_sources.mk" CELT_SOURCES) \
+    $(_dc_mk "$DC_SRC_OPUS/silk_sources.mk" SILK_SOURCES) \
+    $(_dc_mk "$DC_SRC_OPUS/silk_sources.mk" SILK_SOURCES_FLOAT) \
+    $(_dc_mk "$DC_SRC_OPUS/opus_sources.mk" OPUS_SOURCES) \
+    $(_dc_mk "$DC_SRC_OPUS/opus_sources.mk" OPUS_SOURCES_FLOAT); do
+    echo "opus $f"
+  done
+  # libuv's CMakeLists.txt: the common and unix sources, then Android's
+  # (as Linux, plus getentropy) or Apple's.
+  for f in fs-poll idna inet random strscpy strtok thread-common threadpool timer uv-common \
+    uv-data-getter-setters version unix/async unix/core unix/dl unix/fs unix/getaddrinfo \
+    unix/getnameinfo unix/loop-watcher unix/loop unix/pipe unix/poll unix/process \
+    unix/random-devurandom unix/signal unix/stream unix/tcp unix/thread unix/tty unix/udp unix/proctitle; do
+    echo "uv src/$f.c"
+  done
+  case $platform in
+    android)
+      for f in linux procfs-exepath random-getentropy random-getrandom random-sysctl-linux; do echo "uv src/unix/$f.c"; done ;;
+    linux)
+      for f in linux procfs-exepath random-getrandom random-sysctl-linux; do echo "uv src/unix/$f.c"; done ;;
+    ios | macos)
+      for f in bsd-ifaddrs kqueue random-getentropy darwin-proctitle darwin fsevents; do echo "uv src/unix/$f.c"; done ;;
+    *) dc_die "unknown platform $platform" ;;
+  esac
+  for f in cirbuf endian queue udx udx_rate udx_sack_tree udx_stream_table win_filter win_filter_f64 udx_bbr io_posix; do
+    echo "udx src/$f.c"
+  done
+  for f in dc_crypto dc_link dc_call dc_opus; do echo "dc src/$f.c"; done
+  [ "$platform" = android ] && echo "dc src/dc_jni.c"
+  return 0
+}
+
+# dc_cflags GROUP PLATFORM ARCH GEN: the group's flags (after the common ones).
+# ARCH: arm64, armv7, x86_64, x86. GEN: the build's generated headers.
+dc_cflags() {
+  local group=$1 platform=$2 arch=$3 gen=$4
+  case $group in
+    sodium)
+      echo "-I$DC_SRC_LIBSODIUM/src/libsodium/include/sodium -I$gen/include/sodium -I$gen/include -I$DC_SRC_LIBSODIUM/src/libsodium/include"
+      echo "-fno-strict-aliasing -fwrapv -flax-vector-conversions -Wno-everything"
+      # sodium-native 5.2.2's CMakeLists.txt, without its x86-64 assembly
+      echo "-DSODIUM_STATIC=1 -D_GNU_SOURCE=1 -DCONFIGURED=1 -DHAVE_ATOMIC_OPS=1 -DHAVE_C11_MEMORY_FENCES=1"
+      echo "-DHAVE_GCC_MEMORY_FENCES=1 -DHAVE_INLINE_ASM=1 -DHAVE_INTTYPES_H=1 -DHAVE_STDINT_H=1 -DNATIVE_LITTLE_ENDIAN=1"
+      echo "-DTLS=_Thread_local -DHAVE_CLOCK_GETTIME=1 -DHAVE_GETPID=1 -DHAVE_MADVISE=1 -DHAVE_MLOCK=1 -DHAVE_MMAP=1"
+      echo "-DHAVE_MPROTECT=1 -DHAVE_NANOSLEEP=1 -DHAVE_POSIX_MEMALIGN=1 -DHAVE_PTHREAD=1 -DHAVE_RAISE=1 -DHAVE_SYSCONF=1"
+      echo "-DHAVE_SYS_MMAN_H=1 -DHAVE_SYS_PARAM_H=1 -DHAVE_WEAK_SYMBOLS=1 -DHAVE_CATCHABLE_ABRT=1 -DHAVE_CATCHABLE_SEGV=1"
+      case $platform in
+        ios | macos)
+          echo "-DHAVE_ARC4RANDOM=1 -DHAVE_ARC4RANDOM_BUF=1 -DHAVE_SAFE_ARC4RANDOM=1 -DHAVE_MEMSET_S=1 -DHAVE_PTHREAD_PRIO_INHERIT=1" ;;
+        android | linux)
+          echo "-DHAVE_PTHREAD_PRIO_INHERIT=1" ;;
+      esac
+      case $arch in
+        arm64) echo "-DHAVE_TI_MODE=1 -DHAVE_ARMCRYPTO=1" ;;
+        x86_64)
+          echo "-DHAVE_TI_MODE=1 -DHAVE_CPUID=1 -DHAVE_RDRAND=1 -DHAVE_EMMINTRIN_H=1 -DHAVE_PMMINTRIN_H=1 -DHAVE_TMMINTRIN_H=1"
+          echo "-DHAVE_SMMINTRIN_H=1 -DHAVE_WMMINTRIN_H=1 -DHAVE_AVXINTRIN_H=1 -DHAVE_AVX2INTRIN_H=1 -DHAVE_AVX512FINTRIN_H=1" ;;
+      esac ;;
+    opus)
+      # The house's build (fh_direct_opus.sh): float, no intrinsics, no DNN
+      # (no DRED, OSCE or deep PLC), hardening on (CMake's default).
+      echo "-I$DC_SRC_OPUS/include -I$DC_SRC_OPUS/celt -I$DC_SRC_OPUS/silk -I$DC_SRC_OPUS/silk/float -I$DC_SRC_OPUS/src"
+      echo "-DOPUS_BUILD -DVAR_ARRAYS -DENABLE_HARDENING -DHAVE_LRINT -DHAVE_LRINTF -DPACKAGE_VERSION=\\\"1.5.2\\\" -Wno-everything" ;;
+    uv)
+      echo "-I$DC_SRC_LIBUV/include -I$DC_SRC_LIBUV/src -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -Wno-everything"
+      case $platform in
+        android) echo "-D_GNU_SOURCE" ;;
+        linux) echo "-D_GNU_SOURCE -D_POSIX_C_SOURCE=200112" ;;
+        ios | macos) echo "-D_DARWIN_UNLIMITED_SELECT=1 -D_DARWIN_USE_64_BIT_INODE=1" ;;
+      esac ;;
+    udx)
+      echo "-std=gnu11 -I$DC_SRC_LIBUDX/include -I$DC_SRC_LIBUV/include -Wno-everything"
+      case $platform in android | linux) echo "-D_GNU_SOURCE" ;; esac
+      ;;
+    dc)
+      echo "-std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Iinclude -Isrc"
+      echo "-I$DC_SRC_LIBSODIUM/src/libsodium/include -I$DC_SRC_LIBSODIUM/src/libsodium/include/sodium -I$gen/include -I$DC_SRC_OPUS/include"
+      echo "-I$DC_SRC_LIBUV/include -I$DC_SRC_LIBUDX/include -DSODIUM_STATIC=1"
+      echo "-DDC_LIBUDX_COMMIT=\\\"$(echo "${DC_PINS[3]}" | cut -d'|' -f3 | cut -c1-7)\\\"" ;;
+  esac
+}
+
+# dc_compile HERE OUT PLATFORM ARCH CC CFLAGS...: every source into OUT/obj/,
+# in parallel, through a generated Makefile; lists the objects, in order, in
+# OUT/objects.txt.
+dc_compile() {
+  local here=$1 out=$2 platform=$3 arch=$4 cc=$5
+  shift 5
+  local common="$*" gen=$out/gen group path obj src mk jobs
+  mkdir -p "$out/obj" "$gen/include/sodium"
+  # libsodium's version.h, as sodium-native writes it (builds/msvc/version.h)
+  cp "$DC_SRC_LIBSODIUM/builds/msvc/version.h" "$gen/include/sodium/version.h"
+  mk=$out/build.mk
+  : >"$mk"
+  : >"$out/objects.txt"
+  # (bash 3.2 on a Mac: no associative arrays)
+  local F_sodium F_opus F_uv F_udx F_dc gf
+  for group in sodium opus uv udx dc; do
+    printf -v "F_$group" '%s' "$(dc_cflags "$group" "$platform" "$arch" "$gen" | tr '\n' ' ')"
+  done
+  {
+    echo ".SUFFIXES:"
+    echo "all:"
+  } >>"$mk"
+  while read -r group path; do
+    case $group in
+      sodium) src=$DC_SRC_LIBSODIUM/$path ;;
+      opus) src=$DC_SRC_OPUS/$path ;;
+      uv) src=$DC_SRC_LIBUV/$path ;;
+      udx) src=$DC_SRC_LIBUDX/$path ;;
+      dc) src=$here/$path ;;
+    esac
+    obj=$out/obj/$group/${path//\//_}
+    obj=${obj%.c}.o
+    gf=F_$group
+    echo "$obj" >>"$out/objects.txt"
+    {
+      echo "all: $obj"
+      echo "$obj: $src"
+      printf '\t@mkdir -p %s && %s %s %s -c %s -o %s\n' "$(dirname "$obj")" "$cc" "$common" "${!gf}" "$src" "$obj"
+    } >>"$mk"
+  done < <(dc_list "$platform")
+  jobs=$( (sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4) | head -1)
+  (cd "$here" && make -s -j"$jobs" -f "$mk" all) || dc_die "compiling for $platform $arch failed"
+}
+
+# The prefix maps that keep build paths out of the binaries.
+dc_prefix_maps() {
+  local here=$1 out=$2 spec name
+  echo "-ffile-prefix-map=$here=/domovoi-calls -ffile-prefix-map=$out=/build"
+  for spec in "${DC_PINS[@]}"; do
+    name=$(echo "$spec" | cut -d'|' -f1)
+    local var=DC_SRC_$(echo "$name" | tr '[:lower:]' '[:upper:]')
+    echo "-ffile-prefix-map=${!var}=/third_party/$name"
+  done
+}
