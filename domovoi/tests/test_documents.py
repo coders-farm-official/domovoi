@@ -294,6 +294,79 @@ def test_text_roundtrip_and_binary_guard(docs_dir):
         assert binary.json()["reason"] == "binary"
 
 
+def test_a_big_zip_is_written_to_a_temp_file_not_memory(docs_dir, monkeypatch):
+    """OPS-5: the bulk download used to build the whole archive in an
+    io.BytesIO. It now goes into a temporary file, written a block at a
+    time, sent from there with the same headers, and the file is gone
+    once sent. The archive is still right: every file, same-name files
+    from two folders both kept, an escaping or missing path skipped."""
+    import os
+    import tempfile
+
+    big = [os.urandom(3 * 1024 * 1024) for _ in range(3)]   # incompressible
+    (docs_dir / "sub").mkdir()
+    (docs_dir / "one.bin").write_bytes(big[0])
+    (docs_dir / "two.bin").write_bytes(big[1])
+    (docs_dir / "sub" / "one.bin").write_bytes(big[2])
+    (docs_dir / "note.md").write_text("small", encoding="utf-8")
+
+    made: list = []
+    writes: list[int] = []
+    real = tempfile.TemporaryFile
+
+    def recording(*a, **k):
+        f = real(*a, **k)
+        made.append(f)
+        write = f.write
+
+        def counted(b):
+            writes.append(len(b))
+            return write(b)
+
+        f.write = counted
+        return f
+
+    monkeypatch.setattr(docs.tempfile, "TemporaryFile", recording)
+    with _client() as c:
+        z = c.post("/api/documents/download-zip", json={
+            "rel_paths": ["one.bin", "two.bin", "sub/one.bin", "note.md", "../escape.md", "missing.md"],
+        })
+    assert z.status_code == 200, z.text
+    assert z.headers["content-type"] == "application/zip"
+    assert z.headers["content-disposition"] == 'attachment; filename="documents.zip"'
+    assert int(z.headers["content-length"]) == len(z.content) > 9 * 1024 * 1024
+    # One temp file, written in blocks (never the 9 MB archive in one go),
+    # and closed (so deleted) after the answer.
+    assert len(made) == 1 and made[0].closed
+    # (a little over the archive's size: each member's header is written
+    # again once its sizes are known)
+    assert writes and max(writes) < 1024 * 1024 and sum(writes) >= len(z.content)
+    if isinstance(made[0].name, str):
+        assert not os.path.exists(made[0].name)
+    arc = zipfile.ZipFile(io.BytesIO(z.content))
+    assert sorted(arc.namelist()) == ["note.md", "one (2).bin", "one.bin", "two.bin"]
+    assert arc.read("one.bin") == big[0] and arc.read("two.bin") == big[1]
+    assert arc.read("one (2).bin") == big[2] and arc.read("note.md") == b"small"
+    assert arc.testzip() is None
+
+
+def test_an_empty_zip_selection_leaves_no_temp_file(docs_dir, monkeypatch):
+    import tempfile
+
+    made: list = []
+    real = tempfile.TemporaryFile
+
+    def recording(*a, **k):
+        made.append(real(*a, **k))
+        return made[-1]
+
+    monkeypatch.setattr(docs.tempfile, "TemporaryFile", recording)
+    with _client() as c:
+        z = c.post("/api/documents/download-zip", json={"rel_paths": ["missing.md", "../x.md"]})
+    assert z.status_code == 404
+    assert len(made) == 1 and made[0].closed
+
+
 def test_zip_and_delete(docs_dir):
     (docs_dir / "a.md").write_text("a", encoding="utf-8")
     (docs_dir / "b.md").write_text("b", encoding="utf-8")

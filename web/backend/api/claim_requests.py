@@ -523,7 +523,7 @@ def _too_many_from_here() -> ClaimRefused:
     return ClaimRefused(429, {
         "detail": ("too many asks to add someone new from this network address: "
                    "wait an hour and try again, or ask an admin"),
-        "code": "too_many_requests",
+        "code": "too_many_from_here",
     })
 
 
@@ -754,14 +754,10 @@ async def _ask_new_person(
         })
     if await _rate_limited(s, ident):
         raise _too_many()
-    # Per asking address, whatever device id it asks under (R8-MAIN151-3).
-    source = request_source(request)
-    if not NEW_PERSON_SOURCE_LIMITER.has_room(source):
-        raise _too_many_from_here()
+    # The per-address limit was taken in :func:`ask`, before any of this.
     if await self_add_on(s):
         # Self-add: the person now, and the device theirs, as a claim of an
         # unclaimed person would be.
-        NEW_PERSON_SOURCE_LIMITER.allow(source)
         pid = await people.create(name=name)
         key = await devices_api.apply_claim(s, ident, pid, devices_api.ClaimDecision(None, mint=True))
         # Its chats from while it was nobody's are the new person's.
@@ -793,7 +789,6 @@ async def _ask_new_person(
                         platform=dev[2], key_hash=None, proposed_name=name)
     if row is None:  # pragma: no cover — a racing ask won
         raise _closed()
-    NEW_PERSON_SOURCE_LIMITER.allow(source)
     log.info("claim request %s: device %s asks to add someone new", row[0], ident)
     return _asker_view(row), 201, [_asked(None, row[0])]
 
@@ -803,8 +798,9 @@ async def _ask_new_person(
     responses={200: {"description": "a request for the same person is already waiting: that one"},
                403: {"description": '{"detail", "code"}: claim_needs_admin, claim_blocked, claim_key_required'},
                409: {"description": '{"detail", "code"}: claim_not_needed, shared_screen, claim_request_pending'},
-               429: {"description": '{"detail", "code"}: too_many_requests (this device, or this address '
-                                    'for "Someone new"), too_many_waiting ("Someone new" asks, house-wide)'}},
+               429: {"description": '{"detail", "code"}: too_many_requests (this device), too_many_from_here '
+                                    '("Someone new" asks from this address), too_many_waiting ("Someone new" '
+                                    'asks, house-wide)'}},
 )
 async def ask(device_id: str, body: ClaimAsk, request: Request, response: Response) -> dict[str, Any]:
     """Ask the person's devices (CLAIM-APPROVAL.md §2.2): ``{person_id}``
@@ -813,16 +809,33 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
     ``device_key`` once (inactive until approved; a browser gets it as the
     HttpOnly cookie too)."""
     ident = devices_api._validate_id(device_id)
-    await _expire_now(request)
+    # "Someone new", per asking address whatever device id it asks under
+    # (R8-MAIN151-3): the place is taken BEFORE any database work, so a
+    # burst from one address can't all pass the check before the first is
+    # counted, and given back below unless an ask was made.
+    source = request_source(request)
+    stamp: float | None = None
+    if body.kind == "new_person":
+        stamp = NEW_PERSON_SOURCE_LIMITER.reserve(source)
+        if stamp is None:
+            raise _too_many_from_here()
+    made = False
     key: str | None = None
-    async with session_scope() as s:
-        await _require_tables(s)
-        if body.kind == "device_key":
-            view, status, events, key = await _ask_device_key(s, ident, request)
-        elif body.kind == "new_person":
-            view, status, events = await _ask_new_person(s, ident, body.name, request)
-        else:
-            view, status, events = await _ask_claim(s, ident, body.person_id, request)
+    try:
+        await _expire_now(request)
+        async with session_scope() as s:
+            await _require_tables(s)
+            if body.kind == "device_key":
+                view, status, events, key = await _ask_device_key(s, ident, request)
+            elif body.kind == "new_person":
+                view, status, events = await _ask_new_person(s, ident, body.name, request)
+            else:
+                view, status, events = await _ask_claim(s, ident, body.person_id, request)
+        # Committed: a new ask (or a self-add) is made.
+        made = status == 201
+    finally:
+        if stamp is not None and not made:
+            NEW_PERSON_SOURCE_LIMITER.release(source, stamp)
     await _send(request, events)
     if key is not None:
         devices_api._remember_device_key(response, key)
@@ -1303,8 +1316,9 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
 @admin_router.get("/claim-requests", dependencies=[Depends(require_admin_read)])
 async def admin_list(request: Request) -> dict[str, Any]:
     """The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`
-    of them (``total`` says how many wait; R8-MAIN151-3), and every block
-    still running (§3)."""
+    of them (``total`` says how many wait; R8-MAIN151-3, and
+    ``new_person_waiting`` how many of those are "Someone new" asks), and
+    every block still running (§3)."""
     await _expire_now(request)
     async with session_scope() as s:
         await _require_tables(s)
@@ -1321,6 +1335,8 @@ async def admin_list(request: Request) -> dict[str, Any]:
             total = int((await s.execute(
                 text("SELECT COUNT(*) FROM claim_requests WHERE status = 'pending' AND expires_at > now()"),
             )).scalar_one())
+        # For "no to all" (its confirm names how many it would decline).
+        new_waiting = await _new_person_waiting(s)
         blocks = (await s.execute(
             text(
                 "SELECT b.person_id, p.name, b.device_id, d.name, b.until FROM claim_blocks b "
@@ -1331,11 +1347,43 @@ async def admin_list(request: Request) -> dict[str, Any]:
     return {
         "requests": [{**_approver_view(r), "person_name": r[16]} for r in rows],
         "total": total,
+        "new_person_waiting": new_waiting,
         "blocks": [
             {"person_id": b[0], "person_name": b[1], "device_id": b[2], "device_name": b[3], "until": _iso(b[4])}
             for b in blocks
         ],
     }
+
+
+@admin_router.post(
+    "/claim-requests/decline-new", dependencies=[Depends(require_admin_mutation)],
+    responses={403: {"description": '{"detail", "code": "claim_needs_admin"}: not a live admin Bearer'}},
+)
+async def admin_decline_new(request: Request) -> dict[str, Any]:
+    """An admin's "no to all": every waiting "Someone new" (``new_person``)
+    ask is declined at once, ``{declined: N}``. The other kinds wait on.
+    The single answer's tier: a live admin Bearer, never the pre-setup
+    window. A "Someone new" no blocks nothing (it names no person), as a
+    single one doesn't; each asker hears ``claim_request_answered``."""
+    if not await _admin(request, read=False):
+        raise _needs_admin("only an admin, signed in, can say no to every waiting ask")
+    await _expire_now(request)
+    async with session_scope() as s:
+        await _require_tables(s)
+        rows = (await s.execute(
+            text(
+                "UPDATE claim_requests SET status = 'denied', answered_by_device_id = NULL, "
+                "answered_by_name = NULL, answered_by_admin = true, answered_at = now() "
+                "WHERE kind = 'new_person' AND status = 'pending' AND expires_at > now() "
+                "RETURNING id, asker_device_id"
+            ),
+        )).all()
+    events: list[tuple[str, dict[str, Any]]] = []
+    for rid, asker in rows:
+        events += [_answered(rid, asker), _asked(None, rid)]
+    await _send(request, events)
+    log.info("an admin said no to all %d waiting \"Someone new\" asks", len(rows))
+    return {"declined": len(rows)}
 
 
 @admin_router.delete("/claim-blocks/{person_id}/{device_id}", dependencies=[Depends(require_admin_mutation)])

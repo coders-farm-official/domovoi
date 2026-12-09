@@ -129,6 +129,74 @@ async def test_the_sweeper_waits_before_its_first_sweep_and_stops_cleanly(monkey
     assert task.done() and cr._sweeper is None
 
 
+@pytest.mark.asyncio
+async def test_the_per_address_place_is_taken_before_the_database_work(monkeypatch) -> None:
+    """R8-MAIN151-3 follow-up: "Someone new" asks sent all at once from one
+    address get exactly the limit through, because each takes its place
+    before its first await; an ask that comes to nothing (a refusal, the
+    same ask again) gives its place back. No database: the work inside is
+    a stand-in that yields to the others."""
+    import asyncio
+    import contextlib
+
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    from domovoi.admin_auth import SlidingWindowLimiter
+
+    limiter = SlidingWindowLimiter(2, 3600)
+    monkeypatch.setattr(cr, "NEW_PERSON_SOURCE_LIMITER", limiter)
+    entered: list[str] = []
+
+    async def nothing(*a, **k) -> None:
+        await asyncio.sleep(0)
+
+    @contextlib.asynccontextmanager
+    async def fake_scope():
+        await asyncio.sleep(0)
+        yield object()
+
+    async def fake_ask(s, ident, name, request):
+        entered.append(ident)
+        await asyncio.sleep(0.01)  # the database work, every ask in it at once
+        if name == "Sam":
+            raise cr._person_exists([(1, "Sam")])
+        if name == "again":
+            return {}, 200, []
+        return {}, 201, []
+
+    monkeypatch.setattr(cr, "_expire_now", nothing)
+    monkeypatch.setattr(cr, "_require_tables", nothing)
+    monkeypatch.setattr(cr, "_send", nothing)
+    monkeypatch.setattr(cr, "session_scope", fake_scope)
+    monkeypatch.setattr(cr, "_ask_new_person", fake_ask)
+
+    def req() -> Request:
+        return Request({"type": "http", "method": "POST", "path": "/", "headers": [],
+                        "client": ("10.0.0.7", 5000), "query_string": b""})
+
+    async def one(i: int, name: str) -> int:
+        try:
+            r = Response()
+            await cr.ask(f"phone-{i}", cr.ClaimAsk(kind="new_person", name=name), req(), r)
+            return r.status_code
+        except cr.ClaimRefused as e:
+            return e.status_code
+
+    got = await asyncio.gather(*(one(i, f"Robin {i}") for i in range(6)))
+    assert sorted(got) == [201, 201, 429, 429, 429, 429], got
+    assert len(entered) == 2                 # the refused four never reached the database
+    with pytest.raises(cr.ClaimRefused) as refused:
+        await cr.ask("phone-6", cr.ClaimAsk(kind="new_person", name="Robin 6"), req(), Response())
+    assert refused.value.body["code"] == "too_many_from_here"   # not the per-device code
+    # Refused or repeated further in: the place comes back.
+    limiter.reset()
+    assert await one(7, "Sam") == 409 and await one(8, "again") == 200
+    assert sum(len(v) for v in limiter._hits.values()) == 0
+    assert await one(9, "Robin 9") == 201
+    assert sum(len(v) for v in limiter._hits.values()) == 1
+
+
 def test_person_names_are_cleaned() -> None:
     assert cr.clean_person_name("  Sam   Lee ") == "Sam Lee"
     for bad in ("", "   ", "a\x00b", "x" * 61):
@@ -963,10 +1031,104 @@ async def test_someone_new_asks_are_limited_per_address(_db, clean, monkeypatch)
             assert (await _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}")).status_code == 201
         r = await _ask(phones[2], "phone-2", kind="new_person", name="Robin 2")
         assert r.status_code == 429, r.text
-        assert r.json()["code"] == "too_many_requests" and "network address" in r.json()["detail"]
+        assert r.json()["code"] == "too_many_from_here" and "network address" in r.json()["detail"]
         assert (await _sql("SELECT COUNT(*) FROM claim_requests")).scalar() == 2
     finally:
         await _close(*phones)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_burst_from_one_address_gets_exactly_the_limit_through(_db, clean, monkeypatch) -> None:
+    """The per-address place is taken before any database work, so asks
+    sent all at once can't each pass the check before the first is
+    counted. The names lock (which happens to serialise the asks further
+    in) is switched off here, so only the reservation holds the line; and
+    an ask refused further in gives its place back."""
+    import asyncio
+
+    from domovoi.admin_auth import SlidingWindowLimiter
+    from domovoi.db.repositories import PeopleRepository
+
+    async def no_lock(self) -> None:
+        return None
+
+    limiter = SlidingWindowLimiter(2, 3600)
+    monkeypatch.setattr(cr, "NEW_PERSON_SOURCE_LIMITER", limiter)
+    _, token = await _house()
+    phones = await _new_phones(token, 5)
+    monkeypatch.setattr(PeopleRepository, "lock_names", no_lock)
+    try:
+        rs = await asyncio.gather(*(
+            _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}") for i in range(5)
+        ))
+        codes = sorted(r.status_code for r in rs)
+        assert codes == [201, 201, 429, 429, 429], [r.text for r in rs]
+        assert {r.json()["code"] for r in rs if r.status_code == 429} == {"too_many_from_here"}
+        assert (await _sql("SELECT COUNT(*) FROM claim_requests")).scalar() == 2
+        assert sum(len(v) for v in limiter._hits.values()) == 2
+    finally:
+        await _close(*phones)
+    # A refusal further in (the name is a person's already) spends nothing.
+    limiter.reset()
+    await _people("Sam")
+    async with _dev(token, "phone-x") as x:
+        await _reg(x, "phone-x")
+        r = await _ask(x, "phone-x", kind="new_person", name="Sam")
+        assert r.status_code == 409 and r.json()["code"] == "person_exists", r.text
+    assert sum(len(v) for v in limiter._hits.values()) == 0
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_an_admin_says_no_to_every_waiting_someone_new(_db, clean, rec) -> None:
+    """"No to all": every waiting new_person ask declined at once, only
+    those (a claim ask waits on), the count returned; an admin's live
+    Bearer only, as a single answer."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    phones = await _new_phones(token, 3)
+    one, two = await _linked_pair(token, sam)
+    try:
+        for i in range(3):
+            assert (await _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}")).status_code == 201
+        claim = (await _ask(two, "phone-two", person_id=sam)).json()["id"]
+        # One that already ran out stays as it is.
+        await _sql("UPDATE claim_requests SET expires_at = now() - interval '1 second' "
+                   "WHERE asker_device_id = 'phone-2'")
+        async with web_client(headers={**RW, **bearer(admin)}) as adm:
+            listed = (await adm.get("/api/admin/claim-requests")).json()
+            assert listed["new_person_waiting"] == 2 and listed["total"] == 3
+            # Not the household's, nor a device of the person's.
+            for c in (phones[0], one):
+                r = await c.post("/api/admin/claim-requests/decline-new", json={})
+                assert r.status_code in (401, 403), r.text
+            assert (await _sql("SELECT COUNT(*) FROM claim_requests WHERE status = 'denied'")).scalar() == 0
+            rec.events.clear()
+            r = await adm.post("/api/admin/claim-requests/decline-new", json={})
+            assert r.status_code == 200 and r.json() == {"declined": 2}, r.text
+            again = await adm.post("/api/admin/claim-requests/decline-new", json={})
+            assert again.json() == {"declined": 0}
+            assert (await adm.get("/api/admin/claim-requests")).json()["new_person_waiting"] == 0
+        rows = dict((await _sql("SELECT asker_device_id, status FROM claim_requests")).all())
+        assert rows["phone-0"] == rows["phone-1"] == "denied"
+        assert rows["phone-2"] == "expired" and rows["phone-two"] == "pending"
+        assert (await _sql("SELECT answered_by_admin FROM claim_requests WHERE asker_device_id = 'phone-0'")).scalar()
+        assert (await _sql("SELECT COUNT(*) FROM claim_blocks")).scalar() == 0
+        assert {e["device_id"] for e in rec.of("claim_request_answered")} == {"phone-0", "phone-1"}
+        _no_names(rec.events, "Robin")
+        # The asker's ask is no longer open.
+        assert (await phones[0].get("/api/devices/phone-0/claim-requests")).json() == []
+        assert (await _sql("SELECT status FROM claim_requests WHERE id = :i", i=claim)).scalar() == "pending"
+    finally:
+        await _close(*phones, one, two)
+
+
+def test_the_admin_card_has_no_to_all() -> None:
+    page = (REPO / "web" / "static" / "claim_approval.jsx").read_text(encoding="utf-8")
+    assert "'/api/admin/claim-requests/decline-new'" in page
+    assert "Say no to all ${n} waiting ${n === 1 ? 'ask' : 'asks'} to add someone new?" in page
+    assert "askConfirm(ask, { confirmLabel: 'Say no to all' })" in page
 
 
 @requires_db
