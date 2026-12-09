@@ -510,6 +510,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
                            "This plugin was updated and its new version waits for a restart, so its cleanup "
                            "can't run yet. Restart Domovoi (Settings → System), then uninstall it again. Or "
                            "remove it without running its cleanup.", "plugins"),
+    "source_change": _e("This plugin came from GitHub",
+                        "A plugin installed from GitHub can only be updated from GitHub, so a link to "
+                        "another place can't replace it. To move it, uninstall it (you can keep its data) "
+                        "and install it again from the new link.", "plugins"),
     "repo_changed": _e("The plugin's repository moved or changed owner",
                        "Its GitHub repository isn't the one it was installed from, so no update is installed "
                        "from it. Reinstall the plugin from its new address if you trust it.", "plugins"),
