@@ -432,6 +432,10 @@ async def test_hanging_up_while_an_ask_first_room_rings_stops_the_ringing(db_ses
     await asyncio.wait_for(task, 3)  # not the 30 s ring
     assert room.dropin_peer is None
     assert calls.phone_leg_id("dad-phone") not in app.state.pending_dropins
+    # Testing F-8: an unopened call from away is logged as the away path too.
+    async with session_scope() as s:
+        rows = (await s.execute(text("SELECT kind, status, via FROM dropin_calls"))).all()
+    assert [tuple(r) for r in rows] == [("phone_room", "missed", "direct")]
 
 
 @requires_db
@@ -481,12 +485,14 @@ async def test_two_media_for_one_call_dont_collide(db_session, monkeypatch, sent
     doc = _req(_media_doc(call_id, [_c("8.8.8.8")]))
     first = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", doc, ring_only=False))
     second = asyncio.ensure_future(calls_away.handle(7, 4, "dad-phone", doc, ring_only=False))
-    assert await _wait(lambda: any(s[1] == 4 and s[2] == "err" for s in sent))
-    assert next(s for s in sent if s[1] == 4)[3]["code"] == "busy"
+    # Whichever reaches the media first runs it; the other is refused busy.
+    errs = lambda: [s for s in sent if s[1] in (3, 4) and s[2] == "err"]  # noqa: E731
+    assert await _wait(lambda: len(errs()) == 1)
+    assert errs()[0][3]["code"] == "busy"
     assert helper.ops().count("prepare") == 1
-    await second
     calls_away_media.cancel(call_id, "ended")
-    await asyncio.wait_for(first, 3)
+    await asyncio.wait_for(asyncio.gather(first, second), 3)
+    assert len(errs()) == 1
 
 
 @requires_db
@@ -507,9 +513,13 @@ async def test_an_away_answer_that_runs_out_of_time_says_from_where_they_are(db_
                                                    _req(_media_doc(call.call_id, [_c("8.8.8.8")])),
                                                    ring_only=False))
     assert await _wait(lambda: "Dad answered, but the call couldn't connect from where they are." in room.said)
+    assert "Dad answered." not in room.said  # never promised
     calls_away_media.cancel(call.call_id, "ended")
     await asyncio.wait_for(task, 3)
     assert calls_away._state(app).media_tries == {} or call.call_id not in calls.registry(app).calls
+    async with session_scope() as s:
+        rows = (await s.execute(text("SELECT kind, via FROM dropin_calls"))).all()
+    assert [tuple(r) for r in rows] == [("room_person", "direct")]
 
 
 @requires_db
@@ -546,3 +556,53 @@ def test_the_helper_image_carries_libopus_notice():
     vendor = (scripts / "fh_direct_vendor.sh").read_text(encoding="utf-8")
     assert 'fh_direct_opus.sh" "$HELPER/node_modules/.libopus/opus.wasm"' in vendor
     assert "node_modules/.libopus/opus.wasm" in vendor and "a codec package is in the tar" in vendor
+
+
+@requires_db
+async def test_the_room_hears_answered_only_once_the_away_link_is_up(db_session, monkeypatch, sent, helper):
+    """Testing UX: "Dad answered." came ~20 s before Dad's voice. The room
+    keeps hearing the ringback while the away phone's link comes up, then
+    "Dad answered.", then the call."""
+    ids, app = await _away_house(db_session, monkeypatch)
+    monkeypatch.setattr(calls, "RINGBACK_EVERY_SEC", 0.05)
+    room = _room(app)
+    helper.gate = asyncio.Event()
+    await calls_away.handle(7, 1, "dad-phone", _req({"op": "call.listen"}), ring_only=False)
+    r = await DropInHandler()._call("dad", _ctx(app), None)
+    call = calls.start_person_call(app, room, r.call_person)
+    assert await _wait(lambda: any(s[2] == "event" and s[3].get("type") == "ring" for s in sent))
+    await calls_away.handle(7, 2, "dad-phone", _req({"op": "call.answer", "call_id": call.call_id}),
+                            ring_only=False)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone",
+                                                   _req(_media_doc(call.call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False))
+    assert await _wait(lambda: "attempt" in helper.ops())
+    rings = room.said.count("<ringback>")
+    assert await _wait(lambda: room.said.count("<ringback>") > rings)  # still the ringback
+    assert "Dad answered." not in room.said
+    helper.gate.set()  # the link comes up
+    assert await _wait(lambda: room.dropin_peer is not None)
+    assert "Dad answered." in room.said
+    i = room.said.index("Dad answered.")
+    assert "<ringback>" not in room.said[i + 1:]
+    await calls_away.handle(7, 4, "dad-phone", _req({"op": "call.hangup", "call_id": call.call_id}),
+                            ring_only=False)
+    await asyncio.wait_for(task, 5)
+
+
+@requires_db
+async def test_a_calls_nat_probe_is_the_quick_one(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    _room(app, "office")
+    before = ds._STATE.get("last_probe")
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False))
+    assert await _wait(lambda: any(e.get("type") == "open" for e in _events(sent, 7, 3)))
+    await calls_away.handle(7, 4, "dad-phone", _req({"op": "call.hangup", "call_id": call_id}), ring_only=False)
+    await asyncio.wait_for(task, 5)
+    probe = dict(helper.orders)["probe-nat"]
+    assert probe["quick"] is True and probe["map"] is True
+    assert ds._STATE.get("last_probe") == before  # a quick probe's label isn't kept
+    resp = next(s for s in sent if s[1] == 3 and s[2] == "resp")
+    assert resp[3]["go_delay_ms"] == calls_away_media.GO_DELAY_MS <= 500

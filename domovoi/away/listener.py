@@ -594,6 +594,13 @@ class AwayState:
             try:
                 head = await asyncio.wait_for(reader.readexactly(2), IDLE_SEC)
             except asyncio.TimeoutError:
+                if conn.media_open:
+                    # A call from away is live on this connection (its
+                    # call.media is open): the phone may have nothing to
+                    # say for minutes while the audio goes direct. It is
+                    # never cut for that (Testing N-1: a call's link closed
+                    # at 120 s); the ring-only age still bounds it.
+                    continue
                 self.bye(conn, "idle")
                 return
             size = wire.frame_size(head)

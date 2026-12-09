@@ -205,7 +205,8 @@ class PhoneDropinSession:
                 await calls_store.log_phone_call_unopened(
                     s, phone_room=self.room_id, target_room=self.target_room,
                     caller_person_id=fields.get("caller_person_id"),
-                    caller_device_id=fields.get("caller_device_id"), status=status, end_reason=reason)
+                    caller_device_id=fields.get("caller_device_id"), status=status, end_reason=reason,
+                    via="direct" if self.away else "lan")
         except Exception as e:  # noqa: BLE001 — the log never breaks a call
             log.warning("phone dropin: the call log couldn't be written (%s)", type(e).__name__)
 

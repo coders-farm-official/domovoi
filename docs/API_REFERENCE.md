@@ -3273,8 +3273,13 @@ end it (`damaged`); at most 120 messages a second are looked at.
 **`future_proof`** is true only when the helper mixed the psk into the
 link's keys (secret-stream derives its message keys from the mixed
 handshake hash) and this away connection is DAC2. Show "Future-proof" then
-and no label otherwise. A call whose link is lost isn't reconnected in
+and no label otherwise. A lost packet is recovered from the next packet's in-band FEC when that
+has arrived, else concealed by libopus (never played as silence). A call whose link is lost isn't reconnected in
 this build: it ends.
+`go_delay_ms` is 250; the `RESP` usually comes within a few seconds (a
+call's NAT probe reuses the router it last found and waits for STUN at
+most 2.5 s). A room's call answered away says "Dad answered." only once
+the link is up; the room hears the ringback until then.
 
 **`ERR` codes**, each with `detail` in plain words the app may show as it
 is: `calls_off` ("Calls are turned off in this house."), `calls_away_off`
@@ -3297,7 +3302,9 @@ not_allowed`. A ring-only listen that isn't the connection's first request
 is `ERR not_allowed`. The house closes it after `CALLS_RING_LINK_MAX_AGE_H`
 hours (24; at least 0.1, a smaller value is read as 0.1) with `BYE {"code": "max_age"}` (a new `BYE` code), never during
 a call; then make a fresh handshake. It never lives past 26 hours (38
-while a call's `call.media` is open on it). Nothing
+while a call's `call.media` is open on it). Any away link with a `call.media` open is never closed as idle (120 s
+without a frame from the phone), so a call's link stays while the audio goes
+direct; the apps still `PING` it about once a minute during a call. Nothing
 records when a phone's link was up.
 
 **Who is rung away:** a household member's own phone (claimed, not a

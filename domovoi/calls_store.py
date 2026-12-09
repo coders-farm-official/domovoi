@@ -535,27 +535,30 @@ async def log_person_call(s: Any, *, room_id: str, person_id: int, caller_person
 
 
 async def log_phone_call_unopened(s: Any, *, phone_room: str, target_room: str, caller_person_id: Any,
-                                  caller_device_id: Any, status: str, end_reason: str) -> int:
+                                  caller_device_id: Any, status: str, end_reason: str, via: str = "lan") -> int:
     """A phone's call into a room that the room declined or never answered:
-    one finished row, the phone as the caller."""
+    one finished row, the phone as the caller. ``via``: ``lan`` at home,
+    ``direct`` for a call from away (its link was up; Testing F-8)."""
     return int((
         await s.execute(
             text(
                 "INSERT INTO dropin_calls (initiator_room, target_room, status, kind, caller_person_id, "
                 "caller_device_id, via, end_reason, ended_at, duration_sec) VALUES (:i, :t, :st, 'phone_room', "
-                ":cp, :cd, 'lan', :why, now(), 0) RETURNING id"
+                ":cp, :cd, :via, :why, now(), 0) RETURNING id"
             ),
             {"i": phone_room, "t": target_room, "st": status, "cp": caller_person_id, "cd": caller_device_id,
-             "why": end_reason},
+             "why": end_reason, "via": via if via in ("lan", "direct") else "lan"},
         )
     ).scalar_one())
 
 
-async def log_answered(s: Any, call_log_id: int, device_id: str) -> None:
+async def log_answered(s: Any, call_log_id: int, device_id: str, via: str = "lan") -> None:
+    """``via``: ``direct`` when an away phone answered (whether or not its
+    link then came up; Testing F-8)."""
     await s.execute(
-        text("UPDATE dropin_calls SET answered_device_id = :d, answered_at = now(), status = 'active', via = 'lan' "
+        text("UPDATE dropin_calls SET answered_device_id = :d, answered_at = now(), status = 'active', via = :via "
              "WHERE id = :id AND ended_at IS NULL"),
-        {"id": call_log_id, "d": device_id},
+        {"id": call_log_id, "d": device_id, "via": via if via in ("lan", "direct") else "lan"},
     )
 
 

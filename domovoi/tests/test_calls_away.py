@@ -211,6 +211,27 @@ async def test_the_hard_age_waits_for_a_call_on_the_ring_only_link(listener, mon
     phone.close()
 
 
+async def test_a_link_carrying_a_call_is_never_closed_as_idle(listener, monkeypatch):
+    """Testing N-1: an away link closed at 120 s mid-call: the phone had
+    nothing to send while the audio went direct. Idle never cuts a link
+    whose call.media is open; once it ends, idle applies again."""
+    monkeypatch.setattr(al, "IDLE_SEC", 0.3)
+    phone = listener.phone(listener.key)
+    await phone.connect(listener.port)
+    await phone.request(1, _media([_c("8.8.8.8")]))
+    await _events(listener)
+    await asyncio.sleep(1.0)  # three idle periods
+    (conn,) = listener.state.conns.values()
+    assert not conn.closed
+    # The call ends (core's last EVENT ends the request): idle again.
+    listener.state.from_core(json.dumps({"c": conn.id, "r": 1, "k": "event", "b": {"type": "ended"},
+                                         "end": True}).encode())
+    msg = await phone.recv()  # the ended event
+    msg = await phone.recv(5)
+    assert msg.kind == wire.HOUSE_BYE and json.loads(msg.body) == {"code": "idle"}
+    phone.close()
+
+
 # ─── The core ────────────────────────────────────────────────────────────
 
 

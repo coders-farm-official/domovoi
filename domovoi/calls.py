@@ -594,11 +594,12 @@ async def _say(room: Any, text: str) -> None:
         log.debug("calls: line to %s not said (%s)", getattr(room, "room_id", "?"), type(e).__name__)
 
 
-async def _ringback(room: Any, call: PersonCall, stop: asyncio.Event) -> None:
-    """The soft ringback, every few seconds, while it rings. A beat first,
-    so the room's "Calling Mom." finishes. Stopped by ``stop``, never
-    cancelled: a cue cut off halfway would leave the room's satellite
-    waiting for the end of a reply."""
+async def _ringback(room: Any, call: PersonCall, stop: asyncio.Event, *, while_ringing: bool = True) -> None:
+    """The soft ringback, every few seconds, while it rings (or, with
+    ``while_ringing`` False, until ``stop``: an away phone answered and its
+    link is still coming up). A beat first, so the room's "Calling Mom."
+    finishes. Stopped by ``stop``, never cancelled: a cue cut off halfway
+    would leave the room's satellite waiting for the end of a reply."""
     from domovoi.dropin_chimes import RINGBACK_PCM
 
     play = getattr(room, "say_call_line", None)
@@ -614,7 +615,7 @@ async def _ringback(room: Any, call: PersonCall, stop: asyncio.Event) -> None:
 
     if not await pause(1.0):
         return
-    while call.state == "ringing" and not stop.is_set():
+    while (call.state == "ringing" or not while_ringing) and not stop.is_set():
         try:
             await play(None, pcm=RINGBACK_PCM)
         except Exception:  # noqa: BLE001 — skip this one
@@ -718,12 +719,22 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
         ring_task = None
 
         if call.outcome == "answered":
+            # An away phone's answer (its line is the away link): its audio
+            # comes over a direct link that takes seconds to set up, so the
+            # room keeps hearing the ringback, and "Dad answered." is said
+            # only once that link is up (Testing: it came ~20 s early).
+            answered_away = call.away_answer or getattr(reg.lines.get(call.answered_by), "away", False)
             if call.log_id is not None:
-                await _log(calls_store.log_answered, call.log_id, call.answered_by)
+                await _log(calls_store.log_answered, call.log_id, call.answered_by,
+                           "direct" if answered_away else "lan")
             who = _said_name(call.answered_name)
-            await _say(room, f"{who} answered.")
+            if not answered_away:
+                await _say(room, f"{who} answered.")
             peer = None
             if call.audio is not None:
+                connecting = asyncio.Event()
+                cue = asyncio.ensure_future(_ringback(room, call, connecting, while_ringing=False)) \
+                    if answered_away else None
                 # The answering phone's socket, its proof and the bridge
                 # all fit in the window (plus the proof's own).
                 left = max(0.0, call.audio_deadline - asyncio.get_running_loop().time()) + PROOF_WINDOW_SEC
@@ -731,6 +742,10 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
                     peer = await asyncio.wait_for(asyncio.shield(call.audio), timeout=left)
                 except asyncio.TimeoutError:
                     peer = None
+                finally:
+                    await _stop_ringback(cue, connecting)
+            if answered_away and peer is not None and call.outcome != "cancelled":
+                await _say(room, f"{who} answered.")
             if peer is None:
                 if call.outcome != "cancelled":
                     # An away answer that ran out of time says "from where
