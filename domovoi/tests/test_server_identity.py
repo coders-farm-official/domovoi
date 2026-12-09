@@ -81,6 +81,42 @@ def test_an_install_generates_one_identity_and_keeps_it(tmp_path):
     assert second.seed == first.seed
 
 
+def test_first_calls_at_once_generate_one_identity(tmp_path, monkeypatch):
+    """R8-MAIN151-9: the core calls load_or_create from worker threads too.
+    Eight first calls at once (the write slowed so they overlap) make one
+    key: every caller, the cache and the file agree."""
+    import threading
+    import time
+
+    server_identity.reset_cache()
+    path = tmp_path / "server-identity.json"
+    writes = []
+    real_write = server_identity._write_identity
+
+    def slow_write(target, identity):
+        writes.append(identity.fingerprint)
+        time.sleep(0.05)
+        real_write(target, identity)
+
+    monkeypatch.setattr(server_identity, "_write_identity", slow_write)
+    start = threading.Barrier(8)
+    got = []
+
+    def call():
+        start.wait()
+        got.append(server_identity.load_or_create(path).fingerprint)
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(writes) == 1 and len(got) == 8 and set(got) == set(writes)
+    server_identity.reset_cache()
+    assert server_identity.load_or_create(path).fingerprint == writes[0]
+    server_identity.reset_cache()
+
+
 def test_the_private_key_is_written_unreadable_to_anyone_else(tmp_path):
     path = tmp_path / "server-identity.json"
     _identity(tmp_path)
