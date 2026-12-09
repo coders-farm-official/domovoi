@@ -828,8 +828,14 @@ const checkedAgo = (sec) => {
 };
 
 const UpdateBadge = ({ u }) => {
-  if (!u || u.state !== 'update_available' || typeof u.checked_at !== 'number') return null;
-  return <Pill tone="warn">update {u.latest} · checked {checkedAgo(u.checked_at)}</Pill>;
+  if (!u || typeof u.checked_at !== 'number') return null;
+  if (u.state === 'update_available') {
+    return <Pill tone="warn">update {u.latest} · checked {checkedAgo(u.checked_at)}</Pill>;
+  }
+  if (u.state === 'tag_moved') {
+    return <Pill tone="warn">tag moved · checked {checkedAgo(u.checked_at)}</Pill>;
+  }
+  return null;
 };
 
 /* A plugin installed from a git link (1.6.0): checked ONLY when someone
