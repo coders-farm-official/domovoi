@@ -25,10 +25,25 @@ class FilesReceivedTest {
 
     @Test fun receivedFilesCarryTheirBadge() {
         val (program, notes, ours, folder) = DomovoiJson.decodeFromString(FileBrowse.serializer(), browse).entries
-        assertEquals("From The Smiths · A program: only open it if you trust it.", receivedBadge(program))
+        // The pill says who; the flag is its own line (a pill is one line
+        // and cut it off, Testing), shown in bold.
+        assertEquals("From The Smiths", receivedBadge(program))
+        assertEquals("A program: only open it if you trust it.", receivedFlag(program))
         assertEquals("From The Smiths", receivedBadge(notes))
+        assertNull(receivedFlag(notes))
         assertNull(receivedBadge(ours))
+        assertNull(receivedFlag(ours.copy(flagText = "A program")))
         assertNull(receivedBadge(folder))
+    }
+
+    /** The library picker never says "core" (Testing): a kind only where
+     *  it tells something, and read-only. */
+    @Test fun theLibraryPickerSaysWhatKindOfLibraryInWords() {
+        assertNull(libraryNote(FileLibrary(id = "core:music", kind = "core", editable = true)))
+        assertEquals("read-only", libraryNote(FileLibrary(id = "core:music", kind = "core", editable = false)))
+        assertEquals("removable drive", libraryNote(FileLibrary(id = "usb:1", kind = "removable", editable = true)))
+        assertEquals("from a plugin · read-only", libraryNote(FileLibrary(id = "p:x", kind = "plugin", editable = false)))
+        assertNull(libraryNote(FileLibrary(id = "x", kind = "", editable = true)))
     }
 
     @Test fun makeMyOwnCopyOnlyOnAReceivedServerFileWhereThisPhoneMayWrite() {

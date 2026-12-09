@@ -69,12 +69,30 @@ internal fun asksBeforeOpening(e: FileEntry): Boolean = isReceived(e) && e.flag 
 internal const val RECEIVED_PROGRAM_FLAG = "program"
 
 /** The received badge's words (the web's FilesFromFriend): "From The
- *  Smiths", and the flag line when there is one; null for this house's
- *  own files. */
+ *  Smiths"; null for this house's own files. The flag line is apart
+ *  ([receivedFlag]): in the pill it was cut off (Testing). */
 internal fun receivedBadge(e: FileEntry): String? {
     val from = e.fromFriend?.takeIf { it.isNotBlank() } ?: return null
-    return com.domovoi.app.friendhouses.FhShareWords.from(from) + (e.flagText?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+    return com.domovoi.app.friendhouses.FhShareWords.from(from)
 }
+
+/** A received file's flag line ("Program: only open it if you expected
+ *  it"), shown in bold under the badge, wrapping; null when none. */
+internal fun receivedFlag(e: FileEntry): String? =
+    e.flagText?.takeIf { receivedBadge(e) != null && it.isNotBlank() }
+
+/** The line under a library in the picker: what kind of library it is,
+ *  where that says something ("removable drive", "from a plugin"; nothing
+ *  for the house's own), and "read-only". Never the bare `kind` code
+ *  ("core" under every library, Testing). Null when there is nothing. */
+internal fun libraryNote(lib: FileLibrary): String? = listOfNotNull(
+    when (lib.kind) {
+        "removable" -> "removable drive"
+        "plugin" -> "from a plugin"
+        else -> null
+    },
+    "read-only".takeIf { !lib.editable },
+).joinToString(" · ").ifEmpty { null }
 
 /** "Make my own copy" on a row: a received server file (not a folder), and
  *  only where this phone may write here (the web's `canWrite`). */

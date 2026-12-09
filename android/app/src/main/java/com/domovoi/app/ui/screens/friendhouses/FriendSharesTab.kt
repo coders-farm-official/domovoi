@@ -43,6 +43,7 @@ import com.domovoi.app.ui.components.LoadingState
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.Tone
 import com.domovoi.app.ui.components.fmtBytes
+import com.domovoi.app.ui.screens.files.isDocumentName
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -75,21 +76,7 @@ internal fun SharesTab(read: FhRead<FhShares>?, onChanged: () -> Unit) {
         is FhRead.Ok -> {
             val view = FhSharesView(read.value, older, if (older.isEmpty()) read.value.nextCursor else cursor)
             val all = view.all
-            // Seeing an arrival takes it off the badge and the alerts (the
-            // web's useFhShareSeen): once per set of new ones on screen.
-            val fresh = fhNewIds(all)
-            LaunchedEffect(fresh.joinToString(",")) {
-                if (fresh.isEmpty()) return@LaunchedEffect
-                try {
-                    app.friendHouses.shares.seen(fresh)
-                    app.friendHouses.sharesSeen(fresh)
-                    app.friendHouses.refresh()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // The next read tries again.
-                }
-            }
+            MarksSharesSeen(all)
             val (waiting, rest) = fhShareSplit(all)
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 item(key = "explain") { Note(FhShareWords.TAB_EXPLAIN, Modifier.padding(bottom = 8.dp)) }
@@ -113,6 +100,26 @@ internal fun SharesTab(read: FhRead<FhShares>?, onChanged: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** Seeing an arrival takes it off the badge and the alerts (the web's
+ *  useFhShareSeen): once per set of new ones on screen. */
+@Composable
+internal fun MarksSharesSeen(all: List<FhShare>) {
+    val app = LocalApp.current
+    val fresh = fhNewIds(all)
+    LaunchedEffect(fresh.joinToString(",")) {
+        if (fresh.isEmpty()) return@LaunchedEffect
+        try {
+            app.friendHouses.shares.seen(fresh)
+            app.friendHouses.sharesSeen(fresh)
+            app.friendHouses.refresh()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The next read tries again.
         }
     }
 }
@@ -160,7 +167,8 @@ internal fun ShareCard(s: FhShare, onChanged: () -> Unit) {
             LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp))
         }
         FhShareWords.progress(s) { fmtBytes(it) }?.let { Note(it) }
-        if (s.purpose == "files" && actions.answer) FilesOfferDetail(s.id)
+        if (s.purpose == "files" && actions.answer) FilesOfferDetail(s)
+        if (s.purpose == "files" && s.direction == "in" && s.state == "done") FilesArrivedWhere(s)
         s.note?.takeIf { it.isNotBlank() }?.let { Note("“$it”") }
         s.dataCapLine?.takeIf { it.isNotBlank() }?.let { Note(it) }
         if (actions.answer) {
@@ -232,23 +240,41 @@ internal fun ShareCard(s: FhShare, onChanged: () -> Unit) {
 }
 
 /** A files offer's details (the web's FhShareFilesDetail): each item with
- *  its size and flag, where it lands, the free space after, and who is
- *  responsible. File names are the sender's: FhPlain. */
+ *  its plain kind and size, its flag in bold on a line of its own, where it
+ *  lands (and, for what isn't a document, where Files lists it), the free
+ *  space after, and who is responsible. File names are the sender's:
+ *  FhPlain. */
 @Composable
-private fun FilesOfferDetail(id: String) {
+private fun FilesOfferDetail(s: FhShare) {
+    val d = rememberShareDetail(s.id) ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+        d.items.forEach { item ->
+            FhPlain(FhShareWords.fileLine(item) { fmtBytes(it) }, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            item.flagText?.takeIf { f -> f.isNotBlank() }?.let { f ->
+                FhPlain(f, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            }
+        }
+        d.savedTo?.let { Note(it) }
+        FhShareWords.otherLine(s.friendName, d.items.map { it.name }, ::isDocumentName)?.let { Note(it) }
+        d.freeAfter?.let { Note(it) }
+        d.checks?.let { Note(it) }
+    }
+}
+
+/** Files that arrived: the server says "Arrived in Documents → From
+ *  <friend>."; what isn't a document is listed in Other (Testing W-2). */
+@Composable
+private fun FilesArrivedWhere(s: FhShare) {
+    val d = rememberShareDetail(s.id) ?: return
+    FhShareWords.otherLine(s.friendName, d.items.map { it.name }, ::isDocumentName)?.let { Note(it) }
+}
+
+@Composable
+private fun rememberShareDetail(id: String): FhShareDetail? {
     val app = LocalApp.current
     var detail by remember(id) { mutableStateOf<FhShareDetail?>(null) }
     LaunchedEffect(id) {
         detail = (fhRead("load the files") { app.friendHouses.shares.one(id) } as? FhRead.Ok)?.value
     }
-    val d = detail ?: return
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-        d.items.forEach { item ->
-            val flag = item.flagText?.takeIf { f -> f.isNotBlank() }?.let { f -> " · $f" }.orEmpty()
-            FhPlain("${item.name} · ${item.type} · ${fmtBytes(item.size)}$flag", style = MaterialTheme.typography.bodySmall, maxLines = 2)
-        }
-        d.savedTo?.let { Note(it) }
-        d.freeAfter?.let { Note(it) }
-        d.checks?.let { Note(it) }
-    }
+    return detail
 }

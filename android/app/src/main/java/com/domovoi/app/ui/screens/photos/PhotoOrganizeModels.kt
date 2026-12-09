@@ -258,10 +258,13 @@ internal fun PhotoCover.toItem(): PhotoItem = PhotoItem(
 /** "12 photos", "1 photo". */
 internal fun photosCount(n: Int): String = "${count(n)} ${if (n == 1) "photo" else "photos"}"
 
-/** An album's line under its name. */
-internal fun albumLine(a: PhotoAlbum): String =
-    photosCount(a.count) + (if (a.private) " · only me" else "") +
-        (a.follows?.let { " · " + com.domovoi.app.friendhouses.FhShareWords.from(it.friend_name) } ?: "")
+/** An album's line under its name; "From <friend>" only when the name
+ *  doesn't say it already (an arrived album is named "From The Smiths"). */
+internal fun albumLine(a: PhotoAlbum): String {
+    val from = a.follows?.let { com.domovoi.app.friendhouses.FhShareWords.from(it.friend_name) }
+        ?.takeIf { !a.name.trim().startsWith(it, ignoreCase = true) }
+    return photosCount(a.count) + (if (a.private) " · only me" else "") + (from?.let { " · $it" } ?: "")
+}
 
 /** An album that follows a friend's, on its page (the web's words):
  *  "Follows The Smiths’s album. The Smiths calls it Beach. Photos come

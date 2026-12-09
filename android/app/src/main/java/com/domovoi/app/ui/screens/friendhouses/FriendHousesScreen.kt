@@ -66,7 +66,10 @@ import com.domovoi.app.friendhouses.FhMessage
 import com.domovoi.app.friendhouses.FhSharedList
 import com.domovoi.app.friendhouses.FH_NOTICE_UNFRIENDED
 import com.domovoi.app.friendhouses.FhNotice
+import com.domovoi.app.friendhouses.FhShare
+import com.domovoi.app.friendhouses.FhSharePaths
 import com.domovoi.app.friendhouses.FhShares
+import com.domovoi.app.friendhouses.fhConversationShares
 import com.domovoi.app.friendhouses.FhStatus
 import com.domovoi.app.friendhouses.fhNotice
 import com.domovoi.app.friendhouses.fhSharesUnread
@@ -175,6 +178,7 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
                 conv = conv,
                 onBack = { open = null },
                 onChanged = reload,
+                hasShares = hasShares,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -381,6 +385,8 @@ private fun ConversationView(
     conv: FhConversation,
     onBack: () -> Unit,
     onChanged: () -> Unit,
+    /** The server has photos and files between houses (1.6.0). */
+    hasShares: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val app = LocalApp.current
@@ -419,19 +425,36 @@ private fun ConversationView(
         }
     }
 
+    // Photos and files with this friend (the web's FhShareOffersFor): what
+    // waits for an answer, is still moving, or arrived unseen, as cards
+    // under the messages. Read with the messages.
+    val friendId = conv.friendId
+    var shareCards by remember(conv.house) { mutableStateOf<List<FhShare>>(emptyList()) }
+    var sharesTick by remember(conv.house) { mutableStateOf(0) }
+    suspend fun readShares() {
+        val id = friendId?.takeIf { hasShares && FhSharePaths.isFriendId(it) } ?: return
+        (fhRead("load shares") { app.friendHouses.shares.listFor(id) } as? FhRead.Ok)?.let {
+            shareCards = fhConversationShares(it.value.shares, id)
+        }
+    }
+    LaunchedEffect(conv.house, sharesTick) { if (sharesTick > 0) readShares() }
+
     // Opening it reads it and marks it read; then every 10 s while it is
     // on screen, marking read again when something new came in.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(conv.house) {
         latest(first = true)
         markRead()
+        readShares()
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 delay(CONVERSATION_POLL_MS)
                 latest(first = false)
+                readShares()
             }
         }
     }
+    MarksSharesSeen(shareCards)
     // The newest at the bottom, in view whenever a newer one arrives.
     val newest = thread.messages.lastOrNull()?.id
     LaunchedEffect(newest) {
@@ -439,7 +462,6 @@ private fun ConversationView(
     }
 
     val name = conv.name?.takeIf { it.isNotBlank() } ?: "this house"
-    val friendId = conv.friendId
     val former = friendId == null
 
     Column(modifier.fillMaxWidth()) {
@@ -473,6 +495,9 @@ private fun ConversationView(
                 item(key = "none") { Note(FhWords.NO_MESSAGES) }
             }
             items(thread.messages, key = { it.id }) { m -> MessageBubble(m) }
+            items(shareCards, key = { "share-${it.id}" }) { sh ->
+                ShareCard(sh, onChanged = { sharesTick++; onChanged() })
+            }
         }
         if (!thread.loaded) LoadingState()
         if (friendId != null) {
