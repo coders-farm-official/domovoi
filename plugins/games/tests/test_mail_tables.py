@@ -306,3 +306,93 @@ async def test_the_store_saves_and_loads():
         async with engine.begin() as conn:
             await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
         await engine.dispose()
+
+
+# ── a deal made before 0.1.15, checked after the guest updates ──────────
+@pytest.mark.parametrize(("host_formula", "saved_field", "ok"), [
+    (1, False, True),     # dealt before the update, saved without seed_v: the old formula
+    (2, True, True),      # a new table: the new formula
+    (2, False, False),    # a seed that isn't the one the old formula promised: caught
+    (1, True, False),     # ... and the other way round
+])
+async def test_a_mail_deal_is_checked_with_the_formula_it_was_dealt_with(
+        houses, monkeypatch, host_formula, saved_field, ok):
+    from domovoi_plugin_games.link import link as link_mod
+
+    a, b = houses
+    real = link_mod.derive_seed
+    monkeypatch.setattr(link_mod, "derive_seed",
+                        lambda host, guests, version=2: real(host, guests, host_formula))
+    alex, sam = player(a.hub, "p-alex-0001", "Alex"), player(b.hub, "p-sam-00001", "Sam")
+    a.hub.receive(alex, {"t": "create", "game": "spades", "mode": "mail"})
+    a.hub.receive(alex, {"t": "invite", "house": HB})
+    await pump(a, b)
+    inv = last(sam, "invites")["invites"][0]
+    b.hub.receive(sam, {"t": "accept_invite", "house": HA, "invite": inv["invite"]})
+    await pump(a, b)
+    a.hub.receive(alex, {"t": "start"})
+    await pump(a, b)                                     # commit, reveal, deal
+    monkeypatch.setattr(link_mod, "derive_seed", real)   # the guest house updates
+    code = next(iter(a.hub.rooms))
+    room = a.hub.rooms[code]
+    assert room.seed == real(room.deal["secret"], room.deal["secrets"], host_formula)
+    assert (room.seed < 1 << 30) is (host_formula == 1)
+
+    (key, row), = b.store.guests.items()
+    assert row["seed_v"] == 2                            # what 0.1.15 saves
+    if not saved_field:
+        del row["seed_v"]                                # a row saved by 0.1.14
+    b2 = House(b.end, b.store)
+    b2.link.restore_guest(key[0], key[1], row)
+    b.end.link = b2.link
+    b2.link.friends = b.link.friends
+    assert b2.link.guest[key].seed_v == (2 if saved_field else 1)
+    sam2 = player(b2.hub, "p-sam-00001", "Sam")
+    b2.hub.receive(sam2, {"t": "open", "where": f"@{HA}|{code}"})
+    drain(sam2)
+    a.link.reveal_deal(room)                             # as at the game's end
+    await pump(a, b2)
+    assert last(sam2, "deal_check")["ok"] is ok
+
+
+def test_derive_seed_keeps_the_old_formula_for_checks_only():
+    from domovoi_plugin_games.link.link import SEED_V, derive_seed
+
+    host, guests = bytes(range(32)), [bytes(32)]
+    old, new = derive_seed(host, guests, 1), derive_seed(host, guests)
+    assert SEED_V == 2 and new == derive_seed(host, guests, 2)
+    assert old < 1 << 30 and old == (new >> 96) % (1 << 30) and new.bit_length() > 100
+
+
+async def test_a_rematch_dealt_by_a_host_still_on_proto_1_is_checked_with_the_old_formula(
+        houses, monkeypatch):
+    from domovoi_plugin_games.link import link as link_mod
+
+    a, b = houses
+    real = link_mod.derive_seed
+    alex, sam = player(a.hub, "p-alex-0001", "Alex"), player(b.hub, "p-sam-00001", "Sam")
+    a.hub.receive(alex, {"t": "create", "game": "spades", "mode": "mail"})
+    a.hub.receive(alex, {"t": "invite", "house": HB})
+    await pump(a, b)
+    inv = last(sam, "invites")["invites"][0]
+    b.hub.receive(sam, {"t": "accept_invite", "house": HA, "invite": inv["invite"]})
+    await pump(a, b)
+    # The table was made before the update; the host never updated.
+    b.link.peers[HA]["proto"] = [1]
+
+    def old_host_finish(room):                           # 0.1.14's _finish_deal
+        d, room.dealing = room.dealing, None
+        theirs = sorted(d["got"].values())
+        room.deal = {"secret": d["secret"], "secrets": theirs}
+        a.hub.finish_start(room, real(d["secret"], theirs, 1))
+
+    monkeypatch.setattr(a.link, "_finish_deal", old_host_finish)
+    a.hub.receive(alex, {"t": "start"})
+    await pump(a, b)
+    (key, row), = b.store.guests.items()
+    assert row["seed_v"] == 1 and b.link.guest[key].seed_v == 1
+    b.hub.receive(sam, {"t": "open", "where": f"@{HA}|{next(iter(a.hub.rooms))}"})
+    drain(sam)
+    a.link.reveal_deal(next(iter(a.hub.rooms.values())))
+    await pump(a, b)
+    assert last(sam, "deal_check")["ok"] is True
