@@ -481,6 +481,19 @@ Programs are named by the kernel's `comm` only (`/proc/<pid>/comm`, at most
 an argument can carry a password or a token. Nothing in it changes
 anything on the host.
 
+**Which AI models the house runs is a household read (R8-MAIN151-7).**
+The Models page's reads named every installed model, which were loaded
+right now, the Ollama server's exact version (which tells someone which
+Ollama advisories apply) and every model being pulled, to anyone on the
+network. `GET /api/models/installed`, `/api/models/jobs` and
+`/api/models/catalog` (whose Whisper rows say which models this host has
+cached) take `require_device_read` now, as `GET /api/models/ai` already
+answered only its on/off switch to anyone else. The role slots, the
+hardware and "Answers at once" (`/api/models/active`, `/hardware`, `/slots`)
+were never answered by this process alone: it forwards the caller's
+credentials and the core decides (an admin read and two device reads), so
+a refused caller gets the core's `401` and nothing else.
+
 **So is who is home, and the calendar (2026-10-08).** The `/ws/state`
 push needed a household credential because it carries presence, calendar
 titles and satellite details — but the same state answered any LAN host

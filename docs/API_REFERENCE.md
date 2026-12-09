@@ -3031,9 +3031,12 @@ to send the steps to your phone?" and wrote a `Help: …` chat and a
 
 ### 3.19 Models (LLM management)
 
-The reads of the catalog, the installed models and the pull jobs are
-**Open**; the hardware is a **Device read**, decided by the core on the
-credentials this process forwards. The role slots go through the core's config:
+The reads of the catalog, the installed models and the pull jobs are a
+**Device read** at this process (after 1.5.1, R8-MAIN151-7: open, they told
+anyone on the network which models the house runs, which are loaded, and
+the Ollama server's exact version); the hardware and "Answers at once" are
+a **Device read** decided by the core on the credentials this process
+forwards. The role slots go through the core's config:
 `GET /api/models/active` is an **Admin read** there and `POST
 /api/models/active` a config write on the **security tier** (`501` before
 setup), the core deciding both on the credentials this process forwards.
@@ -3044,8 +3047,8 @@ conversational one and the tool-routing one — switchable independently.
 
 | Method & path | Request | Purpose |
 |---|---|---|
-| `GET /api/models/catalog` | — | The curated model catalog with size/VRAM hints. Each `whisper` row also carries `cached` (true / false / null): whether that model is already in this host's Hugging Face cache, so the page can grey a size that can't load under `INTERNET_ACCESS=never`. |
-| `GET /api/models/installed` | — | Models present in Ollama. `ollama_version` (since 1.4.0): `{version, ok, min}`, the configured Ollama's `GET /api/version` against the oldest Domovoi runs on (`min`, 0.12.7); `ok` is `false` when it is older (the page says so), `null` when that can't be told. |
+| `GET /api/models/catalog` | — | **Device read.** The curated model catalog with size/VRAM hints. Each `whisper` row also carries `cached` (true / false / null): whether that model is already in this host's Hugging Face cache, so the page can grey a size that can't load under `INTERNET_ACCESS=never`. |
+| `GET /api/models/installed` | — | **Device read.** Models present in Ollama, and which are loaded now. `ollama_version` (since 1.4.0): `{version, ok, min}`, the configured Ollama's `GET /api/version` against the oldest Domovoi runs on (`min`, 0.12.7); `ok` is `false` when it is older (the page says so), `null` when that can't be told. |
 | `GET /api/models/active` | — | Which models are active for each role. The `stt` row also carries `device` and `compute_type` (the Whisper pair). Every row says `installed` (in Ollama's list for an Ollama role, in the model cache for `stt`; null when that can't be told) and `model_source`: `config` (the live config), `startup` (a cookie-only read leaves the Whisper fields out of the config, so the `stt` row takes what the core loaded at boot from `/v1/admin/hardware`) or null (unknown). The `qa` and `vision` rows add `chat_model` and `chat_restart_required`: the dashboard's chat reads those models when the dashboard starts, so a model saved since then reaches the chat after a restart. |
 | `POST /api/models/active` | `SetActiveBody` | Switch the active model for a role. For `stt`, an optional `compute_type` is written as `whisper_compute_type` in the same config write (checked against the device; `400` on any other role). |
 | `GET /api/models/hardware` | — | **Device read** (at the core). Proxy → core `GET /v1/admin/hardware` (GPU/CPU/RAM/disk fit badges). |
@@ -3059,7 +3062,7 @@ conversational one and the tool-routing one — switchable independently.
 | `POST /api/config/media-folders/location` | `{root}` | **Admin (security tier).** Proxy → core `POST /v1/admin/media-folders/location`. |
 | `POST /api/config/media-folders/location/cancel` | — | **Admin (security tier).** Proxy → core `POST /v1/admin/media-folders/location/cancel`. |
 | `DELETE /api/models/{name}` | — | **Admin (Bearer).** Remove an installed model. |
-| `GET /api/models/jobs` | — | Running/finished pull jobs with progress. |
+| `GET /api/models/jobs` | — | **Device read.** Running/finished pull jobs with progress. |
 | `POST /api/models/pull` | `PullBody` | **Admin (Bearer).** Start downloading a model (background job). A reference that names its own registry host (`host/ns/model:tag`) is `400` when that host fails the outbound-URL rules. Under `never` it is `409` before any `model_jobs` row is written and before Ollama is asked, unless the reference names a registry on the house network. |
 | `POST /api/models/pull/{job_id}/cancel` | — | **Admin (Bearer).** Cancel a pull: `{cancelled: <job_id>}`. `404` for an id with no pull; a pull that already ended answers `{cancelled: null, status}` (nothing was stopped). |
 | `GET /api/models/ai` | — | The household's AI switch for Settings → Chat & AI → Models. **Tiered:** any caller (signed out, the household device token, a member's phone) gets `{enabled}` only; an admin (Bearer, the dashboard cookie, or a box with no admin yet) gets `{enabled, locked, ollama_reachable, internet_off, models: [{role, model, installed, download_gb, duplicate}], missing: [model], missing_gb}`. `models` are the `qa`, `tool` and `vision` role models; `installed` is null when Ollama can't be asked; `download_gb` is the size the repo records for the installers' models (null for another); `missing_gb` is what turning AI on would download (null when part of it is unknown). `locked`: `AI_FEATURES` is set in the server's environment, so the dashboard can't change it. |
