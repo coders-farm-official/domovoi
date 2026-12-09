@@ -292,7 +292,7 @@ async def test_versions_that_differ_are_named(houses):
     a, b = houses
     a.link.peers[HB]["games"]["spades"] = 99      # not ours
     assert "different versions" in a.link.can_play(HB, "spades")
-    a.link.peers[HB]["proto"] = [2]
+    a.link.peers[HB]["proto"] = [1]               # a house from before 128-bit seeds
     assert "different version" in a.link.can_play(HB, "countdown")
     a.link.friends[0]["has_plugin"] = False
     assert "hasn't turned games on" in a.link.can_play(HB, "countdown")

@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from domovoi_plugin_games.link import contract as c
+from domovoi_plugin_games.hub import SEED_BITS
 from domovoi_plugin_games.link import pictures as pix
 
 log = logging.getLogger(__name__)
@@ -92,7 +93,9 @@ def split_remote(rid: str) -> tuple[str, str]:
 def derive_seed(host_secret: bytes, guest_secrets: list[bytes]) -> int:
     """The deal's seed from the host's secret and every guest house's."""
     h = hashlib.sha256(host_secret + b"".join(sorted(guest_secrets))).digest()
-    return int.from_bytes(h[:4], "big") % (1 << 30)
+    # All 128 bits, never reduced: a 30-bit seed let a player try every one
+    # against their own hand and read the others' (R8-MAIN151-2).
+    return int.from_bytes(h[:SEED_BITS // 8], "big")
 
 
 def _key(*parts: str) -> str:
@@ -271,7 +274,7 @@ class Link:
 
     def _hello(self, house: str) -> None:
         self._hello_sent[house] = self.clock()
-        self.send(house, {"t": "hello", "proto": [c.V], "games": self.my_games()},
+        self.send(house, {"t": "hello", "proto": [c.PROTO], "games": self.my_games()},
                   ttl=TTL_HELLO, key=_key("hello"))
 
     def house_name(self, house: str) -> str:
@@ -287,7 +290,7 @@ class Link:
         peer = self.peers.get(house)
         if peer is None:
             return "still checking which games their house has"
-        if c.V not in peer["proto"]:
+        if c.PROTO not in peer["proto"]:
             return "their games plugin is a different version — one of you needs to update"
         mine = self.my_games().get(game_id)
         if mine is None:

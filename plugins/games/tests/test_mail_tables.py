@@ -98,7 +98,7 @@ def test_a_mail_table_is_rebuilt_exactly_from_its_log(turns):
             h.receive(conn, {"t": "act", "kind": "ask", "target": target, "rank": cur.hand[0].rank})
     h._leave_room("p-sam-00001", room)         # Sam resigns: a computer plays on
     saved = store.tables[code]
-    assert saved["seed"] == room.seed and any(e[0] == "tick" for e in saved["events"])
+    assert int(saved["seed"]) == room.seed and any(e[0] == "tick" for e in saved["events"])
     assert [x["id"] for x in saved["seats"]] == ["p-alex-0001", "p-sam-00001"]   # Sam keeps the seat
     assert saved["resigned"] == ["p-sam-00001"]
     assert turns == 80 or not room.session.engine.finished
