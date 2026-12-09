@@ -45,7 +45,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.RestaurantMenu
 import androidx.compose.material.icons.outlined.CellTower
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -169,7 +171,7 @@ private const val FADE_MS = 180
 private val EASE = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private const val GLYPHS = "ABCDEFGHKMNPRSTVXZ0123456789#%&*/<>"
 
-private val TOPIC_ICONS: Map<String, ImageVector> = mapOf(
+internal val TOPIC_ICONS: Map<String, ImageVector> = mapOf(
     "how-it-works" to Icons.Outlined.Memory,
     "things-to-say" to Icons.Outlined.ChatBubbleOutline,
     "rooms-and-devices" to Icons.Outlined.CellTower,
@@ -180,6 +182,9 @@ private val TOPIC_ICONS: Map<String, ImageVector> = mapOf(
     "documents-and-letters" to Icons.Outlined.Description,
     "people-and-privacy" to Icons.Outlined.Groups,
     "keeping-it-running" to Icons.Outlined.Build,
+    // 1.6.0 (web manual.jsx UM_TOPIC_ICONS: workflow, chef-hat).
+    "routines" to Icons.Outlined.AccountTree,
+    "cooking" to Icons.Outlined.RestaurantMenu,
 )
 
 /** Where the manual is: "start", "map", "t:<topic>" or "p:<piece>". */

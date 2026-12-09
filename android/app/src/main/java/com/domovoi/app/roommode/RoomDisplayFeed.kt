@@ -129,6 +129,38 @@ data class FeedMedia(
     val items: List<FeedMediaItem>,
 )
 
+/**
+ * The guest Wi-Fi card (1.6.0, the `guest_wifi` part of `room_display`,
+ * domovoi/guest_wifi.py): for two minutes after someone in this room said
+ * "show" to the house's offer. [qr] is the QR's rows, one string each, '#'
+ * dark, with no quiet zone (the screen leaves four modules of white).
+ */
+data class FeedGuestWifi(
+    val ssid: String,
+    /** Null for an open network: "No password needed". */
+    val password: String?,
+    val securityLabel: String?,
+    val qr: List<String>,
+    val expiresInMs: Long,
+)
+
+/**
+ * The step this room is cooking (1.6.0, the `cooking` part of
+ * `room_display`, domovoi/recipes/cooking.py): while someone cooks a saved
+ * recipe by voice ("let's cook banana bread", then "next"). The words are a
+ * saved recipe's, maybe from a web page: drawn as text, never markup.
+ */
+data class FeedCooking(
+    val recipeId: Long,
+    val title: String?,
+    /** From 1. */
+    val step: Int,
+    /** How many steps, never fewer than [step]. */
+    val of: Int,
+    val text: String,
+    val section: String?,
+)
+
 data class RoomFeed(
     val nowPlaying: FeedNowPlaying?,
     val timers: List<FeedTimer>,
@@ -142,6 +174,10 @@ data class RoomFeed(
     val sentAtMs: Long? = null,
     /** Photo and video results (1.5.0); null: none, or an older core. */
     val media: FeedMedia? = null,
+    /** The guest Wi-Fi card (1.6.0); null: none, or an older core. */
+    val guestWifi: FeedGuestWifi? = null,
+    /** The step this room is cooking (1.6.0); null: none, or an older core. */
+    val cooking: FeedCooking? = null,
 )
 
 sealed class RoomControl {
@@ -165,7 +201,10 @@ sealed class RoomControl {
  *      "ringing": null | {"fire_id":N,"kind":"timer"|"alarm","label":..},
  *      "media": null | {"id":N,"said":..,"count":N,"more":bool,"expires_in_ms":N,   (1.5.0)
  *                       "items":[{"kind":"image"|"video","thumb":"/v1/room-media/{token}",
- *                                 "caption":..,"date":"YYYY-MM-DD","at_s":N}]}}
+ *                                 "caption":..,"date":"YYYY-MM-DD","at_s":N}]},
+ *      "guest_wifi": null | {"ssid":..,"password":..|null,"security":..,"security_label":..,   (1.6.0)
+ *                             "qr_text":..,"qr":["#.#…",…],"expires_in_ms":N},
+ *      "cooking": null | {"recipe_id":N,"title":..,"step":N,"of":N,"text":..,"section":..|null}}   (1.6.0)
  *
  * `media` ([FeedMedia]): the results of "show me photos of the beach" said
  * here, at most six, for `expires_in_ms`; null otherwise, and gone with the
@@ -203,6 +242,55 @@ object RoomDisplayFeed {
             // Read leniently: a `media` this app cannot use is no media,
             // never a frame that fails.
             media = runCatching { (o["media"] as? JsonObject)?.let(::media) }.getOrNull(),
+            guestWifi = runCatching { (o["guest_wifi"] as? JsonObject)?.let(::guestWifi) }.getOrNull(),
+            cooking = runCatching { (o["cooking"] as? JsonObject)?.let(::cooking) }.getOrNull(),
+        )
+    }
+
+    /** A step's longest text kept (a recipe's step is a paragraph at most). */
+    private const val MAX_STEP_TEXT = 2_000
+
+    private fun cooking(o: JsonObject): FeedCooking? {
+        val text = o.str("text")?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_STEP_TEXT) ?: return null
+        val step = o.long("step")?.takeIf { it in 1..9_999 }?.toInt() ?: return null
+        val of = (o.long("of")?.takeIf { it in 1..9_999 }?.toInt() ?: step).coerceAtLeast(step)
+        return FeedCooking(
+            recipeId = o.long("recipe_id") ?: 0L,
+            title = o.text("title"),
+            step = step,
+            of = of,
+            text = text,
+            section = o.text("section"),
+        )
+    }
+
+    /** The longest the guest Wi-Fi card stays: the server says two minutes. */
+    private const val MAX_WIFI_MS = 300_000L
+
+    /** A QR code's most modules a side (version 40 is 177). */
+    const val MAX_QR_SIDE = 177
+
+    private val QR_ROW = Regex("[#.]+")
+
+    /** The QR's rows as sent: rows of one length of '#' and '.', at most
+     *  [MAX_QR_SIDE] each way; anything else is no code (the words still
+     *  show). */
+    fun qrRows(rows: JsonArray?): List<String> {
+        val out = rows.orEmpty().map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: return emptyList() }
+        if (out.isEmpty() || out.size > MAX_QR_SIDE) return emptyList()
+        val width = out[0].length
+        if (width > MAX_QR_SIDE || out.any { it.length != width || !QR_ROW.matches(it) }) return emptyList()
+        return out
+    }
+
+    private fun guestWifi(o: JsonObject): FeedGuestWifi? {
+        val ssid = o.text("ssid") ?: return null
+        return FeedGuestWifi(
+            ssid = ssid,
+            password = o.str("password")?.takeIf { it.isNotEmpty() }?.take(MAX_TEXT),
+            securityLabel = o.text("security_label"),
+            qr = qrRows(o["qr"] as? JsonArray),
+            expiresInMs = (o.long("expires_in_ms") ?: 120_000L).coerceIn(0L, MAX_WIFI_MS),
         )
     }
 

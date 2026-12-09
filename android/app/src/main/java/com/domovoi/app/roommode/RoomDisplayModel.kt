@@ -72,11 +72,45 @@ object RoomDisplayModel {
         val lockHint: String? = null,
         /** Photo and video results asked for here (1.5.0); null: none. */
         val media: Media? = null,
+        /** The guest Wi-Fi card shown here by voice (1.6.0); null: none. */
+        val guestWifi: GuestWifi? = null,
+        /** The step this room is cooking (1.6.0); null: none. */
+        val cooking: Cooking? = null,
     ) {
         /** Anything for the second column of a landscape screen. */
         val hasCards: Boolean get() =
-            ringing != null || nowPlaying != null || timers.isNotEmpty() || nextAlarm != null || media != null
+            ringing != null || nowPlaying != null || timers.isNotEmpty() || nextAlarm != null || media != null ||
+                guestWifi != null || cooking != null
     }
+
+    /** The step being cooked, in large text (the kiosk's DpCooking at
+     *  phone size): "Banana bread · Step 3 of 7 · Bake" over the step. */
+    data class Cooking(val heading: String, val text: String)
+
+    /** What the cook can say, under the step (the kiosk's words). */
+    const val COOKING_HINT = "Say \"next\", \"repeat\", \"go back\" or \"stop cooking\"."
+
+    /** "Banana bread · Step 3 of 7 · Bake" (the title and section when known). */
+    fun cookingHeading(c: FeedCooking): String =
+        listOfNotNull(c.title, "Step ${c.step} of ${c.of}", c.section).joinToString(" · ")
+
+    /** The guest Wi-Fi card (the kiosk's DpWifi at phone size): the code,
+     *  the network's name and its password in words. */
+    data class GuestWifi(
+        val ssid: String,
+        /** The password, or [WIFI_NO_PASSWORD] for an open network. */
+        val password: String,
+        /** Whether [password] is one to type (drawn in a fixed-width font). */
+        val hasPassword: Boolean,
+        /** The QR's rows ('#' dark); empty: no code, the words only. */
+        val qr: List<String>,
+    )
+
+    /** The guest Wi-Fi card's words, as the dashboard's kiosk says them. */
+    const val WIFI_TITLE = "Guest Wi-Fi"
+    const val WIFI_NO_PASSWORD = "No password needed"
+    const val WIFI_HOW = "Point your phone's camera at the code to join."
+    const val WIFI_QR_DESCRIPTION = "QR code to join the guest Wi-Fi"
 
     /** The results card (the kiosk's DpMedia at phone size): the spoken
      *  answer, up to six tiles, and "and more" when there are more. */
@@ -200,6 +234,10 @@ object RoomDisplayModel {
             timersFirst = timers.firstOrNull()?.let { it.second < URGENT_TIMER_MS } == true,
             lockHint = RoomStatusText.LOCK_HINT.takeIf { i.lockHint && !i.needsLock },
             media = feed?.media?.takeIf { since < it.expiresInMs }?.let { media(it, i.locale) },
+            cooking = feed?.cooking?.let { c -> Cooking(cookingHeading(c), c.text) },
+            guestWifi = feed?.guestWifi?.takeIf { since < it.expiresInMs }?.let { w ->
+                GuestWifi(w.ssid, w.password ?: WIFI_NO_PASSWORD, w.password != null, w.qr)
+            },
         )
     }
 

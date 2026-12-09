@@ -678,13 +678,14 @@ class HomeModelsTest {
         // People: they are Settings sections.
         val all = everythingTiles(Capabilities.EMPTY, shared = false)
         assertEquals(
-            listOf(Route.Podcasts, Route.Audiobooks, Route.Photos, Route.News, Route.Calendar, Route.Lists, Route.Files,
-                Route.Settings, Route.Manual),
+            listOf(Route.Podcasts, Route.Audiobooks, Route.Photos, Route.News, Route.Calendar, Route.Lists, Route.Routines,
+                Route.Recipes, Route.Files, Route.Settings, Route.Manual),
             all,
         )
         assertEquals(
             // Photos stays on a shared screen (its people tab doesn't).
-            listOf(Route.Podcasts, Route.Audiobooks, Route.Photos, Route.Calendar, Route.Lists, Route.Settings, Route.Manual),
+            listOf(Route.Podcasts, Route.Audiobooks, Route.Photos, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes,
+                Route.Settings, Route.Manual),
             everythingTiles(Capabilities.EMPTY, shared = true),
         )
         val radio = ourCaps(CAP_STATIONS)
@@ -700,7 +701,7 @@ class HomeModelsTest {
         assertEquals(
             listOf(
                 TileRun(media, listOf(Route.Podcasts, Route.Audiobooks, Route.Photos)),
-                TileRun(tools, listOf(Route.News, Route.Calendar, Route.Lists, Route.Files)),
+                TileRun(tools, listOf(Route.News, Route.Calendar, Route.Lists, Route.Routines, Route.Recipes, Route.Files)),
                 TileRun(null, listOf(Route.Settings, Route.Manual)),
             ),
             tileRuns(everythingTiles(Capabilities.EMPTY, shared = false)),

@@ -64,4 +64,19 @@ class SatTurnStatusTest {
         assertFalse(satAnyPending(listOf(SatTurn(status = "answered"), SatTurn(status = "no_answer"))))
         assertFalse(satAnyPending(null))
     }
+
+    @Test fun aTurnCutOffBeforeItWasHeardSaysSo() {
+        // TURN-28 (1.6.0): the room's connection closed mid-turn.
+        assertEquals("no answer — the room lost its connection",
+            satTurnUnanswered(SatTurn(status = "no_answer", no_answer_reason = "disconnected")))
+        val dropped = json.decodeFromString(SatTurn.serializer(),
+            """{"id":12,"user_text":"","status":"unheard","no_answer_reason":"disconnected","audio_ms":1200}""")
+        assertEquals("cut off before it was heard · 1.2 s recording", satTurnSaid(dropped))
+        assertEquals("no answer — the room lost its connection", satTurnUnanswered(dropped))
+        assertEquals("cut off before it was heard",
+            satTurnSaid(SatTurn(status = "unheard", no_answer_reason = "interrupted")))
+        // Any other reason is still a mishearing.
+        assertEquals("couldn’t make out what was said",
+            satTurnSaid(SatTurn(status = "unheard", no_answer_reason = "error")))
+    }
 }

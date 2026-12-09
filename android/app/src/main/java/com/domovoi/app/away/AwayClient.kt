@@ -77,6 +77,42 @@ object AwayText {
      *  over the away link (core-0099). */
     const val LOOKUP_AT_HOME = "Looking things up online works when you're home."
 
+    /** Answering a lookup card away (1.6.0, `chat.lookup`): someone (or
+     *  another phone) answered it first; the chat is read again. */
+    const val LOOKUP_ANSWERED = "That was already answered."
+
+    /** `not_found`: the card isn't on that message any more. */
+    const val LOOKUP_GONE = "That question isn't there any more."
+
+    /** A card in a chat this phone can only read. */
+    const val LOOKUP_READ_ONLY = "Only someone who can write in this chat can answer this."
+
+    /** The line under a lookup card the house refused to take an answer
+     *  for ([code]: `already_answered`, `not_found`, `busy`, `ai_off`, or
+     *  any other ERR, said as [forErr] says it). */
+    fun forLookupErr(code: String, detail: String = ""): String = when (code) {
+        "already_answered" -> LOOKUP_ANSWERED
+        "not_found" -> LOOKUP_GONE
+        else -> forErr(code, detail)
+    }
+
+    /** What a pending lookup card shows in place of its answers away, or
+     *  null when its buttons work: the house takes `chat.lookup`
+     *  ([lookupCards], `chat.history`'s `lookup_cards: true`) and this
+     *  phone can write in the chat. */
+    fun lookupUnanswerable(lookupCards: Boolean, writable: Boolean): String? = when {
+        !lookupCards -> LOOKUP_AT_HOME
+        !writable -> LOOKUP_READ_ONLY
+        else -> null
+    }
+
+    /** The card's state once answered with [decision], as the home chat marks it. */
+    fun lookupState(decision: String): String = when (decision) {
+        "once" -> "allowed_once"
+        "chat" -> "allowed_chat"
+        else -> "declined"
+    }
+
     /** Turning away chat off from away, when the house couldn't do it now
      *  (ERR unavailable / rate, or no answer): nothing changed. */
     const val LEAVE_KEPT = "Your house couldn't turn chat from away off just now, so it's still on. Try again shortly."
@@ -346,6 +382,30 @@ class AwayClient(
         }
         try {
             conn.exchange(AwayWire.stream(chatId)) { replies -> follow(replies) { emit(it) } }
+        } finally {
+            replyLock.unlock()
+        }
+    }
+
+    /**
+     * `chat.lookup` (1.6.0): answer the web-lookup card on [messageId] in
+     * [chatId] (`once`, `chat` or `no`). It counts as a send: one running
+     * reply on this phone, and the reply streams in as a send's does (its
+     * [SendUpdate.Stored] names the card's row).
+     */
+    fun lookup(chatId: Long, messageId: Long, decision: String): Flow<SendUpdate> = flow {
+        val conn = try {
+            connection()
+        } catch (e: AwayDropped) {
+            emit(SendUpdate.Dropped(e.byeCode))
+            return@flow
+        }
+        if (!replyLock.tryLock()) {
+            emit(refusedHere("busy", "a reply is still being written"))
+            return@flow
+        }
+        try {
+            conn.exchange(AwayWire.lookup(chatId, messageId, decision)) { replies -> follow(replies) { emit(it) } }
         } finally {
             replyLock.unlock()
         }
