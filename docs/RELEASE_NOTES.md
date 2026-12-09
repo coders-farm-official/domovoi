@@ -4,6 +4,46 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## Unreleased — security fixes from the 1.5.1 review, Windows Setup follow-ups
+
+Hardening from the review of 1.5.1 (all rated Low, no known misuse):
+
+- **A wrongly shaped request never comes back.** The dashboard's own
+  "invalid input" (422) errors now drop the submitted value, as the core's
+  already did (a too-short new password no longer comes back), and a few
+  hand-written refusals (a document or podcast path, a satellite card's
+  board or microphone) no longer echo a value or a server path.
+- **The AI models pages are household reads.** Installed models, model
+  downloads and the model catalog now need the household key or an admin.
+- **"Someone new" asks are capped:** at most 20 can wait house-wide and 5
+  an hour from one network address; the admin list shows the oldest 100
+  and a total. A new refusal code, `too_many_waiting`.
+- **Subscribing to a podcast** checks the feed within its 6 seconds, at
+  most 3 checks at a time (a fourth answers "busy, try again").
+- **Card games:** Solitaire keeps only the last 50 moves in memory. Euchre's
+  deal fingerprint is keyed, and every table's seed is now 128 bits
+  (Games 0.1.15, Cards 0.3.1), so no player can work out the other hands.
+  Two houses playing each other need the same Games version; an older one
+  is told to update. A game by mail started before the update still
+  checks out.
+- **A shared list from a friend house** can no longer be named so that it
+  ends in the wake word.
+- **Plugin settings** refuse a number that isn't finite, and two first
+  starts at once can't create two server identities.
+
+Windows Setup:
+
+- An uninstall no longer leaves an empty `C:\Program Files\Domovoi` folder.
+- Bringing kept data back removes the emptied kept folder.
+- When brought-back data is waiting to load, Setup only offers to carry on
+  with it (a silent Setup just carries on), and an identity backup given
+  with `/identity=` is not applied over it.
+- A house the 1.5.0 Setup brought back is carried on with too.
+- A kept folder that may be a half-finished install says so and isn't
+  preselected.
+- Firewall rules an uninstall couldn't remove are removed at the next
+  restart.
+
 ## 2026-12-07 — 1.5.1
 
 Version 1.5.1: the server, the Windows Setup (1.5.1, with the Windows
@@ -278,8 +318,9 @@ known misuse:
   cookie at once. Protected media is now cached as private.
 - **That cookie opens only what a page loads by address** (R7F-WEB-2):
   the 14 picture, video, document, download, chat-file and wake-clip
-  routes. Every other read and every write still needs the key itself.
-  SECURITY_PRIVACY.md describes it.
+  routes, and, until a plugin marks which of its reads a page loads by
+  address (1.6.0), plugins' household reads. Every other read and every
+  write still needs the key itself. SECURITY_PRIVACY.md describes it.
 - **The Play page** sends the household key in its connection handshake,
   not in the address.
 - **A room's "let them in?" question now ends shortly after the call
@@ -295,8 +336,9 @@ known misuse:
   the commit last installed. It says "nothing was changed" only when that
   is true. LINUX_HOST.md's by-hand pulls now check signatures or point to
   **Update Domovoi**.
-- **A 422 never repeats the value that was sent,** and switching the AI
-  model checks who is asking before anything else.
+- **A 422 from the core never repeats the value that was sent** (the
+  dashboard's own 422s still did in 1.5.1), and switching the AI model
+  checks who is asking before anything else.
 
 ### Plugins and the SDK
 

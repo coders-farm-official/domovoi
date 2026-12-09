@@ -35,6 +35,7 @@ RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
 VALUE = {r: i + 1 for i, r in enumerate(RANKS)}
 RED = {"H", "D"}
 UNDO_LIMIT = 500
+LOG_KEEP = 50          # the page shows the last 8 events; log_n counts them all (R8-MAIN151-6)
 
 
 def red(c: Card) -> bool:
@@ -66,7 +67,8 @@ class _Solitaire:
         self.rng = random.Random(seed)
         self.played = 0
         self.won_count = 0
-        self.log: list[dict] = []
+        self.log: list[dict] = []           # the last LOG_KEEP events only
+        self.log_n = 0                      # every event so far
         self.deal(now)
 
     # ── a deal ───────────────────────────────────────────────────────
@@ -83,7 +85,14 @@ class _Solitaire:
         self.won_at: float | None = None
         self.history: list[dict] = []
         self.played += 1
-        self.log.append({"event": "deal", "deal": self.deal_no})
+        self._note({"event": "deal", "deal": self.deal_no})
+
+    def _note(self, event: dict) -> None:
+        """Add an event, keeping only a short tail: draws and new games
+        never end, and the table lives in the core's process."""
+        self.log.append(event)
+        self.log_n += 1
+        del self.log[:-LOG_KEEP]
 
     def _lay_out(self, deck: list[Card]) -> None:
         raise NotImplementedError
@@ -109,7 +118,7 @@ class _Solitaire:
         for k, v in self.history.pop().items():
             setattr(self, k, v)
         self.moves += 1
-        self.log.append({"event": "undo"})
+        self._note({"event": "undo"})
 
     # ── piles ────────────────────────────────────────────────────────
     def _col(self, name: str) -> int:
@@ -152,7 +161,7 @@ class _Solitaire:
             del col[-n:]
             if col and not col[-1].up:
                 col[-1].up = True
-                self.log.append({"event": "flip", "pile": src, "card": col[-1].card.to_dict()})
+                self._note({"event": "flip", "pile": src, "card": col[-1].card.to_dict()})
         else:
             self._remove_other(src, n)
 
@@ -216,7 +225,7 @@ class _Solitaire:
         self._remove(src, n)
         self._put(cards, dst)
         self.moves += 1
-        self.log.append({"event": "move", "from": src, "to": f"f{cards[0].suit}" if dst == "f" else dst,
+        self._note({"event": "move", "from": src, "to": f"f{cards[0].suit}" if dst == "f" else dst,
                          "cards": [c.to_dict() for c in cards]})
         self._check_won(now)
 
@@ -228,7 +237,7 @@ class _Solitaire:
             self.won = True
             self.won_at = now
             self.won_count += 1
-            self.log.append({"event": "won", "moves": self.moves, "secs": round(now - self.started)})
+            self._note({"event": "won", "moves": self.moves, "secs": round(now - self.started)})
 
     # ── a move picked for you (a double tap) ─────────────────────────
     def targets(self) -> list[str]:
@@ -308,7 +317,7 @@ class _Solitaire:
             self._remove(src, 1)
             self._put(cards, "f")
             self.moves += 1
-            self.log.append({"event": "move", "from": src, "to": f"f{cards[0].suit}",
+            self._note({"event": "move", "from": src, "to": f"f{cards[0].suit}",
                              "cards": [cards[0].to_dict()], "finish": True})
         self._check_won(now)
 
@@ -363,12 +372,12 @@ class Klondike(_Solitaire):
         if self.stock:
             got = [self.stock.pop() for _ in range(min(self.draw_n, len(self.stock)))]
             self.waste.extend(got)
-            self.log.append({"event": "draw", "cards": [c.to_dict() for c in got]})
+            self._note({"event": "draw", "cards": [c.to_dict() for c in got]})
         else:
             self.stock = list(reversed(self.waste))
             self.waste = []
             self.passes += 1
-            self.log.append({"event": "redeal"})
+            self._note({"event": "redeal"})
         self.moves += 1
 
     def _take_other(self, src: str, n: int) -> list[Card]:

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -44,7 +45,12 @@ from sqlalchemy import text
 # Imported here, at the top, on purpose: the web process refuses new
 # domovoi.* imports once it has started (plugin_host's import guard).
 from domovoi import egress, net_safety, podcast_artwork
-from domovoi.admin_auth import check_device_request, require_device, require_device_read
+from domovoi.admin_auth import (
+    check_device_request,
+    check_outbound_fetch,
+    require_device,
+    require_device_read,
+)
 from domovoi.config import settings as core_settings
 from domovoi import spoken_audio as sa
 from web.backend.api.audio_serve import safe_download_name, serve_audio_range
@@ -87,22 +93,68 @@ NOT_A_FEED = ("That address isn't a podcast feed. Use the show's RSS feed addres
 #: before subscribing anyway (a slow feed never holds the person up).
 FEED_PRECHECK = True
 FEED_PRECHECK_SEC = 6.0
+#: How many of those reads may run at once, house-wide (R8-MAIN151-5). Each
+#: holds a thread of the web process's shared pool, which thumbnails, file
+#: reads and documents also use; one more is refused "busy" at once.
+FEED_PRECHECK_SLOTS = 3
+_PRECHECK_SLOTS = threading.BoundedSemaphore(FEED_PRECHECK_SLOTS)
+FEED_CHECK_BUSY = "Too many podcast feeds are being checked right now. Try again in a moment."
 
 
-async def _refuse_what_is_not_a_feed(feed_url: str) -> None:
+def _precheck_read_timeout() -> float:
+    """The per-read timeout that makes the WHOLE fetch fit the wait: the
+    fetch's own deadline is this many reads long (net_safety), so the
+    thread ends with the wait instead of running on for two minutes after
+    the answer went back (R8-MAIN151-5)."""
+    return FEED_PRECHECK_SEC / net_safety.FETCH_DEADLINE_TIMEOUTS
+
+
+def _checked_in_a_slot(feed_url: str) -> Any:
+    """The feed read, in the worker thread; gives its slot back when the
+    thread is done, not when the request stops waiting."""
+    from domovoi.workers import podcast_feed_poller as poller
+
+    try:
+        return poller._parse_feed_blocking(feed_url, timeout=_precheck_read_timeout())
+    finally:
+        _PRECHECK_SLOTS.release()
+
+
+async def _refuse_what_is_not_a_feed(feed_url: str, request: Request | None = None) -> None:
     """Read the feed once before it is stored, when the internet may be
     used: an address that answers with a web page (or anything else that
     isn't RSS or Atom) is refused with 422 and no row (POD-07: it used to be
     stored untitled, and every poll then passed over it in silence). A feed
     that can't be reached right now is still subscribed (offline, its
-    server down): the poll reports it later."""
+    server down): the poll reports it later.
+
+    The read is a fetch of a caller-chosen address, so it is paced like the
+    other ones (``check_outbound_fetch``: an admin passes, anyone else gets
+    the per-address budget; 429 past it), it runs in one of
+    :data:`FEED_PRECHECK_SLOTS` slots (503 "busy" when none is free), and
+    the fetch itself has the 6-second budget (R8-MAIN151-5)."""
     if not FEED_PRECHECK or egress.internet_turned_off():
         return
+    if request is not None:
+        # Any public feed may be checked: the address was already checked
+        # as one the server may fetch (_checked_feed_url); this is the pace.
+        decision = await check_outbound_fetch(request, feed_url, url_allowed_by_fulfillers=lambda _u: True)
+        if not decision.allowed:
+            raise HTTPException(status_code=decision.status, detail=decision.detail)
+    if not _PRECHECK_SLOTS.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail=FEED_CHECK_BUSY)
     try:
-        from domovoi.workers import podcast_feed_poller as poller
-
-        await asyncio.wait_for(asyncio.to_thread(poller._parse_feed_blocking, feed_url),
-                               timeout=FEED_PRECHECK_SEC)
+        # Handed to the pool now (not on the loop's next turn), so the slot
+        # is given back by the thread even if nobody ever awaits it.
+        check = asyncio.get_running_loop().run_in_executor(None, _checked_in_a_slot, feed_url)
+    except BaseException:
+        _PRECHECK_SLOTS.release()
+        raise
+    # A read still running when the wait ends finishes in its thread (within
+    # its own deadline); nobody reads its answer, so say so to asyncio.
+    check.add_done_callback(lambda t: t.cancelled() or t.exception())
+    try:
+        await asyncio.wait_for(asyncio.shield(check), timeout=FEED_PRECHECK_SEC)
     except Exception as e:  # noqa: BLE001 — only "not a feed" refuses
         if getattr(e, "reason", None) == "not_a_feed":
             raise HTTPException(status_code=422, detail=NOT_A_FEED) from None
@@ -116,9 +168,12 @@ def _safe_episode_path(file_path: str) -> Path:
     try:
         target.relative_to(base)
     except ValueError:
+        # The stored path is the server's own folder layout: the log has it,
+        # the answer does not (R8-MAIN151-1).
+        log.warning("refusing podcast episode file %r: not inside PODCASTS_DIR", file_path)
         raise HTTPException(
             status_code=400,
-            detail=f"refusing to serve {file_path!r}: not inside PODCASTS_DIR",
+            detail="That episode's file is not inside the Podcasts folder.",
         )
     if not target.is_file():
         raise HTTPException(status_code=404, detail="episode file missing on disk")
@@ -271,7 +326,7 @@ async def list_subscriptions(
 
 
 @router.post("/subscriptions", dependencies=[Depends(require_device)])
-async def subscribe(req: SubscribeRequest) -> dict[str, Any]:
+async def subscribe(req: SubscribeRequest, request: Request) -> dict[str, Any]:
     """Subscribe by RSS URL, or by name via iTunes discovery (network).
 
     Device tier: ``X-Device-Token`` or an admin Bearer. The feed URL —
@@ -294,7 +349,7 @@ async def subscribe(req: SubscribeRequest) -> dict[str, Any]:
     if not feed_url:
         raise HTTPException(status_code=400, detail="feed_url or query required")
     feed_url = await _checked_feed_url(feed_url)
-    await _refuse_what_is_not_a_feed(feed_url)
+    await _refuse_what_is_not_a_feed(feed_url, request)
     if artwork is None:
         artwork = podcast_artwork.discovered_artwork_for(feed_url)
 

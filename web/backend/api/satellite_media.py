@@ -307,18 +307,19 @@ async def media_prepare(body: PrepareRequest, request: Request) -> dict[str, Any
     await container_freeze.require_unfrozen("satellite_media", session_scope=session_scope)
     board = BOARDS.get(body.board)
     if board is None or not board.supported:
-        raise HTTPException(status_code=422, detail=f"unsupported board {body.board!r}")
+        # Say what is wrong, never repeat what was sent (R8-MAIN151-1).
+        raise HTTPException(status_code=422, detail="That board isn't one a card can be made for.")
     if body.mic_profile not in MIC_PROFILES:
-        raise HTTPException(status_code=422, detail=f"unknown mic profile {body.mic_profile!r}")
+        raise HTTPException(status_code=422, detail="That microphone isn't one of the listed choices.")
     try:
         overlay.validate_wifi_country(body.wifi_country)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
-    if body.setup_transport not in overlay.SETUP_TRANSPORTS:
+    except ValueError:
         raise HTTPException(
             status_code=422,
-            detail=f"unknown setup transport {body.setup_transport!r}",
-        )
+            detail="The Wi-Fi country must be a two-letter country code, such as US or GB.",
+        ) from None
+    if body.setup_transport not in overlay.SETUP_TRANSPORTS:
+        raise HTTPException(status_code=422, detail="That setup route isn't one of the listed choices.")
     kind = body.target.get("kind")
     if kind not in ("drive", "zip"):
         raise HTTPException(status_code=422, detail="target.kind must be drive|zip")

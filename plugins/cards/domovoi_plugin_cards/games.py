@@ -376,7 +376,7 @@ class EuchreGame:
     # Play Online (the games hub's link): playable with friend houses; bump
     # online_version whenever a move or a view changes shape.
     online = True
-    online_version = 1
+    online_version = 2          # 2: deal_id keyed with the seed (R8-MAIN151-2)
     id = "euchre"
     name = "Euchre"
     plugin = PLUGIN
@@ -431,7 +431,7 @@ class SolitaireSession:
         v["you"] = player_id
         v["player"] = {k: self.player.get(k) for k in ("id", "name", "color", "icon")}
         v["log"] = self.engine.log[-8:]
-        v["log_n"] = len(self.engine.log)
+        v["log_n"] = self.engine.log_n
         return v
 
 

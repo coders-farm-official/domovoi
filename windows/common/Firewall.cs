@@ -95,6 +95,38 @@ namespace Domovoi.Windows
             return Head() + RemoveBody();
         }
 
+        // What FirewallTask runs once at the next startup, as SYSTEM: the
+        // same removal, but only while Domovoi is not installed (no
+        // DomovoiHost service: a Domovoi installed again since looks after
+        // its own rules, which this must never take away), then the task
+        // unregisters itself whatever happened, so it runs once. Right
+        // after startup the firewall service may not answer yet (review of
+        // 262015c01): the task starts StartupDelay after boot, and a failed
+        // try is repeated up to StartupTries times, StartupRetrySeconds
+        // apart, before it gives up.
+        public const string StartupDelay = "PT2M";
+        public const int StartupTries = 5, StartupRetrySeconds = 30;
+
+        public static string RemoveAtStartupScript()
+        {
+            return Head()
+                + "try {\n"
+                + "if (-not (Get-Service -Name " + Q(Paths.ServiceName) + " -ErrorAction SilentlyContinue)) {\n"
+                + "for ($try = 1; ; $try++) {\n"
+                + "try {\n"
+                + RemoveBody()
+                + "break\n"
+                + "} catch {\n"
+                + "if ($try -ge " + StartupTries.ToString(System.Globalization.CultureInfo.InvariantCulture) + ") { throw }\n"
+                + "Start-Sleep -Seconds " + StartupRetrySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n"
+                + "}\n"
+                + "}\n"
+                + "}\n"
+                + "} finally {\n"
+                + "Unregister-ScheduledTask -TaskName " + Q(FirewallTask.TaskName) + " -TaskPath '\\' -Confirm:$false -ErrorAction SilentlyContinue\n"
+                + "}\n";
+        }
+
         // The start of every script here: stop at the first real error, no
         // progress records (they fill the error stream Steps.PowerShell
         // reports), and Read-DomovoiRules, which runs one Get- (called with
