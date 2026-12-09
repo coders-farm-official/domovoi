@@ -268,6 +268,14 @@ the next reload. A new friend file (with its pairing address) is
 only handed out once Tor has that address; until then the page says it is
 being set up.
 
+Tor's container has no restart policy: only the core starts it, with the
+settings in force then (Testing r24: with `on-failure`, Docker brought it
+back after a reboot with an old internet answer). The core checks every
+minute that a Tor it wants is running and starts a crashed one again with
+the current settings; after 5 crashes in 10 minutes it stops and says so
+on the Friend Houses page, until Friend Houses is turned off and on or
+Domovoi restarts.
+
 A friend request from a house that is a current friend here, on a friend
 file still open here and with another code than the friendship's, is a
 new pairing: on that house's side the old friendship is over (its notice

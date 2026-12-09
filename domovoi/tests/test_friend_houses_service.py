@@ -109,6 +109,11 @@ def house(tmp_path, monkeypatch):
 
     monkeypatch.setattr(svc, "_away_inputs", fake_away_inputs)
     monkeypatch.setattr(svc, "_start_retries", lambda: None)
+    # The Tor watch (a crash restarts Tor through a reconcile) is driven by
+    # hand here: svc.check_tor().
+    monkeypatch.setattr(svc, "_start_tor_watch", lambda: None)
+    monkeypatch.setattr(svc, "_TOR_WATCH", {"task": None, "crashes": [], "gave_up": False})
+    monkeypatch.setitem(svc._STATE, "tor_died", False)
     # Background work a reconcile starts ("I'm back" to every friend, event
     # handling) is recorded, not run: a task left running would touch the
     # database after the next test's TRUNCATE.
@@ -284,11 +289,14 @@ def test_the_container_is_locked_down() -> None:
     args = rt.run_args(image_id="sha256:abc", data=tc.Path("/d"), run=tc.Path("/r"), uid=990, gid=990)
     joined = " ".join(args)
     for flag in ("--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
-                 "--user 990:990", "--network domovoi-fh", "--restart on-failure:5",
+                 "--user 990:990", "--network domovoi-fh",
                  "--memory 256m", "--pids-limit 128"):
         assert flag in joined
+    # No restart policy at all: only the core starts Tor, with the settings
+    # in force then (Testing r24: on-failure brought it back after a reboot
+    # with an old internet answer). A crash is the core's Tor watch's.
     for forbidden in ("--privileged", "--network host", "-p ", "--publish", "docker.sock",
-                      "unless-stopped", "always"):
+                      "--restart", "unless-stopped", "always", "on-failure"):
         assert forbidden not in joined
     assert args[-1] == "sha256:abc"  # runs the exact image ID the core built
 
@@ -640,3 +648,80 @@ async def test_r24_the_first_friend_restart_says_why(house, caplog) -> None:
     await svc.reconcile()
     assert house.docker.calls == ["start", "restart"]
     assert "never goes in by reload" in caplog.text
+
+
+# ─── Testing r24: Tor has no restart policy; the core restarts a crash ───
+
+
+def _crashed(house, monkeypatch) -> list:
+    asked: list = []
+    monkeypatch.setattr(svc, "schedule_reconcile", lambda: asked.append("reconcile"))
+    house.docker.container = "stopped"  # it exited by itself
+    return asked
+
+
+@linux_only
+async def test_r24_a_crashed_tor_is_started_again_with_the_current_settings(house, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert await svc.check_tor() is True and house.docker.calls == ["start", "state"]  # running: nothing
+    asked = _crashed(house, monkeypatch)
+    assert await svc.check_tor() is True
+    assert asked == ["reconcile"]
+    assert "stopped by itself; starting it again with the current settings" in caplog.text
+    await svc.reconcile()  # what the watch asked for
+    assert house.docker.calls[-1] == "start" and house.docker.container == "running"
+    assert svc.status()["status"] == "on"
+    assert "friend-houses-im-back" in house.spawned  # friends hear it's back
+
+
+@linux_only
+@pytest.mark.parametrize("now", ["never", "off"])
+async def test_r24_a_crashed_tor_stays_stopped_under_never_or_off(house, monkeypatch, now) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    _crashed(house, monkeypatch)
+    assert await svc.check_tor() is True
+    if now == "never":
+        house.policy["value"] = "never"
+    else:
+        house.enable(False)
+    await svc.reconcile()
+    assert "start" not in house.docker.calls[1:]  # never started again
+    assert not svc.tor_wanted()
+
+
+@linux_only
+async def test_r24_a_crash_loop_stops_the_restarts_and_says_so(house, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    for n in range(1, svc.TOR_CRASHES_MAX + 1):
+        asked = _crashed(house, monkeypatch)
+        alive = await svc.check_tor()
+        if n < svc.TOR_CRASHES_MAX:
+            assert alive and asked == ["reconcile"]
+            await svc.reconcile()
+        else:
+            assert alive is False and asked == []  # the watch ends; no more starts
+    starts = house.docker.calls.count("start")
+    assert starts == svc.TOR_CRASHES_MAX  # the first start and four restarts
+    st = svc.status()
+    assert st["status"] == "error" and "stopped by itself 5 times in 10 minutes" in st["detail"]
+    assert "not starting it again" in caplog.text
+    await svc.reconcile()  # any later reconcile (an accept, say) doesn't start it either
+    assert house.docker.calls.count("start") == starts and svc.status()["status"] == "error"
+    # Turning Friend Houses off and on tries again.
+    house.enable(False)
+    await svc.reconcile()
+    house.enable()
+    await svc.reconcile()
+    assert house.docker.calls.count("start") == starts + 1 and svc.status()["status"] == "on"

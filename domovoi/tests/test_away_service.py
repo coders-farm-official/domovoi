@@ -132,6 +132,8 @@ def away(house, tmp_path, monkeypatch):  # noqa: F811 — the imported fixture
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(admin_auth, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(svc, "_start_away_watch", lambda: None)
+    monkeypatch.setattr(svc, "_start_tor_watch", lambda: None)
+    monkeypatch.setattr(svc, "_TOR_WATCH", {"task": None, "crashes": [], "gave_up": False})
     monkeypatch.setitem(svc._AWAY, "state", None)
     monkeypatch.setitem(svc._AWAY, "authorized", frozenset())
     monkeypatch.setitem(svc._AWAY, "keys", frozenset())

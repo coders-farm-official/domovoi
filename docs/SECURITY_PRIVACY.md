@@ -4052,7 +4052,12 @@ about the network, not an absolute one. The container's only openings are
 unix sockets in a folder it shares with the core: no control port and no
 TCP port, so nothing else on the box or the LAN can use it as a proxy.
 The internet answer "never" **stops the container**, not just Domovoi's
-calls.
+calls. The container has no restart policy, so Docker can't bring it back
+by itself (after a reboot, say) with an old answer: only the core starts
+it, with the settings in force at that moment. A Tor that crashes is
+started again by the core within a minute, unless the answer is now
+"never" or Friend Houses is off; after 5 crashes in 10 minutes the core
+stops trying and the Friend Houses page says so.
 The installer also fences the container's network off with firewall rules,
 so it can reach the internet but not this server's own ports or the rest of
 the home network (docs/LINUX_HOST.md, "Friend Houses' firewall"). The

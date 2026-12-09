@@ -204,6 +204,8 @@ class _TorDocker:
                 return 1, "", "No such object"
             if args[2] == "{{json .Config.Labels}}":
                 return 0, json.dumps(self.labels), ""
+            if "RestartPolicy" in args[2]:
+                return 0, "no\n", ""
             return 0, self.image + "\n", ""
         return 0, "", ""
 

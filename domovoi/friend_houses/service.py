@@ -99,6 +99,21 @@ _LISTENER: dict[str, Any] = {"proc": None, "task": None, "stopping": False, "ima
 _AWAY: dict[str, Any] = {"state": None, "authorized": frozenset(), "keys": frozenset(), "publishing": {},
                          "phones": (), "watch": None}
 AWAY_WATCH_SEC = 30.0
+#: While Tor should be running, the core looks this often whether it still
+#: is. Its container has no restart policy (only the core starts it, with
+#: the settings in force then: Testing r24, after a reboot Docker brought
+#: three back with an old internet answer), so a crash is noticed here and
+#: Tor is started again by a reconcile, with the current settings.
+TOR_WATCH_SEC = 60.0
+#: Crashes within TOR_CRASH_WINDOW_SEC after which the core stops starting
+#: Tor again, and says so on the Friend Houses page.
+TOR_CRASHES_MAX = 5
+TOR_CRASH_WINDOW_SEC = 600.0
+TOR_CRASH_LOOP_DETAIL = (
+    "The private connection (Tor) stopped by itself {n} times in {m} minutes, so Domovoi stopped "
+    "starting it again. Friends can't reach this house meanwhile. The server's log says what went "
+    "wrong. To try again, turn Friend Houses off and on, or restart Domovoi.")
+_TOR_WATCH: dict[str, Any] = {"task": None, "crashes": [], "gave_up": False}
 # After Tor takes a phone's client key, it builds and uploads a new
 # descriptor for the away onion, and the phone can't find the onion until
 # that descriptor is out (40-90 s seen on phones, batching included). Tor
@@ -529,10 +544,25 @@ async def _reconcile() -> None:
     before = _STATE["applied"]
     action = tc.plan_change(before, w)
     fh_wanted = w.main_onion or w.pairing_onion
+    if not w.run:
+        # Off, "never", or nothing to do: a crash loop seen before is over.
+        _TOR_WATCH.update(crashes=[], gave_up=False)
+        _STATE["tor_died"] = False  # stopped anyway: nothing to start again
+    elif _TOR_WATCH["gave_up"]:
+        _stop_tor_watch()
+        _STATE.update(status="error", detail=_crash_loop_detail())
+        _away_down()
+        return
+    elif _STATE.pop("tor_died", False) and before is not None and before.run:
+        # The watch found Tor stopped by itself: started again, with the
+        # settings in force now; friends hear it's back.
+        action = "start"
+        _STATE["was_on"] = False
 
     if not w.run:
         _stop_retries()  # first: nothing below may keep the house on Tor (R6 FH-2)
         _stop_away_watch()
+        _stop_tor_watch()
         try:
             await _stop_listener()
         except Exception:
@@ -684,6 +714,7 @@ async def _reconcile() -> None:
     _STATE["applied"] = w
     _STATE["applied_digest"] = digest
     folder.set_applied(digest)
+    _start_tor_watch()
     if w.away_onion:
         _away_applied(phones, action)
         _start_away_watch()
@@ -758,6 +789,7 @@ async def _stop_for_copy_question(enabled: bool) -> None:
 
     _stop_retries()
     _stop_away_watch()
+    _stop_tor_watch()
     try:
         await _stop_listener()
     except Exception:
@@ -829,6 +861,71 @@ def _ensure_away_keys(folder: tc.TorFolder) -> None:
 
 def _away_fingerprint(on: bool, phones: list[Any]) -> tuple:
     return (on, tuple((p.device_id, p.tor_auth_pub, p.noise_pub) for p in phones))
+
+
+def _crash_loop_detail() -> str:
+    return TOR_CRASH_LOOP_DETAIL.format(n=TOR_CRASHES_MAX, m=int(TOR_CRASH_WINDOW_SEC // 60))
+
+
+def _start_tor_watch() -> None:
+    """While Tor should run: every :data:`TOR_WATCH_SEC`, check it still
+    does (:func:`check_tor`)."""
+    task = _TOR_WATCH.get("task")
+    if task is None or task.done():
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        _TOR_WATCH["task"] = loop.create_task(_tor_watch_loop(), name="friend-houses-tor-watch")
+
+
+def _stop_tor_watch() -> None:
+    task = _TOR_WATCH.get("task")
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+    _TOR_WATCH["task"] = None
+
+
+async def _tor_watch_loop() -> None:
+    while True:
+        await asyncio.sleep(TOR_WATCH_SEC)
+        try:
+            if not await check_tor():
+                return
+        except Exception as e:  # noqa: BLE001 — Docker slow or busy: the next look
+            log.info("Friend Houses: checking the private connection failed (%s)", type(e).__name__)
+
+
+async def check_tor() -> bool:
+    """One look: Tor should be running (as last reconciled) but its
+    container isn't. Counts the crash and asks a reconcile to start it
+    again with the current settings (the internet answer, Friend Houses on
+    or off, the friends), which may leave it stopped instead. After
+    :data:`TOR_CRASHES_MAX` crashes in :data:`TOR_CRASH_WINDOW_SEC` it
+    stops starting it, logs it plainly, and the page says so. False when
+    the watch should end."""
+    from domovoi.friend_houses import tor_runtime as rt
+
+    if not tor_wanted() or _LOCK.locked():
+        return tor_wanted()  # a reconcile in flight decides this time
+    if await rt.state() == "running":
+        return True
+    now = time.monotonic()
+    crashes = [t for t in _TOR_WATCH["crashes"] if now - t < TOR_CRASH_WINDOW_SEC] + [now]
+    _TOR_WATCH["crashes"] = crashes
+    if len(crashes) >= TOR_CRASHES_MAX:
+        _TOR_WATCH["gave_up"] = True
+        _STATE.update(status="error", detail=_crash_loop_detail())
+        _away_down()
+        log.warning("Friend Houses: the private connection (Tor) stopped by itself %d times in %d minutes; "
+                    "not starting it again until Friend Houses is turned off and on or Domovoi restarts",
+                    len(crashes), int(TOR_CRASH_WINDOW_SEC // 60))
+        return False
+    log.warning("Friend Houses: the private connection (Tor) stopped by itself; starting it again with "
+                "the current settings")
+    _STATE["tor_died"] = True
+    schedule_reconcile()
+    return True
 
 
 def _start_away_watch() -> None:

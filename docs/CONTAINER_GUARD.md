@@ -277,6 +277,11 @@ is on, the internet answer isn't No and a phone has set it up, whether or
 not Friend Houses is on (`friend_houses.service.tor_wanted`). Otherwise it is expected **stopped**: no failure if it is gone or
 stopped, but if it runs it must still run the core's image. While the
 core starts, restarts or reloads it, it is held (`core:friend-houses`).
+It has no restart policy: only the core starts it, with the settings in
+force then, so Docker never brings it back by itself after a reboot. The
+core looks every minute whether a Tor it wants is still running and starts
+a crashed one again; after 5 crashes in 10 minutes it stops, and the
+Friend Houses page says so (the guard then shows it not running).
 The core rebuilds the image when `Dockerfile.tor` changes and when it is
 30 days old, so Debian's tor security fixes get in; each rebuild moves the
 baseline.
