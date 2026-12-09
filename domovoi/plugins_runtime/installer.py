@@ -1499,7 +1499,8 @@ async def _confirm_install_locked(
         # + schema kept for inspection (§3.2 matrix row 13).
         try:
             await LOADER.load_plugin(
-                slug=slug, install_dir=dest, manifest=manifest
+                slug=slug, install_dir=dest, manifest=manifest,
+                install_source=staged.install_source,
             )
         except (ContractError, Exception) as e:
             _STAGED.pop(staged_id, None)
@@ -1724,7 +1725,8 @@ async def enable_plugin(slug: str) -> dict[str, Any]:
     # code is imported (PLG-5): files changed while it was disabled never
     # reach the database.
     problem = await LOADER.install_tree_problem(
-        slug, install_dir, manifest, version=row.version
+        slug, install_dir, manifest, version=row.version,
+        install_source=row.install_source,
     )
     if problem:
         LOADER.load_failures[slug] = problem
@@ -1858,6 +1860,7 @@ async def _uninstall_plugin_locked(
             load_error=getattr(row, "last_error", None) if row.status == "load_error" else None,
             has_run=_has_run(row),
             ran_version=getattr(row, "ran_version", None),
+            install_source=getattr(row, "install_source", None),
         )
     except Exception as e:  # noqa: BLE001 — a broken cleanup never blocks removal
         log.warning("uninstall %s: cleanup failed unexpectedly: %s", slug, e, exc_info=True)
@@ -2119,6 +2122,7 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
                 await LOADER.load_plugin(
                     slug=slug, install_dir=old_dir, manifest=old_manifest,
                     registry_version=old_row.version,
+                    install_source=old_row.install_source,
                 )
         except Exception:  # pragma: no cover — double fault
             log.exception("upgrade rollback of %s failed", slug)

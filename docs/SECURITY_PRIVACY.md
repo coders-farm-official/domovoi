@@ -2347,9 +2347,18 @@ What the install flow *does* do (verified in
   was kept) is recorded, at its first core load. This catches files changed
   behind the installer's back; it is not a boundary against someone who
   can already write to the server's files (they can rewrite the record
-  too). `__pycache__` folders are not hashed, because Python writes them;
-  bundled plugins and dev registrations are not hashed, because git and the
-  developer change them. A plugin may not put a module file (`.py`,
+  too). `__pycache__` folders are not hashed, because Python writes them
+  at import; instead both processes delete every `__pycache__` in the
+  folder after the hash matches and before the import, so a compiled file
+  planted there (one whose header matches the untouched source, or an
+  "unchecked" one) never runs: Python compiles again from the checked
+  source. A cache that can't be deleted refuses the load
+  (R8F-PLUGLOAD-1). What a folder is held to follows the registry row's
+  install source, never the folder's place: a zip or GitHub install must
+  be `installed/<slug>` itself (not a symlink, not elsewhere), and its
+  record is read only from beside `installed/`. Bundled plugins and dev
+  registrations are not hashed, because git and the developer change
+  them. A plugin may not put a module file (`.py`,
   `.pyc`, `.pyd`, `.so`) at the top of its folder, which goes first on the
   import path and would shadow that module (the standard library's
   included) for the whole process; both processes refuse to load one
