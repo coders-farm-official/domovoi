@@ -198,12 +198,15 @@ targets:
         # "exit behind the phone's unlock" (RoomLockRules.kt). Without this
         # key iOS ends the app the moment Face ID is asked for. Admin on this
         # phone (1.5.0, KeychainGrantLocker) asks for Face ID too, to keep
-        # admin for the day and to go on as admin later that day.
+        # admin for the day and to go on as admin later that day. Kids' room
+        # listen-in (1.6.0, KidsListenModel) asks before every start.
         NSFaceIDUsageDescription:
           Domovoi asks for Face ID or your passcode before this phone stops
-          being a room, so only someone who can unlock it can leave room mode.
-          If you keep admin on this phone for the day, Face ID is what lets you
-          go on as admin without typing the password again.
+          being a room, so only someone who can unlock it can leave room mode,
+          and before every listen-in to a kids' room, so only you can start
+          one from this phone. If you keep admin on this phone for the day,
+          Face ID is what lets you go on as admin without typing the password
+          again.
 
         # `domovoi-room:` links, as Android's setup screen takes them
         # (AndroidManifest.xml, RoomSetupActivity's intent filter): a link

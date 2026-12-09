@@ -251,6 +251,26 @@ final class RoomEngineTests: XCTestCase {
         waitFor("listening mic") { r.source.starts.last == false && r.source.starts.count >= 3 }
     }
 
+    /// A kids' room listen-in (1.6.0): the room's status says who listens
+    /// from `dropin_start` until `dropin_end`, and again until the socket
+    /// closes.
+    func testAListenInIsOnTheStatusUntilItEndsOrTheSocketCloses() throws {
+        let r = rig { s in s.say(Self.readyFrame) }
+        r.engine.start()
+        waitFor("ready") { r.engine.status.link == .ready }
+        let socket = try XCTUnwrap(r.transport.last)
+        socket.say(#"{"type":"dropin_start","peer_room":"phone-ios-1","peer_label":"Sam","audio_sample_rate":16000,"full_duplex":true,"listen_in":true,"listener":"Sam"}"#)
+        waitFor("listened to") { r.engine.status.listenIn && r.engine.status.listener == "Sam" }
+        XCTAssertEqual(RoomStatusText.detail(r.engine.status, running: true, wakeWord: "domovoi"), "Listening in: Sam")
+        socket.say(#"{"type":"dropin_end","reason":"ended"}"#)
+        waitFor("not any more") { !r.engine.status.listenIn && r.engine.status.listener == nil }
+
+        socket.say(#"{"type":"dropin_start","peer_room":"phone-ios-1","peer_label":"a phone","audio_sample_rate":16000,"full_duplex":true,"listen_in":true,"listener":null}"#)
+        waitFor("someone") { r.engine.status.listenIn && r.engine.status.listener == nil }
+        socket.serverClose()
+        waitFor("gone with the socket") { !r.engine.status.listenIn }
+    }
+
     func testAPhoneWithoutAnEchoCancellerRefusesADropin() throws {
         let r = rig(echoCanceller: false) { s in s.say(Self.readyFrame) }
         r.engine.start()

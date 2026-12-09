@@ -93,6 +93,11 @@ struct RoomKioskScreen: View {
             }
         }
         .sheet(isPresented: $guidedAccessSheet) { RoomGuidedAccessSheet() }
+        // A listen-in starting takes down the one sheet this screen can put
+        // over itself, so the sign is never under anything.
+        .onChange(of: model.listeningSign != nil) { _, listening in
+            if listening { guidedAccessSheet = false }
+        }
     }
 }
 
@@ -162,6 +167,17 @@ struct RoomKioskView<Footer: View>: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
+        // Kids' room listen-in (1.6.0): over everything else on the room
+        // screen, outside the drift and the night palette, for as long as
+        // the server says someone listens. No control takes it down.
+        .overlay(alignment: .top) {
+            if let sign = model.listeningSign {
+                RoomListeningSign(text: sign)
+            }
+        }
+        .onChange(of: model.listeningSign, initial: true) { _, sign in
+            if let sign { RoomAnnouncer.assertive(sign) }
+        }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { model.touched() })
         .alert(RoomModeStrings.exitTitle, isPresented: presenting(.confirmNoLock)) {
@@ -390,6 +406,36 @@ struct RoomKioskView<Footer: View>: View {
         case .none:
             EmptyView()
         }
+    }
+}
+
+/// "Sam is listening" (1.6.0): a kids' room listen-in, in red, across the top
+/// of the room screen. Bright on purpose whatever the hour (the night palette
+/// doesn't reach it), and with nothing to tap.
+struct RoomListeningSign: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "ear.fill")
+                .font(.system(size: 28, weight: .semibold))
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 30, weight: .bold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(Color.white)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity)
+        .background(Color(red: 0.78, green: 0.06, blue: 0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityIdentifier("room-listening-sign")
+        .allowsHitTesting(false)
     }
 }
 

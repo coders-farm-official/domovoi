@@ -304,11 +304,21 @@ public final class DomovoiClient: Sendable {
     /// gate: not in room mode, only the active server itself (its exact
     /// scheme, host and port: never the drop-in socket's other port), only a
     /// key route, and the key THAT server issued. Nil: none goes.
-    func deviceKeyCandidate(for url: ServerURL, path: String) -> String? {
+    ///
+    /// The one exception is the kids' room listen-in socket (1.6.0,
+    /// `WS /v1/kids-listen/{room}`): the core decides who listens from the
+    /// device key, and it listens on the core's port of the same host, as the
+    /// drop-in socket does. Only for an upgrade this app built (`wsUpgrade`),
+    /// only that path, only the active server's own host.
+    func deviceKeyCandidate(for url: ServerURL, path: String, wsUpgrade: Bool = false) -> String? {
         if lock.roomModeActive { return nil }
         let raw = book.activeServer()
-        guard let base = TokenScope.baseOf(raw), TokenScope.sameServer(base, url) else { return nil }
-        guard DeviceKeyRoutes.carries(path) else { return nil }
+        guard let base = TokenScope.baseOf(raw) else { return nil }
+        if TokenScope.sameServer(base, url) {
+            guard DeviceKeyRoutes.carries(path) || DeviceKeyRoutes.kidsListenSocket(path) else { return nil }
+        } else {
+            guard wsUpgrade, TokenScope.sameHost(base, url), DeviceKeyRoutes.kidsListenSocket(path) else { return nil }
+        }
         // A claim ask's own calls present the INACTIVE key it was handed
         // (``presenting(pendingKey:under:_:)``), in place of the active one,
         // and only under that ask's own path.
@@ -1047,7 +1057,7 @@ public final class DomovoiClient: Sendable {
             // The state socket's device key (1.5.0): with the token, or for an
             // unpaired phone once the server has proved itself; decided at
             // every connect, like the token.
-            guard let key = deviceKeyCandidate(for: parsed, path: target.path) else { return nil }
+            guard let key = deviceKeyCandidate(for: parsed, path: target.path, wsUpgrade: true) else { return nil }
             switch outcome {
             case .send: return key
             case .bare:

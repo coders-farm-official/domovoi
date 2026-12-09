@@ -186,6 +186,40 @@ beside Lists with the inbox's unread count as its badge
   path carries only the checked 64-hex house key and numbers.
   `FriendHousesPlainTextTests` holds the folder to it.
 
+## Kids' room listen-in
+
+A parent's or an admin's phone hears a kids' room and can talk back, 30
+minutes at a time (1.6.0; docs/API_REFERENCE.md §3.13c; `KidsListen*.swift`
+in DomovoiKit, `Domovoi/KidsListen/`).
+
+- **Rooms → Listen in** lists the rooms `GET /api/kids-rooms/mine` gives this
+  phone. A room only the admin signed in here may listen to is read with the
+  admin's Bearer and is the only one whose socket carries it.
+- **Face ID or the passcode before every start** (`DeviceOwnerCheck`, a fresh
+  `LAContext` each time); a phone with no passcode can't listen. Nothing opens
+  before it says yes. Never automatic: no auto-start, no reconnect, and
+  **Renew** is a tap (`listen_renew` is never sent on a timer).
+- The socket is `WS /v1/kids-listen/{room}` on the core's port, with the
+  household token and this phone's device key: the one place the device key
+  goes to another port, only on an upgrade the app built, to the active
+  server's own host (`DeviceKeyRoutes.kidsListenSocket`). Talk-back starts
+  muted.
+- **The indicator**: there is no Live Activity, so a red banner sits above
+  every screen while it runs ("Listening to Nursery · 28:40 left", with
+  End); in the background iOS shows its own microphone indicator. Ending
+  while the screen is hidden says why in a toast. A change of server or
+  owner, or leaving the home workspace, ends it.
+- `listen_stopped` shows the house's `detail` as written; every refusal code
+  has words (`KidsListenStrings.refusal`). A drop-in refused with
+  `kids_room` says "<Room> is a kids' room. Only its parents or an admin can
+  listen in, from the Listen in screen."
+- The **listen log** is under the card for adults; a 403 hides it.
+- **A room-mode iPhone** (the kids' room) shows a red "Sam is listening"
+  ("Someone is listening") over everything from `dropin_start` with
+  `listen_in: true` until `dropin_end` or the socket closes, with nothing to
+  dismiss it; the status line reads "Listening in: Sam", and the idle dim
+  waits. It never declared `listen_light`.
+
 ## Away chat
 
 Chat with your house when the phone is away from home (1.5.0), over Tor to

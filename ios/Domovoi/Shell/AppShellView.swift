@@ -22,6 +22,12 @@ struct AppShellView: View {
     @State private var model: ShellModel
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Kids' room listen-in (1.6.0): owned here, above every tab, so a
+    /// listen-in outlives a change of tab and its banner sits above every
+    /// screen (``KidsListenBanner``). Built on first appearance: it needs the
+    /// container.
+    @State private var listen: KidsListenModel?
+
     init(model: ShellModel) {
         _model = State(initialValue: model)
     }
@@ -92,7 +98,35 @@ struct AppShellView: View {
                 model.away.controller.homeChanged(atHome: home)
                 if home { Task { await model.away.checkAtHome() } }
             }
-            .onChange(of: model.inputs.serverURL) { _, _ in model.away.serverChanged() }
+            .onChange(of: model.inputs.serverURL) { _, _ in
+                model.away.serverChanged()
+                // Another house: a listen-in to this one ends (and says so).
+                listen?.abandon()
+            }
+            // Kids' room listen-in (1.6.0) ends whenever whose phone this is
+            // changes, or the app leaves the house's workspace (away, the
+            // pairing screen, a lost connection).
+            .onChange(of: model.rebuildEpoch) { _, _ in listen?.abandon() }
+            .onChange(of: model.screen) { _, screen in
+                if case .workspace = screen { return }
+                listen?.abandon()
+            }
+            // A listen-in the house ended while its screen was hidden: say
+            // why, once, over whatever is on screen.
+            .onChange(of: listen?.state) { _, state in
+                guard let listen, !listen.presented else { return }
+                switch state {
+                case .ended(let note)?, .failed(let note)?:
+                    model.showToast(note)
+                    listen.dismiss()
+                default:
+                    break
+                }
+            }
+            .onAppear {
+                if listen == nil { listen = KidsListenHost.make(shell: model) }
+            }
+            .onDisappear { listen?.abandon() }
             // The offer right after pairing.
             .alert(AwayStrings.settingsTitle, isPresented: Binding(
                 get: { model.away.offerUp },
@@ -139,8 +173,35 @@ struct AppShellView: View {
         }
     }
 
+    /// The screen, with the listen-in's banner above it and its screen as a
+    /// sheet of its own (not a second `.sheet` on the root, see `body`).
     @ViewBuilder
     private var shellScreen: some View {
+        if let listen {
+            screenOfShell
+                .environment(listen)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if listen.state.isBusy {
+                        KidsListenBanner(listen: listen)
+                    }
+                }
+                .sheet(isPresented: Binding(
+                    get: { listen.presented },
+                    set: { listen.presented = $0 }
+                ), onDismiss: {
+                    // Hiding the screen never ends a listen-in; an ended one
+                    // is put away.
+                    if !listen.state.isBusy { listen.dismiss() }
+                }) {
+                    KidsListenScreen(listen: listen)
+                }
+        } else {
+            screenOfShell
+        }
+    }
+
+    @ViewBuilder
+    private var screenOfShell: some View {
         switch model.screen {
         case .connecting:
             ConnectingView(serverName: model.serverChoice.title)
