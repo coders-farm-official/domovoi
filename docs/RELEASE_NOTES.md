@@ -278,8 +278,9 @@ known misuse:
   cookie at once. Protected media is now cached as private.
 - **That cookie opens only what a page loads by address** (R7F-WEB-2):
   the 14 picture, video, document, download, chat-file and wake-clip
-  routes. Every other read and every write still needs the key itself.
-  SECURITY_PRIVACY.md describes it.
+  routes, and, until a plugin marks which of its reads a page loads by
+  address (1.6.0), plugins' household reads. Every other read and every
+  write still needs the key itself. SECURITY_PRIVACY.md describes it.
 - **The Play page** sends the household key in its connection handshake,
   not in the address.
 - **A room's "let them in?" question now ends shortly after the call
