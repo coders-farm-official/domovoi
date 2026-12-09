@@ -32,8 +32,10 @@ who'd rather not wait for a fourth get computer players in the empty seats.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import random
+import secrets
 from dataclasses import dataclass, field
 
 from domovoi_plugin_cards.countdown import SUITS, Card, RuleError
@@ -119,6 +121,13 @@ class Euchre:
         if len({p[0] for p in players}) != 4:
             raise RuleError("player ids must be unique")
         self.rng = random.Random(seed)
+        # deal_id's key: the table's seed, which never reaches a player's
+        # view (a friend house learns it only when the deal is proved), so a
+        # fresh session from the same seed gives the same fingerprint, but
+        # a player can't try every way the 18 cards they can't see were
+        # dealt against it (R8-MAIN151-2). No seed: a secret of our own.
+        self._deal_key = (b"euchre-deal:" + str(seed).encode() if seed is not None
+                          else secrets.token_bytes(32))
         self.players = [Player(i, n, b) for i, n, b in players]
         self.to_win = to_win
         self.score = [0, 0]
@@ -159,8 +168,11 @@ class Euchre:
 
     def deal_id(self) -> str:
         """A fingerprint of the deal: shows two houses got the same cards
-        without showing any of them."""
-        return hashlib.sha256(json.dumps(self.dealt).encode()).hexdigest()[:16]
+        without showing any of them. Keyed with the seed: unkeyed, the
+        24-card deck leaves few enough deals to brute-force the hidden hands
+        and the kitty from one's own hand."""
+        msg = json.dumps(self.dealt).encode()
+        return hmac.new(self._deal_key, msg, hashlib.sha256).hexdigest()[:16]
 
     @property
     def current(self) -> Player:

@@ -376,7 +376,7 @@ class EuchreGame:
     # Play Online (the games hub's link): playable with friend houses; bump
     # online_version whenever a move or a view changes shape.
     online = True
-    online_version = 1
+    online_version = 2          # 2: deal_id keyed with the seed (R8-MAIN151-2)
     id = "euchre"
     name = "Euchre"
     plugin = PLUGIN
