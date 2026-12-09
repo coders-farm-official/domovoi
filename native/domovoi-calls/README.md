@@ -205,10 +205,20 @@ library). Each slice is linked (`ld -r`) into one object exporting only the
 header's `dc_*` functions, so libsodium's, libuv's, libudx's and libopus's
 symbols can't clash with anything else in the app, then a static library,
 stripped. `DomovoiCalls.xcframework` carries it with `domovoi_calls.h` and
-`module.modulemap` (module `DomovoiCallsFFI`), zipped with fixed dates,
-modes and order. Sizes (1.0.0): the device library 1,083,368 bytes, the
-Simulator's 2,405,624, the zip 1,707,440. Run it through the Mac lock when
+`module.modulemap` (module `DomovoiCallsFFI`) in `Headers/DomovoiCallsFFI/`,
+not at the root of `Headers/`: Xcode copies every static xcframework's
+headers into one `include/` folder, and two root module maps (this and
+DomovoiTor's) fail the app's build ("Multiple commands produce
+.../include/module.modulemap"). Zipped with fixed dates, modes and order. Sizes (1.0.0): the device library 1,083,368 bytes, the
+Simulator's 2,405,624, the zip 1,707,990. Run it through the Mac lock when
 other sessions share the Mac.
+
+The app's "Check the calls library" build phase
+(`ios/scripts/check-calls-binary.sh`, as `check-tor-binary.sh`) fails a
+Release build while `DOMOVOI_CALLS_XCFRAMEWORK` is set, or whose linked
+`libdomovoi_calls.a` isn't its slice's line in SHA256SUMS (a Debug build
+only warns), and `ios/scripts/release.sh` refuses the variable before it
+archives.
 
 Before the first App Store build with it: libuv's UDP code links Apple's
 `sendmsg_x`/`recvmsg_x` (system calls the SDK doesn't declare; libuv
