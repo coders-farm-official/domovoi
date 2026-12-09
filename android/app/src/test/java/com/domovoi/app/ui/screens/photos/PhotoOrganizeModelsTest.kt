@@ -39,7 +39,9 @@ class PhotoOrganizeModelsTest {
              "mine":false,"cover":null,"follows":{"friend_name":"The Smiths","their_title":"Beach"},"shared_with":[],"shared_with_friends":[]},
             {"id":2,"name":"Ours","count":1,"follows":null}],"can_create":true}""").decode<PhotoAlbums>()
         val (theirs, ours) = doc.albums
-        assertEquals("12 photos · From The Smiths", albumLine(theirs))
+        // The name says who it is from already: said once (Testing).
+        assertEquals("12 photos", albumLine(theirs))
+        assertEquals("12 photos · From The Smiths", albumLine(theirs.copy(name = "Beach")))
         assertEquals("1 photo", albumLine(ours))
         assertEquals("Follows The Smiths’s album. The Smiths calls it Beach. Photos come from them.", followsLine(theirs.follows!!))
         assertEquals("Follows The Smiths’s album. Photos come from them.", followsLine(AlbumFollows("The Smiths", null)))

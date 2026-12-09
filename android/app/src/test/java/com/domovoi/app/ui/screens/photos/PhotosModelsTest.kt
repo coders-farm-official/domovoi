@@ -54,6 +54,19 @@ class PhotosModelsTest {
         assertEquals("Might show: a cat", mightShow("a cat"))
     }
 
+    /** A code is never shown as it came (Testing: "couldn’t be read ·
+     *  media-failed" on a received photo). */
+    @Test fun theStateLineSaysWhyInWordsNeverACode() {
+        assertEquals("couldn’t be read", stateLine("failed", null, "media-failed"))
+        assertEquals("couldn’t be read · it’s too large", stateLine("failed", null, "photo-too-large"))
+        assertEquals("skipped · AI is off", stateLine("skipped", null, "ai-off"))
+        assertEquals("being looked at now (frames)", stateLine("running", "frames", null))
+        assertEquals("looked at", stateLine("done", "frames", null))
+        assertEquals("couldn’t be read", stateLine("failed", null, "some-new-code"))
+        assertNull(errorWords(null))
+        assertEquals("the picture model isn’t installed", errorWords("vision-model-missing"))
+    }
+
     @Test fun theTimelineIsCutWhereTheMonthChanges() {
         fun at(day: String, n: Int) = PhotoItem("k$n", n.toLong(), "l", "p$n", "p$n", false, takenAt = day)
         val items = listOf(

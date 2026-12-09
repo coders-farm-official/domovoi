@@ -316,7 +316,11 @@ private data class SeenRecord(
     val unread: Int = 0,
     val lastIds: Map<String, Long> = emptyMap(),
     val sharesTotal: Int? = null,
+    /** An older build's share ids, kept without their kind: read once as
+     *  "either kind" ([FhSeen.shareKinds] ""), never written again. */
     val shareIds: Set<String> = emptySet(),
+    /** Share id to the event kind dealt with. */
+    val shareKinds: Map<String, String> = emptyMap(),
 )
 
 /** [FhSeen] per server, in the app's private preferences (the app opts
@@ -330,16 +334,20 @@ class PrefsFhSeenStore(context: Context) : FhSeenStore {
         runCatching { json.decodeFromString(codec, prefs.getString(KEY, null) ?: "{}") }.getOrDefault(emptyMap())
 
     override suspend fun read(serverKey: String): FhSeen? =
-        all()[serverKey]?.let { FhSeen(it.unread, it.lastIds, it.sharesTotal, it.shareIds) }
+        all()[serverKey]?.let { r ->
+            FhSeen(r.unread, r.lastIds, r.sharesTotal, r.shareIds.associateWith { "" } + r.shareKinds)
+        }
 
     override suspend fun write(serverKey: String, seen: FhSeen) {
         val ids = seen.lastIds.filterKeys { FhPaths.isHouseKey(it) }
-        val shares = seen.shareIds.filter { FhSharePaths.isShareId(it) }.toSet()
-        val next = all() + (serverKey to SeenRecord(seen.unread, ids, seen.sharesTotal, shares))
+        val shares = seen.shareKinds.filter { (id, kind) -> FhSharePaths.isShareId(id) && KIND.matches(kind) }
+        val next = all() + (serverKey to SeenRecord(seen.unread, ids, seen.sharesTotal, shareKinds = shares))
         prefs.edit().putString(KEY, json.encodeToString(codec, next)).apply()
     }
 
     private companion object {
         const val KEY = "seen"
+        /** An event kind as the server writes them (or "", an older build's id). */
+        val KIND = Regex("[a-z_]{0,32}")
     }
 }

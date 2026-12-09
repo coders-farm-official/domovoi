@@ -99,6 +99,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
@@ -1123,11 +1124,13 @@ private fun LibrarySelector(
                     text = {
                         Column {
                             Text(lib.label, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                lib.kind + (if (!lib.editable) " · read-only" else ""),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Domovoi.colors.fgFaint,
-                            )
+                            libraryNote(lib)?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Domovoi.colors.fgFaint,
+                                )
+                            }
                         }
                     },
                     onClick = {
@@ -1256,8 +1259,22 @@ private fun FileRow(
                 // Another house's words for nothing here: the name is this
                 // house's for the friend, the flag the server's line.
                 receivedBadge(entry)?.let {
+                    val flag = receivedFlag(entry)
                     Spacer(Modifier.height(2.dp))
-                    Pill(it, Tone.Idle, modifier = Modifier.semantics { contentDescription = "$it. ${FhShareWords.FILE_RECEIVED_TIP}" })
+                    Pill(it, Tone.Idle, modifier = Modifier.semantics {
+                        contentDescription = listOfNotNull(it, flag, FhShareWords.FILE_RECEIVED_TIP).joinToString(". ")
+                    })
+                    // The flag's line in full, in bold, wrapping (a pill is
+                    // one line and cut it off).
+                    flag?.let { f ->
+                        Text(
+                            f,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Domovoi.colors.fg,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
             }
             // An upload in flight shows its progress in the row (a status,
