@@ -3295,7 +3295,7 @@ an hour per phone), `not_a_member` (an unclaimed phone or a shared screen),
 `call.start`, every `chat.*` request and `away.leave` are `ERR
 not_allowed`. A ring-only listen that isn't the connection's first request
 is `ERR not_allowed`. The house closes it after `CALLS_RING_LINK_MAX_AGE_H`
-hours (24) with `BYE {"code": "max_age"}` (a new `BYE` code), never during
+hours (24; at least 0.1, a smaller value is read as 0.1) with `BYE {"code": "max_age"}` (a new `BYE` code), never during
 a call; then make a fresh handshake. It never lives past 26 hours (38
 while a call's `call.media` is open on it). Nothing
 records when a phone's link was up.
