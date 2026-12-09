@@ -112,16 +112,24 @@ public struct PhotoAlbum: Equatable, Sendable, Decodable, Identifiable {
     public var canChangeItems = false
     public var mine = false
     public var cover: PhotoCover?
+    /// 1.6.0: an album that follows a friend house's (its photos come from
+    /// them), or nil.
+    public var follows: AlbumFollows?
+    /// 1.6.0: the friend houses it is shared with, by name.
+    public var sharedWith: [String] = []
 
     public init(id: Int64, name: String, isPrivate: Bool = false, count: Int = 0, canEdit: Bool = false,
-                canChangeItems: Bool = false, mine: Bool = false, cover: PhotoCover? = nil) {
+                canChangeItems: Bool = false, mine: Bool = false, cover: PhotoCover? = nil,
+                follows: AlbumFollows? = nil, sharedWith: [String] = []) {
         self.id = id; self.name = name; self.isPrivate = isPrivate; self.count = count; self.canEdit = canEdit
         self.canChangeItems = canChangeItems; self.mine = mine; self.cover = cover
+        self.follows = follows; self.sharedWith = sharedWith
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, count, mine, cover
+        case id, name, count, mine, cover, follows
         case isPrivate = "private", canEdit = "can_edit", canChangeItems = "can_change_items"
+        case sharedWith = "shared_with"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -129,6 +137,34 @@ public struct PhotoAlbum: Equatable, Sendable, Decodable, Identifiable {
         id = c.opt(Int64.self, .id) ?? 0; name = c.str(.name); isPrivate = c.flag(.isPrivate); count = c.int(.count)
         canEdit = c.flag(.canEdit); canChangeItems = c.flag(.canChangeItems); mine = c.flag(.mine)
         cover = c.opt(PhotoCover.self, .cover)
+        follows = c.opt(AlbumFollows.self, .follows).flatMap { $0.friendName.isEmpty ? nil : $0 }
+        sharedWith = c.rows(String.self, .sharedWith)
+    }
+}
+
+/// An album that follows a friend house's (`follows`): who, and what they
+/// call it. Another house's words, shown as written.
+public struct AlbumFollows: Equatable, Sendable, Decodable {
+    public var friendName = ""
+    public var theirTitle = ""
+    public init(friendName: String, theirTitle: String) { self.friendName = friendName; self.theirTitle = theirTitle }
+    enum CodingKeys: String, CodingKey { case friendName = "friend_name", theirTitle = "their_title" }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        friendName = c.str(.friendName); theirTitle = c.str(.theirTitle)
+    }
+}
+
+/// A photo received from a friend house (the item's `received`): who it
+/// came from, and whether this phone may make its own copy.
+public struct PhotoReceived: Equatable, Sendable, Decodable {
+    public var friendName = ""
+    public var canCopy = false
+    public init(friendName: String, canCopy: Bool) { self.friendName = friendName; self.canCopy = canCopy }
+    enum CodingKeys: String, CodingKey { case friendName = "friend_name", canCopy = "can_copy" }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        friendName = c.str(.friendName); canCopy = c.flag(.canCopy)
     }
 }
 
@@ -194,9 +230,12 @@ public struct FavoriteAnswer: Equatable, Sendable, Decodable {
 
 struct ItemAlbumsAnswer: Decodable {
     let albums: [AlbumRef]
-    enum CodingKeys: String, CodingKey { case albums }
+    let received: PhotoReceived?
+    enum CodingKeys: String, CodingKey { case albums, received }
     init(from decoder: any Decoder) throws {
-        albums = try decoder.container(keyedBy: CodingKeys.self).rows(AlbumRef.self, .albums)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        albums = c.rows(AlbumRef.self, .albums)
+        received = c.opt(PhotoReceived.self, .received)
     }
 }
 
@@ -368,6 +407,7 @@ public enum PhotosOrganizeRules {
     public static func albumItemsPath(_ id: Int64) -> String { "/api/photos/albums/\(id)/items" }
     public static func favoritePath(_ itemID: Int64) -> String { "/api/photos/items/\(itemID)/favorite" }
     public static func itemAlbumsPath(_ itemID: Int64) -> String { "/api/photos/items/\(itemID)/albums" }
+    public static func ownCopyPath(_ itemID: Int64) -> String { "/api/photos/items/\(itemID)/make-own-copy" }
     public static let placesPath = "/api/photos/places"
     public static func placeItemsPath(_ key: PhotoPlaceKey) -> String {
         switch key {
@@ -405,7 +445,53 @@ public enum PhotosOrganizeRules {
     public static func photosCount(_ n: Int) -> String { "\(PhotosRules.count(n)) \(n == 1 ? "photo" : "photos")" }
 
     /// An album's line under its name.
-    public static func albumLine(_ a: PhotoAlbum) -> String { photosCount(a.count) + (a.isPrivate ? " · only me" : "") }
+    public static func albumLine(_ a: PhotoAlbum) -> String {
+        photosCount(a.count) + (a.isPrivate ? " · only me" : "") + (a.follows.map { " · " + fromFriend($0.friendName) } ?? "")
+    }
+
+    // MARK: photos from friend houses (1.6.0), the dashboard's words
+
+    /// The received mark: "From The Smiths".
+    public static func fromFriend(_ name: String) -> String { "From \(name)" }
+
+    /// Under an album that follows a friend house's.
+    public static func followsLine(_ f: AlbumFollows) -> String {
+        let who = f.friendName
+        let theirs = f.theirTitle.isEmpty ? "" : " \(who) calls it \(f.theirTitle)."
+        return "Follows \(who)’s album.\(theirs) Photos come from them."
+    }
+
+    /// Under an album shared with friend houses.
+    public static func sharedWithLine(_ names: [String]) -> String {
+        "This album is shared with \(names.joined(separator: ", ")). Photos you add go to their house."
+    }
+
+    public static let ownCopyLabel = "Make my own copy"
+    public static let ownCopyTitle = "Make my own copy?"
+    public static let ownCopyExplain =
+        "Make my own copy. It’s saved in your Pictures and becomes yours, so you can share it like your own photos."
+    public static let ownCopyDone = "Your own copy is in your Pictures."
+    public static let sendToFriend = "Send to a friend"
+    public static let makeSmaller = "Make photos smaller (about 2048 px)"
+    public static let friendHouse = "Friend house"
+    public static let noFriendReady = "No friend house can take photos right now."
+    public static let send = "Send"
+
+    /// "1 photo, about 3 MB."
+    public static func sendCount(_ n: Int, bytes: Int64?) -> String {
+        let mb = bytes.flatMap { $0 > 0 ? max(1, Int((Double($0) / 1_048_576).rounded())) : nil }
+        return photosCount(n) + (mb.map { ", about \($0) MB" } ?? "") + "."
+    }
+
+    /// What a send said: "Sent: 1 photo." and what waits or was left out.
+    public static func sentLine(_ s: FhPhotoSent) -> String {
+        var out = "Sent: \(photosCount(s.count))."
+        if s.checking > 0 {
+            out += " \(s.checking) \(s.checking == 1 ? "waits" : "wait") for an adult to check \(s.checking == 1 ? "it" : "them")."
+        }
+        if !s.leftOut.isEmpty { out += " " + s.leftOut.joined(separator: " ") }
+        return out
+    }
 
     /// An album's name where it is listed by name (details, Add to album).
     public static func albumName(_ name: String, isPrivate: Bool) -> String { name + (isPrivate ? " · only me" : "") }
@@ -568,6 +654,18 @@ public struct PhotosOrganizeApi: Sendable {
 
     public func itemAlbums(itemID: Int64) async throws(DomovoiError) -> [AlbumRef] {
         try await client.get(PhotosOrganizeRules.itemAlbumsPath(itemID), as: ItemAlbumsAnswer.self).albums
+    }
+
+    /// Whether a photo came from a friend house (1.6.0), from the same read.
+    public func itemReceived(itemID: Int64) async throws(DomovoiError) -> PhotoReceived? {
+        try await client.get(PhotosOrganizeRules.itemAlbumsPath(itemID), as: ItemAlbumsAnswer.self).received
+    }
+
+    /// "Make my own copy" of a received photo: a copy in this person's
+    /// Pictures with no received mark.
+    public func makeOwnCopy(itemID: Int64) async throws(DomovoiError) {
+        _ = try await client.raw(method: "POST", path: PhotosOrganizeRules.ownCopyPath(itemID),
+                                 body: DomovoiClient.emptyObject, timeout: 60)
     }
 
     /// One year's whole day, for "see all".

@@ -91,6 +91,10 @@ public final class FriendHousesModel {
 
     public let gate: FriendHousesGate
 
+    /// The Shares tab (1.6.0): read with the other lists while the server
+    /// has shares.
+    public let shares: FhSharesModel
+
     private let container: AppContainer
     private let sleep: @Sendable (Int64) async throws -> Void
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -104,6 +108,8 @@ public final class FriendHousesModel {
         self.container = container
         self.gate = gate
         self.sleep = sleep
+        let store = container.store
+        shares = FhSharesModel(api: gate.api, active: { store.serverURL })
     }
 
     /// The server the screen is about.
@@ -155,6 +161,7 @@ public final class FriendHousesModel {
         busyShared = []
         ask = nil
         toast = nil
+        shares.reset()
         if loop != nil {
             stop()
             start()
@@ -176,7 +183,42 @@ public final class FriendHousesModel {
         inbox = newInbox
         await readShared(asked)
         guard still(asked) else { return }
+        if status?.sharesUnread != nil {
+            await shares.read(asked, look: tab == .shares)
+            guard still(asked) else { return }
+        }
         gate.refresh()
+    }
+
+    /// A tab chosen. The Shares tab is looking at the shares: what arrived
+    /// and shows as new is seen (`POST /shares/seen`), then the badge reads
+    /// again.
+    public func select(_ next: FhTab) {
+        tab = next
+        guard next == .shares else { return }
+        let asked = server
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.shares.list == nil {
+                await self.shares.read(asked, look: true)
+            } else {
+                await self.shares.markSeen()
+            }
+            if self.still(asked) { self.gate.refresh() }
+        }
+    }
+
+    /// The notice's Dismiss: gone here and on the dashboard.
+    public func dismissNotice() async {
+        let asked = server
+        do {
+            try await gate.api.dismissNotice(server: asked)
+            guard still(asked) else { return }
+            gate.refresh()
+        } catch {
+            guard still(asked) else { return }
+            toast = fhProblem("dismiss", error)
+        }
     }
 
     private func readShared(_ asked: String) async {

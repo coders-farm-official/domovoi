@@ -181,6 +181,19 @@ beside Lists with the inbox's unread count as its badge
   nothing hosted), so the check runs at
   each of the gate's reads, and the Friends tab says so. The first look at a
   server is a baseline, not a notification.
+- **Photos and files from friends (1.6.0):** a Shares tab, only on a
+  server whose status carries `shares_unread`: offers with Accept, Decline
+  and Later (and the admin's "allow this sender" tick where the server asks
+  for it), everything in and out with its sentence, progress, Cancel where
+  `can_cancel`, and the data-cap line; opening the tab marks new arrivals
+  seen. Shares notify by the same polling, with the event's `text` and
+  nothing else (`FriendHouseShares.swift`). Received photos say "From
+  <friend>" and offer a deliberate "Make my own copy", never "Send to a
+  friend"; received files carry a "From <friend>" badge and the same copy
+  in the row's menu. "Send to a friend" is on a photo's details, only where
+  `/shares/available` says this phone may share; files are view-and-accept
+  only. The status's notice (a friend house that removed this one, a friend
+  file closed) shows above the tabs until someone dismisses it.
 - **Hostile text:** every name, body, title and `last_error` comes from
   another house and is drawn with `Text(verbatim:)` only (no Markdown, no
   links, no previews, line breaks kept), never logged, and never in a URL: a

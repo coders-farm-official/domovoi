@@ -54,6 +54,9 @@ struct FileRowView: View {
     /// and every automated check passed.
     @ScaledMetric(relativeTo: .body) private var glyphWidth: CGFloat = 26
 
+    /// "Make my own copy?" is showing for this row.
+    @State private var askingOwnCopy = false
+
     var body: some View {
         HStack(spacing: 8) {
             if let action = tappable {
@@ -78,6 +81,12 @@ struct FileRowView: View {
                     .accessibilityElement(children: .combine)
             }
             menu
+        }
+        .alert(Text(verbatim: FileStrings.ownCopyTitle), isPresented: $askingOwnCopy) {
+            Button(FileStrings.ownCopy) { files.makeOwnCopy(entry) }
+            Button(FileStrings.ownCopyCancel, role: .cancel) {}
+        } message: {
+            Text(verbatim: FileStrings.ownCopyExplain)
         }
     }
 
@@ -135,6 +144,16 @@ struct FileRowView: View {
                 // file can't do the thing" in prose, and since D47 it is the
                 // only such sentence left: `tooBigToSave` used to sit beside
                 // it and there is no ceiling to say any more.
+                // The received badge (1.6.0): who sent it, and its program
+                // flag. Another house's name, so verbatim.
+                if let received = entry.receivedLine {
+                    Text(verbatim: received)
+                        .font(.caption)
+                        .foregroundStyle(Color.brandInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityIdentifier("files.received")
+                }
                 if case .pdfFirst(let said) = printOffer {
                     Text(said)
                         .font(.caption)
@@ -185,6 +204,13 @@ struct FileRowView: View {
                         files.moveRequested(entry)
                     } label: {
                         Label(FileStrings.move, systemImage: "folder")
+                    }
+                }
+                if files.offersOwnCopy(entry) {
+                    Button {
+                        askingOwnCopy = true
+                    } label: {
+                        Label(FileStrings.ownCopy, systemImage: "doc.on.doc")
                     }
                 }
                 if canImport {
