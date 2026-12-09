@@ -66,11 +66,13 @@ def records_root(installed: Path) -> Path:
 def _record_path(installed: Path, slug: str) -> Path:
     if not isinstance(slug, str) or not _SLUG_RE.fullmatch(slug):
         raise ValueError(f"invalid plugin slug {slug!r}")
-    base = records_root(installed)
-    path = (base / f"{slug}.json").resolve()
-    if not path.is_relative_to(base.resolve()):
+    # realpath + startswith: the containment check CodeQL recognises
+    # (py/path-injection), as in installer.py's bundled-manifest read.
+    base = os.path.realpath(records_root(installed))
+    path = os.path.realpath(os.path.join(base, slug + ".json"))
+    if not path.startswith(base + os.sep):
         raise ValueError(f"plugin slug {slug!r} names a path outside the records folder")
-    return path
+    return Path(path)
 
 
 def installed_tree_hash(root: Path) -> str:
