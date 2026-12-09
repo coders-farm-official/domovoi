@@ -36,6 +36,14 @@ public enum DocumentsStrings {
     /// `DocumentsEditor.kt:316` / `SheetEditor.kt:155`.
     public static func couldNotLoad(_ why: String) -> String { "Couldn't load: \(why)" }
 
+    /// A file that wouldn't load, as the editors say it (Testing 160, FS-1,
+    /// Android's `editorLoadText`): the house's own sentence, or "Loading
+    /// failed. Try again." — never a bare status, never "Couldn't load:".
+    public static func loadText(_ error: any Error) -> String {
+        guard let error = error as? DomovoiError else { return error.localizedDescription }
+        return failureText("Loading", error)
+    }
+
     // MARK: - closing with edits in hand
 
     /// `DocumentsEditor.kt:364-369`, word for word.

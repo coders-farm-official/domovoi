@@ -762,7 +762,7 @@ async def _yes(_request):
 def test_the_badge_appears_only_after_a_check_and_says_when():
     src = (REPO_ROOT / "web" / "static" / "plugins.jsx").read_text(encoding="utf-8")
     badge = src[src.index("const UpdateBadge"):src.index("const GitUpdatePanel")]
-    assert "u.state !== 'update_available'" in badge
+    assert "u.state === 'update_available'" in badge and "u.state === 'tag_moved'" in badge
     assert "typeof u.checked_at !== 'number'" in badge
     assert "checked {checkedAgo(u.checked_at)}" in badge
     assert "today at ${hhmm}" in src

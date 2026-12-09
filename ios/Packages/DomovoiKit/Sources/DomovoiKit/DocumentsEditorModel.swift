@@ -246,11 +246,18 @@ public final class DocumentsEditorModel {
     /// * **413** from `/doc`: over 32 MiB (`_DOC_MAX_BYTES`).
     static func refusal(_ error: any Error, named: String, kind: DocumentsEditorKind) -> DocumentsEditorLoad {
         guard let failure = (error as? DomovoiError)?.failure else {
-            return .failed(DocumentsStrings.couldNotLoad(FilesModel.why(error)))
+            return .failed(DocumentsStrings.loadText(error))
         }
         if failure.status == 413 { return .notEditable(DocumentsStrings.tooBigToEdit) }
         guard failure.status == 415 else {
-            return .failed(DocumentsStrings.couldNotLoad(failure.message))
+            // The house's own sentence, never "409: {…}" (Testing 160, FS-1):
+            // a file received from a friend house is refused with
+            // `{"detail": {"code": "received_item", "message": …}}`, which
+            // is an answer about the file, said as the house wrote it.
+            if houseCode(in: failure.body) == "received_item", let said = houseDetail(in: failure.body) {
+                return .notEditable(said)
+            }
+            return .failed(DocumentsStrings.loadText(error))
         }
         if let reason = Self.field("reason", in: failure.body) {
             return .notEditable(DocumentsStrings.cannotPreview(named, reason: reason))

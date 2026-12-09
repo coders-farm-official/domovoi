@@ -7,6 +7,13 @@
 # create` line for whoever publishes (the owner says yes to each release).
 #
 #   bash native/domovoi-tor/release-assets.sh OUT
+#   DTOR_RELEASE_SUFFIX=-pq1 bash native/domovoi-tor/release-assets.sh OUT
+#
+# The tag is domovoi-tor-arti-<arti-client version>. A rebuild with the same
+# Arti (our own changes to the crate, or another dependency's fix) can't
+# reuse that tag, whose assets are already published and pinned: it gets a
+# suffix, DTOR_RELEASE_SUFFIX (`-pq1`, `-pq2`, ...: a dash, then lowercase
+# letters and digits), as domovoi-tor-arti-0.49.0-pq1.
 #
 # Into OUT:
 #   libdomovoi_tor-<abi>.so            the four Android libraries
@@ -24,7 +31,9 @@ out=${1:?usage: release-assets.sh OUT}
 die() { echo "release-assets.sh: $*" >&2; exit 1; }
 
 arti=$(grep -A1 '^name = "arti-client"' "$here/Cargo.lock" | sed -n 's/^version = "\(.*\)"/\1/p')
-tag="domovoi-tor-arti-$arti"
+suffix=${DTOR_RELEASE_SUFFIX:-}
+[ -z "$suffix" ] || [[ "$suffix" =~ ^-[a-z0-9]+$ ]] || die "DTOR_RELEASE_SUFFIX must be a dash, then lowercase letters and digits (e.g. -pq1), not '$suffix'"
+tag="domovoi-tor-arti-$arti$suffix"
 android=$repo/android/native/domovoi-tor
 ios=$repo/ios/Vendor/domovoi-tor
 grep -q "\"$tag\"" "$repo/android/app/build.gradle.kts" || die "android/app/build.gradle.kts doesn't name $tag (domovoiTorRelease)"
@@ -61,7 +70,7 @@ so_rows=$(for abi in arm64-v8a armeabi-v7a x86_64 x86; do
   printf '| `libdomovoi_tor-%s.so` | Android, %s | `%s` |\n' "$abi" "$abi" "$(want "$out/SHA256SUMS" "libdomovoi_tor-$abi.so")"
 done)
 cat > "$out/NOTES.md" <<NOTES
-Away chat's Tor for the Domovoi phone apps: [Arti](https://gitlab.torproject.org/tpo/core/arti) (arti-client $arti, the Tor Project's Tor in Rust) as an embedded onion client, built from the Domovoi repository's \`native/domovoi-tor\` crate by its own build scripts.
+Away chat's Tor for the Domovoi phone apps: [Arti](https://gitlab.torproject.org/tpo/core/arti) (arti-client $arti, the Tor Project's Tor in Rust) as an embedded onion client, and ML-KEM-768 ([libcrux-ml-kem](https://github.com/cryspen/libcrux), FIPS 203) for away chat's hybrid handshake, built from the Domovoi repository's \`native/domovoi-tor\` crate by its own build scripts.
 
 **Why this release exists:** the built libraries are kept out of the Domovoi repository's history. The repository holds only their SHA-256 hashes, what built them, and the build scripts. The Android app's Gradle build downloads the library for each ABI it packages from here and stops on any hash other than the one in \`android/native/domovoi-tor/SHA256SUMS\`. The iPhone app's Swift package (\`ios/Vendor/domovoi-tor\`) downloads the xcframework zip and SwiftPM refuses it unless it matches the checksum in its \`Package.swift\`. So a different file here would fail the build.
 
@@ -84,7 +93,7 @@ cat <<CMD
 
 Publish (the owner's yes first; never from CI):
   gh release create $tag -R coders-farm-official/domovoi-models \\
-    --title "Away chat's Tor (arti-client $arti), built for the Domovoi apps" \\
+    --title "Away chat's Tor (arti-client $arti${suffix:+, rebuild ${suffix#-}}), built for the Domovoi apps" \\
     --notes-file "$out/NOTES.md" \\
     $(cd "$out" && ls libdomovoi_tor-*.so DomovoiTor.xcframework.zip SHA256SUMS BUILD-INFO.txt THIRD-PARTY-LICENSES-*.txt | LC_ALL=C sort | sed "s|^|\"$out/|; s|\$|\"|" | tr '\n' ' ')
 CMD

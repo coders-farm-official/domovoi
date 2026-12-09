@@ -196,6 +196,8 @@ android {
     // build-android.sh, the same crate the iPhone app builds. Not in git:
     // the domovoiTorLibs task below fetches the published copies (or takes
     // a from-source build) and holds each to android/native/domovoi-tor/SHA256SUMS.
+    // Calls from away's library (libdomovoi_calls.so, native/domovoi-calls)
+    // comes the same way, from domovoiCallsLibs below.
     // ONNX Runtime's Java API (and so its JNI bridge, libonnxruntime4j_jni.so)
     // is used since the phone's own voice: the phonemizer's out-of-dictionary
     // model and the Piper voice run on it (phonemizer/, assistant/PiperVoice.kt).
@@ -572,7 +574,7 @@ abstract class DomovoiTorLibsTask : DefaultTask() {
 
 /** The release of coders-farm-official/domovoi-models that holds this
  *  Arti's libraries (native/domovoi-tor/README.md, "Releases"). */
-val domovoiTorRelease = "domovoi-tor-arti-0.49.0"
+val domovoiTorRelease = "domovoi-tor-arti-0.49.0-pq1"
 val domovoiTorUrl = ((findProperty("domovoi.tor.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: "https://github.com/coders-farm-official/domovoi-models/releases/download/$domovoiTorRelease").trimEnd('/')
 val domovoiTorSource: File? = (findProperty("domovoi.tor.fromSource") as String?)?.trim()?.let { p ->
@@ -597,6 +599,184 @@ tasks.withType<Test>().configureEach {
     mustRunAfter(domovoiTorLibs)
     jvmArgumentProviders.add(CommandLineArgumentProvider {
         listOf("-Ddomovoi.tor.libs=${domovoiTorLibsDir.get().asFile.absolutePath}")
+    })
+}
+
+/**
+ * Calls from away's native library (libdomovoi_calls.so: the direct link and
+ * the call codec, built from the repository's native/domovoi-calls by its
+ * build-android.sh; the app binds it in calls/direct/NativeCalls.kt), one per
+ * ABI this build packages, into build/domovoi-calls/jniLibs/<abi>/, which
+ * every variant's native libraries are merged from. Like Tor's above: the
+ * binaries aren't in git, each comes from the pinned release on
+ * coders-farm-official/domovoi-models (cached under the Gradle home's
+ * caches/domovoi-calls/<sha256>/), or, with -Pdomovoi.calls.fromSource, from
+ * a build on this machine (F-Droid's way), and each must have the SHA-256
+ * android/native/domovoi-calls/SHA256SUMS records for it, or the build stops.
+ *
+ * A normal build fetches the published release (domovoiCallsRelease,
+ * domovoi-calls-1.0.0), so every build carries the library. Were
+ * domovoiCallsRelease null (a new version not yet published), a build
+ * without either property would package none: NativeCalls.available is then
+ * false and away calling stays hidden.
+ *
+ *   -Pdomovoi.calls.url=<base>          fetch <base>/libdomovoi_calls-<abi>.so
+ *                                       (a mirror, or a local copy of the
+ *                                       release's files); still hash-checked
+ *   -Pdomovoi.calls.fromSource[=<dir>]  take <dir>/jniLibs/<abi>/libdomovoi_calls.so
+ *                                       (relative to android/; with no value,
+ *                                       ../native/domovoi-calls/target/android)
+ *
+ * native/domovoi-calls/README.md says more.
+ */
+abstract class DomovoiCallsLibsTask : DefaultTask() {
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val sums: RegularFileProperty
+
+    /** Where the release's files are (no trailing slash); unset when no release is named. */
+    @get:Input
+    @get:Optional
+    abstract val baseUrl: Property<String>
+
+    @get:Input
+    @get:Optional
+    abstract val fromSource: Property<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceLibs: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val cacheDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    private fun sha256(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun download(url: String, dest: File): Boolean {
+        for (attempt in 1..3) {
+            try {
+                val conn = URI(url).toURL().openConnection()
+                conn.connectTimeout = 30_000
+                conn.readTimeout = 120_000
+                conn.setRequestProperty("User-Agent", "domovoi-android-build")
+                conn.getInputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+                return true
+            } catch (e: IOException) {
+                logger.warn("domovoi-calls: $url: try $attempt of 3 failed: $e")
+                if (attempt < 3) Thread.sleep(attempt * 5_000L)
+            }
+        }
+        return false
+    }
+
+    @TaskAction
+    fun fetch() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        val source = fromSource.orNull
+        val base = baseUrl.orNull
+        if (source == null && base == null) {
+            logger.lifecycle(
+                "domovoi-calls: no release is named (domovoiCallsRelease is null), so this build carries no libdomovoi_calls.so " +
+                    "(away calling stays hidden); -Pdomovoi.calls.fromSource packages a local build",
+            )
+            return
+        }
+        val sumsFile = sums.get().asFile
+        val want = sumsFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            .associate { line -> line.substringAfter("  ").trim() to line.substringBefore("  ").trim().lowercase() }
+        for (abi in abis.get()) {
+            val path = "jniLibs/$abi/libdomovoi_calls.so"
+            val hash = want[path] ?: throw GradleException("$sumsFile has no line for $path")
+            val dest = File(out, "$abi/libdomovoi_calls.so").also { it.parentFile.mkdirs() }
+            if (source != null) {
+                val built = File(source, path)
+                if (!built.isFile) {
+                    throw GradleException(
+                        "domovoi.calls.fromSource: $built is missing: run native/domovoi-calls/build-android.sh " +
+                            "(ABIS=$abi for this one) first",
+                    )
+                }
+                val got = sha256(built)
+                if (got != hash) {
+                    throw GradleException(
+                        "domovoi.calls.fromSource: $built has SHA-256 $got, but $sumsFile records $hash. " +
+                            "This build differs from the recorded one: check the pinned NDK and sources " +
+                            "(native/domovoi-calls/README.md).",
+                    )
+                }
+                built.copyTo(dest, overwrite = true)
+                continue
+            }
+            val cached = File(cacheDir.get().asFile, "$hash/libdomovoi_calls.so")
+            if (!cached.isFile || sha256(cached) != hash) {
+                cached.parentFile.mkdirs()
+                val url = "$base/libdomovoi_calls-$abi.so"
+                val part = File(cached.parentFile, "libdomovoi_calls.so.part")
+                if (!download(url, part)) {
+                    throw GradleException(
+                        "domovoi-calls: couldn't download $url. Offline? Build the library from source instead: " +
+                            "native/domovoi-calls/build-android.sh, then -Pdomovoi.calls.fromSource",
+                    )
+                }
+                val got = sha256(part)
+                if (got != hash) {
+                    part.delete()
+                    throw GradleException("domovoi-calls: $url has SHA-256 $got, but $sumsFile records $hash: refusing it")
+                }
+                if (!part.renameTo(cached)) part.copyTo(cached, overwrite = true).also { part.delete() }
+            }
+            cached.copyTo(dest, overwrite = true)
+        }
+    }
+}
+
+/** The release of coders-farm-official/domovoi-models that holds the calls
+ *  library (native/domovoi-calls/README.md, "Releases"):
+ *  "domovoi-calls-<version>", the one its SHA256SUMS records (null only
+ *  while a new version isn't published yet). */
+val domovoiCallsRelease: String? = "domovoi-calls-1.0.0"
+val domovoiCallsUrl: String? = ((findProperty("domovoi.calls.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: domovoiCallsRelease?.let { "https://github.com/coders-farm-official/domovoi-models/releases/download/$it" })?.trimEnd('/')
+val domovoiCallsSource: File? = (findProperty("domovoi.calls.fromSource") as String?)?.trim()?.let { p ->
+    rootProject.file(if (p.isEmpty() || p == "true") "../native/domovoi-calls/target/android" else p)
+}
+val domovoiCallsLibs = tasks.register<DomovoiCallsLibsTask>("domovoiCallsLibs") {
+    abis.set(appAbis)
+    sums.set(rootProject.layout.projectDirectory.file("native/domovoi-calls/SHA256SUMS"))
+    domovoiCallsUrl?.let { baseUrl.set(it) }
+    domovoiCallsSource?.let { dir ->
+        fromSource.set(dir.absolutePath)
+        sourceLibs.from(appAbis.map { File(dir, "jniLibs/$it/libdomovoi_calls.so") }.filter { it.isFile })
+    }
+    cacheDir.set(File(gradle.gradleUserHomeDir, "caches/domovoi-calls"))
+    outputDir.set(layout.buildDirectory.dir("domovoi-calls/jniLibs"))
+}
+// NativeCallsLibraryTest reads what this task packaged, when it ran in the
+// same build; otherwise (or with nothing packaged) it skips.
+val domovoiCallsLibsDir = domovoiCallsLibs.flatMap { it.outputDir }
+tasks.withType<Test>().configureEach {
+    mustRunAfter(domovoiCallsLibs)
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf("-Ddomovoi.calls.libs=${domovoiCallsLibsDir.get().asFile.absolutePath}")
     })
 }
 
@@ -903,6 +1083,7 @@ androidComponents {
             output.versionCode.set(base * 10 + digit)
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(domovoiTorLibs, DomovoiTorLibsTask::outputDir)
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(domovoiCallsLibs, DomovoiCallsLibsTask::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(voiceAssets, VoiceAssetsTask::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(manualAssets, ManualAssetsTask::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(draftAssets, DraftAssetsTask::outputDir)

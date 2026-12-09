@@ -506,4 +506,66 @@ final class FriendHouseSharesTests: XCTestCase {
                        "the offer first, then what is moving; not a seen arrival, not another friend's")
         XCTAssertEqual([], model.forFriend(nil).map(\.id))
     }
+
+    // MARK: - Testing 160, FS-1: opening a received file
+
+    private func received(_ name: String, kind: String, flag: String? = nil) throws -> FileEntry {
+        let flagPart = flag.map { #","flag":"\#($0)","flag_text":"Program: only open it if you expected it""# } ?? ""
+        let json = #"{"name":"\#(name)","rel":"From The Smiths/\#(name)","is_dir":false,"kind":"\#(kind)","from_friend":"The Smiths"\#(flagPart)}"#
+        return try JSONDecoder().decode(FileEntry.self, from: Data(json.utf8))
+    }
+
+    /// A received file never opens an editor or the in-app reader: its tap
+    /// hands over the raw file (a picture is still looked at), and only a
+    /// program asks first.
+    func testAReceivedFileOpensRawAndOnlyAProgramAsksFirst() throws {
+        let docs = FileLibrary(id: FileLibrary.documents, label: "Documents", kind: "documents", editable: true)
+        let notes = try received("notes.md", kind: "doc-text")
+        XCTAssertTrue(notes.isReceived)
+        XCTAssertFalse(notes.isReceivedProgram)
+        XCTAssertFalse(FileKinds.opensAnEditor(notes, in: FileLibrary.documents))
+        XCTAssertEqual(.save, FileKinds.action(for: notes, in: docs))
+        XCTAssertFalse(FileKinds.opensAnEditor(try received("budget.xlsx", kind: "doc-office"), in: FileLibrary.documents))
+
+        let picture = try received("cat.jpg", kind: "image")
+        XCTAssertEqual(.view, FileKinds.action(for: picture, in: docs))
+
+        let program = try received("setup.exe", kind: "other", flag: "program")
+        XCTAssertTrue(program.isReceivedProgram)
+        XCTAssertEqual("program", program.flag)
+        XCTAssertEqual(.save, FileKinds.action(for: program, in: docs))
+        // A program named like a picture is never decoded here either.
+        XCTAssertEqual(.save, FileKinds.action(for: try received("x.png", kind: "image", flag: "program"), in: docs))
+
+        // "none" is no flag; this house's own .md still opens its editor.
+        let none = try JSONDecoder().decode(FileEntry.self, from: Data(#"{"name":"a.md","rel":"a.md","kind":"doc-text","from_friend":"The Smiths","flag":"none"}"#.utf8))
+        XCTAssertNil(none.flag)
+        let own = FileEntry(name: "a.md", rel: "a.md", kind: "doc-text")
+        XCTAssertFalse(own.isReceived)
+        XCTAssertTrue(FileKinds.opensAnEditor(own, in: FileLibrary.documents))
+
+        XCTAssertEqual("Open it anyway?", FileStrings.openAnywayTitle)
+        XCTAssertEqual("Open anyway", FileStrings.openAnyway)
+        XCTAssertEqual("“setup.exe” came from The Smiths, and it looks like a program. Only open it if you expected it.",
+                       FileStrings.openAnywayExplain(name: program.displayTitle, friend: program.fromFriend))
+        XCTAssertEqual("“x” came from a friend house, and it looks like a program. Only open it if you expected it.",
+                       FileStrings.openAnywayExplain(name: "x", friend: " "))
+    }
+
+    /// A refusal over a received file says the house's sentence, never
+    /// "409: {…}".
+    func testAReceivedFilesRefusalIsTheHousesSentence() {
+        let body = #"{"detail":{"code":"received_item","message":"This file came from a friend's house, so Domovoi doesn't open it here. Download it, or make your own copy first."}}"#
+        let error = DomovoiError.httpError(ApiFailure(status: 409, message: "409: " + body, body: body))
+        let said = "This file came from a friend's house, so Domovoi doesn't open it here. Download it, or make your own copy first."
+        XCTAssertEqual(said, FilesModel.why(error))
+        XCTAssertEqual(.notEditable(said), DocumentsEditorModel.refusal(error, named: "notes", kind: .text))
+        // Any other refusal in an editor: the house's sentence alone, or
+        // "Loading failed. Try again.", never "Couldn't load: 409 …".
+        let bare = DomovoiError.httpError(ApiFailure(status: 409, message: "409: ", body: ""))
+        XCTAssertEqual(.failed("Loading failed. Try again."), DocumentsEditorModel.refusal(bare, named: "notes", kind: .text))
+        let other = #"{"detail":"That file moved."}"#
+        XCTAssertEqual(.failed("That file moved."), DocumentsEditorModel.refusal(
+            DomovoiError.httpError(ApiFailure(status: 404, message: "404: " + other, body: other)), named: "notes", kind: .text))
+    }
 }

@@ -51,17 +51,48 @@ data class FileEntry(
     /** 1.6.0: the friend house this file came from (it is marked as
      *  received: "Make my own copy", never "Send to a friend"), or null. */
     @SerialName("from_friend") val fromFriend: String? = null,
+    /** Its flag (program, locked, nested, old_office), or null. */
+    val flag: String? = null,
     /** Its program flag's line ("A program: …"), or null. */
     @SerialName("flag_text") val flagText: String? = null,
 )
 
+/** A file marked as received from a friend house. The house's editors
+ *  refuse it (409 `received_item`), so it is never edited here: it opens
+ *  as its raw file, as the dashboard opens it. */
+internal fun isReceived(e: FileEntry): Boolean = !e.isDir && !e.fromFriend.isNullOrBlank()
+
+/** A received file the house flags as a program: "Open it anyway?" before
+ *  it opens. */
+internal fun asksBeforeOpening(e: FileEntry): Boolean = isReceived(e) && e.flag == RECEIVED_PROGRAM_FLAG
+
+internal const val RECEIVED_PROGRAM_FLAG = "program"
+
 /** The received badge's words (the web's FilesFromFriend): "From The
- *  Smiths", and the flag line when there is one; null for this house's
- *  own files. */
+ *  Smiths"; null for this house's own files. The flag line is apart
+ *  ([receivedFlag]): in the pill it was cut off (Testing). */
 internal fun receivedBadge(e: FileEntry): String? {
     val from = e.fromFriend?.takeIf { it.isNotBlank() } ?: return null
-    return com.domovoi.app.friendhouses.FhShareWords.from(from) + (e.flagText?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+    return com.domovoi.app.friendhouses.FhShareWords.from(from)
 }
+
+/** A received file's flag line ("Program: only open it if you expected
+ *  it"), shown in bold under the badge, wrapping; null when none. */
+internal fun receivedFlag(e: FileEntry): String? =
+    e.flagText?.takeIf { receivedBadge(e) != null && it.isNotBlank() }
+
+/** The line under a library in the picker: what kind of library it is,
+ *  where that says something ("removable drive", "from a plugin"; nothing
+ *  for the house's own), and "read-only". Never the bare `kind` code
+ *  ("core" under every library, Testing). Null when there is nothing. */
+internal fun libraryNote(lib: FileLibrary): String? = listOfNotNull(
+    when (lib.kind) {
+        "removable" -> "removable drive"
+        "plugin" -> "from a plugin"
+        else -> null
+    },
+    "read-only".takeIf { !lib.editable },
+).joinToString(" · ").ifEmpty { null }
 
 /** "Make my own copy" on a row: a received server file (not a folder), and
  *  only where this phone may write here (the web's `canWrite`). */

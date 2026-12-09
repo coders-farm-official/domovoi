@@ -323,6 +323,40 @@ final class KidsListenTests: XCTestCase {
         XCTAssertEqual(rig.model.state, .ended(note: KidsListenStrings.youEnded))
     }
 
+    /// K-2 (Testing 160): the listen log is read again once a listen ends.
+    func testTheLogIsReadAgainAfterAListenEnds() async {
+        let rig = rig()
+        await rig.model.loadLog()
+        let before = rig.house.reads("/api/kids-rooms/log")
+        await live(rig)
+        await settle({ rig.house.reads("/api/kids-rooms/log") > before }, "the log was read when it went live")
+        rig.house.log.set(#"{"entries":[{"id":4,"kind":"listen","room_id":"nursery","room_name":"Nursery","person_name":"Sam","device_name":"Sam's iPhone","as_admin":false,"chime":true,"started_at":"2026-12-07T20:00:00+00:00","expires_at":"2026-12-07T20:30:00+00:00","ended_at":"2026-12-07T20:05:00+00:00","end_reason":"not_kids_room","renewals":0,"live":false}],"can_clear":false}"#)
+        rig.model.end()
+        await settle({ rig.model.log.count == 1 }, "the log was read again")
+        XCTAssertGreaterThan(rig.house.reads("/api/kids-rooms/log"), before)
+        XCTAssertEqual(KidsListenStrings.logDetail(rig.model.log[0]),
+                       "on Sam's iPhone · chime on · stopped: no longer a kids' room")
+    }
+
+    /// K-4 (Testing 160): a code this phone doesn't know is a plain
+    /// sentence, never the code.
+    func testAnUnknownCodeIsAPlainSentence() {
+        XCTAssertEqual("The house couldn't start listening in.", KidsListenStrings.refusal("something_new"))
+        XCTAssertFalse(KidsListenStrings.refusal("something_new").contains("something_new"))
+        XCTAssertEqual("The house didn't renew listening in.", KidsListenStrings.renewRefused("something_new"))
+        XCTAssertEqual("Not renewed. Try again in a moment.", KidsListenStrings.renewRefused("unavailable"))
+        XCTAssertEqual("ended", KidsListenStrings.endReason("something_new"))
+        XCTAssertEqual("stopped: no longer a kids' room", KidsListenStrings.endReason("not_kids_room"))
+    }
+
+    /// K-1 (Testing 160): the drop-in sheet's title is the room's name.
+    func testTheDropInTitleIsTheRoomsName() {
+        XCTAssertEqual("Bench Room", DropInStrings.title(room: "bench", name: "Bench Room"))
+        XCTAssertEqual("hung up Bench Room", RoomsStrings.hungUp(DropInStrings.title(room: "bench", name: "Bench Room")))
+        XCTAssertEqual("living room", DropInStrings.title(room: "living_room", name: "living_room"))
+        XCTAssertEqual("living room", DropInStrings.title(room: "living_room", name: nil))
+    }
+
     // MARK: - the list and the admin's Bearer
 
     func testTheListIsThePhonesAndOnlyAdminOnlyRoomsGoWithTheBearer() async throws {

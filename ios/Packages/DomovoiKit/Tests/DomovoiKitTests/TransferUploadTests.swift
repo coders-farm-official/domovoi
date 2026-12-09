@@ -133,7 +133,8 @@ final class TransferUploadTests: XCTestCase {
     /// to a file agrees with it, which is the cheapest possible guard against
     /// the two drifting.
     func testTheStreamedEnvelopeIsTheSameBytesAsTheBuiltOne() throws {
-        let bytes = Data((0..<(3 * 1024 * 1024 + 7)).map { UInt8($0 % 251) })
+        let count: Int = 3 * 1024 * 1024 + 7
+        let bytes = Data((0..<count).map { (i: Int) -> UInt8 in UInt8(i % 251) })
         let fields = [
             (name: "device_id", value: "this-phone"),
             (name: "library_id", value: "core:music"),
@@ -215,7 +216,8 @@ final class TransferUploadTests: XCTestCase {
         let out = scratch.appendingPathComponent("envelope-\(UUID().uuidString).body")
         // Two chunks and a bit: 1 MiB is what the copy reads with, and what
         // `/upload-stream` writes with at the other end.
-        let bytes = Data((0..<(2 * 1024 * 1024 + 13)).map { UInt8($0 % 97) })
+        let count: Int = 2 * 1024 * 1024 + 13
+        let bytes = Data((0..<count).map { (i: Int) -> UInt8 in UInt8(i % 97) })
         try bytes.write(to: source, options: .atomic)
         defer {
             try? FileManager.default.removeItem(at: source)

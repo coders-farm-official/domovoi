@@ -30,7 +30,7 @@ Tor in Rust, MIT OR Apache-2.0, and the crates its `Cargo.lock` pins) by
 (`ios-arm64`) and a universal one for the Simulator
 (`ios-arm64_x86_64-simulator`), each with `domovoi_tor.h` as the module
 `DomovoiTorFFI`. It is not in git. Zipped reproducibly, it is the
-`DomovoiTor.xcframework.zip` asset of the `domovoi-tor-arti-0.49.0` release
+`DomovoiTor.xcframework.zip` asset of the `domovoi-tor-arti-0.49.0-pq1` release
 of github.com/coders-farm-official/domovoi-models; `Package.swift` here is
 `.binaryTarget(url:checksum:)` for it, so SwiftPM downloads it and refuses
 any other bytes. `SHA256SUMS` holds the zip's hash (the package's
@@ -55,3 +55,43 @@ Xcode kept after the variable went; File > Packages > Reset Package Caches
 clears it). A Debug build only warns. `ios/scripts/release.sh` refuses the
 variable before it archives. Its licence notice is
 `ios/licences/notices/domovoi-tor/THIRD-PARTY-LICENSES.txt`.
+
+## domovoi-calls (calls from away's native library)
+
+Not a third-party package: `DomovoiCalls.xcframework` is built from the
+repository's own `native/domovoi-calls` (the direct link and the call codec:
+libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0 and libudx, each at an exact
+commit, all permissive) by `native/domovoi-calls/build-ios.sh`: a static
+library for the iPhone (`ios-arm64`) and a universal one for the Simulator
+(`ios-arm64_x86_64-simulator`), each with `domovoi_calls.h` as the module
+`DomovoiCallsFFI`. It is not in git. It is the
+`DomovoiCalls.xcframework.zip` asset of the `domovoi-calls-1.0.0` release of
+github.com/coders-farm-official/domovoi-models, which is published:
+`Package.swift`'s `published` is true, so it is
+`.binaryTarget(url:checksum:)`, SwiftPM refuses any other bytes, and
+`canImport(DomovoiCallsFFI)` is true. (While a new version isn't published
+yet, `published` is false and the package is an empty stand-in module,
+`Unpublished/`, with `canImport(DomovoiCallsFFI)` false.)
+`SHA256SUMS` holds the zip's hash (the package's `checksum`) and every
+file's in it, `BUILD-INFO.txt` says what built it.
+
+Offline, or to test a new build, build against a local one:
+
+```bash
+bash native/domovoi-calls/build-ios.sh
+export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip
+ios/scripts/build-sim.sh
+```
+
+(relative to `ios/Vendor/domovoi-calls`; SwiftPM doesn't check a local
+file's checksum, build-ios.sh holds it to SHA256SUMS). **Debug builds
+only**: the app's "Check the calls library" build phase
+(`ios/scripts/check-calls-binary.sh`) fails a Release build while the
+variable is set, and fails it unless a linked `libdomovoi_calls.a` hashes to
+its slice's line in `SHA256SUMS`; `ios/scripts/release.sh` refuses the
+variable before it archives. The header and module map are in
+`Headers/DomovoiCallsFFI/`, so they never collide with DomovoiTor's in the
+app's `include/` folder. Its licence notice is
+`native/domovoi-calls/THIRD-PARTY-LICENSES.txt`, which goes to
+`ios/licences/notices/domovoi-calls/` with its `LicenceRule` when the app
+links the library.

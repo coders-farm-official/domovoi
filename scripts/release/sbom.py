@@ -516,7 +516,15 @@ def tor_component(repo: Path) -> dict[str, Any]:
                       "hashes": [{"alg": "SHA-256", "content": sums[name]}]})
     crates = crate_components((repo / TOR_NOTICE).read_text(encoding="utf-8"), TOR_NOTICE, "domovoi-tor")
     crate = tomllib.loads((repo / "native" / "domovoi-tor" / "Cargo.toml").read_text(encoding="utf-8"))["package"]
-    release = f"domovoi-tor-arti-{arti}"
+    # The release the app actually fetches: arti-client's version, plus a
+    # "-pqN"-style suffix for a rebuild of the same Arti (README "Releases").
+    gradle = (repo / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    m = re.search(r'^\s*val domovoiTorRelease = "([^"]+)"', gradle, re.M)
+    if not m:
+        raise Refused("android/app/build.gradle.kts names no domovoiTorRelease")
+    release = m.group(1)
+    if not re.fullmatch(rf"domovoi-tor-arti-{re.escape(arti)}(-[a-z0-9]+)?", release):
+        raise Refused(f"domovoiTorRelease {release!r} isn't a release of arti-client {arti}")
     return {
         "type": "library", "bom-ref": "domovoi-tor", "name": crate["name"], "version": crate["version"],
         "licenses": license_choice(crate["license"]),

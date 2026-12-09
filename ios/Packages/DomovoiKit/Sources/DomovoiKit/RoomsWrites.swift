@@ -441,7 +441,7 @@ extension RoomsModel {
             do {
                 try await client.send(method: "POST", path: path)
                 guard let self, self.stillHome(epoch) else { return }
-                self.say(RoomsStrings.hungUp(roomID))
+                self.say(RoomsStrings.hungUp(DropInStrings.title(room: roomID, name: self.displayName(roomID))))
                 self.roster.refresh()
             } catch {
                 guard let self, self.stillHome(epoch) else { return }

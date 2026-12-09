@@ -363,7 +363,7 @@ public final class DocumentsSheetModel {
                 if (error as? DomovoiError)?.failure?.status == 415 {
                     self.load = .unsupported
                 } else {
-                    await self.readOnThisPhone(.theCallFailed(FilesModel.why(error)))
+                    await self.readOnThisPhone(.theCallFailed(DocumentsStrings.loadText(error)))
                 }
             }
         }
@@ -450,7 +450,7 @@ public final class DocumentsSheetModel {
         // here because it is a consequence of moving the check earlier and
         // reads like an omission otherwise.
         if let early = DocumentsSheetParser.refusalBeforeFetching(size: entry.size) {
-            load = .failed(miss.readersRefusal(early) ?? DocumentsStrings.couldNotLoad(said))
+            load = .failed(miss.readersRefusal(early) ?? said)
             return
         }
         let bytes: Data
@@ -461,7 +461,7 @@ public final class DocumentsSheetModel {
             // retry that already landed a grid must not be replaced by this
             // one's failure.
             guard base == generation, run == fallbackRun else { return }
-            load = .failed(DocumentsStrings.couldNotLoad(said))
+            load = .failed(said)
             return
         }
         let parsed: DocumentsSheetGrid
@@ -471,7 +471,7 @@ public final class DocumentsSheetModel {
             }.value
         } catch {
             guard base == generation, run == fallbackRun else { return }
-            load = .failed(miss.readersRefusal(error) ?? DocumentsStrings.couldNotLoad(said))
+            load = .failed(miss.readersRefusal(error) ?? said)
             return
         }
         guard base == generation, run == fallbackRun else { return }
@@ -499,7 +499,7 @@ public final class DocumentsSheetModel {
         var message: String {
             switch self {
             case .theCallFailed(let why): return why
-            case .thatIsNotDomovoi: return DocumentsEditorModel.notDomovoi
+            case .thatIsNotDomovoi: return DocumentsStrings.couldNotLoad(DocumentsEditorModel.notDomovoi)
             }
         }
 

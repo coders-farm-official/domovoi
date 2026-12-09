@@ -23,7 +23,10 @@ import java.security.MessageDigest
  *
  * - Camera and Screenshots: MediaStore's photos and videos in the album of
  *   that name (READ_MEDIA_IMAGES/VIDEO, or READ_EXTERNAL_STORAGE before
- *   Android 13). On Android 10+ a photo's place is hidden from apps unless
+ *   Android 13). On Android 14+ the person may allow only some photos
+ *   (READ_MEDIA_VISUAL_USER_SELECTED): MediaStore then lists just those, so
+ *   just those are backed up, and the backup screen says so (MediaAccess).
+ *   On Android 10+ a photo's place is hidden from apps unless
  *   the app holds ACCESS_MEDIA_LOCATION and asks for the original
  *   (MediaStore.setRequireOriginal); without it the bytes, and so the hash,
  *   lack the place (HEIC plan A.5, the bug this fixes).
@@ -32,14 +35,63 @@ import java.security.MessageDigest
  *   joined by "/".
  */
 
-/** The permissions the Camera and Screenshots presets need. */
-fun mediaReadPermissions(): Array<String> =
-    if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
-    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+/**
+ * The permissions the Camera and Screenshots presets ask for. From Android 14
+ * READ_MEDIA_VISUAL_USER_SELECTED is asked in the same request, so Android's
+ * prompt offers "Select photos and videos" as well as "Allow all", and a
+ * partial choice lasts (without it in the manifest, Android grants a partial
+ * choice only until the app leaves the screen). Asking again shows the
+ * selection again: that is the backup screen's "change selection".
+ */
+fun mediaReadPermissions(sdk: Int = Build.VERSION.SDK_INT): Array<String> = when {
+    sdk >= 34 -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+    sdk >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
 
-fun hasMediaRead(context: Context): Boolean = mediaReadPermissions().all {
+/** How much of the phone's photos and videos the app may read. */
+enum class MediaAccess {
+    /** Every photo and video. */
+    ALL,
+
+    /** Only those the person selected (Android 14+, "Select photos and
+     *  videos"); MediaStore answers with just those. */
+    SELECTED,
+
+    NONE,
+}
+
+/**
+ * [MediaAccess] from what Android granted ([granted] answers per permission):
+ * ALL with both READ_MEDIA_IMAGES and READ_MEDIA_VIDEO (READ_EXTERNAL_STORAGE
+ * before Android 13); on Android 14+ SELECTED with only the selection
+ * permission, or with one of the two (the other kind is then only what was
+ * selected, or nothing). Pure, so the JVM tests cover every case.
+ */
+fun mediaAccessOf(sdk: Int, granted: (String) -> Boolean): MediaAccess {
+    if (sdk < 33) return if (granted(Manifest.permission.READ_EXTERNAL_STORAGE)) MediaAccess.ALL else MediaAccess.NONE
+    val images = granted(Manifest.permission.READ_MEDIA_IMAGES)
+    val videos = granted(Manifest.permission.READ_MEDIA_VIDEO)
+    if (images && videos) return MediaAccess.ALL
+    val selected = sdk >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    return when {
+        selected -> MediaAccess.SELECTED
+        sdk >= 34 && (images || videos) -> MediaAccess.SELECTED
+        // Android 13 has no partial choice: one of the two alone is not enough
+        // for the presets, which hold both photos and videos.
+        else -> MediaAccess.NONE
+    }
+}
+
+fun mediaAccess(context: Context): MediaAccess = mediaAccessOf(Build.VERSION.SDK_INT) {
     ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
 }
+
+/** Whether Camera and Screenshots can be read at all (every photo, or the selected ones). */
+fun hasMediaRead(context: Context): Boolean = mediaAccess(context) != MediaAccess.NONE
 
 /** ACCESS_MEDIA_LOCATION matters from Android 10; before it nothing is hidden. */
 fun mediaLocationMatters(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q

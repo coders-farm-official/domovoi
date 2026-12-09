@@ -139,4 +139,20 @@ class ApiBackupHouseTest {
         val body = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
         assertEquals("IMG_1-edited.jpg", body["path"]!!.jsonPrimitive.content)
     }
+
+    /** Both 404s of `/remove` come back with their own code, so the engine
+     *  can settle the revert quietly on either (BackupEngine.REVERT_SETTLED). */
+    @Test fun removesTwo404sKeepTheirCodes() = runBlocking {
+        for (code in listOf("no_file", "no_folder")) {
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"detail":"Nothing to remove.","code":"$code"}"""))
+            try {
+                house.remove(7, "IMG_1-edited.jpg", "a".repeat(64))
+                fail()
+            } catch (e: BackupRefused) {
+                assertEquals(404, e.status)
+                assertEquals(code, e.code)
+                assertTrue(code in BackupEngine.REVERT_SETTLED)
+            }
+        }
+    }
 }

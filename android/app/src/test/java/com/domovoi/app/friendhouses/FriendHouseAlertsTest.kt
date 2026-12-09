@@ -370,9 +370,12 @@ class FriendHouseAlertsTest {
         }}],"unread":{"offers":0,"arrived":0,"total":${e.size}}}"""
     }
 
+    private fun seen(vararg e: Pair<String, String>, total: Int = e.size) =
+        FhSeen(sharesTotal = total, shareKinds = e.toMap())
+
     @Test fun aShareOfferNotifiesItsTextOnceAndNoMore() = runBlocking {
-        looked()
         store.map["k"] = FhSeen(sharesTotal = 0)
+        friends("read")
         sharesStatus(1); events(offerId to "share_offer")
         assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
         val n = sink.posts.single()
@@ -380,11 +383,12 @@ class FriendHouseAlertsTest {
         assertEquals("Ana at The Smiths wants to share 2 photos", n.text)
         assertEquals("share:$offerId", n.house)
         assertTrue(n.share)
-        assertEquals(FhSeen(sharesTotal = 1, shareIds = setOf(offerId)), store.map["k"])
-        // The same count: nothing more is asked.
+        assertEquals(seen(offerId to "share_offer"), store.map["k"])
+        // Asked again, the same events: nothing more is posted (and the
+        // friends aren't read again: nothing new needs a level).
         asked.clear()
         assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
-        assertEquals(listOf("GET /api/friend-houses"), asked)
+        assertEquals(listOf("GET /api/friend-houses", "GET /api/friend-houses/shares/events"), asked)
         // Another arrives: only the new one is notified.
         sharesStatus(2); events(offerId to "share_offer", arrivedId to "share_arrived")
         assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
@@ -394,9 +398,79 @@ class FriendHouseAlertsTest {
         assertTrue(asked.none { it.startsWith("POST") })
     }
 
+    /** Testing N-2: an accepted offer that arrives leaves the count alone,
+     *  yet its "arrived" is posted in place of the offer (the same tag). */
+    @Test fun anAcceptedOfferThatArrivesReplacesItsOfferNotification() = runBlocking {
+        friends("read")
+        store.map["k"] = seen(offerId to "share_offer")
+        sharesStatus(1); events(offerId to "share_arrived")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        val n = sink.posts.single()
+        assertEquals("share:$offerId", n.house)
+        assertEquals("2 photos from The Smiths arrived", n.text)
+        assertTrue(sink.withdrawn.isEmpty())
+        assertEquals(seen(offerId to "share_arrived"), store.map["k"])
+    }
+
+    /** Testing N-2: one offer answered, another came: the count is back
+     *  where it was, and the new one is still notified, the old one taken back. */
+    @Test fun aNewOfferIsNotifiedWhenTheCountReturnsToAValueSeenBefore() = runBlocking {
+        friends("read")
+        store.map["k"] = seen(offerId to "share_offer")
+        sharesStatus(1); events(arrivedId to "share_offer")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf("share:$arrivedId"), sink.posts.map { it.house })
+        assertEquals(listOf("share:$offerId"), sink.withdrawn.toList())
+        assertEquals(seen(arrivedId to "share_offer"), store.map["k"])
+    }
+
+    /** Accepted and moving: it leaves the events, so the offer goes; when
+     *  it arrives, "arrived" is posted. */
+    @Test fun anOfferMovingIsTakenBackAndItsArrivalPostedLater() = runBlocking {
+        friends("read")
+        store.map["k"] = seen(offerId to "share_offer")
+        sharesStatus(0)
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf("share:$offerId"), sink.withdrawn.toList())
+        assertEquals(FhSeen(sharesTotal = 0), store.map["k"])
+        sharesStatus(1); events(offerId to "share_arrived")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        assertEquals("2 photos from The Smiths arrived", sink.posts.single().text)
+    }
+
+    /** Testing N-1: the friend's alert level governs shares as messages. */
+    @Test fun aSharesNotificationFollowsTheFriendsLevel() = runBlocking {
+        store.map["k"] = FhSeen(sharesTotal = 0)
+        friends("inbox")
+        sharesStatus(1); events(offerId to "share_offer")
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertTrue(sink.posts.isEmpty())
+        // Dealt with all the same: a later level change doesn't bring it up.
+        assertEquals(seen(offerId to "share_offer"), store.map["k"])
+
+        store.map["k"] = FhSeen(sharesTotal = 0)
+        friends("sender")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        val n = sink.posts.single()
+        assertEquals("Friend houses", n.title)
+        assertEquals("An offer of photos from The Smiths", n.text)
+        assertTrue("no person", !n.text!!.contains("Ana"))
+        sharesStatus(1); events(offerId to "share_arrived")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        assertEquals("Photos from The Smiths arrived", sink.posts.last().text)
+
+        // A former friend (no level): nothing, and an older notification
+        // for that share goes.
+        store.map["k"] = seen(offerId to "share_offer")
+        sink.posts.clear()
+        answers["GET /api/friend-houses/friends"] = """{"friends":[]}"""
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertTrue(sink.posts.isEmpty())
+        assertEquals(listOf("share:$offerId"), sink.withdrawn.toList())
+    }
+
     @Test fun answeredOrSeenSharesTakeTheirNotificationsBack() = runBlocking {
-        looked()
-        store.map["k"] = FhSeen(sharesTotal = 2, shareIds = setOf(offerId, arrivedId))
+        store.map["k"] = seen(offerId to "share_offer", arrivedId to "share_arrived")
         sharesStatus(1); events(arrivedId to "share_arrived")
         assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
         assertEquals(listOf("share:$offerId"), sink.withdrawn.toList())
@@ -407,6 +481,25 @@ class FriendHouseAlertsTest {
         // Nothing waits: the events aren't even asked for.
         assertEquals(listOf("GET /api/friend-houses"), asked)
         assertEquals(FhSeen(sharesTotal = 0), store.map["k"])
+        // Nothing waits and nothing shown: nothing more asked, nothing withdrawn.
+        asked.clear()
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf("GET /api/friend-houses"), asked)
+        assertEquals(2, sink.withdrawn.size)
+    }
+
+    /** An id an older build stored without its kind matches either kind:
+     *  the upgrade posts nothing twice. */
+    @Test fun anOlderBuildsSharesAreNotNotifiedAgain() = runBlocking {
+        friends("read")
+        store.map["k"] = seen(offerId to "")
+        sharesStatus(1); events(offerId to "share_offer")
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertTrue(sink.posts.isEmpty())
+        assertEquals(seen(offerId to "share_offer"), store.map["k"])
+        // ...and its arrival later is news.
+        events(offerId to "share_arrived")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
     }
 
     @Test fun theFirstShareCountIsABaseline() = runBlocking {
@@ -415,11 +508,11 @@ class FriendHouseAlertsTest {
         sharesStatus(1); events(offerId to "share_offer")
         assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
         assertTrue(sink.posts.isEmpty())
-        assertEquals(FhSeen(sharesTotal = 1, shareIds = setOf(offerId)), store.map["k"])
+        assertEquals(seen(offerId to "share_offer"), store.map["k"])
         store.map.clear()
         assertEquals(FhTick.BASELINE, withShares.backgroundTick(onLan = true))
         assertTrue(sink.posts.isEmpty())
-        assertEquals(FhSeen(sharesTotal = 1, shareIds = setOf(offerId)), store.map["k"])
+        assertEquals(seen(offerId to "share_offer"), store.map["k"])
     }
 
     @Test fun anOlderServerOrAnUnknownKindNotifiesNothing() = runBlocking {
@@ -428,6 +521,7 @@ class FriendHouseAlertsTest {
         assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
         assertTrue(asked.none { it.contains("shares") })
         store.map["k"] = FhSeen(sharesTotal = 0)
+        friends("read")
         sharesStatus(1); events(offerId to "share_party")
         assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
         assertTrue(sink.posts.isEmpty())
@@ -441,7 +535,10 @@ class FriendHouseAlertsTest {
         events(offerId to "share_offer")
         assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
         assertEquals(listOf(smiths, "share:$offerId"), sink.posts.map { it.house })
-        assertEquals(FhSeen(1, mapOf(smiths to 12L), 1, setOf(offerId)), store.map["k"])
+        assertEquals("An offer of photos from The Smiths", sink.posts.last().text)
+        assertEquals(FhSeen(1, mapOf(smiths to 12L), 1, mapOf(offerId to "share_offer")), store.map["k"])
+        // The friends' levels are read once a tick, for both.
+        assertEquals(1, asked.count { it == "GET /api/friend-houses/friends" })
         logs.forEach { line -> assertTrue(line, !line.contains("Smiths") && !line.contains("Ana")) }
     }
 }

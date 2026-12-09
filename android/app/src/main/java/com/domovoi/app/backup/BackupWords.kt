@@ -22,6 +22,22 @@ object BackupWords {
     const val COPIES = "HEIC photos also get a JPEG copy beside them, so every screen can show them."
     const val EDITS = "If you edit a photo on this phone, the edit is backed up beside the original as \"-edited\"."
     const val NOT_PAIRED = "Pair this phone with the house first. Then it can back up."
+
+    // Photos and videos access for Camera and Screenshots (Android 14+ may
+    // allow only some: MediaAccess.SELECTED).
+    const val ALLOW_MEDIA = "Allow photos and videos for Domovoi to back up Camera and Screenshots."
+    const val SELECTED_ONLY = "Only the photos and videos you selected for Domovoi are backed up from Camera and " +
+        "Screenshots. To back up all of them, change the selection and choose \"Allow all\"."
+    const val CHANGE_SELECTION = "change selection"
+
+    /** The line the folders card shows about photo access, or null when
+     *  every photo can be read or no preset folder is chosen. */
+    fun mediaLine(access: MediaAccess, presetChosen: Boolean): String? = when {
+        !presetChosen -> null
+        access == MediaAccess.NONE -> ALLOW_MEDIA
+        access == MediaAccess.SELECTED -> SELECTED_ONLY
+        else -> null
+    }
     const val ROOM_MODE = "A phone in room mode doesn't back up."
 
     // The place question (HEIC plan §2, Q5), shown before Android's own prompt.

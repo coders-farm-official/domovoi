@@ -138,6 +138,8 @@ data class FhShareEvent(
     val count: Int = 0,
     val album: Boolean = false,
     val at: String? = null,
+    /** photos | files (null: a server before files shares, so photos). */
+    val purpose: String? = null,
     val text: String = "",
 )
 
@@ -200,17 +202,27 @@ object FhSharePaths {
 
     private val ID = Regex("[0-9a-f]{32}")
     private val CURSOR = Regex("[0-9A-Za-z:+._-]{1,120}")
+    /** A friend's id as the server makes them (share_routes.py `_FRIEND`). */
+    private val FRIEND = Regex("[a-z0-9]{1,32}")
 
     fun isShareId(value: String?): Boolean = value != null && ID.matches(value)
+
+    fun isFriendId(value: String?): Boolean = value != null && FRIEND.matches(value)
 
     private fun id(value: String): String {
         require(isShareId(value)) { "not a share id" }
         return value
     }
 
-    /** The list, newest first; the page after [cursor] when given. */
-    fun list(cursor: String? = null): String =
-        cursor?.takeIf { CURSOR.matches(it) }?.let { "$SHARES?cursor=${java.net.URLEncoder.encode(it, "UTF-8")}" } ?: SHARES
+    /** The list, newest first; the page after [cursor] when given; only
+     *  [friendId]'s shares when given (a friend's conversation). */
+    fun list(cursor: String? = null, friendId: String? = null): String {
+        val q = listOfNotNull(
+            friendId?.takeIf { isFriendId(it) }?.let { "friend_id=$it" },
+            cursor?.takeIf { CURSOR.matches(it) }?.let { "cursor=${java.net.URLEncoder.encode(it, "UTF-8")}" },
+        )
+        return if (q.isEmpty()) SHARES else "$SHARES?${q.joinToString("&")}"
+    }
 
     fun one(id: String): String = "$SHARES/${id(id)}"
 
@@ -236,6 +248,12 @@ fun fhAcceptBody(s: FhShare, albumName: String?, allowSender: Boolean): JsonObje
 class FriendSharesApi(private val api: ApiClient) {
     suspend fun list(cursor: String? = null): FhShares =
         DomovoiJson.decodeFromJsonElement(FhShares.serializer(), api.get(FhSharePaths.list(cursor)))
+
+    /** [friendId]'s shares, for their conversation (the web's FhShareOffersFor). */
+    suspend fun listFor(friendId: String): FhShares {
+        require(FhSharePaths.isFriendId(friendId)) { "not a friend id" }
+        return DomovoiJson.decodeFromJsonElement(FhShares.serializer(), api.get(FhSharePaths.list(friendId = friendId)))
+    }
 
     suspend fun one(id: String): FhShareDetail =
         DomovoiJson.decodeFromJsonElement(FhShareDetail.serializer(), api.get(FhSharePaths.one(id)))
@@ -373,6 +391,12 @@ object FhShareWords {
     const val FILE_OWN_COPY = "Make my own copy. It becomes yours, so you can send it like your own files."
     const val FILE_OWN_COPY_DONE = "Your own copy is beside it."
     const val FILE_RECEIVED_TIP = "It came from a friend house. Domovoi doesn’t open it or read it."
+    /** A received file the house flags as a program, before it opens. */
+    const val OPEN_ANYWAY_TITLE = "Open it anyway?"
+    const val OPEN_ANYWAY = "Open anyway"
+    fun openAnywayBody(name: String, friend: String?): String =
+        "“$name” came from ${friend?.takeIf { it.isNotBlank() } ?: "a friend house"}, and it looks like a program. " +
+            "Only open it if you expected it."
 
     const val SEND = "Send to a friend"
     const val NO_FRIEND_READY = "No friend house can take photos right now."
@@ -381,11 +405,53 @@ object FhShareWords {
     /** "From The Smiths" (a received album, photo or file). */
     fun from(friend: String?): String = "From ${friend?.takeIf { it.isNotBlank() } ?: "a friend house"}"
 
-    /** The card's first line: "From The Smiths · Beach 2026" / "To …". */
+    /**
+     * An album's name without a leading "From <friend>" (the name this house
+     * gives an arrived album: "From The Smiths" or "From The Smiths: Beach"),
+     * so a line that already says who it is from doesn't say it twice: ""
+     * when nothing else is left, the name itself when it doesn't start so.
+     */
+    fun albumTail(albumName: String, friend: String?): String {
+        val name = albumName.trim()
+        val head = from(friend)
+        if (!name.startsWith(head, ignoreCase = true)) return name
+        val rest = name.substring(head.length)
+        // "From The Smiths: Beach" / "From The Smiths · Beach", never
+        // "From The Smithsons".
+        if (rest.isNotEmpty() && rest[0].isLetterOrDigit()) return name
+        return rest.trimStart(':', '·', '-', '–', '—', ' ').trim()
+    }
+
+    /** The card's first line: "From The Smiths · Beach 2026" / "To …"; an
+     *  arrived album named "From The Smiths" says it once (Testing). */
     fun header(s: FhShare): String {
         val who = s.friendName?.takeIf { it.isNotBlank() } ?: "a friend house"
         val head = if (s.direction == "out") "To $who" else "From $who"
-        return head + (s.albumName?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+        val album = s.albumName?.takeIf { it.isNotBlank() }
+            ?.let { if (s.direction == "out") it.trim() else albumTail(it, s.friendName) }
+            ?.takeIf { it.isNotBlank() }
+        return head + (album?.let { " · $it" } ?: "")
+    }
+
+    /** One file of a files offer: "run.sh · script · 2 KB" (a plain kind,
+     *  never a MIME type; the flag goes on its own line, in bold). */
+    fun fileLine(item: FhShareItem, bytes: (Long) -> String): String =
+        "${item.name} · ${fhPlainKind(item.name, item.type)} · ${bytes(item.size)}"
+
+    /**
+     * Where Files lists what isn't a document. The server puts every
+     * received file in the shared Documents folder (its "Saved to:
+     * Documents → From <friend>"), and Files shows only documents in
+     * Documents: a picture, a program or an archive there is listed in
+     * Other, in the same "From <friend>" folder (Testing W-2). Null when
+     * every file is a document ([isDocument], the server's list).
+     */
+    fun otherLine(friend: String?, names: List<String>, isDocument: (String) -> Boolean): String? {
+        val others = names.filterNot(isDocument)
+        if (others.isEmpty()) return null
+        val where = "Other → ${from(friend)}"
+        return if (others.size == names.size) "In Files, ${if (others.size == 1) "it is" else "they are"} in $where."
+        else "In Files, what isn’t a document is in $where."
     }
 
     /** "3 of 10 photos · 12.0 MB of 40.0 MB", or null when nothing to say. */
@@ -471,3 +537,67 @@ fun fhMaySendPhoto(available: FhShareAvailable?, received: Boolean): Boolean =
 /** The friends photos can go to now, in the server's order. */
 fun fhReadyFriends(available: FhShareAvailable?): List<FhShareFriend> =
     available?.friends.orEmpty().filter { it.ready && it.id.isNotBlank() }
+
+/** A friend's shares in their conversation (the web's FhShareOffersFor):
+ *  only what waits for an answer, is still moving, or arrived unseen. */
+fun fhConversationShares(all: List<FhShare>, friendId: String?): List<FhShare> =
+    if (friendId == null) emptyList()
+    else all.filter { FhSharePaths.isShareId(it.id) && it.friendId == friendId && (it.canAnswer || it.live || it.new) }
+
+private val PICTURE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif", "ico", "svg", "raw", "dng")
+private val VIDEO_EXTS = setOf("mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "3gp")
+private val AUDIO_EXTS = setOf("mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "wav", "wma")
+private val SHEET_EXTS = setOf("xlsx", "xls", "xlsm", "ods", "csv", "tsv", "numbers")
+private val DOC_EXTS = setOf("docx", "doc", "odt", "rtf", "pages")
+private val SLIDES_EXTS = setOf("pptx", "ppt", "odp", "key")
+private val WEB_EXTS = setOf("html", "htm")
+private val SCRIPT_EXTS = setOf("sh", "bash", "zsh", "ps1", "bat", "cmd", "vbs", "py", "js", "jsx", "ts", "tsx", "rb", "pl", "php")
+private val PROGRAM_EXTS = setOf("exe", "msi", "apk", "aab", "dmg", "pkg", "app", "deb", "rpm", "appimage", "jar", "com", "scr", "dll", "so", "bin", "elf")
+private val ARCHIVE_EXTS = setOf("zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso")
+private val TEXT_EXTS = setOf("txt", "md", "markdown", "rst", "log", "json", "yaml", "yml", "ini", "toml", "conf", "cfg", "xml", "css", "sql", "c", "h", "cpp", "java", "go", "rs", "kt", "swift")
+
+/**
+ * A file's kind in plain words, for a files offer (Testing: "text/x-sh"
+ * was shown as it came): picture, video, audio, PDF, document,
+ * spreadsheet, slides, web page, script, program, archive, text, or file.
+ * By the name's extension first, then the server's MIME [type].
+ */
+fun fhPlainKind(name: String, type: String?): String {
+    val dot = name.lastIndexOf('.')
+    val ext = if (dot > 0 && dot < name.length - 1) name.substring(dot + 1).lowercase() else ""
+    val byExt = when (ext) {
+        in PICTURE_EXTS -> "picture"
+        in VIDEO_EXTS -> "video"
+        in AUDIO_EXTS -> "audio"
+        "pdf" -> "PDF"
+        in SHEET_EXTS -> "spreadsheet"
+        in DOC_EXTS -> "document"
+        in SLIDES_EXTS -> "slides"
+        in WEB_EXTS -> "web page"
+        in SCRIPT_EXTS -> "script"
+        in PROGRAM_EXTS -> "program"
+        in ARCHIVE_EXTS -> "archive"
+        in TEXT_EXTS -> "text"
+        else -> null
+    }
+    if (byExt != null) return byExt
+    val mime = type.orEmpty().lowercase().substringBefore(';').trim()
+    return when {
+        mime.startsWith("image/") -> "picture"
+        mime.startsWith("video/") -> "video"
+        mime.startsWith("audio/") -> "audio"
+        mime == "application/pdf" -> "PDF"
+        "spreadsheet" in mime || "excel" in mime || mime == "text/csv" -> "spreadsheet"
+        "presentation" in mime || "powerpoint" in mime -> "slides"
+        "wordprocessing" in mime || "msword" in mime || mime == "application/rtf" -> "document"
+        mime == "text/html" -> "web page"
+        "x-sh" in mime || "shellscript" in mime || "python" in mime || "javascript" in mime ||
+            "x-bat" in mime || "powershell" in mime -> "script"
+        "executable" in mime || "x-msdownload" in mime || "x-msi" in mime || "android.package" in mime ||
+            "x-apple-diskimage" in mime || "x-mach" in mime || "x-elf" in mime || "java-archive" in mime -> "program"
+        "zip" in mime || "x-7z" in mime || "x-rar" in mime || "x-tar" in mime || "gzip" in mime || "x-xz" in mime ||
+            "x-bzip" in mime -> "archive"
+        mime.startsWith("text/") -> "text"
+        else -> "file"
+    }
+}

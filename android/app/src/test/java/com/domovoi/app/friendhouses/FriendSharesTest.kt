@@ -137,16 +137,109 @@ class FriendSharesTest {
             {"kind":"share_party","id":"$sid","text":"something new"}],
             "unread":{"offers":1,"arrived":1,"total":2}}""")
         assertEquals(FhSharesUnread(1, 1, 2), ev.unread)
-        val note = FhNotify.noteForShare(ev.events[0])!!
+        val note = FhNotify.noteForShare(ev.events[0], "read")!!
         assertEquals("Friend houses", note.title)
         assertEquals("Ana at The Smiths wants to send you 2 files", note.text)
         assertEquals("share:$sid", note.house)
         assertTrue(note.share)
-        assertEquals("3 photos from The Smiths arrived", FhNotify.noteForShare(ev.events[1])!!.text)
+        assertEquals("files", ev.events[0].purpose)
+        assertEquals("3 photos from The Smiths arrived", FhNotify.noteForShare(ev.events[1], "read")!!.text)
         // A kind this build can't say, a bad id, no words: no notification.
-        assertNull(FhNotify.noteForShare(ev.events[2]))
-        assertNull(FhNotify.noteForShare(ev.events[1].copy(id = "../x")))
-        assertNull(FhNotify.noteForShare(ev.events[1].copy(text = "\u0007")))
+        assertNull(FhNotify.noteForShare(ev.events[2], "read"))
+        assertNull(FhNotify.noteForShare(ev.events[1].copy(id = "../x"), "read"))
+        assertNull(FhNotify.noteForShare(ev.events[1].copy(text = "\u0007"), "read"))
+    }
+
+    /** Testing N-1: the friend's alert level, as for messages. */
+    @Test fun aSharesNotificationFollowsTheFriendsAlertLevel() {
+        val offer = FhShareEvent(kind = "share_offer", id = sid, friendId = "fthem", friendName = "The Smiths\u202E",
+            senderName = "Ana", count = 2, purpose = "files", text = "Ana at The Smiths wants to send you 2 files")
+        val arrived = offer.copy(kind = "share_arrived", purpose = "photos", text = "2 photos from The Smiths arrived")
+        // inbox (the default), no level, a level this build doesn't know: nothing.
+        for (level in listOf("inbox", null, "shout")) {
+            assertNull(level, FhNotify.noteForShare(offer, level))
+            assertNull(level, FhNotify.noteForShare(arrived, level))
+        }
+        // sender: the house and photos or files only; no person, no count.
+        val s = FhNotify.noteForShare(offer, "sender")!!
+        assertEquals("Friend houses", s.title)
+        assertEquals("An offer of files from The Smiths", s.text)
+        assertEquals("share:$sid", s.house)
+        assertEquals("Photos from The Smiths arrived", FhNotify.noteForShare(arrived, "sender")!!.text)
+        // An older server with no purpose: photos.
+        assertEquals("An offer of photos from The Smiths", FhNotify.noteForShare(offer.copy(purpose = null), "sender")!!.text)
+        assertEquals("An offer of photos from a friend house", FhNotify.noteForShare(offer.copy(purpose = null, friendName = " "), "sender")!!.text)
+        // read: the server's sentence.
+        assertEquals("Ana at The Smiths wants to send you 2 files", FhNotify.noteForShare(offer, "read")!!.text)
+    }
+
+    /** Testing W-1: the cards inside a friend's conversation. */
+    @Test fun aConversationShowsThatFriendsWaitingMovingOrNewShares() {
+        val offer = FhShare(id = sid, friendId = "fthem", canAnswer = true, state = "offered")
+        val moving = FhShare(id = sid2, friendId = "fthem", live = true, state = "moving")
+        val newDone = FhShare(id = "2c".repeat(16), friendId = "fthem", new = true, state = "done")
+        val oldDone = FhShare(id = "3d".repeat(16), friendId = "fthem", state = "done")
+        val other = FhShare(id = "4e".repeat(16), friendId = "fother", canAnswer = true, state = "offered")
+        assertEquals(listOf(offer, moving, newDone), fhConversationShares(listOf(offer, moving, newDone, oldDone, other), "fthem"))
+        assertTrue(fhConversationShares(listOf(offer), null).isEmpty())
+        assertTrue(fhConversationShares(listOf(offer.copy(id = "bad")), "fthem").isEmpty())
+        assertEquals("/api/friend-houses/shares?friend_id=fthem", FhSharePaths.list(friendId = "fthem"))
+        assertEquals("/api/friend-houses/shares?friend_id=fthem&cursor=a_b", FhSharePaths.list("a_b", "fthem"))
+        assertEquals("/api/friend-houses/shares", FhSharePaths.list(friendId = "../x"))
+        assertFalse(FhSharePaths.isFriendId("F1"))
+    }
+
+    @Test fun aConversationReadsOnlyThatFriendsShares() = runBlocking {
+        ok("GET", "/api/friend-houses/shares?friend_id=fthem", """{"shares":[$offerRow]}""")
+        assertEquals(sid, api.listFor("fthem").shares.single().id)
+        assertEquals("GET /api/friend-houses/shares?friend_id=fthem", seen.single().let { "${it.method} ${it.path}" })
+        assertTrue(runCatching { api.listFor("../available") }.isFailure)
+    }
+
+    /** Testing wording: plain kinds, never a MIME type. */
+    @Test fun aFilesOfferSaysPlainKinds() {
+        assertEquals("script", fhPlainKind("run.sh", "text/x-sh"))
+        assertEquals("script", fhPlainKind("run", "text/x-sh"))
+        assertEquals("picture", fhPlainKind("cat.JPG", "image/jpeg"))
+        assertEquals("picture", fhPlainKind("cat", "image/heic"))
+        assertEquals("PDF", fhPlainKind("letter.pdf", "application/pdf"))
+        assertEquals("document", fhPlainKind("letter.docx", ""))
+        assertEquals("spreadsheet", fhPlainKind("sums", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        assertEquals("program", fhPlainKind("setup.exe", "application/x-msdownload"))
+        assertEquals("program", fhPlainKind("app", "application/vnd.android.package-archive"))
+        assertEquals("archive", fhPlainKind("photos.zip", "application/zip"))
+        assertEquals("text", fhPlainKind("notes.txt", "text/plain"))
+        assertEquals("text", fhPlainKind("notes", "text/plain; charset=utf-8"))
+        assertEquals("video", fhPlainKind("clip.mov", null))
+        assertEquals("audio", fhPlainKind("song", "audio/mpeg"))
+        assertEquals("web page", fhPlainKind("page.html", "text/html"))
+        assertEquals("file", fhPlainKind("thing", "application/octet-stream"))
+        assertEquals("file", fhPlainKind(".bashrc", ""))
+        assertEquals("run.sh · script · 2 KB",
+            FhShareWords.fileLine(FhShareItem(name = "run.sh", type = "text/x-sh", size = 2048)) { "${it / 1024} KB" })
+    }
+
+    /** Testing W-2: the server says Documents → From <friend>; Files lists
+     *  what isn't a document in Other, in the same folder. */
+    @Test fun whatIsntADocumentIsSaidToBeInOther() {
+        val doc = { n: String -> n.endsWith(".pdf") || n.endsWith(".txt") }
+        assertNull(FhShareWords.otherLine("Birch House", listOf("a.pdf", "b.txt"), doc))
+        assertEquals("In Files, it is in Other → From Birch House.", FhShareWords.otherLine("Birch House", listOf("cat.jpg"), doc))
+        assertEquals("In Files, they are in Other → From Birch House.", FhShareWords.otherLine("Birch House", listOf("cat.jpg", "dog.png"), doc))
+        assertEquals("In Files, what isn’t a document is in Other → From Birch House.",
+            FhShareWords.otherLine("Birch House", listOf("cat.jpg", "a.pdf"), doc))
+        assertNull(FhShareWords.otherLine("Birch House", emptyList(), doc))
+    }
+
+    /** Testing wording: an arrived album named "From Birch House" says it once. */
+    @Test fun anArrivedAlbumsHeaderSaysWhoOnce() {
+        val s = FhShare(direction = "in", friendName = "Birch House", albumName = "From Birch House", state = "done")
+        assertEquals("From Birch House", FhShareWords.header(s))
+        assertEquals("From Birch House · Beach", FhShareWords.header(s.copy(albumName = "From Birch House: Beach")))
+        assertEquals("From Birch House · From Birch Houses", FhShareWords.header(s.copy(albumName = "From Birch Houses")))
+        assertEquals("From Birch House · Summer", FhShareWords.header(s.copy(albumName = "Summer")))
+        // Out: the album is ours, named as we like.
+        assertEquals("To Birch House · From Birch House", FhShareWords.header(s.copy(direction = "out")))
     }
 
     @Test fun theWordsAreTheWebs() {
