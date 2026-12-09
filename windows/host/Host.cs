@@ -1374,7 +1374,7 @@ namespace Domovoi.Windows.Host
                 // A disk left by this install's own import, killed midway:
                 // keep it aside rather than delete it, then import again (the
                 // uninstaller keeps any disk set aside so too).
-                string aside = Path.Combine(Paths.Distro, UninstallDisk.SetAsidePrefix) + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+                string aside = Path.Combine(Paths.Distro, UninstallDisk.SetAsidePrefix) + DateTime.UtcNow.ToString(UninstallDisk.TimeFormat, CultureInfo.InvariantCulture);
                 log.Write("moving a disk no import finished to " + aside);
                 try { File.Move(vhd, aside); }
                 catch (IOException e) { Fail("a disk no import finished is in use: " + e.Message, null); return false; }

@@ -50,8 +50,15 @@ namespace Domovoi.Windows
         // S3-4): the distro's disk is the household's, imported or not
         // (2026-12-07 VM test: an import that failed after the adoption
         // left it unrecorded, and an uninstall deleted it). Set before the
-        // disk moves; never cleared.
+        // disk moves (or when Setup run again carries on from a disk the
+        // 1.5.0 Setup brought back: KeptImport.Waiting); cleared once
+        // DomovoiHost has recorded the disk imported (KeptImport.ClearAdopted).
         public bool AdoptedKept;
+        // When (UTC, yyyyMMddHHmmss, the form of DomovoiHost's set-aside
+        // names) AdoptedKept was set: only a disk set aside after it can be
+        // the brought-back house (UninstallDisk.SetAsideHouse). Null in a
+        // record from before it, or with AdoptedKept false.
+        public string AdoptedAt;
         public string Updated;
 
         public MediaFolderRecord MediaFor(string path)
@@ -93,6 +100,7 @@ namespace Domovoi.Windows
             d["job_attempt"] = JobAttempt;
             d["uninstall_runs"] = UninstallRuns;
             d["adopted_kept"] = AdoptedKept;
+            d["adopted_at"] = AdoptedAt;
             d["updated"] = Updated;
             return d;
         }
@@ -153,6 +161,7 @@ namespace Domovoi.Windows
             l.JobAttempt = Json.Int(d, "job_attempt") ?? 0;
             l.UninstallRuns = Json.Int(d, "uninstall_runs") ?? 0;
             l.AdoptedKept = Json.Bool(d, "adopted_kept") ?? false;
+            l.AdoptedAt = Json.Str(d, "adopted_at");
             l.Updated = Json.Str(d, "updated");
             return l;
         }

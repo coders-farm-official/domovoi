@@ -1439,3 +1439,237 @@ def test_the_resume_copy_reports_windows_error_and_never_dead_ends():
         i = prep.index(f"Result := ArrangeResume('{what}');")
         assert prep.index("FailureText := Result;", i) < prep.index("NeedsRestart := True;", i)
     assert "CreateRunOnceEntry;" not in prep
+
+
+def test_setup_carries_on_from_a_waiting_brought_back_disk():
+    """Security review 2026-12-08 (the f13eef620 read), notes 1, 3 and 4.
+    A disk the 1.5.0 Setup brought back has no adopted_kept: the job step
+    knows it by the last job (import_in_place, the disk there, never
+    imported), records it and carries on. While such a disk waits, the
+    identity page offers no other kept folder over it, and adopt-kept
+    carries on instead of stopping at "already there", so a silent Setup
+    does too. adopted_kept goes once DomovoiHost has recorded the import.
+    The decisions (KeptImport.Waiting, ClearAdopted) are unit-tested in
+    windows/tests/Tests.cs; this checks they are the ones used."""
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    job = steps[steps.index("public static void WriteJob("):]
+    job = job[: job.index("\n        }\n")]
+    assert "bool previousInPlace = PreviousJobInPlace();" in job
+    assert "bool waiting = KeptImport.Waiting(l.AdoptedKept, previousInPlace, File.Exists(Paths.DistroDisk), hostImported);" in job
+    # Recorded as brought back before the job is written (KeptDisk follows it).
+    assert job.index("if (waiting && !l.AdoptedKept)") < job.index("l.AdoptedKept = true;") < job.index("job.KeptDisk = l.AdoptedKept;")
+    assert job.index("if (ClearAdoptedIfImported(l, o)) SaveLedger(l);") < job.index("bool waiting = ")
+    # The previous job is read before this one is written.
+    assert job.index("PreviousJobInPlace()") < job.index("Json.WriteFile(Paths.Job, job.ToJson());")
+    prev = steps[steps.index("public static bool PreviousJobInPlace()"):]
+    prev = prev[: prev.index("\n        }\n")]
+    assert "Json.ReadFile(Paths.Job)" in prev and "HostJob.FromJson(d).ImportInPlace" in prev
+    clear = steps[steps.index("public static bool ClearAdoptedIfImported("):]
+    clear = clear[: clear.index("\n        }\n")]
+    assert "KeptImport.ClearAdopted(l.AdoptedKept, HostImported())" in clear and "l.AdoptedAt = null;" in clear
+    imported = steps[steps.index("public static bool HostImported()"):]
+    imported = imported[: imported.index("\n        }\n")]
+    assert 'Json.Bool(hs, "imported") == true' in imported
+    record_ai = steps[steps.index("public static void RecordAi("):]
+    record_ai = record_ai[: record_ai.index("\n        }\n")]
+    assert "bool changed = ClearAdoptedIfImported(l, o);" in record_ai and "if (changed) SaveLedger(l);" in record_ai
+    # Setup runs record-ai every time Domovoi is ready, not only with an AI report.
+    s = SCRIPT.read_text(encoding="ascii")
+    wait = _pascal_block(s, "function WaitForHost")
+    ready = wait[wait.index("if State = 'ready' then"):]
+    ready = ready[: ready.index("Result := True;")]
+    assert "if not RunHelper(AppHelper, 'record-ai', Ignored, Code) or (Code <> 0) then" in ready
+    assert "if AiReported <> '' then" not in ready
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    adopt = kept[kept.index("public static void Adopt("):]
+    # Carrying on comes first, before the "already there" refusal and before
+    # anything is recorded or moved.
+    assert adopt.index("if (File.Exists(Paths.DistroDisk) && Steps.KeptWaiting(RecordOrNull()))") \
+        < adopt.index("is already there; Setup won't replace a disk") < adopt.index("l.AdoptedKept = true;")
+    assert adopt.index("if (Steps.HostImported())") < adopt.index("l.AdoptedKept = true;")
+    assert 'o.Kv("carry_on", "yes");' in adopt
+    assert "l.AdoptedAt = DateTime.UtcNow.ToString(UninstallDisk.TimeFormat, CultureInfo.InvariantCulture);" in adopt
+    find = kept[kept.index("public static void Find(Output o)"):]
+    find = find[: find.index("\n        }\n")]
+    assert "bool waiting = Steps.KeptWaiting(RecordOrNull());" in find
+    assert find.index('o.Kv("carry_on"') < find.index("if (waiting || all.Count == 0) return;") < find.index('o.Kv("kept_dir", d);')
+    # Setup: no kept folder offered over a waiting disk; the other choices off.
+    look = _pascal_block(s, "procedure FindKeptData")
+    assert "KeptCarryOn := KvValue(Lines, 'carry_on') = 'yes';" in look
+    assert "if not KeptCarryOn then\n      KeptDir := KvValue(Lines, 'kept_dir');" in look
+    carry = look[look.index("if KeptCarryOn then\n  begin"): look.index("else if (KeptDir <> '')")]
+    assert "RadioIdentityBackup.Enabled := False;" in carry and "RadioIdentityFresh.Enabled := False;" in carry
+    # With KeptDir empty there is no adopt-kept and no --import-in-place from
+    # Setup: the job step decides (KeptImport.InPlace).
+    assert "if (not UpdateMode) and (KeptDir <> '') and RadioIdentityKept.Checked then" in _pascal_block(s, "function UseKeptDir")
+    host = (WIN / "host" / "Host.cs").read_text(encoding="ascii")
+    kept_import = host[host.index("        bool ImportKept()"):]
+    kept_import = kept_import[: kept_import.index("\n        }\n")]
+    # DomovoiHost records "imported" only after the import finished and WSL lists it.
+    assert kept_import.index("if (r.ExitCode != 0 || reg != true)") < kept_import.index('UpdateState("imported", true);')
+
+
+def test_a_maybe_kept_folder_is_offered_honestly():
+    """Security review 2026-12-08, note 2: a lone kept folder whose
+    kept.json says it may be a half-finished install was offered as "the
+    data kept from the last install" and picked. kept-data now prints the
+    mark (kept_household), and Setup offers such a disk in those words, not
+    picked: Start fresh stays the choice, a silent Setup's too."""
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    find = kept[kept.index("public static void Find(Output o)"):]
+    find = find[: find.index("\n        }\n")]
+    assert 'o.Kv("kept_household", KeptName.HouseholdRank(ranks[d]) ? "yes" : "no");' in find
+    s = SCRIPT.read_text(encoding="ascii")
+    look = _pascal_block(s, "procedure FindKeptData")
+    maybe = look[look.index("else if (KeptDir <> '') and (KvValue(Lines, 'kept_household') = 'no') then"):]
+    maybe = maybe[: maybe.index("  end\n  else if KeptDir <> '' then")]
+    assert "may be a half-finished install" in maybe and "RadioIdentityKept.Enabled := True;" in maybe
+    assert "RadioIdentityKept.Checked := True;" not in maybe and "(recommended)" not in maybe
+    house = look[look.index("  end\n  else if KeptDir <> '' then"):]
+    assert "RadioIdentityKept.Checked := True;" in house
+    # Start fresh is the page's own default.
+    page = _pascal_block(s, "procedure CreateIdentityPage")
+    assert "RadioIdentityFresh.Checked := True;" in page
+    # The text under the kept choice can grow: the controls below move.
+    assert look.index("LayoutIdentityPage;") < look.index("IdentityChoiceClick(nil);")
+    layout = _pascal_block(s, "procedure LayoutIdentityPage")
+    assert "IdentityKeptText.AdjustHeight;" in layout and "RadioIdentityFresh.Top := Y;" in layout
+
+
+def test_an_adopted_kept_folder_left_empty_goes():
+    """Item 7 (post-1.5.1): after adopt-kept moved the disk out, the kept
+    folder stayed, holding only kept.json. It goes now: kept.json opened in
+    the held folder (a plain file, never by path) only when it is all that
+    is left, then the folder if empty; anything else and both stay."""
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    adopt = kept[kept.index("public static void Adopt("):]
+    adopt = adopt[: adopt.index("\n        }\n")]
+    # The check and the delete both go through the held folder (review of
+    # 262015c01, nit 3): no listing by path.
+    assert adopt.index("MoveDisk(kept, distro, full);") < adopt.index("if (KeptName.OnlyNote(HeldFolder.ListNames(kept).ToArray()))") \
+        < adopt.index("HeldFolder.OpenFileIn(kept, KeptName.NoteName)") < adopt.index("HeldFolder.DeleteOnClose(note);") \
+        < adopt.index("if (HeldFolder.DeleteIfEmpty(kept))")
+    assert "OnlyNoteLeft" not in kept and "GetFileSystemEntries" not in kept
+    held = (WIN / "helper" / "HeldFolder.cs").read_text(encoding="ascii")
+    assert "public static void DeleteOnClose(SafeFileHandle h)" in held
+    assert "public static List<string> ListNames(SafeFileHandle h)" in held and "GetFileInformationByHandleEx(h, cls, buf, size)" in held
+
+
+def test_set_aside_disks_are_houses_only_after_the_adoption():
+    """Security review 2026-12-08, note 5: rank 0 (a set-aside house) went
+    to any set-aside disk of an install whose record said brought back, an
+    earlier half-import of the same install included. Only a disk set aside
+    at or after the adoption counts now (UninstallDisk.SetAsideHouse,
+    unit-tested); adopt-kept records the time."""
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    aside = uninstall[uninstall.index("static string KeepSetAsideDisks("):]
+    aside = aside[: aside.index("\n        }\n")]
+    assert "bool house = UninstallDisk.SetAsideHouse(UninstallKeptDisk.Adopted, UninstallKeptDisk.AdoptedAt, Path.GetFileName(f));" in aside
+    assert "MoveToKept(f, house," in aside
+    assert "new KeptDiskFacts(adopted, ledger != null ? ledger.AdoptedAt : null, setupUndo)" in uninstall
+    host = (WIN / "host" / "Host.cs").read_text(encoding="ascii")
+    assert "UninstallDisk.SetAsidePrefix) + DateTime.UtcNow.ToString(UninstallDisk.TimeFormat, CultureInfo.InvariantCulture)" in host
+    ledger = (WIN / "common" / "Ledger.cs").read_text(encoding="ascii")
+    assert 'd["adopted_at"] = AdoptedAt;' in ledger and 'l.AdoptedAt = Json.Str(d, "adopted_at");' in ledger
+
+
+def test_the_program_folder_goes_with_the_uninstall():
+    """Item 8 (post-1.5.1): every uninstall left an empty
+    C:\\Program Files\\Domovoi. Inno Setup removes {app} only if it made it,
+    and a first install that has to restart Windows makes it itself first
+    (MakeResumeCopy, in PrepareToInstall, before Inno's own steps); after
+    that, every install found it there. [Dirs] now lists {app} with
+    uninsalwaysuninstall, and the uninstaller's last step removes it if
+    empty."""
+    s = SCRIPT.read_text(encoding="ascii")
+    dirs = s.split("\n[Dirs]\n", 1)[1].split("\n[", 1)[0]
+    assert 'Name: "{app}"; Flags: uninsalwaysuninstall' in dirs
+    assert "uninsneveruninstall" not in s
+    # The cause: the resume copy makes {app} before Inno's file step.
+    copy = _pascal_block(s, "function MakeResumeCopy(")
+    assert "MakeResumeDir(ExpandConstant('{app}'), Code)" in copy
+    step = _pascal_block(s, "procedure CurUninstallStepChanged")
+    post = step[step.index("if CurUninstallStep = usPostUninstall then"): step.index("if CurUninstallStep <> usUninstall then")]
+    assert "if RemoveDir(ExpandConstant('{app}')) then" in post
+    assert "DelTree(ExpandConstant('{app}')" not in s
+
+
+def test_firewall_rules_left_get_one_more_try_at_restart():
+    """Security review 2026-12-08 (the 98fee41e2 read), note 2: an
+    unattended uninstall that leaves Domovoi's firewall rules exits 0 and
+    only a log says so. The helper now schedules a one-time startup task
+    (FirewallTask, like ProfileTask) that removes them at the next restart
+    unless Domovoi is installed again, then deletes itself. The comment in
+    UninstallNotice no longer says the exit code tells."""
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    case = uninstall[uninstall.index("case UninstallKind.RemoveFirewallRules:"):]
+    case = case[: case.index("case UninstallKind.RemoveMediaAccess:")]
+    assert "return leftRules == null ? null : leftRules + FirewallRetryAtRestart(o);" in case
+    retry = uninstall[uninstall.index("static string FirewallRetryAtRestart("):]
+    retry = retry[: retry.index("\n        }\n\n")]
+    assert "FirewallTask.RegisterScript(Environment.SystemDirectory)" in retry
+    firewall = (WIN / "common" / "Firewall.cs").read_text(encoding="ascii")
+    script = firewall[firewall.index("public static string RemoveAtStartupScript()"):]
+    script = script[: script.index("\n        }\n")]
+    assert script.index("Get-Service -Name") < script.index("RemoveBody()") < script.index("} finally {") < script.index("Unregister-ScheduledTask")
+    s = SCRIPT.read_text(encoding="ascii")
+    notice = s[s.index("{ A message with a Copy logs button"): s.index("procedure UninstallNotice(")]
+    assert "the log and the exit code say" not in notice and "the exit code doesn't" in notice
+    doc = DOC.read_text(encoding="utf-8")
+    assert "DomovoiRemoveFirewallRules" in doc
+
+
+def test_the_doc_follow_ups_after_1_5_1():
+    """Security's notes on the 1.5.1 docs: the empty house's folder in the
+    usual keep-data uninstall has the OLDER name (so not "the newer
+    folder"), and a carried /LOG= makes the elevated resumed run write
+    <file>-resume.log beside it, so /LOG= belongs in an admin-only folder."""
+    doc = DOC.read_text(encoding="utf-8")
+    assert "the newer folder of the" not in doc
+    assert "the set-aside folder is the only one" in doc
+    log = doc[doc.index("`/LOG=file` log goes on in `file-resume.log`"):]
+    log = log[: log.index("Windows runs the")]
+    assert "point `/LOG=` only at a folder that\nonly administrators can change" in log
+
+
+def test_a_backup_identity_never_goes_over_a_waiting_disk():
+    """Review of 262015c01 (should-fix): a silent /identity=<backup> while
+    an adopted disk waited still passed --restore-identity, and DomovoiHost
+    would import the brought-back disk, then replace its identity with the
+    backup's (the rooms would no longer trust the house). Setup ignores the
+    backup then, as it ignores /usekept=, and says why in its log; the job
+    step drops it too whenever the import is in place
+    (KeptImport.DropRestore, unit-tested)."""
+    s = SCRIPT.read_text(encoding="ascii")
+    args = _pascal_block(s, "function IdentityJobArgs")
+    assert args.index("if UseKeptDir <> '' then") < args.index("else if IdentityBackupFile <> '' then") \
+        < args.index("if KeptWaitingNow then") < args.index("Log('House identity backup ") < args.index("' --restore-identity '")
+    waiting = _pascal_block(s, "function KeptWaitingNow")
+    assert "if KeptLooked then\n    Result := KeptCarryOn" in waiting
+    assert "RunHelper(AppHelper, 'kept-data', Lines, Code) and (Code = 0) and (KvValue(Lines, 'carry_on') = 'yes')" in waiting
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    job = steps[steps.index("public static void WriteJob("):]
+    job = job[: job.index("\n        }\n")]
+    assert job.index("importInPlace = inPlace;") < job.index("if (KeptImport.DropRestore(restoreIdentity != null, importInPlace))") \
+        < job.index("restoreIdentity = null;") < job.index("if (restoreIdentity != null)") < job.index("KeptData.ReadBackup(restoreIdentity)")
+    assert job.index("byte[] doc = KeptData.ReadBackup(restoreIdentity);") < job.index("job.RestoreIdentity = Paths.RestoreIdentityFile;")
+    common = (WIN / "common" / "KeepIdentity.cs").read_text(encoding="ascii")
+    assert "return restoreAsked && inPlace;" in common
+
+
+def test_the_firewall_task_waits_for_the_firewall_service():
+    """Review of 262015c01 (nit): an -AtStartup task can run before the
+    firewall service answers; the listing throws, the finally unregisters
+    the task, and the one try is wasted. It now starts two minutes after
+    startup and tries up to five times, 30 s apart, before it gives up (the
+    script is run against stand-ins in windows/tests/Tests.cs)."""
+    tasks = (WIN / "common" / "ProfileTask.cs").read_text(encoding="ascii")
+    reg = tasks[tasks.index("public static class FirewallTask"):]
+    assert reg.index("New-ScheduledTaskTrigger -AtStartup") < reg.index("$trigger.Delay = '\").Append(Firewall.StartupDelay)") < reg.index("Register-ScheduledTask")
+    firewall = (WIN / "common" / "Firewall.cs").read_text(encoding="ascii")
+    assert 'public const string StartupDelay = "PT2M";' in firewall
+    assert "public const int StartupTries = 5, StartupRetrySeconds = 30;" in firewall
+    script = firewall[firewall.index("public static string RemoveAtStartupScript()"):]
+    script = script[: script.index("\n        }\n")]
+    assert script.index("Get-Service -Name") < script.index('"for ($try = 1; ; $try++) {\\n"') < script.index("RemoveBody()") \
+        < script.index('"break\\n"') < script.index('") { throw }\\n"') < script.index('"Start-Sleep -Seconds "') < script.index("} finally {")

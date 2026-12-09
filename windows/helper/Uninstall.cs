@@ -58,7 +58,7 @@ namespace Domovoi.Windows.Helper
             if (!keep && UninstallDisk.KeepData(keep, adopted, setupUndo))
                 o.Say("this install brought back kept data, so Setup's undo keeps it");
             keep = UninstallDisk.KeepData(keep, adopted, setupUndo);
-            UninstallKeptDisk = new KeptDiskFacts(adopted, setupUndo);
+            UninstallKeptDisk = new KeptDiskFacts(adopted, ledger != null ? ledger.AdoptedAt : null, setupUndo);
             o.Kv("mode", keep ? "keep-data" : "remove-everything");
 
             UninstallFacts f = Facts(ledger, o);
@@ -113,10 +113,13 @@ namespace Domovoi.Windows.Helper
         sealed class KeptDiskFacts
         {
             public readonly bool Adopted, SetupUndo;
-            public KeptDiskFacts(bool adopted, bool setupUndo) { Adopted = adopted; SetupUndo = setupUndo; }
+            // When the install record says the kept data came back (UTC,
+            // UninstallDisk.TimeFormat), or null.
+            public readonly string AdoptedAt;
+            public KeptDiskFacts(bool adopted, string adoptedAt, bool setupUndo) { Adopted = adopted; AdoptedAt = adoptedAt; SetupUndo = setupUndo; }
         }
 
-        static KeptDiskFacts UninstallKeptDisk = new KeptDiskFacts(false, false);
+        static KeptDiskFacts UninstallKeptDisk = new KeptDiskFacts(false, null, false);
 
         // A disk still in the distro folder holds the household's data (the
         // database, the server's identity) unless UninstallDisk.Decide says
@@ -180,8 +183,9 @@ namespace Domovoi.Windows.Helper
         // (UninstallDisk.IsSetAside), before C:\ProgramData\Domovoi goes:
         // each to a kept folder of its own, by every uninstall (it may hold
         // a house; when in doubt, keep). Brought back from kept data per the
-        // install record: known to be a house; otherwise maybe a half-finished
-        // import (Setup then offers it after any real one).
+        // install record and set aside after that (UninstallDisk.SetAsideHouse):
+        // known to be a house; otherwise maybe a half-finished import (Setup
+        // then offers it after any real one).
         static string KeepSetAsideDisks(List<string> notes, Output o)
         {
             if (!Directory.Exists(Paths.Distro)) return null;
@@ -190,7 +194,8 @@ namespace Domovoi.Windows.Helper
             {
                 if (!UninstallDisk.IsSetAside(Path.GetFileName(f))) continue;
                 if ((File.GetAttributes(f) & FileAttributes.ReparsePoint) != 0) { o.LogOnly("not keeping " + f + ": a link"); continue; }
-                string dest = MoveToKept(f, UninstallKeptDisk.Adopted, "set aside by DomovoiHost (" + Path.GetFileName(f) + ")", true);
+                bool house = UninstallDisk.SetAsideHouse(UninstallKeptDisk.Adopted, UninstallKeptDisk.AdoptedAt, Path.GetFileName(f));
+                string dest = MoveToKept(f, house, "set aside by DomovoiHost (" + Path.GetFileName(f) + ")", true);
                 string note = "A Domovoi disk that was set aside (" + Path.GetFileName(f) + ") was kept: it may hold your database, settings and the server's identity. It is in "
                     + dest + ". Install Domovoi again and Setup can use it. Only administrators can open that folder; delete it when you no longer need it.";
                 notes.Add(note);
@@ -302,21 +307,16 @@ namespace Domovoi.Windows.Helper
                     return null;
 
                 case UninstallKind.RemoveFirewallRules:
-                    Steps.PowerShell(Firewall.RemoveScript(), o);
-                    // Listing again must work: a failure is a leftover, never
-                    // "removed". Tried twice, a few seconds apart: the
-                    // firewall's provider can be busy right after removing.
-                    List<string> left;
-                    try { left = Steps.FirewallRuleNames(o); }
-                    catch (InvalidOperationException e)
                     {
-                        o.LogOnly("listing the firewall rules again in 5 s: " + e.Message);
-                        Thread.Sleep(5000);
-                        left = Steps.FirewallRuleNames(o);
+                        string leftRules;
+                        try { leftRules = RemoveFirewallRules(s, o); }
+                        catch (Exception e)
+                        {
+                            if (!(e is InvalidOperationException || e is System.TimeoutException || e is System.ComponentModel.Win32Exception)) throw;
+                            leftRules = s + ": " + e.Message;
+                        }
+                        return leftRules == null ? null : leftRules + FirewallRetryAtRestart(o);
                     }
-                    if (left.Count > 0) return "firewall rules " + string.Join(", ", left.ToArray());
-                    o.Say("removed the firewall rules " + s.Target);
-                    return null;
 
                 case UninstallKind.RemoveMediaAccess:
                     return Folders.RemoveAccess(s.Target, s.Sids, o.Say);
@@ -357,6 +357,48 @@ namespace Domovoi.Windows.Helper
                     return null;
             }
             return null;
+        }
+
+        static string RemoveFirewallRules(UninstallStep s, Output o)
+        {
+            Steps.PowerShell(Firewall.RemoveScript(), o);
+            // Listing again must work: a failure is a leftover, never
+            // "removed". Tried twice, a few seconds apart: the
+            // firewall's provider can be busy right after removing.
+            List<string> left;
+            try { left = Steps.FirewallRuleNames(o); }
+            catch (InvalidOperationException e)
+            {
+                o.LogOnly("listing the firewall rules again in 5 s: " + e.Message);
+                Thread.Sleep(5000);
+                left = Steps.FirewallRuleNames(o);
+            }
+            if (left.Count > 0) return "firewall rules " + string.Join(", ", left.ToArray());
+            o.Say("removed the firewall rules " + s.Target);
+            return null;
+        }
+
+        // Firewall rules left (or not listed again): one more try at the
+        // next restart (FirewallTask), so an unattended uninstall, whose
+        // exit code stays 0, doesn't leave them for good. They are still
+        // listed for removal by hand: the task runs only at the restart.
+        // Returns the words added to the leftover ("" if the task could not
+        // be set up; the log says why).
+        static string FirewallRetryAtRestart(Output o)
+        {
+            try
+            {
+                string outText = Steps.PowerShell(FirewallTask.RegisterScript(Environment.SystemDirectory), o);
+                if (outText.IndexOf("scheduled", StringComparison.Ordinal) < 0) throw new InvalidOperationException("the task did not register");
+            }
+            catch (Exception e)
+            {
+                if (!(e is InvalidOperationException || e is System.TimeoutException || e is System.ComponentModel.Win32Exception)) throw;
+                o.LogOnly("could not schedule " + FirewallTask.TaskName + " to remove the firewall rules at the next restart: " + e.Message);
+                return "";
+            }
+            o.Say("a one-time startup task, " + FirewallTask.TaskName + ", tries removing Domovoi's firewall rules again at the next restart, then deletes itself");
+            return "; a one-time startup task, " + FirewallTask.TaskName + ", tries again at the next restart";
         }
 
         // The host, as domovoi-svc, unregisters the distro, ends its own WSL
