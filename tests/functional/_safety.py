@@ -123,6 +123,39 @@ def check_env(env: Mapping[str, str], keys: Iterable[str] | None = None) -> None
             check_text(value, f"environment {key}")
 
 
+#: Settings whose product default, when the variable is ABSENT, names a live
+#: port (6369/6370/6432/11434): domovoi/config.py (database_url, ollama_url,
+#: core_port, letta_tool_callback_url), domovoi/away/bridge.py and
+#: domovoi/setup_qr.py (WEB_HOST/WEB_PORT -> 127.0.0.1:6369), webkit.py and
+#: web/backend (DOMOVOI_URL -> localhost:6370). check_env only sees values
+#: that ARE set, so an unset one would silently aim a throwaway at the live
+#: house. Every child env ft starts (core and web) must set all of these;
+#: test_functional_live_defaults scans the product for new ones.
+LIVE_DEFAULT_KEYS = (
+    "DATABASE_URL",
+    "OLLAMA_URL",
+    "CORE_PORT",
+    "WEB_HOST",
+    "WEB_PORT",
+    "DOMOVOI_URL",
+    "LETTA_TOOL_CALLBACK_URL",
+)
+
+
+def require_sandboxed(env: Mapping[str, str], what: str) -> None:
+    """Refuse to start ``what`` unless every LIVE_DEFAULT_KEYS entry is set
+    (so no product default can fall back to a live port), then scan the
+    keys with check_env (the rest of ft's own values are checked where
+    they are built)."""
+    missing = [k for k in LIVE_DEFAULT_KEYS if not str(env.get(k) or "").strip()]
+    if missing:
+        raise SystemExit(
+            f"refusing to start {what}: {', '.join(missing)} not set, and the product "
+            "default for each names the live house (6369/6370/6432/11434)"
+        )
+    check_env(env, LIVE_DEFAULT_KEYS)
+
+
 def check_ports(ports: Iterable[object], what: str = "a default port") -> None:
     """Check a tool's own fixed ports (called at import)."""
     for p in ports:

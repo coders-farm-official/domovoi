@@ -737,6 +737,12 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         # tool callback follow these. Name THIS throwaway core instead.
         "CORE_PORT": str(CORE_PORT),
         "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
+        # The core relays a phone's away chat to the web (domovoi/away/
+        # bridge.web_url) and prints the setup link (setup_qr.web_port) from
+        # these; untold, both mean the LIVE dashboard's loopback port.
+        "WEB_HOST": "127.0.0.1",
+        "WEB_PORT": str(WEB_PORT),
+        "DOMOVOI_URL": CORE_URL,
         # The fixture feed server is on loopback, which the product's
         # outbound-URL gate refuses by design (domovoi/net_safety.py). The
         # product ships this allowlist EMPTY; a throwaway run names its own
@@ -766,6 +772,7 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
     # lock it against the admin API; only --env may pin it.
     env = _internet.without_internet_pin(os.environ)
     env.update(own)
+    _safety.require_sandboxed(env, "the core")
     return env
 
 
@@ -1174,6 +1181,10 @@ def cmd_up(args) -> None:
         "HOME": str(home),
         "DOMOVOI_HOME": str(dom),
         "DOMOVOI_URL": CORE_URL if with_core else DEAD_URL,
+        # Untold, the web's plugin manifest and player links assume the
+        # live core's port (plugin_host.browser_core_port).
+        "CORE_PORT": str(CORE_PORT),
+        "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
         # The web talks to Ollama too (model lists, chat); same URL as the
         # core: a dead port unless --ollama-url names a throwaway one. The
         # web reads the model names too (chat, memory use's keep_alive), so
@@ -1216,6 +1227,7 @@ def cmd_up(args) -> None:
     _safety.check_env(web_own)
     env = _internet.without_internet_pin(os.environ)
     env.update(web_own)
+    _safety.require_sandboxed(env, "the web")
     web_pid = start_detached([sys.executable, "-m", "web.backend.main"], cwd=REPO, env=env,
                              log_path=logs / "web.out.log")
     say(f"web pid {web_pid}, waiting for {WEB_URL}/ to answer")
