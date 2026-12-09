@@ -44,8 +44,10 @@ reconciles).
 **Bound to one friendship** (Testing r20: a notice whose ack was lost was
 sent again after the two houses became friends again, and ended the new
 friendship). The notice carries :func:`friendship_tag`, which both houses
-derive from that friendship's code and their two keys; the receiver
-applies it only to the friendship with that tag. A new friendship with the
+derive from their two keys and the friendship's two reach keys; the
+receiver ignores it only when its tag is one of a friendship with that
+house it already ended (:func:`note_ended`), and otherwise applies it,
+logging both tags hashed if they differ (Testing r21). A new friendship with the
 house drops any notice still queued for it (store.insert_friend). Retries
 back off (:data:`RETRY_AFTER_SEC`) and stop after :data:`MAX_ATTEMPTS`; a
 notice that went out once without its ack counts as applied when the house
@@ -83,19 +85,90 @@ WORD_WAIT_HOURS = 24
 NOTICE_TEXT = "{name} removed you as a friend."
 #: Waits between tries (then the last, repeated), and the most tries; the
 #: seven days still bound it.
-RETRY_AFTER_SEC: tuple[int, ...] = (300, 600, 1200, 2400, 4800, 9600, 21600)
+RETRY_AFTER_SEC: tuple[int, ...] = (30, 90, 300, 600, 1200, 2400, 4800, 9600, 21600)
 MAX_ATTEMPTS = 40
+#: Tries in a row that couldn't reach the house before the notice is given
+#: up: after it went out once (its ack lost; the house most likely applied
+#: it and no longer lets this one in), and when it never went (the house
+#: removed this one too, or stays away). Testing r22: such a row retried
+#: for days.
+UNREACHABLE_AFTER_SENT = 3
+UNREACHABLE_MAX = 6
+#: Tries in a row refused at the handshake (its listener no longer knows
+#: this house: it removed this one too) before the notice is given up as
+#: pointless (Testing r23: two houses that removed each other kept their
+#: notices for days; only "Unreachable" counted).
+REFUSED_MAX = 3
+#: last_error words the give-up streak counts.
+_NO_WAY = ("Unreachable", "Refused")
 #: The receiver's reconcile after applying a notice waits this long, so the
 #: ack leaves first.
 APPLY_AFTER_SEC = 3.0
-_TAG_CONTEXT = b"domovoi-fh-friendship-v1"
+_TAG_CONTEXT = b"domovoi-fh-friendship-v2"
+#: Ended friendships remembered per house (their tags), so a late notice
+#: for one of them is told from a notice for this one.
+ENDED_KEEP = 8
 
 
-def friendship_tag(code: str | None, house_a: bytes, house_b: bytes) -> bytes:
-    """The tag of one friendship, the same at both houses: its code (both
-    show the same one) and the two house keys, in order."""
+def friendship_tag(house_a: bytes, house_b: bytes, reach_publics: tuple[bytes, bytes] | None,
+                   code: str | None = None) -> bytes:
+    """The tag of one friendship, the same at both houses: the two houses'
+    keys and the two reach keys the friendship was made with (the asking
+    house's, in its request; the accepting house's, in its accept), in
+    order. Each house holds one public half and the other's private half,
+    so each derives both. Testing r21: the pairing code was used before,
+    and on fast re-pairing the two houses could keep different codes (two
+    runs of one request at once; see friending.deliver_pending). Without
+    the reach keys (an old row), the code stands in."""
     lo, hi = sorted((house_a, house_b))
-    return hashlib.sha256(_TAG_CONTEXT + (code or "").encode("ascii", "replace") + lo + hi).digest()[:16]
+    if reach_publics is not None:
+        k1, k2 = sorted(reach_publics)
+        material = b"keys" + k1 + k2
+    else:
+        material = b"code" + (code or "").encode("ascii", "replace")
+    return hashlib.sha256(_TAG_CONTEXT + lo + hi + material).digest()[:16]
+
+
+def tag_for(row: Any, my_house: bytes) -> bytes:
+    """A friend row's friendship tag (store.FriendRow, or a mapping with
+    house_key, reach_public, reach_private, code)."""
+    get = row.get if isinstance(row, dict) else (lambda k: getattr(row, k, None))
+    pubs = None
+    own, theirs = get("reach_public"), get("reach_private")
+    if own and theirs:
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+        from domovoi.friend_houses.noise import public_bytes
+
+        pubs = (bytes(own), public_bytes(X25519PrivateKey.from_private_bytes(bytes(theirs))))
+    return friendship_tag(my_house, bytes(get("house_key")), pubs, get("code"))
+
+
+def _short(b: bytes | str | None) -> str:
+    """A hash prefix for the log: diagnosable, not the value."""
+    raw = b.encode("utf-8", "replace") if isinstance(b, str) else (b or b"")
+    return hashlib.sha256(raw).hexdigest()[:8]
+
+
+async def note_ended(s: Any, house_key: bytes, *tags: bytes) -> None:
+    """Remember the tags of a friendship with this house that just ended."""
+    from domovoi.friend_houses import store
+
+    settings = await store.household_settings(s)
+    ended = dict(settings.get("fh_ended_friendships") or {})
+    keep = [t for t in ended.get(house_key.hex(), []) if isinstance(t, str)]
+    for t in tags:
+        if t.hex() not in keep:
+            keep.append(t.hex())
+    ended[house_key.hex()] = keep[-ENDED_KEEP:]
+    settings["fh_ended_friendships"] = ended
+    await store.save_household_settings(s, settings)
+
+
+async def _ended(s: Any, house_key: bytes) -> list[str]:
+    from domovoi.friend_houses import store
+
+    return list(((await store.household_settings(s)).get("fh_ended_friendships") or {}).get(house_key.hex(), []))
 
 
 def _db():
@@ -140,9 +213,16 @@ async def queue(friend_id: str) -> bool | None:
         if not word and peer[2] is not None:
             return False  # its CAPS came without the word: an older house, nothing sent, no error
         pq = await hybrid.friend_pq(s, row.house_key)
+        if not word and pq is not None and (pq.pinned or pq.statement_version >= fid.STATEMENT_V2):
+            # No CAPS from it yet, but it speaks the hybrid handshake (a v2
+            # statement): every released Domovoi that does reads this notice
+            # (1.6.0). Sent now, not left waiting for a CAPS that may never
+            # come (Testing r22: removed in a friendship's first seconds,
+            # the notice waited and the other house kept the friendship).
+            word = True
         epoch, seq = await messages._next_seq(s)
         env = notice_envelope(keys, to=row.house_key, epoch=epoch, seq=seq,
-                              tag=friendship_tag(row.code, keys.house_key, row.house_key))
+                              tag=tag_for(row, keys.house_key))
         await s.execute(text(
             "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, reach_private, "
             "pq_pinned, pq_commit, v2_seen, msg_id, envelope, expires_at, word_known, reach_public) "
@@ -167,14 +247,25 @@ async def queue(friend_id: str) -> bool | None:
 async def _pending(house_key: bytes | None = None) -> list[dict[str, Any]]:
     """The notices due now (or one house's, due or not), word known."""
     async with _db() as s:
-        await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE expires_at <= now() "
-                             "OR attempts >= :m"), {"m": MAX_ATTEMPTS})
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen, msg_id, envelope, "
-            "sent_once, attempts FROM friend_houses_goodbyes WHERE word_known AND "
+            "sent_once, attempts, CASE WHEN last_error IN ('Unreachable', 'Refused') THEN attempts ELSE 0 END "
+            "AS unreachable "
+            "FROM friend_houses_goodbyes WHERE word_known AND "
             "(CAST(:h AS bytea) IS NULL AND next_at <= now() OR house_key = :h)"),
             {"h": house_key})).mappings().all()
     return [dict(r) for r in rows]
+
+
+async def _expire() -> int:
+    """Notices past their seven days (or MAX_ATTEMPTS): gone, logged once."""
+    async with _db() as s:
+        gone = (await s.execute(text(
+            "DELETE FROM friend_houses_goodbyes WHERE word_known AND (expires_at <= now() OR attempts >= :m) "
+            "RETURNING house_key"), {"m": MAX_ATTEMPTS})).all()
+    if gone:
+        log.info("Friend Houses: %d removal notice(s) never delivered in seven days; dropped", len(gone))
+    return len(gone)
 
 
 def _friend_of(row: dict[str, Any]) -> Any:
@@ -286,30 +377,71 @@ async def on_caps(house: bytes, slugs: tuple[str, ...]) -> None:
 
 
 async def deliver(house_key: bytes | None = None) -> int:
-    """Try every waiting notice (or one house's). Delivered ones go."""
+    """Try every waiting notice (or one house's). Delivered ones go. A
+    house already being tried (the retry pass, the 30-second sweep and a
+    removal's first try all call this) is skipped."""
+    from domovoi.friend_houses import session as fs
+
+    return await _deliver(fs, house_key)
+
+
+_IN_FLIGHT: set[bytes] = set()
+
+
+async def _deliver(fs: Any, house_key: bytes | None) -> int:
     sent = 0
+    gave_up: list[bytes] = []
+    expired = await _expire()
     for row in await _pending(house_key):
+        hk = bytes(row["house_key"])
+        if hk in _IN_FLIGHT:
+            continue
+        _IN_FLIGHT.add(hk)
         try:
             ok = await _send(row)
             err = None if ok else "not acknowledged"
         except _Applied:
             ok, err = True, None
             log.info("Friend Houses: a removal notice was already applied (the house refuses this one now)")
+        except fs.SessionRefused:
+            ok, err = False, "Refused"  # its listener closed on this house: not a friend there
         except Exception as e:  # noqa: BLE001 — offline: tried again on the next pass
             ok, err = False, type(e).__name__
+        finally:
+            _IN_FLIGHT.discard(hk)
         async with _db() as s:
             if ok:
                 await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"),
                                 {"h": row["house_key"]})
                 sent += 1
             else:
+                unreachable = err in _NO_WAY
+                streak = int(row.get("unreachable") or 0) + 1 if unreachable else 0
+                limit = (UNREACHABLE_AFTER_SENT if row.get("sent_once")
+                         else REFUSED_MAX if err == "Refused" else UNREACHABLE_MAX)
+                if unreachable and streak >= limit:
+                    await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"),
+                                    {"h": row["house_key"]})
+                    why = ("it no longer knows this house (it ended the friendship too)" if err == "Refused"
+                           else "it couldn't be reached")
+                    log.info("Friend Houses: a removal notice was given up: %s, %d tries in a row%s", why, streak,
+                             " after it went out once (most likely applied)" if row.get("sent_once") else "")
+                    gave_up.append(row["house_key"])
+                    continue
                 wait = RETRY_AFTER_SEC[min(int(row["attempts"]), len(RETRY_AFTER_SEC) - 1)]
                 await s.execute(text(
                     "UPDATE friend_houses_goodbyes SET attempts = attempts + 1, last_error = :e, "
                     "next_at = now() + make_interval(secs => :w) WHERE house_key = :h"),
-                    {"e": (err or "")[:200], "w": wait, "h": row["house_key"]})
+                    {"e": (err if unreachable else (err or ""))[:200], "w": wait, "h": row["house_key"]})
     if sent:
         log.info("Friend Houses: %d removal notice(s) delivered", sent)
+    if sent or gave_up or expired:
+        # Their Tor keys (bye keys) go with the rows (Testing r23: an
+        # expired row's key stayed until some later reconcile).
+        try:
+            await _service().reconcile()
+        except Exception:  # noqa: BLE001 — the next reconcile does it
+            pass
     return sent
 
 
@@ -369,13 +501,26 @@ async def on_event(event: dict[str, Any]) -> bool:
         return False
     async with _db() as s:
         friend = await store.friend_by_house(s, house)
-    if friend is None or friend.state != "active":
+        ended = await _ended(s, house)
+    if friend is None or friend.state != "active" or keys is None:
         return True  # not a current friend (any more): a replay, or a stranger; nothing changes
-    if keys is None or env.body[1:] != friendship_tag(friend.code, keys.house_key, house):
-        # For an earlier friendship (its ack was lost, the houses are
-        # friends again): acknowledged, never applied to this one.
-        log.info("Friend Houses: a removal notice for an earlier friendship was ignored")
-        return True
+    theirs, ours = env.body[1:], tag_for(friend, keys.house_key)
+    if theirs != ours:
+        if theirs.hex() in ended:
+            # Provably for a friendship already ended here (its ack was
+            # lost and the houses are friends again): acknowledged, never
+            # applied to this one.
+            log.info("Friend Houses: a removal notice for an earlier friendship was ignored "
+                     "(its tag %s, this friendship's %s, code %s)", _short(theirs), _short(ours),
+                     _short(friend.code))
+            return True
+        # Not one this house ended: it names this house pair and no older
+        # friendship, so it is this one (Testing r21: the houses kept
+        # different codes; ignoring it left a one-sided friendship).
+        log.warning("Friend Houses: a removal notice's tag differs from this friendship's (its %s, ours %s, "
+                    "code %s); applied", _short(theirs), _short(ours), _short(friend.code))
+    async with _db() as s:
+        await note_ended(s, house, ours, theirs)
     await friending.drop_friend(friend.id, removed_by_them=True, reconcile_after=APPLY_AFTER_SEC)
     async with _db() as s:
         await friending._set_notice(s, {"kind": "unfriended", "text": NOTICE_TEXT.format(name=friend.local_name),

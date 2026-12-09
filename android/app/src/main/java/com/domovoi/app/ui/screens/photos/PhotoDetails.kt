@@ -293,11 +293,7 @@ private fun DetailsBody(
         if (video && d.duration_s != null) Fact("Length", fmtDur(d.duration_s))
         d.taken_at?.let { Fact(if (d.date_from == "photo") "Taken" else "Date", whenLabel(it) + if (d.date_from == "file") " (the file’s date)" else "") }
         if (u.places_shown && !d.place.isNullOrBlank()) Fact("Place", d.place)
-        Fact(
-            "State",
-            stateWords(a.state) + (if (a.state == "running" && a.stage != null) " (${a.stage})" else "") +
-                (a.error_code?.let { " · $it" } ?: ""),
-        )
+        Fact("State", stateLine(a.state, a.stage, a.error_code))
         a.analysed_at?.let { Fact("Analysed", whenLabel(it)) }
         a.vision_model?.let { Fact("Vision model", it, mono = true) }
     }

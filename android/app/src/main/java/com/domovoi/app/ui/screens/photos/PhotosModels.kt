@@ -348,6 +348,36 @@ internal fun stateWords(state: String?): String = when (state) {
     else -> state
 }
 
+/**
+ * Why a look at a photo or video stopped, in words (the runner's codes:
+ * domovoi/media_understanding/runner.py, photos.py, videos.py, faces.py),
+ * for the "State" line; null for a code that says nothing the state
+ * doesn't ("media-failed" is "couldn’t be read" already) or one this build
+ * doesn't know: a code is never shown as it is (Testing).
+ */
+internal fun errorWords(code: String?): String? = when (code) {
+    "media-interrupted" -> "it was interrupted"
+    "media-missing" -> "the file wasn’t there"
+    "ai-off" -> "AI is off"
+    "photo-unreadable", "video-unreadable", "faces-photo-unreadable" -> "the file couldn’t be opened"
+    "photo-too-large", "faces-photo-too-large", "video-too-big" -> "it’s too large"
+    "vision-model-missing" -> "the picture model isn’t installed"
+    "vision-model-not-local" -> "the picture model isn’t on this server"
+    "video-no-tools" -> "the video tools aren’t installed"
+    "video-no-picture" -> "the video has no picture"
+    "video-format-unsupported", "faces-format-unsupported" -> "its format can’t be read"
+    "stt-off" -> "speech to text is off"
+    "faces-off" -> "faces are off"
+    "faces-models-missing" -> "the faces model isn’t installed"
+    else -> null
+}
+
+/** The "State" line: "couldn’t be read", "being looked at now (frames)",
+ *  "skipped · AI is off". */
+internal fun stateLine(state: String?, stage: String?, errorCode: String?): String =
+    stateWords(state) + (if (state == "running" && stage != null) " ($stage)" else "") +
+        (errorWords(errorCode)?.let { " · $it" } ?: "")
+
 internal const val MIGHT_BE_WRONG_ONE = "A description is a computer’s guess at what a picture shows, and is sometimes wrong."
 internal const val PHOTOS_SETTINGS_WHERE = "Settings → Chat & AI → Photos and videos, on the dashboard"
 internal const val SEARCH_HINT = "dog at the beach, christmas 2023, snow last winter"

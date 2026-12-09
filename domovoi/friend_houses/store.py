@@ -7,12 +7,15 @@ and the invite secrets are never here (domovoi/friend_houses/identity.py).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+log = logging.getLogger("domovoi.friend_houses")
 
 
 def _b(v: Any) -> bytes | None:
@@ -208,6 +211,12 @@ async def use_invite(s: AsyncSession, invite_id: str) -> bool:
     return bool(res.rowcount)
 
 
+async def invite_open(s: AsyncSession, invite_id: str) -> bool:
+    """Whether the invite is still open (not used, cancelled or expired)."""
+    return (await s.execute(text(f"SELECT 1 FROM friend_houses_invites WHERE id = :i AND {_OPEN}"),
+                            {"i": invite_id})).first() is not None
+
+
 async def cancel_invite(s: AsyncSession, invite_id: str) -> bool:
     res = await s.execute(text(
         f"UPDATE friend_houses_invites SET cancelled_at = now() WHERE id = :i AND {_OPEN}"),
@@ -355,3 +364,22 @@ async def save_household_settings(s: AsyncSession, value: dict[str, Any]) -> Non
         ),
         {"k": SETTINGS_KEY, "v": json.dumps(value)},
     )
+
+
+def friend_gone(exc: BaseException) -> bool:
+    """A write keyed by a friend that was removed meanwhile (its foreign
+    key to friend_houses_friends failed): nothing to do for it any more
+    (Testing r21, F-11: a plugin mail sender's dial note raced a removal)."""
+    text_ = f"{type(exc).__name__} {exc}"
+    return "ForeignKeyViolation" in text_ and "friend_houses_friends" in text_
+
+
+async def quiet_if_gone(coro: Any) -> Any:
+    """``coro``, with a friend-gone write ending it quietly."""
+    try:
+        return await coro
+    except Exception as e:  # noqa: BLE001 — anything else is raised again
+        if friend_gone(e):
+            log.info("Friend Houses: a friend was removed while something for it was being written; dropped")
+            return None
+        raise

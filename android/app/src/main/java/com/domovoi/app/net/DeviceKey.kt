@@ -43,7 +43,10 @@ const val WANT_DEVICE_KEY = "want_device_key"
  * search and a photo's details, Photos organizing (hearts, albums), the
  * device's own row ("this is me", the registration itself:
  * `device_key_ok` is only true when the registration presents it), and away
- * chat's setup (`/api/away`: enrol, turn off, status). Nothing
+ * chat's setup (`/api/away`: enrol, turn off, status), phone backup
+ * (`/api/phone-backup`), and the shares between friend houses
+ * (`/api/friend-houses/shares`, and a received file's "Make my own copy").
+ * Nothing
  * else: the key proves nothing anywhere else, so it goes nowhere else.
  */
 object DeviceKeyRoutes {
@@ -71,6 +74,17 @@ object DeviceKeyRoutes {
         // Claim approval (1.5.0): an approver's answer, proven by its key
         // (the asker's own routes are under /api/devices).
         "/api/claim-requests",
+        // Kids' room listen-in (1.6.0, web/backend/api/kids_rooms.py): the
+        // rooms THIS phone may listen to, and the listen log, which only an
+        // adult's keyed phone reads.
+        "/api/kids-rooms",
+        // Phone backup (1.6.0, API_REFERENCE §3.13b): the house backs up
+        // only a paired phone it knows by its key, into its owner's place.
+        "/api/phone-backup",
+        // Photos and files between friend houses (1.6.0): who is asking
+        // decides who may answer an offer, cancel, see a share or send
+        // (friend_shares.py forwards the key to the core).
+        "/api/friend-houses/shares",
         // Calls (1.6.0): the ring key, the person's own ringing choices and
         // their calls, each proven by the key (web/backend/api/calls.py).
         "/api/calls",
@@ -81,6 +95,9 @@ object DeviceKeyRoutes {
         // An admin sign-in is bound to the phone its key proves (core-0189).
         "/api/auth/login",
         "/api/auth/setup",
+        // "Make my own copy" of a received file: the core decides who is
+        // asking from the key (files.py make_own_copy).
+        "/api/files/make-own-copy",
         "/api/music/play",
         "/api/music/play-playlist",
         "/api/music/play-track",
@@ -93,6 +110,23 @@ object DeviceKeyRoutes {
     /** `/api/people/{id}/claim-requests` and `/api/people/{id}/devices`:
      *  read by the person's own devices, proven by the key (claim approval). */
     private val PERSON_CLAIMS = Regex("^/api/people/[^/]+/(claim-requests|devices)/?$")
+
+    /** The core's one socket that reads the key (1.6.0): a kids' room
+     *  listen-in, `/v1/kids-listen/{room}`, whose rules are the device and
+     *  its person (domovoi/kids_room.py `listener_from`). */
+    private val CORE_SOCKET = Regex("^/v1/kids-listen/([^/]+)/?$")
+
+    /**
+     * Whether an upgrade the app built itself (TokenScope.WsUpgrade) to
+     * ANOTHER port of the active server's host (the core's) carries the key:
+     * only the kids' room listen-in socket. The drop-in socket on the same
+     * port never does.
+     */
+    fun carriesOnCore(path: String): Boolean {
+        val room = CORE_SOCKET.matchEntire(path.substringBefore('?'))?.groupValues?.get(1) ?: return false
+        // A room id as rooms have them (roommode/RoomEnrolment.isRoomId), nothing else.
+        return com.domovoi.app.roommode.RoomEnrolment.isRoomId(room)
+    }
 
     fun carries(path: String): Boolean {
         val p = path.substringBefore('?')

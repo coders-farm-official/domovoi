@@ -83,17 +83,56 @@ public enum RoomDisplayModel {
         public var timersFirst: Bool
         /// Photo and video results asked for here (1.5.0); nil: none.
         public var media: Media? = nil
+        /// The guest Wi-Fi card, shown here by voice (1.6.0); nil: none.
+        public var guestWifi: GuestWifi? = nil
+        /// The recipe step cooking here (1.6.0); nil: none.
+        public var cooking: Cooking? = nil
 
         /// Anything for the second column of a landscape screen.
         public var hasCards: Bool {
             ringing != nil || nowPlaying != nil || !timers.isEmpty || nextAlarm != nil || media != nil
+                || guestWifi != nil || cooking != nil
         }
 
         /// Something on screen counts down or moves on: the display redraws
         /// every second while this holds, once a minute otherwise. Results
         /// count: they go when their time is up, not a minute later.
         public var ticks: Bool {
-            ringing != nil || !timers.isEmpty || nowPlaying != nil || media != nil
+            ringing != nil || !timers.isEmpty || nowPlaying != nil || media != nil || guestWifi != nil
+        }
+    }
+
+    /// The step a recipe is on, in large type (1.6.0, the kiosk's DpCooking
+    /// at phone size, Android's `CookingCard`): "Banana bread · Step 3 of 7
+    /// · Bake" over the step's words, then what the cook can say.
+    public struct Cooking: Equatable, Sendable {
+        public var recipeID: Int64
+        /// "Banana bread · Step 3 of 7 · Bake" (the title and section when known).
+        public var heading: String
+        public var text: String
+        /// What a screen reader hears.
+        public var description: String { "\(heading). \(text)" }
+    }
+
+    /// What the cook can say, the kiosk's words (shared with Android).
+    public static let cookingHint = "Say \"next\", \"repeat\", \"go back\" or \"stop cooking\"."
+
+    /// "Banana bread · Step 3 of 7 · Bake".
+    public static func cookingHeading(title: String, step: Int, of: Int, section: String?) -> String {
+        [title.isEmpty ? nil : title, "Step \(step) of \(of)", section].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The guest Wi-Fi card (the dashboard's room screen at phone size):
+    /// the QR code, the network's name and its password in large type.
+    public struct GuestWifi: Equatable, Sendable {
+        public var ssid: String
+        public var password: String?
+        public var qr: [String]?
+        /// What a screen reader hears: the name and the password, or that
+        /// none is needed.
+        public var description: String {
+            "\(GuestWifiStrings.title). \(GuestWifiStrings.network): \(ssid). "
+                + (password.map { "\(GuestWifiStrings.password): \($0)" } ?? GuestWifiStrings.noPassword)
         }
     }
 
@@ -299,7 +338,15 @@ public enum RoomDisplayModel {
             moreTimers: max(0, timers.count - maxTimersShown),
             nextAlarm: nextAlarm,
             timersFirst: timers.first.map { $0.1 < urgentTimerMS } ?? false,
-            media: (feed?.media).flatMap { since < $0.expiresInMS ? media($0, locale: i.locale) : nil }
+            media: (feed?.media).flatMap { since < $0.expiresInMS ? media($0, locale: i.locale) : nil },
+            guestWifi: (feed?.guestWifi).flatMap {
+                since < $0.expiresInMS ? GuestWifi(ssid: $0.ssid, password: $0.password, qr: $0.qr) : nil
+            },
+            cooking: (feed?.cooking).map {
+                Cooking(recipeID: $0.recipeID,
+                        heading: cookingHeading(title: $0.title, step: $0.step, of: $0.of, section: $0.section),
+                        text: $0.text)
+            }
         )
     }
 

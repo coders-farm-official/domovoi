@@ -85,6 +85,10 @@ args="-project Domovoi.xcodeproj -scheme Domovoi -configuration $configuration"
 if [ -n "${DOMOVOI_DERIVED_DATA:-}" ]; then
 	args="$args -derivedDataPath $DOMOVOI_DERIVED_DATA"
 fi
+# The Swift packages' binaries (Tor, the calls library) are public release
+# assets: never ask the login keychain for a github.com credential, which
+# raises a dialog on the Mac and blocks the build until someone answers it.
+args="$args -packageAuthorizationProvider netrc"
 
 say "build-sim.sh: building $configuration for $destination"
 # shellcheck disable=SC2086

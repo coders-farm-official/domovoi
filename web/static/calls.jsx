@@ -40,6 +40,8 @@ const CALLS_OUTCOME_WORDS = {
   cancelled: 'stopped before an answer',
   not_connected: 'answered, but the call didn’t open',
   declined: 'declined',
+  caller_cancelled: 'the caller hung up before an answer',
+  calls_off: 'calls were switched off before an answer',
   active: 'live now',
   ringing: 'ringing',
 };

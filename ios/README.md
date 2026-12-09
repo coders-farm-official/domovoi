@@ -176,15 +176,107 @@ beside Lists with the inbox's unread count as its badge
 - **Notifications** follow each friend's alert level (`inbox`: the badge
   only; `sender`: "A message from <name>"; `read`: the name and the text,
   cut to about 200 characters, control characters out). **Only while the app
-  is open:** the iPhone app has no background check (its one background mode
-  is `audio`, and there is no push and nothing hosted), so the check runs at
+  is open:** the iPhone app has no background check (its background modes
+  are `audio` and phone backup's `processing`, and there is no push and
+  nothing hosted), so the check runs at
   each of the gate's reads, and the Friends tab says so. The first look at a
   server is a baseline, not a notification.
+- **Photos and files from friends (1.6.0):** a Shares tab, only on a
+  server whose status carries `shares_unread`: offers with Accept, Decline
+  and Later (and the admin's "allow this sender" tick where the server asks
+  for it), everything in and out with its sentence, progress, Cancel where
+  `can_cancel`, and the data-cap line; opening the tab marks new arrivals
+  seen. Shares notify by the same polling, with the event's `text` and
+  nothing else (`FriendHouseShares.swift`). Received photos say "From
+  <friend>" and offer a deliberate "Make my own copy", never "Send to a
+  friend"; received files carry a "From <friend>" badge and the same copy
+  in the row's menu. "Send to a friend" is on a photo's details, only where
+  `/shares/available` says this phone may share; files are view-and-accept
+  only. The status's notice (a friend house that removed this one, a friend
+  file closed) shows above the tabs until someone dismisses it.
 - **Hostile text:** every name, body, title and `last_error` comes from
   another house and is drawn with `Text(verbatim:)` only (no Markdown, no
   links, no previews, line breaks kept), never logged, and never in a URL: a
   path carries only the checked 64-hex house key and numbers.
   `FriendHousesPlainTextTests` holds the folder to it.
+
+## Kids' room listen-in
+
+A parent's or an admin's phone hears a kids' room and can talk back, 30
+minutes at a time (1.6.0; docs/API_REFERENCE.md §3.13c; `KidsListen*.swift`
+in DomovoiKit, `Domovoi/KidsListen/`).
+
+- **Rooms → Listen in** lists the rooms `GET /api/kids-rooms/mine` gives this
+  phone. A room only the admin signed in here may listen to is read with the
+  admin's Bearer and is the only one whose socket carries it.
+- **Face ID or the passcode before every start** (`DeviceOwnerCheck`, a fresh
+  `LAContext` each time); a phone with no passcode can't listen. Nothing opens
+  before it says yes. Never automatic: no auto-start, no reconnect, and
+  **Renew** is a tap (`listen_renew` is never sent on a timer).
+- The socket is `WS /v1/kids-listen/{room}` on the core's port, with the
+  household token and this phone's device key: the one place the device key
+  goes to another port, only on an upgrade the app built, to the active
+  server's own host (`DeviceKeyRoutes.kidsListenSocket`). Talk-back starts
+  muted.
+- **The indicator**: there is no Live Activity, so a red banner sits above
+  every screen while it runs ("Listening to Nursery · 28:40 left", with
+  End); in the background iOS shows its own microphone indicator. Ending
+  while the screen is hidden says why in a toast. A change of server or
+  owner, or leaving the home workspace, ends it.
+- `listen_stopped` shows the house's `detail` as written; every refusal code
+  has words (`KidsListenStrings.refusal`). A drop-in refused with
+  `kids_room` says "<Room> is a kids' room. Only its parents or an admin can
+  listen in, from the Listen in screen."
+- The **listen log** is under the card for adults; a 403 hides it.
+- **A room-mode iPhone** (the kids' room) shows a red "Sam is listening"
+  ("Someone is listening") over everything from `dropin_start` with
+  `listen_in: true` until `dropin_end` or the socket closes, with nothing to
+  dismiss it; the status line reads "Listening in: Sam", and the idle dim
+  waits. It never declared `listen_light`.
+
+## Phone backup
+
+Copies this phone's photos and videos, and folders the person picks, to the
+house, one way only (1.6.0; API_REFERENCE §3.13b, `PhoneBackup*.swift` in
+DomovoiKit, `Domovoi/PhoneBackup/`). Photos land in Pictures and videos in
+Videos, under `Phone backups/<person>/<phone>/`.
+
+- **Where:** "Back up this phone" in Files, and a card on Home. Only a paired
+  phone that is a person's own backs up; a shared screen, a phone that is
+  nobody's and a room are told why (`shared_screen`, `no_owner`).
+- **Before the first backup** the screen shows the house's space and the
+  phone's, what there is to back up, the limit used and left, both
+  destinations, and that the household can see what is backed up.
+- **What goes:** the Photos library (folder key `ios-photos`), each asset's
+  original **picked by type** (`.photo` / `.video`, never the first resource),
+  at `<year>/<file name>`; and picked folders as they are. Every file is
+  hashed; `/check` goes in batches of at most 500, at most 4 uploads are open,
+  an upload resumes from `received`, and `finish` puts it in place.
+  `limit_reached` and `house_full` stop the backup with the house's words;
+  `slow_down` and `too_many_uploads` wait for `Retry-After`; `bad_name`,
+  `too_big` and `no_videos_folder` skip the file and list it.
+- **HEIC, HEIF and ProRAW** get a JPEG copy beside the original
+  (`IMG_1.HEIC` + `IMG_1.jpg`; the house pairs them by name): ImageIO, at most
+  4096 px, upright, sRGB, quality 0.85, dates and place kept, nothing else.
+  ProRAW falls back to `CIRAWFilter` if ImageIO can't render it (neither tried
+  on a real ProRAW file yet). One at a time, never during a room's voice turn,
+  never made twice (the phone's ledger). AVIF goes as it is.
+- **Edits:** the latest edit of a photo goes as `<stem>-edited.jpg`, replacing
+  the previous one on the house (`replaces_sha256`); a Revert removes it. An
+  edit is told apart from a favourite by the hash of its edit recipe. A
+  removal the house answers `no_file` or `no_folder` (nothing of this phone's
+  is there) just clears the phone's record.
+- **Files uploads into Pictures** (Files › "Your device", into Pictures or a
+  folder in it) send the same JPEG copy beside a HEIC, HEIF or ProRAW, and a
+  library photo's latest edit as `<stem>-edited.jpg`, with backup's names
+  and fallback (`PhoneUploadCompanions`), built on the name the photo got
+  on the house. It is a one-off copy: nothing is replaced later. Other
+  libraries get the file as it is.
+- **When:** at home only (away it says "paused until home"), when the person
+  asks, when the app comes to the front, and in an opportunistic background
+  task (`processing`, `com.domovoi.app.phone-backup`): "Backed up when the
+  phone lets the app run." Copies are made reliably only while the app is
+  open. Deleting on the phone never deletes on the house.
 
 ## Away chat
 
@@ -333,7 +425,10 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   retry reuses its `client_id`. `retry_after` and HOUSE_HELLO's
   `max_picture` are honoured. With the house's AI off, chat keeps its box
   and says so at the top; Yes / No buttons go under a reply that asks
-  (`stats.yes_no`).
+  (`stats.yes_no`). A "May I look this up online?" card gets its Allow
+  once / Allow in this chat / Not now from away on a house whose history
+  says `lookup_cards` (1.6.0, `chat.lookup`, its reply streamed like a
+  send's); on an older house it says that looking things up works at home.
 - **The engine** is Arti 2.9.0, from the shared Rust crate
   `native/domovoi-tor` (Android's too), linked in as
   `DomovoiTor.xcframework` (its `build-ios.sh` builds it, reproducibly;

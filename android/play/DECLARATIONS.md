@@ -31,7 +31,7 @@ Checked and **not** a problem:
 | `QUERY_ALL_PACKAGES` | Not declared (merged release manifest checked). The `<queries>` entries are the text-to-speech service intent and, since 2026-10-21, the phone chat's hand-offs (dial, SMS and mail `SENDTO`, `geo:`, calendar `INSERT`, https `VIEW`, text `SEND`, the contact picker) and the Clock app's `SET_TIMER`, `SET_ALARM`, `SHOW_TIMERS` and `SHOW_ALARMS`: intent-scoped visibility, which needs no declaration. |
 | `com.android.alarm.permission.SET_ALARM` | **Since 2026-10-21.** A normal (install-time) permission, which Android requires to send `AlarmClock.ACTION_SET_TIMER` / `ACTION_SET_ALARM` to the Clock app. The Clock app sets the timer or alarm; the app itself schedules nothing new, so it needs no exact-alarm grant and no declaration *(none exists for a normal permission)*. Each timer and alarm is asked first in the chat. |
 | `REQUEST_INSTALL_PACKAGES` | Not declared. The app never installs APKs; the household server hands the APK to the browser. |
-| Location (fine, coarse, background) | **Fine and coarse since 2026-10-21, foreground only**, asked in a phone chat the first time someone asks "where am I" or the Wi-Fi network's name, after the app's one-line reason; optional. No background location (`ACCESS_BACKGROUND_LOCATION` is not declared), so no location declaration form applies *(unverified that none exists for foreground-only; none was found)*. Room mode still reads Wi-Fi names only where Android allows without it. |
+| Location (precise, approximate, background) | **Approximate only** (`ACCESS_COARSE_LOCATION`, since 2026-10-21, foreground only), asked in a phone chat the first time someone asks "where am I", after the app's one-line reason; optional. **Since 1.6.0 no build declares precise or background location** (owner, 2026-12-07; `ManifestPermissionsTest` checks the merged manifest), so no location declaration form applies and none is filed. |
 | Contacts, calendar (read) | **Since 2026-10-21, optional**: `READ_CONTACTS` to call or text someone by name from a phone chat (the contact picker works without it), `READ_CALENDAR` to read the phone's own calendar. Neither is a restricted permission with a declaration form *(unverified)*. Contacts are read on the phone only and never sent. **Calendar, since 1.3.0:** besides the phone chat, Settings → Phone calendars (off by default) copies the calendars the person ticks to the user's own Domovoi server, never to Coders Farm or a third party; `READ_CALENDAR` is asked only when the switch is turned on, with an in-app prominent disclosure above it saying what is sent, to where, and that turning it off deletes the copy (DATA_SAFETY.md, "Note for 1.3.0"). Data safety stays "not collected" under the household-server reading. Owner, at 1.3.0: check the Play Console's "Sensitive app permissions" page still lists nothing for them. |
 | `SYSTEM_ALERT_WINDOW`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, accessibility, SMS, call log, notification access, usage stats | None (owner rule for the phone assistant: never texts, the call log, notifications, screen-time or accessibility). Room mode only opens the system's battery settings for the person. |
 | `CAMERA` | For scanning room mode's room code (asked when "Scan" is pressed) and for taking one photo for a question in a chat on the phone (asked on the first tap of "take a photo", after the app's own one-line reason; in-app CameraX, the photo is held in memory and discarded from memory after the reply, never saved, and never sent except a letter the person chooses to have their own home server read; once Android won't ask again, the tap opens the app's own "the camera is off" note with a way to the settings). `uses-feature` not required. No declaration exists for camera; the Data safety form treats both as processed on the device. The phone chat's "choose a photo" uses the system Photo Picker, which needs no permission. |
@@ -75,6 +75,17 @@ on Google's video site); paste the link.
   "voice assistant / always-on listening" entry or "Other" with the
   description above.
 - **Video:** `domovoi-fgs-demo-2-room-mode.mp4`.
+- **1.6.0 adds a second use of the same type, to add to this entry before
+  the next submission:** a kids' room listen-in (`dropin/KidsListenService.kt`,
+  `microphone|mediaPlayback`). A parent or an admin of the household opens
+  Settings → Rooms → Listen in, unlocks the phone (its screen lock or
+  biometrics, every time), and hears that room of their own house through
+  their own Domovoi server on the home network, with a talk-back switch
+  (off until turned on). It lasts 30 minutes unless renewed by a tap; an
+  ongoing "Listening to <room>" notification with End shows the whole
+  time; the room shows who is listening; nothing is recorded. Without the
+  foreground service the room's sound and the talk-back would stop the
+  moment the parent locked the phone. *(No demo video recorded yet.)*
 
 ### mediaPlayback (music: `player/PlaybackService.kt`; room mode's replies and music: `roommode/RoomService.kt`)
 
@@ -90,7 +101,7 @@ on Google's video site); paste the link.
 - **Video:** `domovoi-fgs-demo-3-playback-download.mp4` (first half:
   playback behind the home screen and its notification).
 
-### dataSync (WorkManager's `SystemForegroundService`, used by `assistant/ModelDownloadWork.kt` and `audiobooks/BookDownloads.kt`)
+### dataSync (WorkManager's `SystemForegroundService`, used by `assistant/ModelDownloadWork.kt`, `audiobooks/BookDownloads.kt` and, from 1.6.0, `backup/BackupWork.kt`)
 
 - **Feature description:** When the user taps "download" for the on-device
   assistant's models (about 2.6 GB, once) or a phone voice (about 60 MB),
@@ -102,6 +113,15 @@ on Google's video site); paste the link.
   reach, the download pauses and finishes when it's back. Play's form for
   this type takes only the task kind ("Network processing → Other") and a
   video, so the existing entry covers it; nothing to change there.
+  **1.6.0, phone backup:** when the person sets it up (Files, or Home's
+  card), the app uploads the folders they chose (Camera, Screenshots,
+  picked folders) to the household's own Domovoi server, on Wi-Fi at home
+  only, with a progress notification that has a stop button: when they tap
+  "back up now", and every few hours if they turn on automatic backup.
+  Each run is resumable and takes at most 3 hours and only what is left of
+  the day's 6 (`ForegroundBudget`), so Android 15's limit is never hit.
+  Owner: add "upload" to the entry's description and, if Play asks for it,
+  a second video of a backup's notification.
 - **User impact if deferred or interrupted:** A 2.6 GB download takes many
   minutes; if it stopped when the user left the app, the assistant could
   not be set up without keeping the screen on for the whole download.
@@ -197,9 +217,20 @@ Draft answer (the form's exact questions are not public *(unverified)*):
 > own media. This needs broad read access to photos and videos: the Photo
 > Picker returns only items the user selects and cannot list a library to
 > browse. The app never uploads media unless the user picks "upload" to
-> their own server, and never modifies or deletes media. Without the
+> their own server, or turns on phone backup to copy the folders they
+> choose to their own server, and never modifies or deletes media. Without the
 > permission, the tabs show a "allow access" prompt and the rest of the app
 > works. Code: `data/LocalMedia.kt`, `ui/screens/files/PhoneFileSource.kt`.
+
+`READ_MEDIA_VISUAL_USER_SELECTED` (1.6.0) is declared too, so on Android
+14+ a person can allow only the photos and videos they select (Android
+recommends it for apps that read the photo library); the Files and Videos tabs
+and phone backup then work on the selection.
+
+`ACCESS_MEDIA_LOCATION` (1.6.0, phone backup) has no declaration form
+*(unverified)*: it lets the app read the place already written in the
+person's own photos so a backup keeps it, asked once with its reason first
+and optional (DATA_SAFETY.md, "Note for 1.6.0").
 
 If Play refuses: remove `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` and
 switch those tabs to the Photo Picker and the folder picker

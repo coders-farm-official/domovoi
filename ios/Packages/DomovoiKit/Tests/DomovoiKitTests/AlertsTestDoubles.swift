@@ -222,6 +222,66 @@ final class MemoryAlertsBooks: AlertsBookStore {
     func forgetEverything() { books.set(Books()) }
 }
 
+/// A `UserDefaults` whose values are a dictionary in this object, for the
+/// ``AlertsDefaultsBookStore`` cases: the store under test is the real one,
+/// talking to the same `UserDefaults` methods it calls in the app, but nothing
+/// goes through `cfprefsd`.
+///
+/// Why not a real suite: under load, the Simulator's preferences daemon does
+/// not hand a process back its own writes in the order it made them. With a
+/// fresh `UserDefaults(suiteName: "alerts.tests.<UUID>")` that no other code
+/// knows, a run of `removeObject(forKey:)` calls on one thread came back with a
+/// contiguous run of the removed keys present again, sometimes the first few
+/// and sometimes the last few, and they stayed for seconds of polling (5 of 200
+/// iterations of ``AlertsRulesTests`` on a busy Mac, and the full suite before
+/// that). A case that asserts on read-after-write then measures the daemon's
+/// queue rather than the store. Every real suite also left a plist in the
+/// Simulator for good.
+///
+/// Every method ``AlertsDefaultsBookStore`` uses is overridden, so a read or a
+/// write that fell through to the real domain would show up as a book that
+/// never changes, which the cases would catch. Locked, because `UserDefaults`
+/// promises thread safety and the store relies on that promise.
+final class MemoryUserDefaults: UserDefaults, @unchecked Sendable {
+
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    /// The suite name is never written: it only gives `super` a domain that
+    /// is not the app's, in case a method the store starts calling later is
+    /// not overridden here.
+    init() {
+        super.init(suiteName: "alerts.tests.memory")!
+    }
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.withLock { values[defaultName] }
+    }
+
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.withLock { values[defaultName] = value }
+    }
+
+    override func set(_ value: Bool, forKey defaultName: String) {
+        set(NSNumber(value: value), forKey: defaultName)
+    }
+
+    override func removeObject(forKey defaultName: String) {
+        lock.withLock { _ = values.removeValue(forKey: defaultName) }
+    }
+
+    override func data(forKey defaultName: String) -> Data? {
+        object(forKey: defaultName) as? Data
+    }
+
+    override func bool(forKey defaultName: String) -> Bool {
+        (object(forKey: defaultName) as? NSNumber)?.boolValue ?? false
+    }
+
+    /// The keys held, so a case can say what is left without a key list.
+    var keys: Set<String> { lock.withLock { Set(values.keys) } }
+}
+
 /// ``AlertsMirrorStore`` in memory.
 final class MemoryAlertsMirror: AlertsMirrorStore {
 

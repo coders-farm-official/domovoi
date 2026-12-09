@@ -574,7 +574,7 @@ abstract class DomovoiTorLibsTask : DefaultTask() {
 
 /** The release of coders-farm-official/domovoi-models that holds this
  *  Arti's libraries (native/domovoi-tor/README.md, "Releases"). */
-val domovoiTorRelease = "domovoi-tor-arti-0.49.0"
+val domovoiTorRelease = "domovoi-tor-arti-0.49.0-pq1"
 val domovoiTorUrl = ((findProperty("domovoi.tor.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: "https://github.com/coders-farm-official/domovoi-models/releases/download/$domovoiTorRelease").trimEnd('/')
 val domovoiTorSource: File? = (findProperty("domovoi.tor.fromSource") as String?)?.trim()?.let { p ->
@@ -1105,6 +1105,16 @@ androidComponents {
             report.set(layout.buildDirectory.file("reports/native-alignment/${variant.name}.txt"))
         }
         tasks.matching { it.name == "assemble$cap" }.configureEach { dependsOn(alignment) }
+        // The variant's merged manifest (the app's own plus every library's),
+        // as the APK carries it: ManifestPermissionsTest holds its
+        // permissions, so a library can't add a location permission unseen.
+        val mergedManifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
+        tasks.withType<Test>().matching { it.name == "test${cap}UnitTest" }.configureEach {
+            inputs.file(mergedManifest).withPathSensitivity(PathSensitivity.NONE).withPropertyName("mergedManifest")
+            jvmArgumentProviders.add(CommandLineArgumentProvider {
+                listOf("-Ddomovoi.merged_manifest=${mergedManifest.get().asFile.absolutePath}")
+            })
+        }
     }
 }
 
@@ -1166,6 +1176,8 @@ dependencies {
     // Away chat (away/): the Noise handshake's X25519 and ChaCha20-Poly1305
     // (AwayNoise). Its Tor is native/domovoi-tor's Arti library (above).
     implementation(libs.bouncycastle.bcprov)
+    // Phone backup: EXIF onto a HEIC photo's JPEG copy (backup/HeicConvert.kt).
+    implementation(libs.androidx.exifinterface)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

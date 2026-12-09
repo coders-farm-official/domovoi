@@ -111,6 +111,9 @@ class AwayConnection private constructor(
 
     private class Pending(
         val channel: Channel<HouseReply>,
+        /** A `chat.lookup` (1.6.0): its RESP is always followed by the
+         *  reply's events, so it stays open until `done` or `error`. */
+        val lookup: Boolean = false,
         /** Calls (1.6.0): a `call.listen` or `call.media` stays open after
          *  its RESP, until its last EVENT ([lastEvents]). */
         val staysOpen: Boolean = false,
@@ -190,7 +193,7 @@ class AwayConnection private constructor(
                 val body = AwayWire.parseObject(p.respParts.toByteArray()) ?: return end(null)
                 p.respParts.reset()
                 p.channel.trySend(HouseReply.Resp(body))
-                if (!p.staysOpen && !streams(body)) finish(msg.req, p)
+                if (!p.lookup && !p.staysOpen && !streams(body)) finish(msg.req, p)
             }
             AwayWire.EVENT -> {
                 val ev = HouseReply.Event(AwayWire.parseObject(msg.body) ?: return end(null))
@@ -271,8 +274,10 @@ class AwayConnection private constructor(
         val req = nextReq.getAndIncrement().let { if (it > 0xFFFF_FFFFL) 1L.also { nextReq.set(2) } else it }
         val op = (request["op"] as? JsonPrimitive)?.contentOrNull
         val callEnds = CALL_LAST_EVENTS[op]
+        // A chat.lookup's RESP ({chat_id, message_id}) is always followed
+        // by the reply's events, as a send's is (1.6.0).
         val p = if (callEnds != null) Pending(Channel(Channel.UNLIMITED), staysOpen = true, lastEvents = callEnds)
-        else Pending(Channel(Channel.UNLIMITED))
+        else Pending(Channel(Channel.UNLIMITED), lookup = op == "chat.lookup")
         requests[req] = p
         if (!isOpen) {
             p.channel.trySend(HouseReply.Closed(_closed.value?.code))

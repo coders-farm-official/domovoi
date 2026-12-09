@@ -466,6 +466,12 @@ public final class FilesModel {
 
     // MARK: - what a tap does
 
+    /// Whether tapping this row asks "Open it anyway?" first: a file from a
+    /// friend house that the server flags as a program (Testing 160, FS-1).
+    public func asksBeforeOpening(_ entry: FileEntry) -> Bool {
+        entry.isReceivedProgram
+    }
+
     public func tapped(_ entry: FileEntry) {
         switch action(for: entry) {
         case .open:
@@ -578,6 +584,37 @@ public final class FilesModel {
         }
     }
 
+    // MARK: - files from friend houses (1.6.0)
+
+    /// Whether a row offers "Make my own copy": a file received from a
+    /// friend house, in a folder this phone may write.
+    public func offersOwnCopy(_ entry: FileEntry) -> Bool {
+        entry.fromFriend != nil && !entry.isDir && canWrite
+    }
+
+    /// "Make my own copy" of a received file, asked for on purpose: a copy
+    /// beside it with no received mark (the server decides whether this
+    /// phone may: a linked person only).
+    public func makeOwnCopy(_ entry: FileEntry) {
+        guard offersOwnCopy(entry), let library = selectedID else { return }
+        guard let who = writingDeviceID() else { return }
+        busy = "copying"
+        let client = container.client
+        let body = FilePath.ownCopyBody(libraryID: library, rel: entry.rel, deviceID: who)
+        Task { @MainActor [weak self] in
+            defer { self?.busy = nil }
+            do {
+                let said = try await client.raw(method: "POST", path: FilePath.makeOwnCopy, body: body, timeout: 120)
+                let made = (try? JSONSerialization.jsonObject(with: said)) as? [String: Any]
+                let name = (made?["name"] as? String) ?? entry.name
+                self?.toast = FileStrings.ownCopyDone(name)
+                self?.entries.reload()
+            } catch {
+                self?.toast = FileStrings.ownCopyFailed(Self.why(error))
+            }
+        }
+    }
+
     /// The device id an open write has to name, or nil — having said why.
     private func writingDeviceID() -> String? {
         guard let deviceID, deviceID.count >= 3 else {
@@ -597,8 +634,13 @@ public final class FilesModel {
         return "\(counts) — \(failure)"
     }
 
+    /// The house's own sentence when it sent one (`detail`, or
+    /// `detail.message` — a received file's 409 `received_item` says why in
+    /// words), never a bare "409: …" (Testing 160, FS-1); else the error's
+    /// own message.
     nonisolated static func why(_ error: any Error) -> String {
-        (error as? DomovoiError)?.message ?? error.localizedDescription
+        guard let error = error as? DomovoiError else { return error.localizedDescription }
+        return error.houseSentence ?? error.message
     }
 
     // MARK: - coming and going

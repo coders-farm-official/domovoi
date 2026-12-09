@@ -340,6 +340,29 @@ internal fun HomeAttention(
     }
 }
 
+/**
+ * "Is my house OK?" (1.6.0, web HomeHouseCheck): the house's one sentence,
+ * its dot, and "details" opening Settings → Health (not on a shared screen,
+ * which shows the count at most). Nothing when [houseCheckLine] has none.
+ */
+@Composable
+internal fun HomeHouseCheckCard(doc: HouseCheck?, shared: Boolean, onDetails: () -> Unit) {
+    val (tone, text) = houseCheckLine(doc, shared) ?: return
+    HomeCard(
+        "is my house OK?",
+        action = if (shared) null else ({ HomeLink("details", onClick = onDetails) }),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            StatusDot(tone)
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
 /** One "needs attention" row: its dot, its words, when; a tap opens it. */
 @Composable
 private fun AttentionLine(
@@ -970,6 +993,14 @@ private fun HomeRoomRow(
     val content: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             body()
+            // Listen along (1.6.0): who listens along, and this phone's Join
+            // or Leave, by Music's room cards' rule (each hides itself
+            // when it has nothing to say).
+            homeListenRoom(r, stale)?.let { np ->
+                Box(Modifier.padding(start = 16.dp, end = 4.dp)) {
+                    com.domovoi.app.ui.screens.music.ListenAlongRow(np)
+                }
+            }
             if (room != null) {
                 SatelliteHealthIcons(
                     room,

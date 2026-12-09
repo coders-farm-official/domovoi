@@ -184,6 +184,22 @@ object AwayWire {
 
     fun cancel(chatId: Long): JsonObject = buildJsonObject { put("op", "chat.cancel"); put("chat_id", chatId) }
 
+    /** The answers to a web-lookup card (1.6.0, `chat.lookup`). */
+    val LOOKUP_DECISIONS = listOf("once", "chat", "no")
+
+    /** `chat.lookup` (1.6.0): the answer to the web-lookup card on the
+     *  assistant row [messageId] in [chatId]; [decision] is `once`, `chat`
+     *  or `no`. */
+    fun lookup(chatId: Long, messageId: Long, decision: String): JsonObject {
+        require(decision in LOOKUP_DECISIONS) { "decision must be once, chat or no" }
+        return buildJsonObject {
+            put("op", "chat.lookup")
+            put("chat_id", chatId)
+            put("message_id", messageId)
+            put("decision", decision)
+        }
+    }
+
     /** `away.leave` (§4.7): this phone turns away chat off for itself, from
      *  away. No other fields. */
     fun leave(): JsonObject = buildJsonObject { put("op", "away.leave") }

@@ -234,6 +234,10 @@ class State:
     # runs still going (each holds its place until it ends)
     _abandoned: dict[bytes, int] = field(default_factory=dict)
     _closed_said: set = field(default_factory=set)
+    # Friend files with a run going (one at a time) or one finished: a
+    # second run can't complete with another code (Testing r21, F-9).
+    _running: set = field(default_factory=set)
+    _answered: set = field(default_factory=set)
     _message_times: dict[bytes, deque] = field(default_factory=dict)
     _caps_times: dict[bytes, deque] = field(default_factory=dict)
     # house -> (proto, slugs) of the last CAPS reported to core (L8)
@@ -324,7 +328,25 @@ class State:
         return cache.value
 
     def peers(self) -> dict[bytes, Peer]:
-        return self._reload(FRIENDS_FILE, self._friends, _read_friends)
+        before = self._friends.value
+        now = self._reload(FRIENDS_FILE, self._friends, _read_friends)
+        if now is not before:
+            self._forget_changed_caps(before or {}, now)
+        return now
+
+    def _forget_changed_caps(self, before: dict[bytes, Peer], now: dict[bytes, Peer]) -> None:
+        """A house whose entry changed (removed, asked again, friends again,
+        leaving) starts a new CAPS record: its first CAPS in the new state is
+        always reported (Testing r23: the last CAPS of an ended friendship,
+        remembered per house, kept a re-friended house's first CAPS from
+        core while the PING was still answered, so the sender counted it
+        delivered)."""
+        old = {p.friend.house_key: p for p in before.values()}
+        new = {p.friend.house_key: p for p in now.values()}
+        for house in set(old) | set(new):
+            if old.get(house) != new.get(house):
+                self._caps_reported.pop(house, None)
+                self._caps_times.pop(house, None)
 
     def friends(self) -> dict[bytes, fs.Friend]:
         """Current friends only (not pending, not leaving)."""
@@ -366,15 +388,19 @@ class State:
         among the file's tries until it ends (:meth:`end_try`). Counted
         before the nonce can go out, with no await between the check and
         the count, so runs in parallel cannot each find a try left."""
+        if invite_id in self._running or invite_id in self._answered:
+            return False
         if not (self.invite_open(invite_id) and self.pairing_allowed(invite_id)):
             return False
         self._abandoned[invite_id] = self._abandoned.get(invite_id, 0) + 1
+        self._running.add(invite_id)
         return True
 
     def end_try(self, invite_id: bytes, *, counts: bool) -> bool:
         """A run on ``invite_id`` ended. One that finished, or ended before
         this house's nonce went out, gives its place back; one broken off
         after it keeps it. True the first time the file runs out of tries."""
+        self._running.discard(invite_id)
         if not counts:
             left = self._abandoned.get(invite_id, 1) - 1
             if left > 0:
@@ -749,6 +775,7 @@ async def handle_pairing(reader: asyncio.StreamReader, writer: asyncio.StreamWri
                       invite_version=state.invite_version),
             PAIRING_DEADLINE_SEC)
         done = True
+        state._answered.add(req.invite_id)  # one finished run per friend file
         emit("request", invite=req.invite_id.hex(), statement=req.statement.to_bytes().hex(),
              reach_private=req.reach_private.hex(), name=req.name, code=req.code,
              pairing=str(req.version))

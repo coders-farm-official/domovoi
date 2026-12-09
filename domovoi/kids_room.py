@@ -63,7 +63,8 @@ NOT_ALLOWED = "not_allowed"
 PARENT_DEVICE_UNCONFIRMED = "parent_device_unconfirmed"
 
 #: Why a listen-in ended, as the log stores it.
-END_REASONS = ("ended", "time_limit", "not_allowed", "room_ended", "did_not_start", "failed")
+END_REASONS = ("ended", "time_limit", "not_allowed", "not_kids_room", "room_ended", "did_not_start",
+               "failed")
 
 
 @dataclass(frozen=True)

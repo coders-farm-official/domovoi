@@ -8,7 +8,11 @@ import com.domovoi.app.player.CoverArt
 import com.domovoi.app.player.CoverSize
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.PlayKind
+import com.domovoi.app.player.PlayerController
 import com.domovoi.app.player.SessionMedia
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Reads the media session's player for the widget, and runs the widget's
@@ -66,6 +70,19 @@ internal object NowPlayingSource {
             chapters = book?.chapters.orEmpty(),
         )
     }
+
+    /**
+     * The phone's player as the widget must follow it even with no media
+     * session: the item it has loaded, and where its controls point. Once
+     * Android has stopped the media service, nothing the session would say
+     * comes; "Stop and close" then left the widget showing the old item with
+     * play until a press (160-0021 F2). A new value whenever the queue is
+     * cleared or dropped, the item changes, or a cast starts or ends.
+     */
+    fun loadedChanges(controller: PlayerController): Flow<Any> =
+        combine(controller.queue, controller.index, controller.target) { q, i, t ->
+            listOf(q.getOrNull(i)?.uid, t)
+        }.distinctUntilChanged()
 
     /**
      * Runs [control] the way the media notification runs its button: play and

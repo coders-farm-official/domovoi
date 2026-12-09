@@ -183,13 +183,47 @@ fun RoomDisplay(
             // A result's thumbnail, from the room's own server, no credential.
             loadImage = { path -> source?.art(path)?.let { decodeArt(it) } },
         )
-        val inner = Modifier.fillMaxSize().offset(drift.x.dp, drift.y.dp).padding(if (s.compact) 16.dp else 24.dp)
-        when (s.layout) {
-            Layout.PORTRAIT -> Portrait(inner, label, where, status, running, s, c, art, update, actions)
-            Layout.LANDSCAPE -> Landscape(inner, label, where, status, running, s, c, art, update, actions)
+        Column(Modifier.fillMaxSize()) {
+            // A kids' room listen-in (1.6.0): first, outside everything that
+            // scrolls, drifts or dims, so no card, reply or night hour can
+            // cover or fade it, and nothing on it can be tapped away.
+            s.listening?.let { ListeningBanner(it, s.compact) }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val inner = Modifier.fillMaxSize().offset(drift.x.dp, drift.y.dp).padding(if (s.compact) 16.dp else 24.dp)
+                when (s.layout) {
+                    Layout.PORTRAIT -> Portrait(inner, label, where, status, running, s, c, art, update, actions)
+                    Layout.LANDSCAPE -> Landscape(inner, label, where, status, running, s, c, art, update, actions)
+                }
+            }
         }
     }
 }
+
+/** "Sam is listening": solid red with white words at full brightness, day
+ *  or night (not from [roomColors], which dims at night). Read out at once
+ *  by a screen reader. */
+@Composable
+private fun ListeningBanner(text: String, compact: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().background(ListeningRed).padding(horizontal = 20.dp, vertical = if (compact) 12.dp else 18.dp)
+            .clearAndSetSemantics {
+                contentDescription = text
+                liveRegion = LiveRegionMode.Assertive
+            },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(12.dp).clip(CircleShape).background(Color.White))
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text, color = Color.White, fontSize = if (compact) 22.sp else 28.sp, fontWeight = FontWeight.Bold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** The listen-in line's red: the same at night as by day. */
+internal val ListeningRed = Color(0xFFD32F2F)
 
 private class DisplayActions(
     val onMute: () -> Unit,
@@ -271,6 +305,10 @@ private fun Cards(s: RoomDisplayModel.State, c: RoomColors, art: ImageBitmap?, a
     var first = true
     fun gapBefore(): Modifier = if (first) Modifier.also { first = false } else Modifier.padding(top = gap)
     if (withRinging) s.ringing?.let { Box(gapBefore()) { RingingCard(it, s.compact, c, a) } }
+    // The guest Wi-Fi card someone just asked for here, then their results.
+    s.guestWifi?.let { w -> Box(gapBefore()) { GuestWifiCard(w, s.compact, c) } }
+    // The step being cooked here: the thing the cook is looking at.
+    s.cooking?.let { k -> Box(gapBefore()) { CookingCard(k, s.compact, c) } }
     // Results someone just asked for come first after a ringing timer.
     s.media?.let { m -> Box(gapBefore()) { MediaCard(m, s.compact, c, a) } }
     if (s.timersFirst && hasTimers) Box(gapBefore()) { TimersCard(s, c) }
@@ -483,6 +521,93 @@ private fun MediaCard(m: RoomDisplayModel.Media, compact: Boolean, c: RoomColors
         m.more?.let {
             Spacer(Modifier.height(10.dp))
             Text(it, color = c.text2, fontSize = 15.sp)
+        }
+    }
+}
+
+/** The guest Wi-Fi card (1.6.0; the dashboard kiosk's DpWifi at phone
+ *  size): the QR code on white with a four-module quiet zone, the network's
+ *  name and the password in words. Side by side on a wide card, the code
+ *  above the words on a narrow one. Gone after `expires_in_ms`. */
+@Composable
+private fun GuestWifiCard(w: RoomDisplayModel.GuestWifi, compact: Boolean, c: RoomColors) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card).border(1.dp, c.border, RoundedCornerShape(12.dp)).padding(16.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wide = maxWidth >= 480.dp
+            val qrSize = if (wide) minOf(maxWidth * 0.45f, 280.dp) else minOf(maxWidth * 0.8f, 280.dp)
+            val words: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(RoomDisplayModel.WIFI_TITLE, color = c.text1, fontSize = if (compact) 22.sp else 28.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.semantics { heading() })
+                    Column {
+                        Text("Network", color = c.text2, fontSize = 14.sp)
+                        Text(w.ssid, color = c.text1, fontSize = if (compact) 22.sp else 28.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Column {
+                        Text("Password", color = c.text2, fontSize = 14.sp)
+                        Text(
+                            w.password, color = c.text1, fontSize = if (compact) 22.sp else 28.sp,
+                            fontWeight = if (w.hasPassword) FontWeight.SemiBold else FontWeight.Normal,
+                            style = if (w.hasPassword) Tabular.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) else TextStyle.Default,
+                        )
+                    }
+                    if (w.qr.isNotEmpty()) Text(RoomDisplayModel.WIFI_HOW, color = c.text2, fontSize = 15.sp)
+                }
+            }
+            if (wide) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    if (w.qr.isNotEmpty()) WifiQr(w.qr, qrSize)
+                    words()
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (w.qr.isNotEmpty()) WifiQr(w.qr, qrSize)
+                    Box(Modifier.fillMaxWidth()) { words() }
+                }
+            }
+        }
+    }
+}
+
+/** The step this room is cooking (1.6.0; the dashboard kiosk's DpCooking
+ *  at phone size): the recipe, "Step 3 of 7" and its section, then the
+ *  step in large text, and what the cook can say. Plain text only: the
+ *  words are a saved recipe's. */
+@Composable
+private fun CookingCard(k: RoomDisplayModel.Cooking, compact: Boolean, c: RoomColors) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card).border(1.dp, c.border, RoundedCornerShape(12.dp))
+            .padding(if (compact) 16.dp else 20.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+    ) {
+        Text(k.heading, color = c.text2, fontSize = if (compact) 16.sp else 20.sp, modifier = Modifier.semantics { heading() })
+        Text(k.text, color = c.text1, fontSize = if (compact) 30.sp else 40.sp, lineHeight = if (compact) 38.sp else 50.sp, fontWeight = FontWeight.SemiBold)
+        Text(RoomDisplayModel.COOKING_HINT, color = c.text2, fontSize = if (compact) 14.sp else 16.sp)
+    }
+}
+
+/** A QR code from its rows ('#' dark), black on white with four modules of
+ *  white around it, as the kiosk draws it: never dimmed, so a camera reads it. */
+@Composable
+internal fun WifiQr(rows: List<String>, size: Dp) {
+    val cols = rows.maxOf { it.length }
+    val n = maxOf(rows.size, cols) + 8
+    Canvas(
+        Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(Color.White)
+            .clearAndSetSemantics { contentDescription = RoomDisplayModel.WIFI_QR_DESCRIPTION },
+    ) {
+        val m = this.size.minDimension / n
+        rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, ch ->
+                if (ch == '#') {
+                    drawRect(
+                        Color.Black,
+                        topLeft = Offset((x + 4) * m, (y + 4) * m),
+                        size = androidx.compose.ui.geometry.Size(m * 1.02f, m * 1.02f),
+                    )
+                }
+            }
         }
     }
 }

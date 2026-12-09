@@ -46,8 +46,24 @@ object LocalMedia {
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
         else Manifest.permission.READ_EXTERNAL_STORAGE
 
+    /**
+     * Whether [permission] is held. On Android 14+ a photos or videos
+     * permission also counts as held when the person allowed only the ones
+     * they selected (READ_MEDIA_VISUAL_USER_SELECTED, declared for phone
+     * backup): MediaStore then lists just those, which is what the person
+     * chose to show.
+     */
     fun hasPermission(context: Context, permission: String): Boolean =
-        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+        grantedOrSelected(Build.VERSION.SDK_INT, permission) {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+
+    /** [hasPermission]'s rule, pure (JVM-tested). */
+    internal fun grantedOrSelected(sdk: Int, permission: String, granted: (String) -> Boolean): Boolean {
+        if (granted(permission)) return true
+        val visual = permission == Manifest.permission.READ_MEDIA_IMAGES || permission == Manifest.permission.READ_MEDIA_VIDEO
+        return visual && sdk >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    }
 
     /**
      * One page of the phone's music, title order, [q] matching title, artist

@@ -284,6 +284,13 @@ object RoomProtocol {
             val sampleRate: Int,
             val fullDuplex: Boolean,
             val awaitReady: Boolean = false,
+            /** A kids' room listen-in (1.6.0): someone's phone hears this
+             *  room. The room screen says so over everything until the call
+             *  ends ([RoomStatusText.listeningBanner]). */
+            val listenIn: Boolean = false,
+            /** Who is listening (a person's name, cleaned); null: an admin
+             *  with no person, or not said. */
+            val listener: String? = null,
         ) : ServerFrame()
         data class DropinEnd(val reason: String?) : ServerFrame()
         /** This room's music, timers and ringing fire for the room display
@@ -329,6 +336,8 @@ object RoomProtocol {
             "wake_models_changed" -> ServerFrame.WakeModelsChanged
             "dropin_start" -> ServerFrame.DropinStart(
                 s("peer_room"), s("peer_label"), i("audio_sample_rate") ?: SAMPLE_RATE, b("full_duplex"), b("await_ready"),
+                listenIn = b("listen_in"),
+                listener = RoomStatusText.listenerName(s("listener")),
             )
             "dropin_end" -> ServerFrame.DropinEnd(s("reason"))
             "room_display" -> ServerFrame.Display(RoomDisplayFeed.parse(o))

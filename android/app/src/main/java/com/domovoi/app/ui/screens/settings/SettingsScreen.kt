@@ -136,6 +136,11 @@ internal enum class SettingsSection(
         "connection server pair pairing unpair household token phone device devices identity trust whose owner " +
             "shared screen tablet forget name address",
         listOf("connection")),
+    // 1.6.0: set on the dashboard by an admin; the card itself is on Home.
+    GuestWifi("guest-wifi", "Guest Wi-Fi", SettingsGroup.Household,
+        "Your guest network's name and password as a card with a code phones join from: on Home, on a screen, printed.",
+        "wifi wi-fi guest guests network password ssid qr code join card print visitors wlan wireless",
+        dashboard = "guest-wifi"),
     MusicMix("music-mix", "Music mix", SettingsGroup.Household,
         "How Up next picks the songs that follow: discovery or favorites, close or wandering, autoplay, repeats, similar artists.",
         "music mix up next autoplay shuffle discovery favorites favourites wander similar artists popularity listenbrainz repeats radio station",

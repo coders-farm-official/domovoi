@@ -145,4 +145,22 @@ class AwayChatFixesTest {
         )
         assertEquals("tides", row.stats?.lookup_card?.query)
     }
+
+    @Test fun aHouseThatTakesLookupAnswersSaysSoInHistory() {
+        fun history(json: String) = DomovoiJson.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject
+        assertTrue(awayTakesLookups(history("""{"thread":{},"messages":[],"more":false,"lookup_cards":true}""")))
+        assertFalse(awayTakesLookups(history("""{"thread":{},"messages":[],"more":false}""")))
+        assertFalse(awayTakesLookups(history("""{"lookup_cards":false}""")))
+    }
+
+    @Test fun rememberToWithoutATimeOffersYesAndNo() {
+        // 1.6.0: "Remember to call mom" with no time asks back, and the
+        // house marks it a yes/no question (phone_voice._turn_stats).
+        val row = DomovoiJson.decodeFromString(
+            MessageRow.serializer(),
+            """{"id":8,"role":"assistant","content":"I'll remember: call mom. Should I remind you at a time?","stats":{"model_role":"action","expect_followup":true,"yes_no":true}}""",
+        )
+        assertTrue(showsYesNo(row.role, row.stats, pending = false, newest = true))
+        assertFalse(showsYesNo(row.role, row.stats, pending = false, newest = false))
+    }
 }

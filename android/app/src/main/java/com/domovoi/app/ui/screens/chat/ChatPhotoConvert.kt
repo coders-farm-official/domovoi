@@ -34,9 +34,13 @@ import kotlin.math.min
  *  re-encoded here. */
 internal class PreparedPhoto(val bytes: ByteArray, val name: String, val mime: String, val converted: Boolean)
 
-/** One conversion at a time: four big HEIC photos picked together would
- *  otherwise each hold a decoder and a bitmap at once (old phones). */
-private val converting = Mutex()
+/** One conversion at a time, process-wide: four big HEIC photos picked
+ *  together would otherwise each hold a decoder and a bitmap at once (old
+ *  phones). Phone backup's JPEG copies (backup/HeicConvert.kt) take the
+ *  same lock, so a chat photo and a backup never convert at once. */
+internal val pictureConversionLock = Mutex()
+
+private val converting get() = pictureConversionLock
 
 /**
  * [bytes] (a picked picture, whole) as it is, or converted to a JPEG

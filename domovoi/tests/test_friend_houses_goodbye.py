@@ -42,19 +42,46 @@ from domovoi.tests.test_friend_houses_messages import house  # noqa: F401
 pytestmark = requires_db
 
 
+#: What a removal sends in the background (goodbye.send_now / say_caps):
+#: run by _unfriend, closed after each test.
+_BACKGROUND: list = []
+
+
+async def _unfriend(friend_id: str = "fthem") -> bool:
+    """A removal, then what it sends in the background, to the end."""
+    done = await fr.unfriend(friend_id)
+    while _BACKGROUND:
+        name, coro = _BACKGROUND.pop(0)
+        if name.startswith("friend-houses-goodbye"):
+            await coro
+        else:
+            coro.close()
+    return done
+
+
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
     async def reconcile(*a, **k):
         return None
 
-    monkeypatch.setattr(fr, "_service", lambda: SimpleNamespace(reconcile=reconcile, spawn=lambda c, n: c.close()))
+    _BACKGROUND.clear()
+    monkeypatch.setattr(fr, "_service", lambda: SimpleNamespace(reconcile=reconcile,
+                                                                spawn=lambda c, n: _BACKGROUND.append((n, c))))
     monkeypatch.setattr(shares, "_service", lambda: SimpleNamespace(spawn=lambda c, n: c.close()))
     # The notice is sent with this house's hello and socks path, as messages are.
     monkeypatch.setattr(goodbye, "_service", lambda: fm._service())
+    yield
+    while _BACKGROUND:
+        _BACKGROUND.pop()[1].close()
 
 
 @pytest.fixture(autouse=True)
 async def _no_goodbyes_left(db_session):
+    async with fm._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_goodbyes"))
+    yield
+    # None left for the next module either (a waiting one would put a
+    # "leaving" entry in its friends.json).
     async with fm._db() as s:
         await s.execute(text("DELETE FROM friend_houses_goodbyes"))
 
@@ -71,9 +98,11 @@ async def _proto(n: int | None, *, knows: bool = True) -> None:
                         {"p": n, "c": [plugin_wire.FEATURE_UNFRIEND] if knows else [], "heard": n is not None})
 
 
-def _tag(house, code: str = "1234") -> bytes:
-    """The friendship's tag as both houses derive it (the fixture's code)."""
-    return goodbye.friendship_tag(code, house.us.house_key, house.them.house_key)
+def _tag(house, own: bytes = b"\x01" * 32, theirs: bytes = b"\x02" * 32) -> bytes:
+    """The friendship's tag as both houses derive it: from this house's
+    friend row's reach keys (the fixture's, unless given)."""
+    return goodbye.tag_for({"house_key": house.them.house_key, "reach_public": own, "reach_private": theirs,
+                            "code": "1234"}, house.us.house_key)
 
 
 def _their_listener(tmp_path, them, us, *, pq_ok: bool) -> fl.State:
@@ -153,7 +182,7 @@ async def test_removing_a_friend_tells_its_house_then_drops_it(
     async with server:
         task = asyncio.create_task(_their_core(state, capsys, seen, stop))
         try:
-            assert await fr.unfriend("fthem")
+            assert await _unfriend()
             await asyncio.sleep(0.1)
         finally:
             stop.set()
@@ -222,7 +251,7 @@ async def test_an_older_friend_gets_no_notice_and_no_error(house, monkeypatch, p
         raise AssertionError("an older house is never called with a notice")
 
     monkeypatch.setattr(fc, "open_session", open_session)
-    assert await fr.unfriend("fthem")
+    assert await _unfriend()
     assert calls == [] and await _goodbyes() == [] and await _friend_row() is None
 
 
@@ -312,7 +341,7 @@ async def test_two_houses_with_fast_transfer_off_learn_the_word_and_the_notice_g
                                             "WHERE id = 'fthem'"))).first()
             assert row[0] == 3 and plugin_wire.FEATURE_UNFRIEND in row[1]
             seen.clear()
-            assert await fr.unfriend("fthem")
+            assert await _unfriend()
             await asyncio.sleep(0.1)
         finally:
             stop.set()
@@ -334,8 +363,10 @@ async def test_a_word_heard_for_the_first_time_is_answered_with_this_houses_caps
         needed = (await s.execute(text("SELECT caps_needed FROM friend_houses_friends WHERE id = 'fthem'"))).scalar()
     assert needed and woken == ["fthem"]
     # Heard again: nothing new to answer.
+    # Heard again, this house's own CAPS sent just now: nothing to answer.
     async with fm._db() as s:
-        await s.execute(text("UPDATE friend_houses_friends SET caps_needed = FALSE WHERE id = 'fthem'"))
+        await s.execute(text("UPDATE friend_houses_friends SET caps_needed = FALSE, caps_sent_at = now() "
+                             "WHERE id = 'fthem'"))
     woken.clear()
     await plugin_mail.on_caps(house.them.house_key, 3, (plugin_wire.FEATURE_UNFRIEND,), b"\x07" * 8)
     async with fm._db() as s:
@@ -384,7 +415,7 @@ async def test_an_offline_friend_gets_the_notice_when_it_comes_back(
         raise fc.Unreachable("onion descriptor not found")
 
     monkeypatch.setattr(fc, "open_session", offline)
-    assert await fr.unfriend("fthem")
+    assert await _unfriend()
     assert await _friend_row() is None                 # dropped here at once
     rows = await _goodbyes()
     assert len(rows) == 1 and rows[0][1] == 1          # waiting, tried once
@@ -465,7 +496,7 @@ async def test_r20_a_stale_notice_never_ends_the_next_friendship(tmp_path, house
         await store.insert_friend(
             s, id="fthem", house_key=house.them.house_key, session_key=house.them.session_key,
             onion_key=bytes([5]) * 32, statement=house.them.address_statement(bytes([5]) * 32, 1).to_bytes(),
-            statement_at=1, reach_public=b"\x01" * 32, reach_private=b"\x02" * 32,
+            statement_at=1, reach_public=b"\x03" * 32, reach_private=b"\x04" * 32,
             local_name="The Smiths", code="567890", added_by="test")
     # (a) A sends the old notice again (its ack was lost): never applied to
     # the new friendship.
@@ -473,7 +504,7 @@ async def test_r20_a_stale_notice_never_ends_the_next_friendship(tmp_path, house
     assert await _friend_row() is not None
     # A notice for THIS friendship still works.
     new = goodbye.notice_envelope(house.them, to=house.us.house_key, epoch=b"\x09" * 8, seq=8,
-                                  tag=_tag(house, "567890"))
+                                  tag=_tag(house, b"\x03" * 32, b"\x04" * 32))
     assert await goodbye.on_event({"event": "unfriend", "house": house.them.house_key.hex(),
                                    "envelope": new.to_bytes().hex()})
     assert await _friend_row() is None
@@ -495,7 +526,7 @@ async def test_r20_friending_again_drops_a_queued_notice_and_retries_back_off_an
         raise fc.Unreachable("onion descriptor not found")
 
     monkeypatch.setattr(fc, "open_session", offline)
-    assert await fr.unfriend("fthem")
+    assert await _unfriend()
     attempts, sent_once, word, leaving, later = await _goodbye_row()
     assert attempts == 1 and not sent_once and word and not leaving and later   # backed off
     assert await goodbye.deliver() == 0 and len(calls) == 1                      # not due yet
@@ -545,7 +576,7 @@ async def test_r20_removed_before_the_word_came_the_notice_waits_and_goes_when_i
         return True
 
     monkeypatch.setattr(goodbye, "say_caps", say_caps)
-    assert await fr.unfriend("fthem")
+    assert await _unfriend()
     assert said == [house.them.house_key]
     attempts, sent_once, word, leaving, _later = await _goodbye_row()
     assert not word and leaving and attempts == 0
@@ -630,7 +661,7 @@ async def _waiting_notice(house, monkeypatch, *, age_hours: float) -> None:
 
     monkeypatch.setattr(goodbye, "say_caps", say_caps)
     await _proto(None, knows=False)
-    assert await fr.unfriend("fthem")
+    assert await _unfriend()
     async with fm._db() as s:
         await s.execute(text(
             "UPDATE friend_houses_goodbyes SET created_at = now() - make_interval(secs => :a), "
@@ -719,3 +750,285 @@ async def test_r20_the_word_at_23_hours_sends_the_notice_with_the_usual_limits(h
             "SELECT word_known, reach_public IS NULL, expires_at - created_at FROM friend_houses_goodbyes"))).first()
     assert row[0] and row[1] and row[2].days == goodbye.KEEP_DAYS             # the usual seven days now
     assert await goodbye.end_waits() == 0
+
+
+
+# ─── Testing r21 ─────────────────────────────────────────────────────────
+
+
+async def test_r21_both_houses_derive_the_same_tag_from_the_reach_keys() -> None:
+    """F-9: the tag no longer rests on the pairing code. Each house holds
+    one reach key's public half and the other's private half."""
+    from domovoi.friend_houses import tor_config as tc
+
+    asker_gift, accept_gift = tc.ReachKey.generate(), tc.ReachKey.generate()
+    a, b = os.urandom(32), os.urandom(32)
+    # The accepting house (a): its own gift's public, the asker's private.
+    at_a = goodbye.tag_for({"house_key": b, "reach_public": accept_gift.public,
+                            "reach_private": asker_gift.private, "code": "111111"}, a)
+    at_b = goodbye.tag_for({"house_key": a, "reach_public": asker_gift.public,
+                            "reach_private": accept_gift.private, "code": "222222"}, b)
+    assert at_a == at_b                                 # codes differ, tags agree
+
+
+async def test_r21_a_notice_with_a_tag_not_ended_here_is_applied_and_logged(house, caplog) -> None:  # noqa: F811
+    """Even if the two houses ever disagree, a notice for this pair is
+    applied unless its tag is one of a friendship already ended here; both
+    tags are logged (hashed)."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    await _proto(4)
+    odd = fe.unfriend_body(os.urandom(16))
+    env = fe.signed(house.them, kind=fe.KIND_UNFRIEND, to=house.us.house_key, body=odd,
+                    epoch=b"\x09" * 8, seq=3, sent_at=int(time.time()))
+    assert await goodbye.on_event({"event": "unfriend", "house": house.them.house_key.hex(),
+                                   "envelope": env.to_bytes().hex()})
+    assert await _friend_row() is None
+    assert "tag differs" in caplog.text and "applied" in caplog.text
+
+
+async def test_r21_four_rapid_friend_and_remove_cycles_end_consistent(house, monkeypatch) -> None:  # noqa: F811
+    """Four friendships in a row with the same house, each removed about
+    11 s in by the other house: every notice is applied to the friendship
+    it ends, a late copy of an earlier one never ends a later one, and both
+    sides end consistent (no friend left here)."""
+    from domovoi.friend_houses import store
+    from domovoi.friend_houses import tor_config as tc
+
+    sent: list = []
+    for n in range(4):
+        mine, theirs = tc.ReachKey.generate(), tc.ReachKey.generate()
+        async with fm._db() as s:
+            await s.execute(text("DELETE FROM friend_houses_friends WHERE house_key = :h"),
+                            {"h": house.them.house_key})
+            await store.insert_friend(
+                s, id=f"fc{n}", house_key=house.them.house_key, session_key=house.them.session_key,
+                onion_key=bytes([5]) * 32, statement=house.them.address_statement(bytes([5]) * 32, 1).to_bytes(),
+                statement_at=1, reach_public=mine.public, reach_private=theirs.private,
+                local_name="The Smiths", code=f"{n:06d}", added_by="test")
+        # Every earlier notice arrives again first (their acks were lost):
+        # none ends this friendship.
+        for old in sent:
+            assert await goodbye.on_event(old)
+            assert await _friend_row_any() is not None, n
+        # Removed by them ~11 s in: their tag, from their halves.
+        tag = goodbye.tag_for({"house_key": house.us.house_key, "reach_public": theirs.public,
+                               "reach_private": mine.private, "code": f"{n + 7:06d}"}, house.them.house_key)
+        env = goodbye.notice_envelope(house.them, to=house.us.house_key, epoch=b"\x09" * 8, seq=10 + n, tag=tag)
+        ev = {"event": "unfriend", "house": house.them.house_key.hex(), "envelope": env.to_bytes().hex()}
+        assert await goodbye.on_event(ev)
+        assert await _friend_row_any() is None, n
+        sent.append(ev)
+
+
+async def _friend_row_any():
+    async with fm._db() as s:
+        return (await s.execute(text("SELECT id FROM friend_houses_friends"))).first()
+
+
+async def test_r21_removal_returns_at_once_and_the_notice_goes_in_the_background(house, monkeypatch) -> None:  # noqa: F811
+    """F-10: an unreachable friend kept the removal waiting ~2 minutes."""
+    await _proto(4)
+    spawned: list = []
+    monkeypatch.setattr(fr, "_service", lambda: SimpleNamespace(
+        reconcile=lambda *a, **k: asyncio.sleep(0), spawn=lambda c, n: spawned.append((n, c))))
+
+    async def never(*a, **k):
+        raise AssertionError("not called inline")
+
+    monkeypatch.setattr(goodbye, "send_now", lambda h: never())
+    t0 = time.monotonic()
+    assert await fr.unfriend("fthem")
+    assert time.monotonic() - t0 < 5 and await _friend_row() is None
+    assert [n for n, _ in spawned] == ["friend-houses-reconcile-after-removal", "friend-houses-goodbye-send"]
+    for _, c in spawned:
+        c.close()
+
+
+async def test_r21_the_word_wait_sweep_runs_every_minute() -> None:
+    from domovoi.friend_houses import service
+
+    assert service.WORD_WAIT_SWEEP_SEC <= 60
+
+
+async def test_r21_a_write_for_a_friend_removed_meanwhile_ends_quietly(house, caplog) -> None:  # noqa: F811
+    """F-11: the plugin mail sender's dial note for a friend removed while it
+    dialed raised a ForeignKeyViolation traceback."""
+    import logging
+
+    from domovoi.friend_houses import plugin_sender, store
+
+    caplog.set_level(logging.INFO)
+    sender = plugin_sender._Sender("gone-friend")
+    with pytest.raises(Exception) as err:
+        await sender._note_dial()
+    assert store.friend_gone(err.value)
+    assert await store.quiet_if_gone(sender._note_dial()) is None
+    assert "Traceback" not in caplog.text
+
+
+
+# ─── Testing r22 ─────────────────────────────────────────────────────────
+
+
+async def test_r22_a_house_that_speaks_the_hybrid_handshake_gets_the_notice_without_a_caps(house) -> None:  # noqa: F811
+    """Removed in the friendship's first seconds, before its CAPS came: a
+    house with a v2 statement (every 1.6.0 that speaks DFH2) reads the
+    notice, so it is sent at once rather than waiting for a word."""
+    await _proto(None, knows=False)
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET statement_version = 2 WHERE id = 'fthem'"))
+    assert await goodbye.queue("fthem") is True
+    attempts, sent_once, word, leaving, _later = await _goodbye_row()
+    assert word and not leaving
+
+
+async def test_r22_a_caps_from_a_friend_is_answered_when_ours_is_old(house, monkeypatch) -> None:  # noqa: F811
+    """The house that removed this one sends its CAPS to learn this house's
+    word; this house answers even though it heard that word before."""
+    from domovoi.friend_houses import plugin_mail, plugin_sender, plugin_wire
+
+    monkeypatch.setattr(plugin_sender, "wake", lambda f: None)
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = 3, peer_caps = :c, caps_needed = FALSE, "
+                             "caps_sent_at = now() - interval '11 minutes' WHERE id = 'fthem'"),
+                        {"c": [plugin_wire.FEATURE_UNFRIEND]})
+    await plugin_mail.on_caps(house.them.house_key, 3, (plugin_wire.FEATURE_UNFRIEND,), b"\x07" * 8)
+    async with fm._db() as s:
+        assert (await s.execute(text("SELECT caps_needed FROM friend_houses_friends WHERE id = 'fthem'"))).scalar()
+
+
+async def test_r22_a_notice_that_cant_reach_the_house_is_given_up(house, monkeypatch) -> None:  # noqa: F811
+    """A lost ack (sent once, then the house no longer lets this one in):
+    given up after 3 unreachable tries. Never sent (both removed each
+    other): after 6. Each one logged once, plainly."""
+    async def offline(*a, **k):
+        raise fc.Unreachable("onion descriptor not found")
+
+    monkeypatch.setattr(fc, "open_session", offline)
+    for sent_once, limit in ((True, goodbye.UNREACHABLE_AFTER_SENT), (False, goodbye.UNREACHABLE_MAX)):
+        async with fm._db() as s:
+            await s.execute(text("DELETE FROM friend_houses_goodbyes"))
+            await s.execute(text(
+                "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, "
+                "envelope, sent_once) VALUES (:h, 'x', :k, :k, :m, '\\x00', :so)"),
+                {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16),
+                 "so": sent_once})
+        for n in range(1, limit + 1):
+            async with fm._db() as s:
+                await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+            await goodbye.deliver()
+            assert (await _goodbyes() == []) == (n == limit), (sent_once, n)
+
+
+async def test_r22_a_new_request_from_a_one_sided_friend_replaces_it(tmp_path, house, monkeypatch) -> None:  # noqa: F811
+    """The removed house never heard (its notice was lost) and still counts
+    the other as a friend; that house now asks again on a fresh friend file:
+    a new pairing, a new code. The old friendship goes and the request is
+    taken. An identical resend (same code) is still dropped."""
+    from domovoi.friend_houses import store
+
+    async with fm._db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_invites (id, expires_at) VALUES ('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1', now() + interval '1 day')"))
+    statement = house.them.address_statement(bytes([5]) * 32, int(time.time()))
+    event = {"invite": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "statement": statement.to_bytes().hex(), "reach_private": (b"\x09" * 32).hex(),
+             "code": "765432", "name": "The Smiths"}
+    await fr.on_request(event)
+    async with fm._db() as s:
+        assert await store.friend_by_house(s, house.them.house_key) is None          # the old row went
+        req = await store.request_by_house(s, "in", house.them.house_key)
+    assert req is not None and req["code"] == "765432"
+    # The same pairing again (same code, the file now used): dropped.
+    await fr.on_request(event)
+    async with fm._db() as s:
+        assert (await s.execute(text("SELECT count(*) FROM friend_houses_requests WHERE direction = 'in'"))).scalar() == 1
+
+
+async def test_r22_a_request_with_the_friendships_own_code_is_a_repeat(house) -> None:  # noqa: F811
+    from domovoi.friend_houses import store
+
+    async with fm._db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_invites (id, expires_at) VALUES ('b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2', now() + interval '1 day')"))
+    statement = house.them.address_statement(bytes([5]) * 32, int(time.time()))
+    await fr.on_request({"invite": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "statement": statement.to_bytes().hex(),
+                         "reach_private": (b"\x09" * 32).hex(), "code": "1234", "name": "The Smiths"})
+    async with fm._db() as s:
+        assert await store.friend_by_house(s, house.them.house_key) is not None
+
+
+
+# ─── Testing r23 ─────────────────────────────────────────────────────────
+
+
+async def _a_notice(house, **cols) -> None:
+    async with fm._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_goodbyes"))
+        await s.execute(text(
+            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope) "
+            "VALUES (:h, 'x', :k, :k, :m, '\\x00')"),
+            {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16)})
+        for col, val in cols.items():
+            await s.execute(text(f"UPDATE friend_houses_goodbyes SET {col} = :v"), {"v": val})
+
+
+async def test_r23_houses_that_removed_each_other_give_their_notices_up(house, monkeypatch) -> None:  # noqa: F811
+    """Its listener no longer knows this house (it removed this one too):
+    each try is refused at the handshake. Given up after REFUSED_MAX, and
+    the bye key goes with a reconcile."""
+    async def refused(*a, **k):
+        raise fs.ClosedBeforeAnswer("the stream closed before message 2")
+
+    reconciled: list = []
+
+    async def reconcile(*a, **k):
+        reconciled.append(1)
+
+    monkeypatch.setattr(fc, "open_session", refused)
+    real = fm._service()
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
+        reconcile=reconcile, my_hello=real.my_hello, socks_path=real.socks_path))
+    await _a_notice(house)
+    for n in range(1, goodbye.REFUSED_MAX + 1):
+        async with fm._db() as s:
+            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+        await goodbye.deliver()
+        assert (await _goodbyes() == []) == (n == goodbye.REFUSED_MAX), n
+    assert reconciled == [1]
+
+
+async def test_r23_a_first_try_that_failed_goes_again_at_30_then_90_seconds(house, monkeypatch) -> None:  # noqa: F811
+    async def slow(*a, **k):
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    monkeypatch.setattr(fc, "open_session", slow)
+    await _a_notice(house)
+    waits = []
+    for _ in range(3):
+        async with fm._db() as s:
+            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+        await goodbye.deliver()
+        async with fm._db() as s:
+            waits.append(int((await s.execute(text(
+                "SELECT extract(epoch FROM next_at - now()) FROM friend_houses_goodbyes"))).scalar()))
+    assert 25 <= waits[0] <= 30 and 85 <= waits[1] <= 90 and 295 <= waits[2] <= 300
+
+
+async def test_r23_the_seven_day_expiry_is_logged_and_withdraws_the_key(house, monkeypatch, caplog) -> None:  # noqa: F811
+    import logging
+
+    caplog.set_level(logging.INFO)
+    reconciled: list = []
+
+    async def reconcile(*a, **k):
+        reconciled.append(1)
+
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    await _a_notice(house)
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_goodbyes SET expires_at = now() - interval '1 minute'"))
+    await goodbye.deliver()
+    assert await _goodbyes() == [] and reconciled == [1]
+    assert "never delivered in seven days" in caplog.text

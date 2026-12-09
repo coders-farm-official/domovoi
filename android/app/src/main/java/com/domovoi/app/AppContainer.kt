@@ -241,6 +241,11 @@ class AppContainer(context: Context) {
     )
 
     /** The media session's player while listening along (PlaybackService). */
+    /** A kids' room listen-in from this phone (1.6.0, dropin/KidsListenClient.kt). */
+    val kidsListen: com.domovoi.app.dropin.KidsListenClient by lazy {
+        com.domovoi.app.dropin.KidsListenClient(appContext, api, prefs, admin, scope)
+    }
+
     val listenAlongPlayer: com.domovoi.app.listenalong.ListenAlongPlayer by lazy {
         com.domovoi.app.listenalong.ListenAlongPlayer(
             listenEngine.player, listenAlong,

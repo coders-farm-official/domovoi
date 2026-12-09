@@ -177,6 +177,6 @@ class FriendHousesPlainTextTest {
                 }
             }
         }
-        assertEquals(6, files)
+        assertEquals(8, files)
     }
 }

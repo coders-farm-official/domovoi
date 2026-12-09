@@ -22,10 +22,10 @@
   are not used by any code and came out (declaring an API we do not call is
   a claim we should not make):
 
-    * Disk space (was E174.1). Nothing calls volumeAvailableCapacity*,
-      systemFreeSize, statfs or statvfs. The model download it was meant for
-      is not in the iPhone app. Put E174.1 back in the batch that adds a
-      free-space check before a download.
+    * Disk space (was E174.1). Nothing called volumeAvailableCapacity*,
+      systemFreeSize, statfs or statvfs then. Phone backup (1.6.0) brought it
+      back with 85F4.1: the backup screen shows this phone's free space
+      beside the house's (PhoneBackupController.phoneFree).
     * System boot time (was 35F9.1). Nothing calls systemUptime or
       mach_absolute_time. Monotonic time is clock_gettime(CLOCK_MONOTONIC)
       in TokenHealth.swift, ContinuousClock and DispatchTime, none of which
@@ -70,7 +70,9 @@
 		  Packages/DomovoiKit/Sources/DomovoiKit/PhoneMediaSource.swift: it
 		  reads .contentModificationDateKey for the files in a folder the
 		  person picked with the document picker (a security-scoped bookmark,
-		  PhoneFolderBookmarks.swift). 3B52.1: "to access the timestamps,
+		  PhoneFolderBookmarks.swift); and phone backup's PhoneBackupFolderSource
+		  (PhoneBackupPlaces.swift) reads the same key for the files in the
+		  folders the person picked to back up. 3B52.1: "to access the timestamps,
 		  size, or other metadata of files or directories that the user
 		  specifically granted access to, such as using a document picker view
 		  controller".
@@ -86,6 +88,22 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>3B52.1</string>
+			</array>
+		</dict>
+		<!--
+		  Disk space. The one call is PhoneBackupController.phoneFree in
+		  Domovoi/PhoneBackup/PhoneBackupController.swift: it reads
+		  volumeAvailableCapacityForImportantUsage to show the person, on the
+		  phone backup screen, how much space is left on this phone beside the
+		  house's. 85F4.1: "to display disk space information to the person
+		  using the device". It is never sent anywhere.
+		-->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>85F4.1</string>
 			</array>
 		</dict>
 		<!--

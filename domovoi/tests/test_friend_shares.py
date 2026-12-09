@@ -1142,7 +1142,8 @@ async def test_r17_unfriending_stops_shares_at_once_and_tells_the_friend(fh, mon
     async def reconcile():
         return None
 
-    monkeypatch.setattr(friending, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    monkeypatch.setattr(friending, "_service", lambda: SimpleNamespace(reconcile=reconcile,
+                                                                      spawn=lambda c, n: c.close()))
     assert await friending.unfriend("fthem")
     assert called == [("fthem", True)]
 

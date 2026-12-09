@@ -126,6 +126,9 @@ struct FilesView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 header
+                // Phone backup (1.6.0): on any paired phone; the screen says
+                // why when this one can't.
+                PhoneBackupFilesEntry(paired: model.isPaired)
                 if let files {
                     libraryPicker(files)
                     if files.blocked {

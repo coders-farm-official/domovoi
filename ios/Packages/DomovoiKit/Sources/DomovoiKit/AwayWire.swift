@@ -273,6 +273,10 @@ public enum AwayRequest: Equatable, Sendable {
     case send(chatID: Int64?, clientID: String, text: String, picture: AwayPictureDeclaration?, adminGrant: String?)
     case stream(chatID: Int64)
     case cancel(chatID: Int64)
+    /// The answer to a web-lookup permission card on an assistant row
+    /// (1.6.0): `decision` is `once`, `chat` or `no`. RESP `{chat_id,
+    /// message_id}`, then the reply's events, as a send's.
+    case lookup(chatID: Int64, messageID: Int64, decision: String)
     /// This phone turns away chat off for itself, from away (§4.7): no other
     /// fields; RESP `{}` and then BYE `revoked`.
     case leave
@@ -284,11 +288,24 @@ public enum AwayRequest: Equatable, Sendable {
         case .send: return "chat.send"
         case .stream: return "chat.stream"
         case .cancel: return "chat.cancel"
+        case .lookup: return "chat.lookup"
         case .leave: return "away.leave"
         }
     }
 
     public var isSend: Bool { if case .send = self { return true } else { return false } }
+
+    /// A request that runs a reply (`chat.send`, `chat.lookup`): the house
+    /// runs one per device, and a lookup answer counts as a send (§4.6).
+    public var runsReply: Bool {
+        switch self {
+        case .send, .lookup: return true
+        default: return false
+        }
+    }
+
+    /// The decisions `chat.lookup` takes (`wire.LOOKUP_DECISIONS`).
+    public static let lookupDecisions = ["once", "chat", "no"]
 
     /// Checked as the house checks it (`wire.parse_request`), so a request
     /// the house would refuse with `bad_request` never leaves the phone.
@@ -312,6 +329,12 @@ public enum AwayRequest: Equatable, Sendable {
             try limit(l)
         case .stream(let c), .cancel(let c):
             try id(c)
+        case .lookup(let c, let m, let decision):
+            try id(c)
+            try id(m)
+            guard AwayRequest.lookupDecisions.contains(decision) else {
+                throw AwayWireError("decision is once, chat or no")
+            }
         case .leave:
             break
         case .send(let c, let clientID, let text, let picture, let grant):
@@ -368,6 +391,10 @@ public enum AwayRequest: Equatable, Sendable {
             if let grant { out["admin_grant"] = grant }
         case .stream(let chatID), .cancel(let chatID):
             out["chat_id"] = chatID
+        case .lookup(let chatID, let messageID, let decision):
+            out["chat_id"] = chatID
+            out["message_id"] = messageID
+            out["decision"] = decision
         case .leave:
             break
         }

@@ -380,13 +380,32 @@ async def on_request(event: dict[str, Any]) -> None:
         log.info("Friend Houses: a request from a blocked house was dropped")
         return
     async with _db() as s:
+        stale = await store.friend_by_house(s, statement.house_key)
+        if stale is not None and (stale.code == code or not await store.invite_open(s, invite_id)):
+            stale = None
+    if stale is not None:
+        # A house this one counts as a friend asks again, on a friend file
+        # still open here, with another code: a new pairing, so on its side
+        # the old friendship is over (its removal notice was lost: Testing
+        # r22, a one-sided friendship that then refused every new request).
+        # The old row goes (no notice back: it already left), then the
+        # request is taken as usual.
+        log.warning("Friend Houses: a friend house asked to be friends again; its old friendship here "
+                    "had already ended on its side, so it was removed")
+        await drop_friend(stale.id)
+    async with _db() as s:
         if not await store.use_invite(s, invite_id):
             log.info("Friend Houses: a request on a used or closed friend file was dropped")
             return
-        if await store.friend_by_house(s, statement.house_key) or \
-                await store.request_by_house(s, "in", statement.house_key):
+        if await store.friend_by_house(s, statement.house_key):
             log.info("Friend Houses: a repeat request from a known house was dropped")
             return
+        earlier = await store.request_by_house(s, "in", statement.house_key)
+        if earlier is not None:
+            if earlier["code"] == code:
+                log.info("Friend Houses: a repeat request from a known house was dropped")
+                return
+            await store.delete_request(s, earlier["id"])  # an earlier request, replaced by this pairing
         await store.insert_request(
             s, id=_new_id("r"), direction="in", state="waiting", house_key=statement.house_key,
             session_key=statement.session_key, statement=statement.to_bytes(),
@@ -762,13 +781,16 @@ async def unfriend(friend_id: str) -> bool:
     except Exception as e:  # noqa: BLE001 — a removal never fails for its notice
         log.warning("Friend Houses: the removal notice couldn't be queued (%s)", type(e).__name__)
         queued = False
+    done = await drop_friend(friend_id)
+    # The notice (or, removed before its CAPS came, this house's CAPS so it
+    # answers with its word) goes in the background: the removal returns at
+    # once (Testing r21: ~2 minutes for an unreachable friend). Its keys
+    # stay with the queued notice, so it can still be reached.
     if queued:
-        await goodbye.send_now(row.house_key)
+        _service().spawn(goodbye.send_now(row.house_key), "friend-houses-goodbye-send")
     elif queued is None:
-        # Removed before its CAPS came (r20): it hears this house's word
-        # now and answers with its own; the notice goes then.
-        await goodbye.say_caps(row.house_key)
-    return await drop_friend(friend_id)
+        _service().spawn(goodbye.say_caps(row.house_key), "friend-houses-goodbye-caps")
+    return done
 
 
 async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcile_after: float = 0.0) -> bool:
@@ -783,6 +805,14 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
         # is never an upgrade (plugin_mail's lock order).
         await plugin_mail.lock_friend_for_delete(s, friend_id)
         row = await store.friend(s, friend_id)
+        if row is not None:
+            # Its tag joins the ended ones: a late notice for it is told
+            # from one for a later friendship (goodbye.on_event).
+            from domovoi.friend_houses import goodbye, identity
+
+            keys = identity.load()
+            if keys is not None:
+                await goodbye.note_ended(s, row.house_key, goodbye.tag_for(row, keys.house_key))
         # Apps with friends (§6.9): the closure in the same transaction; the
         # friend row's delete then cascades to its pairs, mail and sender.
         pairs = await plugin_mail.close_pairs(s, friend_id=friend_id) if row is not None else []
@@ -793,24 +823,49 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
     if done:
         log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")
         await plugin_mail.after_close(pairs)
-        if reconcile_after > 0:
-            # The removal notice's ack leaves first (r20: the last friend
-            # gone, Tor dropped the main onion and cut the ack off).
-            async def later() -> None:
+        # The listener's files were rewritten just above (it refuses the
+        # friend from its next frame); Tor's key goes with a reconcile in the
+        # background. A removal never waits on one (Testing r22: a reconcile
+        # waits up to a minute to batch Tor reloads, or on a slow listener
+        # restart, and the removal took 17-67 s). After a notice from them
+        # it waits a moment more, so the ack leaves first (r20).
+        async def later() -> None:
+            if reconcile_after > 0:
                 await asyncio.sleep(reconcile_after)
-                await _service().reconcile()
-
-            _service().spawn(later(), "friend-houses-reconcile-after-notice")
-        else:
             await _service().reconcile()
+
+        _service().spawn(later(), "friend-houses-reconcile-after-removal")
     return done
 
 
 # ─── retries ──────────────────────────────────────────────────────────────
 
 
+_DELIVERING = {"lock": None, "again": False}
+
+
 async def deliver_pending() -> None:
-    """One pass: send unsent requests, deliver unsent accepts, drop expired."""
+    """One pass: send unsent requests, deliver unsent accepts, drop expired.
+    Never two at once (Testing r21, F-9: the import's pass and the retry
+    pass both asked the same friend file; both pairings completed at the
+    other house's listener, which kept the first code, while this house
+    kept the code of whichever finished last, and the two houses' codes
+    differed). A pass asked for while one runs runs once more after it."""
+    lock = _DELIVERING["lock"]
+    if lock is None:
+        lock = _DELIVERING["lock"] = asyncio.Lock()
+    if lock.locked():
+        _DELIVERING["again"] = True
+        return
+    async with lock:
+        while True:
+            _DELIVERING["again"] = False
+            await _deliver_pending_once()
+            if not _DELIVERING["again"]:
+                break
+
+
+async def _deliver_pending_once() -> None:
     async with _db() as s:
         dropped = await store.drop_expired(s)
         outgoing = await store.requests(s, direction="out", states=("unsent",))

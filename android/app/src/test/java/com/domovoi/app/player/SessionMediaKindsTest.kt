@@ -123,20 +123,32 @@ class SessionMediaKindsTest {
 
     // ---- the controls each kind gets -----------------------------------------
 
-    @Test fun aBookSkipsBack15AndForward30AndMovesByChapter() {
+    @Test fun aBookSkipsBack30AndForward30AndMovesByChapter() {
         play(book, atSec = 100.0)
         assertEquals(listOf(SessionMedia.Button.SkipBack, SessionMedia.Button.SkipForward), buttons())
         assertTrue(session.isCommandAvailable(Player.COMMAND_SEEK_BACK))
         assertTrue(session.isCommandAvailable(Player.COMMAND_SEEK_FORWARD))
         assertTrue(session.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
         assertTrue(session.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT)) // the next chapter
-        assertEquals(15_000L, session.seekBackIncrement)
+        // The owner's spec (2026-12-04): a book skips 30 s each way.
+        assertEquals(30_000L, session.seekBackIncrement)
         assertEquals(30_000L, session.seekForwardIncrement)
 
         // The notification's skip buttons, as the session runs them.
         assertTrue(SessionMedia.perform(SessionMedia.ACTION_SKIP_BACK, session))
         assertTrue(SessionMedia.perform(SessionMedia.ACTION_SKIP_FORWARD, session))
-        assertEquals(listOf("exo.seekTo(85000)", "exo.seekTo(115000)"), seeks())
+        assertEquals(listOf("exo.seekTo(70000)", "exo.seekTo(100000)"), seeks())
+    }
+
+    @Test fun skipBackIs30ForABookAnd15ForAnEpisode() {
+        assertEquals(30_000L, SessionMedia.skipBackMs(book))
+        assertEquals(15_000L, SessionMedia.skipBackMs(episode))
+        assertEquals(30_000L, SessionMedia.SKIP_FORWARD_MS)
+        // What the notification's buttons say (PlaybackService.commandButton).
+        assertEquals(30, SessionMedia.skipSeconds(SessionMedia.Button.SkipBack, book))
+        assertEquals(30, SessionMedia.skipSeconds(SessionMedia.Button.SkipForward, book))
+        assertEquals(15, SessionMedia.skipSeconds(SessionMedia.Button.SkipBack, episode))
+        assertEquals(30, SessionMedia.skipSeconds(SessionMedia.Button.SkipForward, episode))
     }
 
     @Test fun aSkipBackNearTheStartGoesToTheStart() {
@@ -150,6 +162,8 @@ class SessionMediaKindsTest {
         assertEquals(listOf(SessionMedia.Button.SkipBack, SessionMedia.Button.SkipForward), buttons())
         assertTrue(session.isCommandAvailable(Player.COMMAND_SEEK_BACK))
         assertTrue(session.isCommandAvailable(Player.COMMAND_SEEK_FORWARD))
+        assertEquals(15_000L, session.seekBackIncrement)
+        assertEquals(30_000L, session.seekForwardIncrement)
         session.seekBack()
         session.seekForward()
         assertEquals(listOf("exo.seekTo(45000)", "exo.seekTo(75000)"), seeks())

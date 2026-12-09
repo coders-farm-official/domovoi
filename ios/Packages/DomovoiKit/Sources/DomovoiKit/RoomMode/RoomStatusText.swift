@@ -52,6 +52,9 @@ public enum RoomStatusText {
     /// The sentence under the ring, or nil when the ring says it all.
     public static func detail(_ s: RoomStatus?, running: Bool, wakeWord: String) -> String? {
         guard let s, running else { return notListening }
+        // A kids' room listen-in (1.6.0) wins over every other line: someone
+        // is hearing this room, and the room must always say so.
+        if s.listenIn { return KidsListenStrings.listeningInStatus(s.listener) }
         if s.muted { return mutedLine }
         if s.micBlocked { return micBlocked }
         if let stop = s.stoppedByIOS, let line = iosStop(stop) { return line }

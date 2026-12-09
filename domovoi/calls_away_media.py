@@ -76,6 +76,8 @@ CALL_PSK_INFO = b"domovoi-call-direct-pq-v1"
 #: The helper's events that belong to a call.
 CALL_EVENTS = frozenset({"call-pcm", "call-report", "call-closed"})
 
+#: The helper's own counts for a call, logged at its end (never an address).
+CODEC_COUNTS = ("fec", "concealed", "silent", "bad", "decode_errors")
 #: The helper's reasons, as the phone hears them.
 HELPER_REASONS = {"ended": "ended", "link_lost": "link_lost", "damaged": "damaged"}
 
@@ -251,6 +253,8 @@ class Media:
     future_proof: bool = False
     task: asyncio.Task | None = None
     reports: dict[str, Any] = field(default_factory=dict)
+    #: The house helper's own codec counts, from its call-closed event.
+    codec: dict[str, int] = field(default_factory=dict)
     #: Set while the call is still connecting when it must not go on: the
     #: phone hung up, its away connection closed, a switch went off.
     cancelled: str | None = None
@@ -334,6 +338,8 @@ def on_helper_event(msg: dict[str, Any]) -> None:
     elif ev == "call-report":
         m.reports = {k: msg.get(k) for k in ("loss", "late", "jitter_ms", "buffer_ms") if isinstance(msg.get(k), int)}
     elif ev == "call-closed":
+        m.codec = {k: int(msg[k]) for k in CODEC_COUNTS
+                   if isinstance(msg.get(k), int) and not isinstance(msg.get(k), bool) and 0 <= msg[k] < 10**9}
         m.link.gone(HELPER_REASONS.get(str(msg.get("reason")), "ended"), helper_knows=True)
 
 
@@ -500,8 +506,11 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
             await _event(conn, req, {"type": "ended", "reason": reason}, end=True)
         if m.link is not None:
             c = m.link.counts
-            log.info("calls from away: a call ended (%s; frames in %d, out %d, dropped %d, bad %d)",
-                     reason, c["in"], c["out"], c["dropped"], c["bad"])
+            h_ = m.codec
+            log.info("calls from away: a call ended (%s; frames in %d, out %d, dropped %d, bad %d; the house "
+                     "helper: fec %s, concealed %s, silent %s, bad %s, decode errors %s)",
+                     reason, c["in"], c["out"], c["dropped"], c["bad"],
+                     *(h_.get(k, "-") for k in CODEC_COUNTS))
 
 
 async def _run_leg(app: Any, m: Media, h: Any, aid: str, *, started: Any, rung: Any,

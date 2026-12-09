@@ -578,6 +578,9 @@ final class AwaySendLockTests: XCTestCase {
         }
         func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>? { nil }
         func cancel(_ chatID: Int64) async throws -> Bool { true }
+        func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
+            throw AwayErr(code: "not_found")
+        }
 
         private func take(_ clientID: String, _ text: String) -> (@Sendable () async throws -> AwaySendStart)? {
             lock.lock(); defer { lock.unlock() }

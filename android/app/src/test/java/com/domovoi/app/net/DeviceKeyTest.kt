@@ -558,6 +558,16 @@ class DeviceKeyTest {
             "/api/media/items/details?library_id=core%3Apictures&path=a.jpg",
         ).forEach { assertTrue(it, DeviceKeyRoutes.carries(it)) }
         assertFalse(DeviceKeyRoutes.carries("/api/photosx"))
+        // 1.6.0: shares between friend houses decide who is asking by the
+        // key; the rest of Friend Houses and of Files never carry it.
+        assertTrue(DeviceKeyRoutes.carries("/api/friend-houses/shares"))
+        assertTrue(DeviceKeyRoutes.carries("/api/friend-houses/shares/${"0a".repeat(16)}/accept"))
+        assertTrue(DeviceKeyRoutes.carries("/api/friend-houses/shares/available"))
+        assertTrue(DeviceKeyRoutes.carries("/api/files/make-own-copy"))
+        assertFalse(DeviceKeyRoutes.carries("/api/friend-houses"))
+        assertFalse(DeviceKeyRoutes.carries("/api/friend-houses/conversations"))
+        assertFalse(DeviceKeyRoutes.carries("/api/friend-houses/sharesx"))
+        assertFalse(DeviceKeyRoutes.carries("/api/files/move"))
         assertFalse(DeviceKeyRoutes.carries("/api/media/itemsx/7"))
         assertFalse(DeviceKeyRoutes.carries("/api/images/thumb?library_id=core%3Apictures&path=a.jpg"))
     }

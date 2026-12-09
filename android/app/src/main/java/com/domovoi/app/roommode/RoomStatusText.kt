@@ -37,6 +37,8 @@ object RoomStatusText {
     /** The sentence under the ring, or null when the ring says it all. */
     fun detail(s: RoomEngine.Status?, running: Boolean, wakeWord: String): String? {
         if (s == null || !running) return "Not listening. Tap Resume to start again."
+        // Someone listening in beats every other line, muted included.
+        s.listenIn?.let { return listeningStatus(it.listener) }
         if (s.muted) return "The microphone is off. Tap Unmute to listen again."
         if (s.micBlocked) {
             return "The phone is giving the room silence: the microphone is turned off in Android's quick settings " +
@@ -67,6 +69,7 @@ object RoomStatusText {
     fun notificationLine(s: RoomEngine.Status): String {
         val ring = ring(s, running = true)
         return when {
+            s.listenIn != null -> listeningStatus(s.listenIn.listener)
             ring == Ring.OFFLINE -> when (val l = s.link) {
                 is RoomEngine.Link.AwaitingApproval -> "waiting for approval" + (l.code?.let { " · code $it" } ?: "")
                 is RoomEngine.Link.Offline -> "offline · ${l.reason}"
@@ -77,6 +80,28 @@ object RoomStatusText {
             else -> label(ring)
         }
     }
+
+    // ── a kids' room listen-in (1.6.0) ───────────────────────────────────
+    //
+    // From `dropin_start` with `listen_in: true` until `dropin_end` or the
+    // socket drops, the room screen says who is listening, in red, over
+    // everything else; nothing on the screen can dismiss or cover it.
+
+    /** The red line over the room screen: "Sam is listening", "Someone is
+     *  listening" when the server named nobody; null when nobody listens. */
+    fun listeningBanner(s: RoomEngine.Status?): String? =
+        s?.listenIn?.let { "${it.listener ?: "Someone"} is listening" }
+
+    /** The status line and the notification's: "Listening in: Sam". */
+    fun listeningStatus(listener: String?): String = "Listening in: ${listener ?: "someone"}"
+
+    /** The ring's word while someone listens. */
+    const val LISTENING_IN = "listening in"
+
+    /** The listener's name as the server sent it (at most 80 characters),
+     *  drawn as text: control characters go, blank is nobody. */
+    fun listenerName(raw: String?): String? =
+        raw?.filter { !it.isISOControl() }?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
 
     /** A household phone without a screen lock (RoomLockRules). */
     const val NEEDS_LOCK =

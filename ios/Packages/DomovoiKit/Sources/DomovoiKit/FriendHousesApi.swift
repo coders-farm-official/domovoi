@@ -68,24 +68,35 @@ public struct FhStatus: Equatable, Sendable, Decodable {
     /// (server R6 FH-8) — or nil when the server sends none (one from before
     /// it). A row that is not one is dropped, not the whole list.
     public let changes: [FhChange]?
+    /// Shares waiting for an answer or arrived unseen (1.6.0), or nil from a
+    /// server before photos between friend houses: no Shares tab there.
+    public let sharesUnread: FhSharesUnread?
+    /// The page's one notice (a friend file closed, a friend that removed
+    /// this house), or nil.
+    public let notice: FhNotice?
 
     public init(
         status: String = "",
         detail: String? = nil,
         houseName: String? = nil,
         unread: Int = 0,
-        changes: [FhChange]? = nil
+        changes: [FhChange]? = nil,
+        sharesUnread: FhSharesUnread? = nil,
+        notice: FhNotice? = nil
     ) {
         self.status = status
         self.detail = detail
         self.houseName = houseName
         self.unread = unread
         self.changes = changes
+        self.sharesUnread = sharesUnread
+        self.notice = notice
     }
 
     enum CodingKeys: String, CodingKey {
-        case status, detail, unread, changes
+        case status, detail, unread, changes, notice
         case houseName = "house_name"
+        case sharesUnread = "shares_unread"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -95,6 +106,8 @@ public struct FhStatus: Equatable, Sendable, Decodable {
         houseName = c.fhOptional(String.self, .houseName)
         unread = c.fhOptional(Int.self, .unread) ?? 0
         changes = c.fhOptional([FhMaybe<FhChange>].self, .changes).map { $0.compactMap(\.value) }
+        sharesUnread = c.fhOptional(FhSharesUnread.self, .sharesUnread)
+        notice = c.fhOptional(FhNotice.self, .notice).flatMap { fhBlank($0.text) ? nil : $0 }
     }
 }
 
@@ -538,12 +551,15 @@ public enum FhUnread: Equatable, Sendable {
 
 struct FhUnreadBody: Decodable {
     let unread: Int?
+    /// 1.6.0: shares waiting for an answer or arrived unseen.
+    let shares: Int?
 
-    enum CodingKeys: String, CodingKey { case unread }
+    enum CodingKeys: String, CodingKey { case unread, shares }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         unread = c.fhInt64(.unread).map { Int(clamping: $0) }
+        shares = c.fhInt64(.shares).map { max(0, Int(clamping: $0)) }
     }
 }
 
@@ -814,14 +830,21 @@ public struct FriendHousesApi: Sendable {
     /// a refusal or a server from before the route (404) is ``FhUnread/none``,
     /// no answer ``FhUnread/unknown``.
     public func unread(server: String? = nil) async -> FhUnread {
+        await unreadCounts(server: server).messages
+    }
+
+    /// The same read, with its `shares` count (1.6.0; nil from a server
+    /// before shares, or when the read said nothing).
+    public func unreadCounts(server: String? = nil) async -> (messages: FhUnread, shares: Int?) {
         do throws(DomovoiError) {
             let data = try await client.raw(method: "GET", path: FhPaths.unread, trackPairing: false, onlyTo: server)
-            guard let n = (try? DomovoiClient.decode(data, as: FhUnreadBody.self))?.unread else { return .none }
-            return .count(max(0, n))
+            let body = try? DomovoiClient.decode(data, as: FhUnreadBody.self)
+            guard let n = body?.unread else { return (.none, nil) }
+            return (.count(max(0, n)), body?.shares)
         } catch {
-            guard let failure = error.failure else { return .unknown }
-            if failure.status == 429 || failure.status >= 500 { return .unknown }
-            return .none
+            guard let failure = error.failure else { return (.unknown, nil) }
+            if failure.status == 429 || failure.status >= 500 { return (.unknown, nil) }
+            return (.none, nil)
         }
     }
 

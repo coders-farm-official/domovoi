@@ -146,6 +146,8 @@ class ImageInfo:
     image_id: str
     build_sha: str | None
     created: datetime | None
+    #: Its last monthly refresh (image_policy.REFRESHED_LABEL), raw.
+    refreshed: str | None = None
 
     def stale(self, *, now: datetime | None = None, want: str | None = None) -> str | None:
         """Why the image should be rebuilt, or None."""
@@ -162,24 +164,33 @@ class ImageInfo:
 async def image_info() -> ImageInfo | None:
     rc, out, _ = await _docker(
         "image", "inspect", "-f",
-        "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}",
+        "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}|"
+        "{{index .Config.Labels \"org.domovoi.refreshed-at\"}}",
         IMAGE_TAG, timeout=15.0,
     )
     if rc != 0 or "|" not in out:
         return None
-    image_id, sha, created = (out.strip().split("|") + ["", ""])[:3]
-    return ImageInfo(image_id, sha or None, _parse_created(created))
+    image_id, sha, created, refreshed = (out.strip().split("|") + ["", "", ""])[:4]
+    return ImageInfo(image_id, sha or None, _parse_created(created),
+                     refreshed if refreshed and refreshed != "<no value>" else None)
 
 
-def build_args(sha: str) -> list[str]:
+def build_args(sha: str, *, refresh: bool = True, refreshed_at: str | None = None) -> list[str]:
     """The ``docker build`` arguments (the context is piped in as a tar).
-    ``--no-cache``: a rebuild must run apt again (as the Tor image's)."""
-    return ["build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={sha}", "-"]
+    ``refresh`` (the monthly one): ``--pull --no-cache``, so apt runs again
+    (as the Tor image's); otherwise Docker's cache is used
+    (domovoi/friend_houses/image_policy.py)."""
+    from domovoi.friend_houses import image_policy
+
+    return ["build", *image_policy.build_flags(refresh=refresh), "-t", IMAGE_TAG,
+            "--label", f"{BUILD_LABEL}={sha}", *(image_policy.label_args(refreshed_at) if refreshed_at else []),
+            "-"]
 
 
-async def build_image() -> str:
+async def build_image(*, refresh: bool = True, refreshed_at: str | None = None) -> str:
     context = context_tar()
-    rc, _, err = await _docker(*build_args(build_sha(context)), timeout=BUILD_TIMEOUT_SEC, stdin=context)
+    rc, _, err = await _docker(*build_args(build_sha(context), refresh=refresh, refreshed_at=refreshed_at),
+                               timeout=BUILD_TIMEOUT_SEC, stdin=context)
     if rc != 0:
         last = err.strip().splitlines()[-1:] if err.strip() else []
         raise DockerFailed("building the Friend Houses listener failed"
@@ -214,11 +225,22 @@ async def _adopt(image_id: str) -> None:
 
 
 async def ensure_image() -> str:
-    """The image ID to run, building or rebuilding it when needed."""
+    """The image ID to run, building or rebuilding it when needed
+    (domovoi/friend_houses/image_policy.py: inputs changed or none here: a
+    cached build; due for its monthly refresh, by its refreshed-at label:
+    ``--pull --no-cache`` when the internet answer allows, the current
+    image kept when it can't)."""
+    from domovoi.friend_houses import image_policy
+
+    what = "the Friend Houses listener image"
     info = await image_info()
-    reason = "it isn't built yet" if info is None else info.stale()
-    if reason is None:
-        assert info is not None
+    previous = None
+    if info is None:
+        reason = "it isn't built yet"
+    elif info.build_sha != build_sha():
+        reason = "the listener's code changed"
+        previous = info.refreshed
+    else:
         # Reused when it is the image this house built (recorded for
         # the container guard), never one that came under the tag another
         # way (review round 7, G1).
@@ -231,8 +253,6 @@ async def ensure_image() -> str:
                         "the listener container is left as it is", e)
             raise DockerFailed("the record of the Friend Houses listener image can't be read, so nothing "
                                "was started or replaced; it is tried again later") from None
-        if recorded == info.image_id:
-            return info.image_id
         if recorded is None:
             # Nothing on record at all (a house from before the record, or
             # one whose record was lost): this image is adopted once, as the
@@ -242,17 +262,31 @@ async def ensure_image() -> str:
             # can't leave one here: its archives load under their own names
             # only (apply-update.sh / provision.sh).
             await _adopt(info.image_id)
-            return info.image_id
+            recorded = info.image_id
+        if recorded == info.image_id:
+            last = image_policy.refreshed_at(info.refreshed, info.created)
+            if not image_policy.refresh_due(last):
+                return info.image_id
+            # Right but due for its monthly refresh: kept if that can't run.
+            image_id = await image_policy.build(what, build_image, current=info.image_id, refresh=True,
+                                                last_refresh=last)
+            if image_id != info.image_id:
+                await _note_built(image_id)
+            return image_id
         reason = "the image under its tag isn't the one this house built"
     log.info("building the Friend Houses listener image: %s", reason)
-    image_id = await build_image()
+    image_id = await image_policy.build(what, build_image, previous_label=previous)
+    await _note_built(image_id)
+    return image_id
+
+
+async def _note_built(image_id: str) -> None:
     try:
         from domovoi.container_guard.engine import note_listener_image
 
         await note_listener_image(image_id)
     except Exception as e:  # noqa: BLE001 — the guard is told best-effort
         log.warning("the listener image wasn't recorded for the container guard: %s", e)
-    return image_id
 
 
 def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, uid: int, gid: int,
@@ -294,6 +328,17 @@ async def remove() -> None:
     """Remove the container, if one was left behind (the core killed
     hard, say): there is only ever one listener."""
     rc, _, err = await _docker("rm", "-f", container(), timeout=40.0)
+    if rc != 0 and "already in progress" in err:
+        # A removal already under way (a restart's own): wait for it to
+        # finish rather than report it (Testing r22: logged 9 times).
+        import asyncio
+
+        for _ in range(40):
+            rc2, _, err2 = await _docker("inspect", "-f", "{{.Id}}", container(), timeout=15.0)
+            if rc2 != 0:
+                return  # gone
+            await asyncio.sleep(0.5)
+        return  # still going: the next start removes it
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("removing the old Friend Houses listener failed: " + err.strip()[:200])
 

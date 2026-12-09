@@ -94,6 +94,13 @@ def stopped_words(code: str, room_name: str) -> str:
     }.get(code, "You can't listen in here any more, so listening stopped.")
 
 
+def end_reason_for(code: str) -> str:
+    """The log's end reason when a recheck or renew refuses: the room no
+    longer being a kids' room is its own reason; every other refusal is
+    ``not_allowed``."""
+    return "not_kids_room" if code == kids_room.NOT_KIDS_ROOM else "not_allowed"
+
+
 def _iso(when: datetime) -> str:
     return when.astimezone(timezone.utc).isoformat()
 
@@ -137,7 +144,7 @@ class KidsListenSession(PhoneDropinSession):
             _, code = await kids_room.authorize(s, self.room.room_id, who)
         if code is not None:
             log.info("kids' listen-in %s->%s: no longer allowed (%s)", self.room_id, self.room.room_id, code)
-            self.end_reason = "not_allowed"
+            self.end_reason = end_reason_for(code)
             self.stopped_code = code
             await self._safe_send_text({"type": "listen_stopped", "code": code,
                                         "detail": stopped_words(code, self.room.name)})
@@ -266,7 +273,7 @@ class KidsListenSession(PhoneDropinSession):
             return
         if code is not None:
             await self._safe_send_text({"type": "listen_renew_refused", "code": code})
-            self.end_reason = "not_allowed"
+            self.end_reason = end_reason_for(code)
             peer = self.dropin_peer
             if peer is not None:
                 await peer._end_dropin(ended_by=self.room_id, status="ended")

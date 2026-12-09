@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -428,6 +429,22 @@ class ApiClient(
             .tag(TokenScope.WsUpgrade::class.java, TokenScope.WsUpgrade.MARK)
             .withDeviceToken(tokenFor(baseUrl))
             .build()
+
+    /**
+     * [wsRequest] with an admin's session headers (AdminSession.call) for a
+     * socket that reads who is calling (the kids' room listen-in, 1.6.0). A
+     * Bearer goes only to the active server's own host (any port: the
+     * core's socket), as an admin call goes only to its own paths (L57);
+     * to anywhere else nothing is sent ([IOException]).
+     */
+    fun wsRequest(url: String, adminHeaders: Map<String, String>): Request {
+        if (adminHeaders.isEmpty()) return wsRequest(url)
+        val target = url.replaceFirst("ws://", "http://").replaceFirst("wss://", "https://").toHttpUrlOrNull()
+        if (target == null || !TokenScope.sameHost(TokenScope.baseOf(baseUrl), target)) {
+            throw IOException("an admin call goes only to this server's own host")
+        }
+        return wsRequest(url).newBuilder().apply { adminHeaders.forEach { (k, v) -> header(k, v) } }.build()
+    }
 
     private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
         enqueue(object : Callback {

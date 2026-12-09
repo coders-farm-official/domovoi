@@ -67,8 +67,10 @@ class AlertsManifestTest {
     }
 
     /** The background sync runs from an alarm chain, not a service: the
-     *  app's own services are media playback and room mode's (a spare
-     *  phone as a room: roommode/RoomService.kt, not exported). The one
+     *  app's own services are media playback, room mode's (a spare
+     *  phone as a room: roommode/RoomService.kt, not exported) and a kids'
+     *  room listen-in's (1.6.0: dropin/KidsListenService.kt, not exported,
+     *  never started but by the Listen in screen). The one
      *  data-sync foreground service is WorkManager's, for the on-device
      *  assistant's model download (assistant/ModelDownloadWork.kt), not the
      *  alerts. */
@@ -76,12 +78,15 @@ class AlertsManifestTest {
         val workManager = "androidx.work.impl.foreground.SystemForegroundService"
         val services = elements("service")
         assertEquals(
-            setOf(".player.PlaybackService", ".roommode.RoomService", ".calls.CallRingService"),
+            setOf(".player.PlaybackService", ".roommode.RoomService", ".dropin.KidsListenService", ".calls.CallRingService"),
             services.map { it.attr("name") }.filter { it != workManager }.toSet(),
         )
         val room = services.single { it.attr("name") == ".roommode.RoomService" }
         assertEquals("false", room.attr("exported"))
         assertEquals("microphone|mediaPlayback", room.attr("foregroundServiceType"))
+        val listen = services.single { it.attr("name") == ".dropin.KidsListenService" }
+        assertEquals("false", listen.attr("exported"))
+        assertEquals("microphone|mediaPlayback", listen.attr("foregroundServiceType"))
         // Calls (1.6.0): the opt-in ringing line, specialUse (and the
         // microphone during a call), not exported.
         val ring = services.single { it.attr("name") == ".calls.CallRingService" }

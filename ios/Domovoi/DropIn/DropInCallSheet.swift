@@ -31,6 +31,10 @@ struct DropInCallSheet: View {
     /// and does not move when the call connects.
     let room: String
 
+    /// The room's name from Settings, for the title (Testing 160, K-1); nil
+    /// or the id itself falls back to the id read as words.
+    var roomName: String? = nil
+
     let onClose: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -49,7 +53,7 @@ struct DropInCallSheet: View {
         // feels like a card and not a scroller.
         ScrollView {
             VStack(spacing: 14) {
-                Text(DropInStrings.spoken(room))
+                Text(verbatim: DropInStrings.title(room: room, name: roomName))
                     .font(.title2)
                     .accessibilityAddTraits(.isHeader)
                     .fixedSize(horizontal: false, vertical: true)

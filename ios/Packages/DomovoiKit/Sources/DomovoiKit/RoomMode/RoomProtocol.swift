@@ -243,8 +243,11 @@ public enum RoomProtocol {
         case setWakeWord(slug: String?, threshold: Double?, words: [RoomWakeWord]?)
         case wakeModelsChanged
         /// `awaitReady`: finish the reply still playing, then open the call
-        /// and say `dropin_ready`.
-        case dropinStart(peerRoom: String?, peerLabel: String?, sampleRate: Int, fullDuplex: Bool, awaitReady: Bool)
+        /// and say `dropin_ready`. `listenIn` (1.6.0): a kids' room listen-in,
+        /// and `listener` names who listens (nil: an admin with no person);
+        /// the room screen shows it over everything until the call ends.
+        case dropinStart(peerRoom: String?, peerLabel: String?, sampleRate: Int, fullDuplex: Bool, awaitReady: Bool,
+                         listenIn: Bool = false, listener: String? = nil)
         case dropinEnd(reason: String?)
         /// This room's music, timers and ringing fire for the room display
         /// (``RoomDisplayFeed``).
@@ -322,7 +325,8 @@ public enum RoomProtocol {
             return .dropinStart(
                 peerRoom: s("peer_room"), peerLabel: s("peer_label"),
                 sampleRate: i("audio_sample_rate") ?? sampleRate,
-                fullDuplex: b("full_duplex"), awaitReady: b("await_ready")
+                fullDuplex: b("full_duplex"), awaitReady: b("await_ready"),
+                listenIn: b("listen_in"), listener: s("listener")
             )
         case "dropin_end":
             return .dropinEnd(reason: s("reason"))

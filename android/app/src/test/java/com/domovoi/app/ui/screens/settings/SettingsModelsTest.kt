@@ -22,8 +22,8 @@ class SettingsModelsTest {
         )
         assertEquals(
             listOf(
-                listOf("Rooms", "People", "Phones & browsers", "Music mix", "Printers & scanners", "Phone calendars", "Calls",
-                    "Admin on this phone"),
+                listOf("Rooms", "People", "Phones & browsers", "Guest Wi-Fi", "Music mix", "Printers & scanners",
+                    "Phone calendars", "Calls", "Admin on this phone"),
                 listOf("Wake words", "Voices", "Greetings"),
                 listOf("Models", "Chat"),
                 listOf("Internet", "Keep voice history", "Command recordings"),
@@ -35,7 +35,7 @@ class SettingsModelsTest {
 
     @Test fun aSharedScreenLeavesPeopleOutOfSettingsToo() {
         assertEquals(
-            listOf("Rooms", "Phones & browsers", "Music mix", "Printers & scanners"),
+            listOf("Rooms", "Phones & browsers", "Guest Wi-Fi", "Music mix", "Printers & scanners"),
             sectionsOf(SettingsGroup.Household, shared = true).map { it.label },
         )
         assertEquals(SettingsSection.People, searchSettings("people").first())
@@ -64,9 +64,10 @@ class SettingsModelsTest {
         // 1.4.x server: every target is a word every dashboard version
         // understands. Command recordings opens at `recordings`, not its own
         // key: a 1.4.x dashboard has no `command-recordings`, and a 1.5.0
-        // one redirects `recordings` there.
+        // one redirects `recordings` there. Guest Wi-Fi (1.6.0) is only on a
+        // 1.6.0 dashboard: it exists only where the house can set one.
         assertEquals(
-            mapOf("wake-words" to "wake-words", "greetings" to "greetings", "models" to "models",
+            mapOf("guest-wifi" to "guest-wifi", "wake-words" to "wake-words", "greetings" to "greetings", "models" to "models",
                 "internet" to "internet", "command-recordings" to "recordings", "advanced" to "configuration"),
             SettingsSection.entries.filter { it.dashboard != null }.associate { it.key to it.dashboard },
         )

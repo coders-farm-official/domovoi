@@ -201,7 +201,7 @@ async def _start(app, sent, conn=7):
 
 
 @requires_db
-async def test_an_away_phone_calls_a_room_over_the_direct_link(db_session, monkeypatch, sent, helper):
+async def test_an_away_phone_calls_a_room_over_the_direct_link(db_session, monkeypatch, sent, helper, caplog):
     ids, app = await _away_house(db_session, monkeypatch)
     room = _room(app, "office")
     assert calls_away.audio_ready() is True
@@ -243,8 +243,16 @@ async def test_an_away_phone_calls_a_room_over_the_direct_link(db_session, monke
     audio = [f for op, f in helper.posted if op == "call-audio"]
     assert audio and all(len(base64.b64decode(f["pcm"])) == 640 for f in audio)
     # The helper says the link went: the room's call ends, the phone hears why.
-    calls_away_media.on_helper_event({"ev": "call-closed", "call": hex_id, "reason": "link_lost"})
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.calls_away_media")
+    calls_away_media.on_helper_event({"ev": "call-closed", "call": hex_id, "reason": "link_lost", "fec": 7,
+                                      "concealed": 2, "silent": 0, "bad": 1, "decode_errors": 0})
     await asyncio.wait_for(task, 5)
+    # The house helper's own counts, at info level, with no address.
+    line = next(r.getMessage() for r in caplog.records if "a call ended" in r.getMessage())
+    assert "fec 7, concealed 2, silent 0, bad 1, decode errors 0" in line
+    assert "8.8.8.8" not in caplog.text and "203.0.113" not in caplog.text
     assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "link_lost"}
     assert sent[-1][4] is True
     assert room.dropin_peer is None
@@ -434,8 +442,42 @@ async def test_hanging_up_while_an_ask_first_room_rings_stops_the_ringing(db_ses
     assert calls.phone_leg_id("dad-phone") not in app.state.pending_dropins
     # Testing F-8: an unopened call from away is logged as the away path too.
     async with session_scope() as s:
-        rows = (await s.execute(text("SELECT kind, status, via FROM dropin_calls"))).all()
-    assert [tuple(r) for r in rows] == [("phone_room", "missed", "direct")]
+        rows = (await s.execute(text("SELECT kind, status, end_reason, via FROM dropin_calls"))).all()
+    # Its own reason, not "no answer" (Testing).
+    assert [tuple(r) for r in rows] == [("phone_room", "cancelled", "caller_cancelled", "direct")]
+
+
+@requires_db
+async def test_switching_off_while_an_ask_first_room_rings_logs_calls_off(db_session, monkeypatch, sent, helper):
+    ids, app = await _away_house(db_session, monkeypatch)
+    await db_session.execute(text("UPDATE rooms SET calls_ask_first = true WHERE room_id = 'office'"))
+    await db_session.commit()
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+    room = _room(app, "office")
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False))
+    assert await _wait(lambda: any(e.get("type") == "room_ringing" for e in _events(sent, 7, 3)))
+    monkeypatch.setattr(settings, "calls_away_enabled", False, raising=False)
+    await asyncio.wait_for(task, 5)
+    assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "calls_away_off"}
+    assert room.dropin_peer is None
+    async with session_scope() as s:
+        rows = (await s.execute(text("SELECT status, end_reason, via FROM dropin_calls"))).all()
+    assert [tuple(r) for r in rows] == [("cancelled", "calls_off", "direct")]
+
+
+def test_the_house_helpers_codec_counts_are_kept_never_anything_else():
+    link = calls_away_media.HelperLink(None, None, "ef" * 16, None)
+    m = calls_away_media.Media("c" * 43, "dad-phone", 1, 1, False, link=link)
+    calls_away_media._LIVE["ef" * 16] = m
+    try:
+        calls_away_media.on_helper_event({"ev": "call-closed", "call": "ef" * 16, "reason": "ended", "fec": 129,
+                                          "concealed": 16, "silent": True, "bad": -1, "decode_errors": 0,
+                                          "address": "203.0.113.9"})
+    finally:
+        calls_away_media._LIVE.clear()
+    assert m.codec == {"fec": 129, "concealed": 16, "decode_errors": 0}
 
 
 @requires_db

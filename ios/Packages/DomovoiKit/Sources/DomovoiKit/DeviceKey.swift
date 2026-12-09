@@ -57,7 +57,25 @@ public enum DeviceKeyRoutes {
         "/api/away",
         // Claim approval (1.5.0): an approver's answer is proven by its key.
         "/api/claim-requests",
+        // Kids' room listen-in (1.6.0): which kids' rooms this phone may
+        // listen to, and whether its person may read the listen log
+        // (kids_room.py `listener_from`, `log_reader`).
+        "/api/kids-rooms",
+        // Phone backup (1.6.0): every route needs the phone's own key in
+        // the header (§3.13b, "Who may call").
+        "/api/phone-backup",
     ]
+
+    /// The kids' room listen-in socket, `/v1/kids-listen/{room_id}` (1.6.0):
+    /// the core reads who listens from the device key alone. On the core's
+    /// port, so ``DomovoiClient`` lets it carry the key only on an upgrade
+    /// the app built, to the active server's own host.
+    public static func kidsListenSocket(_ path: String) -> Bool {
+        let p = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+        guard p.hasPrefix(KidsListenApi.socketPrefix) else { return false }
+        let room = String(p.dropFirst(KidsListenApi.socketPrefix.count))
+        return RoomEnrolmentParser.isRoomID(room)
+    }
 
     /// The person-scoped reads claim approval proves by the device key:
     /// `/api/people/{id}/claim-requests` (the approval card) and

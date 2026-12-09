@@ -6,7 +6,8 @@ monkeypatched to fail the test), and with the question unanswered it does
 what it always did.
 
 * git fetch / pull / commits_behind — the error shape, no git at all;
-* the plugin installer — GitHub → ``internet_off`` (the 422 envelope),
+* the plugin installer — GitHub → ``internet_off`` (409, the git path's
+  status too),
   pip ``--no-index``, pip's "no matching distribution" → ``internet_off``;
 * the satellite media fetchers — ``(False, reason)``, no subprocess; the
   web cache refresh → 409;
@@ -88,9 +89,9 @@ async def test_github_install_is_internet_off_before_any_request(monkeypatch) ->
             )
     assert ei.value.code == "internet_off"
     assert str(ei.value) == REASON
-    # The admin route turns it into the installer's usual 422 envelope.
+    # The admin route answers 409, as the git path does for the same refusal.
     http = installer._install_error_response(ei.value)
-    assert http.status_code == 422
+    assert http.status_code == 409
     assert http.detail["error"]["code"] == "internet_off"
     assert http.detail["error"]["message"] == REASON
 
