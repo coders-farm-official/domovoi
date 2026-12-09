@@ -102,7 +102,12 @@ cargo test --locked     # in native/domovoi-tor, on the Mac (or Linux)
 The built libraries are not committed. Each Arti version's binaries are a
 release of [coders-farm-official/domovoi-models](https://github.com/coders-farm-official/domovoi-models),
 tagged `domovoi-tor-arti-<arti-client version>` (today
-`domovoi-tor-arti-0.49.0`), as the ONNX Runtime mirror there is:
+`domovoi-tor-arti-0.49.0`), as the ONNX Runtime mirror there is. A rebuild
+with the same Arti (a change to this crate, such as the ML-KEM layer, or
+another dependency's fix) never replaces a published release, whose assets
+the apps already pin: it gets a `-pqN` style suffix, counting up
+(`domovoi-tor-arti-0.49.0-pq1`, then `-pq2`), and the next Arti bump starts
+without one again.
 
 | Asset | What |
 |---|---|
@@ -129,7 +134,11 @@ second clean build gives the same bytes, then `bash
 native/domovoi-tor/release-assets.sh <dir>` gathers the assets and prints
 the `gh release create` line; change the release name in
 `android/app/build.gradle.kts` (`domovoiTorRelease`) and
-`ios/Vendor/domovoi-tor/Package.swift` (`release`) to match.
+`ios/Vendor/domovoi-tor/Package.swift` (`release`) to match. A same-Arti
+rebuild is the same steps without moving the pins, and its suffix goes to
+release-assets.sh as `DTOR_RELEASE_SUFFIX` (`DTOR_RELEASE_SUFFIX=-pq1 bash
+native/domovoi-tor/release-assets.sh <dir>` stages
+`domovoi-tor-arti-<version>-pq1`).
 
 ## Android
 
