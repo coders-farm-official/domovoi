@@ -8164,7 +8164,7 @@
           "devices"
         ],
         "summary": "Admin List",
-        "description": "The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`\nof them (``total`` says how many wait; R8-MAIN151-3), and every block\nstill running (\u00a73).",
+        "description": "The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`\nof them (``total`` says how many wait; R8-MAIN151-3, and\n``new_person_waiting`` how many of those are \"Someone new\" asks), and\nevery block still running (\u00a73).",
         "operationId": "admin_list_api_admin_claim_requests_get",
         "responses": {
           "200": {
@@ -8178,6 +8178,33 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/admin/claim-requests/decline-new": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Admin Decline New",
+        "description": "An admin's \"no to all\": every waiting \"Someone new\" (``new_person``)\nask is declined at once, ``{declined: N}``. The other kinds wait on.\nThe single answer's tier: a live admin Bearer, never the pre-setup\nwindow. A \"Someone new\" no blocks nothing (it names no person), as a\nsingle one doesn't; each asker hears ``claim_request_answered``.",
+        "operationId": "admin_decline_new_api_admin_claim_requests_decline_new_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Admin Decline New Api Admin Claim Requests Decline New Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_needs_admin\"}: not a live admin Bearer"
           }
         }
       }

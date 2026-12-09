@@ -1081,6 +1081,58 @@ async def test_a_burst_from_one_address_gets_exactly_the_limit_through(_db, clea
 
 @requires_db
 @pytest.mark.asyncio
+async def test_an_admin_says_no_to_every_waiting_someone_new(_db, clean, rec) -> None:
+    """"No to all": every waiting new_person ask declined at once, only
+    those (a claim ask waits on), the count returned; an admin's live
+    Bearer only, as a single answer."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    phones = await _new_phones(token, 3)
+    one, two = await _linked_pair(token, sam)
+    try:
+        for i in range(3):
+            assert (await _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}")).status_code == 201
+        claim = (await _ask(two, "phone-two", person_id=sam)).json()["id"]
+        # One that already ran out stays as it is.
+        await _sql("UPDATE claim_requests SET expires_at = now() - interval '1 second' "
+                   "WHERE asker_device_id = 'phone-2'")
+        async with web_client(headers={**RW, **bearer(admin)}) as adm:
+            listed = (await adm.get("/api/admin/claim-requests")).json()
+            assert listed["new_person_waiting"] == 2 and listed["total"] == 3
+            # Not the household's, nor a device of the person's.
+            for c in (phones[0], one):
+                r = await c.post("/api/admin/claim-requests/decline-new", json={})
+                assert r.status_code in (401, 403), r.text
+            assert (await _sql("SELECT COUNT(*) FROM claim_requests WHERE status = 'denied'")).scalar() == 0
+            rec.events.clear()
+            r = await adm.post("/api/admin/claim-requests/decline-new", json={})
+            assert r.status_code == 200 and r.json() == {"declined": 2}, r.text
+            again = await adm.post("/api/admin/claim-requests/decline-new", json={})
+            assert again.json() == {"declined": 0}
+            assert (await adm.get("/api/admin/claim-requests")).json()["new_person_waiting"] == 0
+        rows = dict((await _sql("SELECT asker_device_id, status FROM claim_requests")).all())
+        assert rows["phone-0"] == rows["phone-1"] == "denied"
+        assert rows["phone-2"] == "expired" and rows["phone-two"] == "pending"
+        assert (await _sql("SELECT answered_by_admin FROM claim_requests WHERE asker_device_id = 'phone-0'")).scalar()
+        assert (await _sql("SELECT COUNT(*) FROM claim_blocks")).scalar() == 0
+        assert {e["device_id"] for e in rec.of("claim_request_answered")} == {"phone-0", "phone-1"}
+        _no_names(rec.events, "Robin")
+        # The asker's ask is no longer open.
+        assert (await phones[0].get("/api/devices/phone-0/claim-requests")).json() == []
+        assert (await _sql("SELECT status FROM claim_requests WHERE id = :i", i=claim)).scalar() == "pending"
+    finally:
+        await _close(*phones, one, two)
+
+
+def test_the_admin_card_has_no_to_all() -> None:
+    page = (REPO / "web" / "static" / "claim_approval.jsx").read_text(encoding="utf-8")
+    assert "'/api/admin/claim-requests/decline-new'" in page
+    assert "Say no to all ${n} waiting ${n === 1 ? 'ask' : 'asks'} to add someone new?" in page
+    assert "askConfirm(ask, { confirmLabel: 'Say no to all' })" in page
+
+
+@requires_db
+@pytest.mark.asyncio
 async def test_the_admin_list_is_capped_and_says_how_many_wait(_db, clean, monkeypatch) -> None:
     monkeypatch.setattr(cr, "ADMIN_LIST_MAX", 2)
     admin, token = await _house()

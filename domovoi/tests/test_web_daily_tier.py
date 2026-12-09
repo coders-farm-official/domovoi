@@ -193,6 +193,9 @@ ADMIN_TIER = [
     # claim approval (1.5.0): lifting a "no"'s wait, moving an old id's
     # chats to a device's new one, and letting new people add themselves.
     ("DELETE", "/api/admin/claim-blocks/{person_id}/{device_id}"),
+    # "no to all" waiting "Someone new" asks (the handler also wants a
+    # live Bearer, never the pre-setup window, as a single answer does).
+    ("POST", "/api/admin/claim-requests/decline-new"),
     ("PUT", "/api/people/self-add"),
 ]
 

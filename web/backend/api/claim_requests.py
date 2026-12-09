@@ -1316,8 +1316,9 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
 @admin_router.get("/claim-requests", dependencies=[Depends(require_admin_read)])
 async def admin_list(request: Request) -> dict[str, Any]:
     """The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`
-    of them (``total`` says how many wait; R8-MAIN151-3), and every block
-    still running (§3)."""
+    of them (``total`` says how many wait; R8-MAIN151-3, and
+    ``new_person_waiting`` how many of those are "Someone new" asks), and
+    every block still running (§3)."""
     await _expire_now(request)
     async with session_scope() as s:
         await _require_tables(s)
@@ -1334,6 +1335,8 @@ async def admin_list(request: Request) -> dict[str, Any]:
             total = int((await s.execute(
                 text("SELECT COUNT(*) FROM claim_requests WHERE status = 'pending' AND expires_at > now()"),
             )).scalar_one())
+        # For "no to all" (its confirm names how many it would decline).
+        new_waiting = await _new_person_waiting(s)
         blocks = (await s.execute(
             text(
                 "SELECT b.person_id, p.name, b.device_id, d.name, b.until FROM claim_blocks b "
@@ -1344,11 +1347,43 @@ async def admin_list(request: Request) -> dict[str, Any]:
     return {
         "requests": [{**_approver_view(r), "person_name": r[16]} for r in rows],
         "total": total,
+        "new_person_waiting": new_waiting,
         "blocks": [
             {"person_id": b[0], "person_name": b[1], "device_id": b[2], "device_name": b[3], "until": _iso(b[4])}
             for b in blocks
         ],
     }
+
+
+@admin_router.post(
+    "/claim-requests/decline-new", dependencies=[Depends(require_admin_mutation)],
+    responses={403: {"description": '{"detail", "code": "claim_needs_admin"}: not a live admin Bearer'}},
+)
+async def admin_decline_new(request: Request) -> dict[str, Any]:
+    """An admin's "no to all": every waiting "Someone new" (``new_person``)
+    ask is declined at once, ``{declined: N}``. The other kinds wait on.
+    The single answer's tier: a live admin Bearer, never the pre-setup
+    window. A "Someone new" no blocks nothing (it names no person), as a
+    single one doesn't; each asker hears ``claim_request_answered``."""
+    if not await _admin(request, read=False):
+        raise _needs_admin("only an admin, signed in, can say no to every waiting ask")
+    await _expire_now(request)
+    async with session_scope() as s:
+        await _require_tables(s)
+        rows = (await s.execute(
+            text(
+                "UPDATE claim_requests SET status = 'denied', answered_by_device_id = NULL, "
+                "answered_by_name = NULL, answered_by_admin = true, answered_at = now() "
+                "WHERE kind = 'new_person' AND status = 'pending' AND expires_at > now() "
+                "RETURNING id, asker_device_id"
+            ),
+        )).all()
+    events: list[tuple[str, dict[str, Any]]] = []
+    for rid, asker in rows:
+        events += [_answered(rid, asker), _asked(None, rid)]
+    await _send(request, events)
+    log.info("an admin said no to all %d waiting \"Someone new\" asks", len(rows))
+    return {"declined": len(rows)}
 
 
 @admin_router.delete("/claim-blocks/{person_id}/{device_id}", dependencies=[Depends(require_admin_mutation)])

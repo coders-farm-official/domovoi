@@ -706,12 +706,24 @@ const ClaimAdminCard = ({ fire }) => {
     catch (e) { if (fire) fire(apiErrorText(e), 'err'); }
     load();
   };
+  // "No to all": every waiting "Someone new" ask at once (an admin only).
+  const declineAllNew = async (n) => {
+    const ask = `Say no to all ${n} waiting ${n === 1 ? 'ask' : 'asks'} to add someone new?`;
+    if (!await askConfirm(ask, { confirmLabel: 'Say no to all' })) return;
+    try {
+      const r = await apiPost('/api/admin/claim-requests/decline-new', {});
+      if (fire) fire(`said no to ${r.declined} ${r.declined === 1 ? 'ask' : 'asks'}`);
+    } catch (e) { if (fire) fire(apiErrorText(e), 'err'); }
+    load();
+  };
   const toggleSelfAdd = async (on) => {
     try { const r = await apiPut('/api/people/self-add', { on }); setSelfAdd(!!r.on); }
     catch (e) { if (fire) fire(apiErrorText(e), 'err'); }
   };
   const requests = (data && data.requests) || [];
   const blocks = (data && data.blocks) || [];
+  const newWaiting = (data && typeof data.new_person_waiting === 'number') ? data.new_person_waiting
+    : requests.filter((q) => q.kind === 'new_person').length;
   const what = (q) => (q.kind === 'new_person' ? `someone new: ${q.proposed_name}`
     : q.kind === 'device_key' ? (q.person_name ? `confirm as ${q.person_name}’s` : 'confirm its key')
     : `be ${q.person_name}’s too`);
@@ -733,6 +745,14 @@ const ClaimAdminCard = ({ fire }) => {
             <Button onClick={() => answer(q, false)}>no</Button>
           </div>
         ))}
+        {newWaiting > 1 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, color: 'var(--fg-muted)', flex: '1 1 260px' }}>
+              {`${newWaiting} asks to add someone new are waiting.`}
+            </span>
+            <Button icon="x" onClick={() => declineAllNew(newWaiting)}>no to all</Button>
+          </div>
+        )}
         {blocks.length > 0 && <div className="label" style={{ marginTop: 6 }}>waiting after a no</div>}
         {blocks.map((b) => (
           <div key={`${b.person_id}|${b.device_id}`} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

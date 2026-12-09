@@ -2737,7 +2737,9 @@ or they run out) and at most **5 an hour from one network address** (`429
 too_many_from_here`), whatever device ids it uses; an ask takes its place
 before any database work, so a burst from one address can't pass the check
 all at once, and gives it back if it comes to nothing. The admin's list shows
-the oldest 100 waiting asks with a `total`. The asker's first read after the yes links it and
+the oldest 100 waiting asks with a `total`, and an admin (a live Bearer,
+as for a single answer) can decline every waiting "Someone new" ask at
+once (`POST /api/admin/claim-requests/decline-new`). The asker's first read after the yes links it and
 mints its claim key through the claim route's own write, returned once,
 to the asker alone (anyone else reading the request gets 404). Every
 route is device tier, so a LAN stranger sees nothing; the realtime events
