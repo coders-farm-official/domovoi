@@ -90,7 +90,17 @@ object AwayCallWire {
         put("call_id", callId)
     }
 
+    /** An answer's `"stun": [{"host", "port"}]` (call.listen's or
+     *  call.media's): a name and a port 1..65535 each, at most [MAX_STUN]. */
+    fun stunList(o: JsonObject): List<Pair<String, Int>> =
+        (o["stun"] as? JsonArray).orEmpty().mapNotNull { s ->
+            val so = s as? JsonObject ?: return@mapNotNull null
+            val host = so.str("host")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 253 } ?: return@mapNotNull null
+            host to (so.int("port")?.takeIf { it in 1..65535 } ?: return@mapNotNull null)
+        }.distinct().take(MAX_STUN)
+
     const val MAX_CANDIDATES = 16
+    const val MAX_STUN = 8
     val CANDIDATE_KINDS = setOf("lan", "ipv6", "upnp", "forward", "stun", "guess", "cached")
     val RESULT_STEPS = setOf("dial", "ipv6", "punch")
     val RESULT_REASONS = setOf("no_direct_path", "link_lost", "timeout", "udp_blocked", "cancelled", "failed")
@@ -99,13 +109,40 @@ object AwayCallWire {
 /** A direct-link candidate: `{family, kind, address, port}`. */
 data class Candidate(val family: Int, val kind: String, val address: String, val port: Int)
 
-/** `call.listen`'s RESP: `{"calls": 1, "audio": bool, "ring_timeout_sec": 30}`. */
-data class ListenAnswer(val calls: Int, val audio: Boolean, val ringTimeoutSec: Int) {
+/**
+ * `call.listen`'s RESP: `{"calls": 1, "audio": bool, "ring_timeout_sec": 30,
+ * "stun": [{"host", "port"}], "outside_lookups": bool}`. The STUN list is
+ * call.media's, given early so the phone can learn its own internet address
+ * before it sends its candidates; empty and false when the house doesn't
+ * ask outside servers. [outsideLookups] null: a house from before the list
+ * came with the listen (call.media's list then stands).
+ */
+data class ListenAnswer(
+    val calls: Int,
+    val audio: Boolean,
+    val ringTimeoutSec: Int,
+    val stun: List<Pair<String, Int>> = emptyList(),
+    val outsideLookups: Boolean? = null,
+) {
+    /**
+     * The STUN servers this house allows now: its list when it said
+     * `"outside_lookups": true`, none when it said false, and null when it
+     * said nothing (or gave an empty list), so call.media's list stands.
+     */
+    val stunServers: List<Pair<String, Int>>?
+        get() = when (outsideLookups) {
+            false -> emptyList()
+            true -> stun.takeIf { it.isNotEmpty() }
+            null -> null
+        }
+
     companion object {
         fun of(o: JsonObject): ListenAnswer = ListenAnswer(
             calls = o.int("calls") ?: 0,
             audio = (o["audio"] as? JsonPrimitive)?.booleanOrNull == true,
             ringTimeoutSec = o.int("ring_timeout_sec") ?: 30,
+            stun = AwayCallWire.stunList(o),
+            outsideLookups = o.bool("outside_lookups"),
         )
     }
 }
@@ -139,13 +176,9 @@ data class MediaAnswer(
                     co.int("port")?.takeIf { it in 1..65535 } ?: return@mapNotNull null,
                 )
             }.take(AwayCallWire.MAX_CANDIDATES)
-            val stun = (o["stun"] as? JsonArray).orEmpty().mapNotNull { s ->
-                val so = s as? JsonObject ?: return@mapNotNull null
-                (so.str("host") ?: return@mapNotNull null) to (so.int("port") ?: return@mapNotNull null)
-            }
             return MediaAnswer(
-                pub, token, pq, cands, stun,
-                outsideLookups = (o["outside_lookups"] as? JsonPrimitive)?.booleanOrNull == true,
+                pub, token, pq, cands, AwayCallWire.stunList(o),
+                outsideLookups = o.bool("outside_lookups") == true,
                 goDelayMs = ((o["go_delay_ms"] as? JsonPrimitive)?.longOrNull ?: 250L).coerceIn(0L, 10_000L),
                 step = step,
             )
@@ -259,5 +292,8 @@ object AwayCallText {
 }
 
 private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+/** A JSON boolean only: the string "true" is not one. */
+private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
 
 private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull

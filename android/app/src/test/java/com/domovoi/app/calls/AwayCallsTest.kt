@@ -69,6 +69,73 @@ class AwayCallsTest {
         assertFalse("this build can't carry the audio", AwayCallGate.shown(yes, 1, DirectCallMedia.available))
     }
 
+    // ── The listen's STUN list ──────────────────────────────────────────
+
+    @Test fun aListenAnswerCarriesTheHousesStunList() {
+        val a = ListenAnswer.of(
+            json(
+                """{"calls":1,"audio":true,"ring_timeout_sec":30,"outside_lookups":true,
+                   "stun":[{"host":"stun.example.org","port":3478},{"host":"stun.example.net","port":19302}]}""",
+            ),
+        )
+        assertEquals(listOf("stun.example.org" to 3478, "stun.example.net" to 19302), a.stun)
+        assertEquals(true, a.outsideLookups)
+        assertEquals(a.stun, a.stunServers)
+        assertTrue("the gate reads the rest as before", AwayCallGate.shown(a, 1, phoneCarriesAudio = true))
+    }
+
+    @Test fun aListenThatAsksNoOutsideServersGivesNone() {
+        val off = ListenAnswer.of(json("""{"calls":1,"audio":true,"ring_timeout_sec":30,"stun":[],"outside_lookups":false}"""))
+        assertEquals(false, off.outsideLookups)
+        assertEquals(emptyList<Pair<String, Int>>(), off.stunServers)
+        // A list beside "false" is never asked.
+        val contradictory = ListenAnswer.of(
+            json("""{"calls":1,"audio":true,"stun":[{"host":"stun.example.org","port":3478}],"outside_lookups":false}"""),
+        )
+        assertEquals(emptyList<Pair<String, Int>>(), contradictory.stunServers)
+    }
+
+    @Test fun anOlderHousesListenSaysNothingAboutStun() {
+        val old = ListenAnswer.of(json("""{"calls":1,"audio":true,"ring_timeout_sec":30}"""))
+        assertEquals(ListenAnswer(1, true, 30), old)
+        assertNull("call.media's list stands", old.stunServers)
+        // "true" with no list is no list either.
+        assertNull(ListenAnswer.of(json("""{"calls":1,"audio":true,"stun":[],"outside_lookups":true}""")).stunServers)
+    }
+
+    @Test fun outsideLookupsMustBeAJsonBoolean() {
+        val listen = ListenAnswer.of(
+            json("""{"calls":1,"audio":true,"stun":[{"host":"stun.example.org","port":3478}],"outside_lookups":"true"}"""),
+        )
+        assertNull(listen.outsideLookups)
+        assertNull("said nothing: call.media's list stands", listen.stunServers)
+        assertNull(ListenAnswer.of(json("""{"calls":1,"audio":true,"outside_lookups":1}""")).outsideLookups)
+        val k = CallProof.b64url(ByteArray(32) { 1 })
+        val media = MediaAnswer.of(
+            json(
+                """{"pub":"$k","token_half":"$k","pq_half":"$k","candidates":[],"step":"punch",
+                   "stun":[{"host":"stun.example.org","port":3478}],"outside_lookups":"true"}""",
+            ),
+        )!!
+        assertFalse(media.outsideLookups)
+        assertEquals("a bad entry is skipped, the rest kept", listOf("stun.example.org" to 3478), media.stun)
+    }
+
+    @Test fun aStunListKeepsOnlyWellFormedServers() {
+        val list = AwayCallWire.stunList(
+            json(
+                """{"stun":[{"host":"stun.example.org","port":3478},{"host":"","port":3478},
+                   {"host":"stun.example.org","port":0},{"host":"stun.example.org","port":70000},
+                   {"host":"stun.example.org","port":"3478"},{"host":5,"port":3478},"stun.example.net",
+                   {"host":"stun.example.org","port":3478},{"host":" stun.example.net ","port":3479}]}""",
+            ),
+        )
+        assertEquals(listOf("stun.example.org" to 3478, "stun.example.net" to 3479), list)
+        assertEquals(emptyList<Pair<String, Int>>(), AwayCallWire.stunList(json("""{"stun":"stun.example.org"}""")))
+        val many = (1..20).joinToString(",") { """{"host":"stun$it.example.org","port":3478}""" }
+        assertEquals(AwayCallWire.MAX_STUN, AwayCallWire.stunList(json("""{"stun":[$many]}""")).size)
+    }
+
     @Test fun futureProofOnlyWhenTheHouseSaysSo() {
         assertEquals("Future-proof", futureProofLabel(AwayCallEvent.Connected(true)))
         assertNull(futureProofLabel(AwayCallEvent.Connected(false)))

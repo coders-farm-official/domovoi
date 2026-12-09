@@ -238,6 +238,58 @@ class AwayCallEngineTest {
         assertEquals(listOf(listOf("stun.example.org" to 3478)), remembered.toList())
     }
 
+    // ── The listen's STUN list (kept for the call's own lookup) ─────────
+
+    private fun listen(s: String) = ListenAnswer.of(json(s))
+
+    /** The kept list as CallsController keeps it: the last one remembered. */
+    private fun keepLikeTheApp() {
+        remembered.lastOrNull()?.let { knownStun = it }
+    }
+
+    @Test fun aListensStunListIsKeptAndTheFirstCallAsksItOnItsOwnSocket() {
+        knownStun = emptyList()
+        val e = engine()
+        e.listened(
+            listen("""{"calls":1,"audio":true,"ring_timeout_sec":30,"outside_lookups":true,"stun":[{"host":"stun.example.com","port":3478}]}"""),
+        )
+        assertEquals(listOf(listOf("stun.example.com" to 3478)), remembered.toList())
+        assertEquals("nothing is asked when the listen comes", 0, provider.prepared)
+        keepLikeTheApp()
+        e.call(house.link, "kitchen", "Kitchen")
+        eventually("the link opens") { provider.attempt.params != null }
+        // The call's own socket asks the listen's servers: its "stun"
+        // candidate goes in the first call.media.
+        assertEquals(listOf("stun.example.com" to 3478), provider.askedStun)
+        val sent = house.sent.first { it["op"]!!.jsonPrimitive.content == "call.media" }["candidates"]!!.jsonArray
+        assertTrue(sent.any { it.jsonObject["kind"]!!.jsonPrimitive.content == "stun" })
+    }
+
+    @Test fun aListenThatAsksNoOutsideServersClearsTheKeptList() {
+        val e = engine()
+        e.listened(listen("""{"calls":1,"audio":true,"ring_timeout_sec":30,"stun":[],"outside_lookups":false}"""))
+        assertEquals(listOf(emptyList<Pair<String, Int>>()), remembered.toList())
+        keepLikeTheApp()
+        e.call(house.link, "kitchen", "Kitchen")
+        eventually("the link opens") { provider.attempt.params != null }
+        assertEquals(emptyList<Pair<String, Int>>(), provider.askedStun)
+    }
+
+    @Test fun anOlderHousesListenOrAnEmptyListKeepsCallMediasList() {
+        val e = engine()
+        // No STUN keys at all (a house from before), and "true" with no list.
+        e.listened(listen("""{"calls":1,"audio":true,"ring_timeout_sec":30}"""))
+        e.listened(listen("""{"calls":1,"audio":true,"ring_timeout_sec":30,"stun":[],"outside_lookups":true}"""))
+        // A string is not a JSON boolean: said nothing.
+        e.listened(listen("""{"calls":1,"audio":true,"stun":[{"host":"stun.example.com","port":3478}],"outside_lookups":"true"}"""))
+        assertTrue(remembered.isEmpty())
+        e.call(house.link, "kitchen", "Kitchen")
+        eventually("the link opens") { provider.attempt.params != null }
+        assertEquals("what an earlier call.media kept", listOf("stun.example.net" to 3478), provider.askedStun)
+        // And call.media's own list still updates what is kept.
+        assertEquals(listOf(listOf("stun.example.org" to 3478)), remembered.toList())
+    }
+
     @Test fun anAnswerThatForbidsOutsideLookupsForgetsTheServers() {
         house.mediaFirst = HouseReply.Resp(
             json(mediaResp.toString().replace("\"outside_lookups\":true", "\"outside_lookups\":false")),

@@ -225,8 +225,9 @@ class CallsController(
         provider = { DirectCallMedia.provider },
         audio = AndroidCallAudio(context),
         scope = scope,
-        // A "stun" candidate only from servers this house listed before,
-        // in an answer that allowed outside lookups.
+        // A "stun" candidate only from servers this house listed (its
+        // listen's answer, or a call.media one) where it allowed outside
+        // lookups.
         stunServers = { stunFor(serverKey()) },
         rememberStun = { keepStun(serverKey(), it) },
     )
@@ -265,7 +266,12 @@ class CallsController(
 
     /** A listen's answer on an away link: whether to keep it ([AwayCallGate]). */
     private fun keepListen(server: String, answer: ListenAnswer): Boolean =
-        AwayCallGate.shown(answer, houseCalls(server), DirectCallMedia.available).also { _awayCallsReady.value = it }
+        AwayCallGate.shown(answer, houseCalls(server), DirectCallMedia.available).also { shown ->
+            _awayCallsReady.value = shown
+            // Its STUN list, for the next call's own lookup (the house the
+            // app is on now only).
+            if (norm(server) == norm(serverKey())) away.listened(answer)
+        }
 
     /** What the house said on an away `call.listen` ([link]: where it came). */
     private fun onAwayEvent(ev: AwayCallEvent, link: CallLink?) {

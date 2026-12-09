@@ -42,7 +42,8 @@ sealed interface AwayCallState {
  *   [answer]: a person answered a ring that came over an away link (the
  *   ring-only link, or the chat's own `call.listen`) (`call.answer`).
  * - Then `call.media` with the phone's half of the direct link (a fresh key
- *   pair, token half and `pq_half` from [DirectMediaProvider.prepare], and the phone's globally routable candidates only); with the
+ *   pair, token half and `pq_half` from [DirectMediaProvider.prepare], and the phone's globally routable candidates only,
+ *   its "stun" one from the STUN list a `call.listen` answer gave ([listened])); with the
  *   house's half the link runs ([DirectAttempt.open], the call's psk and
  *   attempt id from [CallLinkKeys]); `call.result` says how it went.
  * - Once the link is up: the microphone in 20 ms frames, encoded and sent;
@@ -61,8 +62,8 @@ class AwayCallEngine(
     private val scope: CoroutineScope,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val ownCandidates: (Int) -> List<Candidate> = CallCandidates::own,
-    /** STUN servers from this house's last `call.media` answer that allowed
-     *  outside lookups, or none ([rememberStun] keeps them). */
+    /** STUN servers from this house's last `call.listen` or `call.media`
+     *  answer that allowed outside lookups, or none ([rememberStun] keeps them). */
     private val stunServers: () -> List<Pair<String, Int>> = { emptyList() },
     private val rememberStun: (List<Pair<String, Int>>) -> Unit = {},
     private val newClientId: () -> String = { UUID.randomUUID().toString() },
@@ -104,6 +105,21 @@ class AwayCallEngine(
     }
 
     @Volatile private var current: Call? = null
+
+    /**
+     * A `call.listen` answer came ([answer]). Its STUN list is the house's
+     * choice now, kept for the next call's own lookup (through that call's
+     * socket, in [DirectMediaProvider.prepare]), so even a house's first
+     * call carries this phone's "stun" candidate without waiting for
+     * call.media's answer: `"outside_lookups": true` with a list keeps it,
+     * false forgets any kept list; a house that said nothing (or true with
+     * no list) leaves what an earlier call.media answer kept. Nothing is
+     * asked of any outside server here.
+     */
+    fun listened(answer: ListenAnswer) {
+        val servers = answer.stunServers ?: return
+        runCatching { rememberStun(servers) }
+    }
 
     /** A call is being set up or is live. */
     val busy: Boolean get() = current != null

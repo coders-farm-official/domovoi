@@ -25,6 +25,27 @@ class AwayCallUiTest {
         assertNull(NativeDirectMedia.candidateOf("4|8.8.4.4|0"))
     }
 
+    @Test fun theCallsSocketTriesTheNextStunServerAtMostTwo() {
+        val list = listOf("stun1.example.org" to 3478, "stun2.example.org" to 3478, "stun3.example.org" to 3478)
+        val asked = mutableListOf<String>()
+        // The first doesn't answer: the second's answer is the candidate.
+        val c = NativeDirectMedia.stunCandidate(list) { host, _ ->
+            asked += host
+            if (host == "stun2.example.org") "4|8.8.4.4|41000" else null
+        }
+        assertEquals(Candidate(4, "stun", "8.8.4.4", 41000), c)
+        assertEquals(listOf("stun1.example.org", "stun2.example.org"), asked)
+        // None answers: at most two are asked, and no candidate.
+        asked.clear()
+        assertNull(NativeDirectMedia.stunCandidate(list) { host, _ -> null.also { asked += host } })
+        assertEquals(NativeDirectMedia.MAX_STUN_SERVERS, asked.size)
+        // The first answers: no other server is asked.
+        asked.clear()
+        NativeDirectMedia.stunCandidate(list) { host, _ -> "4|8.8.8.8|41001".also { asked += host } }
+        assertEquals(listOf("stun1.example.org"), asked)
+        assertNull("no list, nothing asked", NativeDirectMedia.stunCandidate(emptyList()) { _, _ -> error("asked") })
+    }
+
     @Test fun pcmCrossesAsLittleEndianBytes() {
         val pcm = ShortArray(CallPacket.SAMPLES) { (it * 97 - 15_000).toShort() }
         val bytes = NativeDirectMedia.toBytes(pcm)

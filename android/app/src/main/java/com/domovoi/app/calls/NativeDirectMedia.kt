@@ -36,6 +36,16 @@ internal object NativeDirectMedia {
         return Candidate(family, k, parts[1], port)
     }
 
+    /** The first of at most [MAX_STUN_SERVERS] of [stun] whose lookup
+     *  ([ask]: the binding's address text, or null) answers, as a "stun"
+     *  candidate; null when none does. */
+    internal fun stunCandidate(stun: List<Pair<String, Int>>, ask: (String, Int) -> String?): Candidate? {
+        for ((host, port) in stun.take(MAX_STUN_SERVERS)) {
+            ask(host, port)?.let { candidateOf(it, "stun") }?.let { return it }
+        }
+        return null
+    }
+
     private fun check(rc: Int, what: String) {
         if (rc != NativeCalls.OK) throw java.io.IOException("$what failed ($rc)")
     }
@@ -58,11 +68,11 @@ internal object NativeDirectMedia {
             val candidates = ArrayList<Candidate>()
             runCatching { NativeCalls.nativeLinkLocalAddresses(link) }.getOrNull().orEmpty()
                 .mapNotNullTo(candidates) { candidateOf(it) }
-            // One lookup, through the call's own socket: its public mapping.
-            stun.firstOrNull()?.let { (host, port) ->
+            // Through the call's own socket (its public mapping, nobody
+            // else's): the next server when one doesn't answer.
+            stunCandidate(stun) { host, port ->
                 runCatching { NativeCalls.nativeLinkStun(link, host, port, STUN_TIMEOUT_MS, IntArray(1)) }.getOrNull()
-                    ?.let { candidateOf(it, "stun") }?.let(candidates::add)
-            }
+            }?.let(candidates::add)
             return NativeAttempt(link, pub, secret, token, pq, NativeCalls.nativeLinkPort(link), candidates)
         }
 
@@ -218,6 +228,9 @@ internal object NativeDirectMedia {
     }
 
     private val WAITING = setOf(NativeCalls.LINK_IDLE, NativeCalls.LINK_PROBING, NativeCalls.LINK_HANDSHAKE)
-    private const val STUN_TIMEOUT_MS = 2_500
+    /** Each server's answer is waited for this long; at most
+     *  [MAX_STUN_SERVERS] are asked, so a call waits 3 s at worst. */
+    private const val STUN_TIMEOUT_MS = 1_500
+    internal const val MAX_STUN_SERVERS = 2
     private const val RECV_WAIT_MS = 500
 }

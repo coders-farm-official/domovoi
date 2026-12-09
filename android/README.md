@@ -1407,8 +1407,13 @@ isn't published yet, so a build carries it only with
   the JNI calls (`calls/direct/NativeCalls.kt`), behind the interfaces in
   `calls/DirectMedia.kt`: prepare (the call's key pair, token half and
   `pq_half`, its UDP socket and that socket's addresses, and one STUN lookup
-  only through servers an earlier `call.media` answer from the same house
-  listed while allowing outside lookups), open (`dc_link_connect`, a thread
+  through the call's own socket, the next server when one doesn't answer,
+  at most two at 1.5 s each, only through servers the same house listed
+  while allowing outside lookups: its `call.listen` answer keeps its list,
+  `"outside_lookups": false` clears it, and a listen that says nothing
+  leaves the list an earlier `call.media` answer kept; so even a house's
+  first call carries its "stun" candidate, and nothing is asked when a
+  listen comes), open (`dc_link_connect`, a thread
   waiting for CONNECTED or FAILED, a reader thread on the messages), the
   codec (PCM as 640-byte little-endian frames; DTX's silence is a 1- or
   2-byte packet, sent as it is). Away calling shows wherever the library

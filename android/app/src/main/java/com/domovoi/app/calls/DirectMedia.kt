@@ -37,11 +37,13 @@ interface DirectMediaProvider {
      * A fresh attempt for one call: binds the call's UDP socket and makes the
      * phone's half of the link (a new key pair, token half and `pq_half`,
      * TRANSPORT.md), which go to the house in `call.media`, with the
-     * socket's own addresses as candidates. [stun]: STUN servers to ask for
-     * this socket's public mapping (one lookup, a "stun" candidate); empty
-     * unless an earlier `call.media` answer from the same house listed them
-     * and said `"outside_lookups": true`. Blocking; call off the main thread.
-     * Throws when the socket can't be bound.
+     * socket's own addresses as candidates. [stun]: STUN servers to ask,
+     * through THIS socket (a server-reflexive address is the mapping of the
+     * socket that asked), for its public mapping: a "stun" candidate from
+     * the first that answers, the next tried when one doesn't. Empty unless
+     * the house listed them (its `call.listen` answer, else an earlier
+     * `call.media` one) and said `"outside_lookups": true`. Blocking; call
+     * off the main thread. Throws when the socket can't be bound.
      */
     fun prepare(stun: List<Pair<String, Int>> = emptyList()): DirectAttempt
 
