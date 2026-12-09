@@ -182,9 +182,12 @@ lands.
   house's own `git` (2.37 or newer, found at a fixed system path:
   `/usr/bin/git` on the Linux install, which provision.sh already
   installs) for these links only; a house without it says "git isn't
-  installed on this house." Work folders live under the system temp folder
-  in `domovoi-git/` and are removed after each run (anything older than an
-  hour is swept). New admin routes `POST /v1/plugins/{slug}/check-source`
+  installed on this house." Its work folders live in the service user's
+  own `~/.domovoi/plugins/.git-work/` (0700; refused if it is a link, someone
+  else's or open to others), are removed after each run, and are swept at
+  every core start. A github.com link in any spelling takes the GitHub path
+  (repository pin, release checksums), and a GitHub-installed plugin can't
+  be upgraded from another host without a reinstall. New admin routes `POST /v1/plugins/{slug}/check-source`
   and `POST /v1/plugins/sources/check-all` (web: `/api/plugins/...`). The
   plugin update worker (`plugin_update_check`) and its setting
   `PLUGIN_UPDATE_CHECK_TICK_SEC` are removed; the `/v1/plugins/updates`

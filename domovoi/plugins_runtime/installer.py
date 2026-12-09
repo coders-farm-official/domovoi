@@ -2155,11 +2155,41 @@ async def _read_install_body(
     return None, None, url, bool(body.get("force"))
 
 
+GITHUB_LINK_SENTENCE = (
+    "That is a GitHub link Domovoi can't read: use the GitHub link "
+    "https://github.com/<owner>/<repo>, with @<tag> for a version."
+)
+
+
+def _route_link(url: Any) -> tuple[str, str]:
+    """Where a plugin link goes: ``("github", canonical link)`` for any
+    spelling of a github.com repo (capitals, ``:443``, a full-width name,
+    ``.git``), which takes the codeload path with its repository pin and
+    release checksums; ``("git", link)`` for any other host, fetched by
+    :mod:`domovoi.plugins_runtime.git_source`. A github.com link that
+    can't be put in the GitHub form is refused, never sent through git."""
+    from domovoi.plugins_runtime import git_source
+
+    if isinstance(url, str) and _GITHUB_URL_RE.match(url.strip()):
+        return "github", url.strip()
+    try:
+        src = git_source.parse_source(url)
+    except git_source.GitSourceError as e:
+        raise InstallError(e.code, str(e), status=e.status) from None
+    if src.host in ("github.com", "www.github.com"):
+        canonical = "https://github.com" + src.path + (f"@{src.ref}" if src.ref else "")
+        if src.port != 443 or not _GITHUB_URL_RE.match(canonical):
+            raise InstallError("github_url_invalid", GITHUB_LINK_SENTENCE)
+        return "github", canonical
+    return "git", url
+
+
 def _is_github_link(url: Any) -> bool:
-    """A ``https://github.com/<owner>/<repo>[@ref]`` link: the codeload
-    path (repository pins, release assets). Any other https link goes
-    through git (:mod:`domovoi.plugins_runtime.git_source`)."""
-    return isinstance(url, str) and bool(_GITHUB_URL_RE.match(url.strip()))
+    """Whether a link takes the GitHub path (see :func:`_route_link`)."""
+    try:
+        return _route_link(url)[0] == "github"
+    except InstallError:
+        return False
 
 
 _GITHUB_SOURCE_PREVIEW = {
@@ -2197,7 +2227,8 @@ async def api_install(request: Request) -> dict:
                     "send a multipart zip in field 'file' or JSON "
                     "{'source_url': ...}",
                 )
-            if _is_github_link(github_url):
+            kind, github_url = _route_link(github_url)
+            if kind == "github":
                 data, source_ref = await download_github_zip(github_url)
                 staged = await stage_zip(
                     data, source_ref=source_ref, install_source="github"
@@ -2318,7 +2349,17 @@ async def api_upgrade(request: Request, slug: str) -> dict:
         install_source = "zip"
         download: dict[str, Any] | None = None
         source_preview: dict[str, Any] | None = None
-        if data is None and github_url and not _is_github_link(github_url):
+        if data is None and github_url:
+            kind, github_url = _route_link(github_url)
+            if kind == "git" and row.install_source == "github":
+                # The GitHub plugin's repository pin and checksums would be
+                # left behind by a quiet switch of source (review 2026-12-09).
+                raise InstallError(
+                    "source_change",
+                    "This plugin was installed from GitHub. To install it from "
+                    "another host, uninstall it (keep its data) and install it "
+                    "from the new link.")
+        if data is None and github_url and kind == "git":
             fetched = await _fetch_git_source(github_url)
             data, source_ref, install_source = fetched.data, fetched.source_ref, "git"
             source_preview = fetched.preview()

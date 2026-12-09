@@ -397,6 +397,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     image_safety.configure_pillow()
 
+    # Plugin git work folders a stopped or killed core left behind, before
+    # any route can start a new one (domovoi/plugins_runtime/git_source.py).
+    from domovoi.plugins_runtime import git_source
+
+    git_source.sweep_at_start()
+
     # Which library signs and checks signatures here, said once at boot:
     # INFO with the cryptography and OpenSSL versions, ERROR on an install
     # without it (then nothing is signed; domovoi/crypto_backend.py).

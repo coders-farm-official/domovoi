@@ -232,6 +232,8 @@ def parse_source(url: Any) -> Source:
         raise _bad("only https:// links can be installed")
     if "@" in parts.netloc:
         raise GitSourceError("source_url_credentials", CREDENTIALS_SENTENCE)
+    if port == 0:
+        raise _bad("port 0 can't be used")
     netloc_host = parts.netloc.rsplit(":", 1)[0] if port is not None else parts.netloc
     if "%" in netloc_host:
         raise _bad()
@@ -248,7 +250,7 @@ def parse_source(url: Any) -> Source:
         raise _bad()
     host_text = f"[{host}]" if ":" in host else host
     netloc = host_text if port in (None, 443) else f"{host_text}:{port}"
-    return Source(f"https://{netloc}{path}", host, port or 443, path, ref)
+    return Source(f"https://{netloc}{path}", host, port if port is not None else 443, path, ref)
 
 
 def parse_source_ref(source_ref: Any) -> tuple[Source, str | None] | None:
@@ -445,7 +447,17 @@ HARDENING: tuple[tuple[str, str], ...] = (
     ("gc.auto", "0"),
     ("maintenance.auto", "false"),
     ("fetch.writeCommitGraph", "false"),
+    ("pack.threads", "1"),
+    ("core.bigFileThreshold", "1m"),
+    ("fetch.unpackLimit", "1"),
+    ("core.packedGitLimit", "256m"),
+    ("core.packedGitWindowSize", "32m"),
+    ("core.deltaBaseCacheLimit", "16m"),
 )
+
+#: The address space a git process may use (Linux, set right after it
+#: starts; its children inherit it).
+GIT_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def hardening_config(hooks_dir: Path, pin: str | None) -> list[str]:
@@ -507,6 +519,22 @@ def _kill_tree(p: subprocess.Popen) -> None:
         pass
 
 
+def _limit_memory(pid: int) -> None:
+    """Hold a git process to :data:`GIT_ADDRESS_SPACE_BYTES` (Linux). Set
+    with ``prlimit`` from this thread (a ``preexec_fn`` is unsafe in a
+    threaded process); the moment before it lands, git is still reading
+    its own arguments."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import resource
+
+        resource.prlimit(pid, resource.RLIMIT_AS,
+                         (GIT_ADDRESS_SPACE_BYTES, GIT_ADDRESS_SPACE_BYTES))
+    except (OSError, ValueError, AttributeError) as e:
+        log.warning("plugin git: memory limit not set (%s)", type(e).__name__)
+
+
 def _exec(argv: list[str], env: dict[str, str], cwd: Path, *, timeout: float,
           watch_dir: Path, max_bytes: int, max_stdout: int) -> GitRun:
     """Run one git command: stdout and stderr to files in ``cwd``, the
@@ -522,6 +550,7 @@ def _exec(argv: list[str], env: dict[str, str], cwd: Path, *, timeout: float,
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                              env=env, cwd=str(cwd), **kwargs)
+        _limit_memory(p.pid)
         deadline = time.monotonic() + timeout
         try:
             while p.poll() is None:
@@ -583,7 +612,37 @@ def _failure(stderr: str) -> GitSourceError:
 
 
 def _workdir_root() -> Path:
-    return Path(tempfile.gettempdir()) / "domovoi-git"
+    """Under the service user's own ``~/.domovoi/plugins`` (never a shared
+    temp folder another account could prepare)."""
+    from domovoi.plugins_runtime import installer
+
+    return installer.staging_root().parent / ".git-work"
+
+
+def _safe_root() -> Path:
+    """The work root, made 0700 if missing, and refused when it is a link,
+    not a folder, someone else's, or open to others (POSIX)."""
+    root = _workdir_root()
+    root.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        root.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(root)
+    bad = None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        bad = "isn't a plain folder"
+    elif os.name == "posix":
+        if st.st_uid != os.getuid():
+            bad = "belongs to another account"
+        elif st.st_mode & 0o077:
+            bad = "is open to other accounts"
+    if bad:
+        log.error("plugin git: the work folder %s %s; refusing to use it", root, bad)
+        raise GitSourceError(
+            "source_workdir_unsafe",
+            "Domovoi's work folder for git isn't safe to use; see the server log.", status=503)
+    return root
 
 
 def sweep_workdirs(max_age: float = WORKDIR_SWEEP_AGE_SEC) -> int:
@@ -592,13 +651,15 @@ def sweep_workdirs(max_age: float = WORKDIR_SWEEP_AGE_SEC) -> int:
     root = _workdir_root()
     gone = 0
     try:
+        if stat.S_ISLNK(os.lstat(root).st_mode):
+            return 0
         entries = list(os.scandir(root))
     except OSError:
         return 0
     now = time.time()
     for e in entries:
         try:
-            if e.is_dir(follow_symlinks=False) and now - e.stat().st_mtime > max_age:
+            if e.is_dir(follow_symlinks=False) and now - e.stat().st_mtime >= max_age:
                 _rmtree(Path(e.path))
                 gone += 1
         except OSError:
@@ -606,15 +667,30 @@ def sweep_workdirs(max_age: float = WORKDIR_SWEEP_AGE_SEC) -> int:
     return gone
 
 
+def sweep_at_start() -> None:
+    """At core start, before routes serve: no git runs yet, so every work
+    folder left is a stopped or killed core's. Never raises."""
+    try:
+        n = sweep_workdirs(max_age=0)
+    except Exception as e:  # noqa: BLE001 - a sweep must not stop the start
+        log.warning("plugin git: work folders not swept (%s)", type(e).__name__)
+        return
+    if n:
+        log.info("plugin git: removed %d work folder(s) left from before", n)
+
+
 def _rmtree(path: Path) -> None:
-    def onerror(func: Any, p: str, _exc: Any) -> None:
+    def retry(func: Any, p: str, _exc: Any) -> None:
         try:
             os.chmod(p, stat.S_IWRITE)
             func(p)
         except OSError:
             pass
 
-    shutil.rmtree(path, onerror=onerror)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:  # pragma: no cover
+        shutil.rmtree(path, onerror=retry)
 
 
 class Workdir:
@@ -628,8 +704,7 @@ class Workdir:
 
     def __enter__(self) -> "Workdir":
         sweep_workdirs()
-        root = _workdir_root()
-        root.mkdir(parents=True, exist_ok=True)
+        root = _safe_root()
         self.base = Path(tempfile.mkdtemp(prefix="w-", dir=root))
         try:
             self.home = self.base / "home"
@@ -786,6 +861,32 @@ def check_object_sizes(w: Workdir) -> None:
                 "The repo's files add up to more than a plugin may hold.")
 
 
+def check_tree_sizes(w: Workdir, commit: str) -> None:
+    """The commit's tree as the archive will write it: every path with its
+    blob's size (``ls-tree -r -l``), so one blob named by many paths counts
+    once per path. Held to the entry and unpacked limits before ``git
+    archive`` reads anything."""
+    from domovoi.plugins_runtime import installer
+
+    r = w.run(["ls-tree", "-r", "-l", "-z", "--end-of-options", commit],
+              timeout=LOCAL_STEP_TIMEOUT_SEC, max_stdout=OBJECT_LIST_MAX_BYTES)
+    if r.returncode != 0:
+        raise GitSourceError("source_fetch_failed", "git couldn't list the plugin's files.")
+    entries, total = 0, 0
+    for item in r.stdout.split(b"\0"):
+        if not item:
+            continue
+        meta, _, _path = item.partition(b"\t")
+        fields = meta.split()
+        entries += 1
+        if len(fields) == 4 and fields[1] == b"blob":
+            total += int(fields[3]) if fields[3].isdigit() else installer.MAX_EXTRACTED_BYTES + 1
+        if entries > installer.MAX_ZIP_ENTRIES or total > installer.MAX_EXTRACTED_BYTES:
+            raise GitSourceError(
+                "source_too_large",
+                "The repo's files add up to more than a plugin may hold.")
+
+
 def fetch_archive(src: Source, target: Target) -> Fetched:
     """Blocking: fetch ``src``'s one branch or tag at depth 1 and return
     the commit's tree as a zip. Raises :class:`GitSourceError`."""
@@ -807,6 +908,7 @@ def fetch_archive(src: Source, target: Target) -> Fetched:
             raise GitSourceError(
                 "source_changed", "The repo changed while Domovoi was fetching it; try again.")
         check_object_sizes(w)
+        check_tree_sizes(w, commit)
         out_dir = w.base / "out"
         out_dir.mkdir()
         zip_path = out_dir / "plugin.zip"
@@ -828,6 +930,10 @@ async def fetch(url: str) -> Fetched:
     from domovoi import executors
 
     src = parse_source(url)
+    if src.host in ("github.com", "www.github.com"):
+        # GitHub links take the installer's GitHub path (repository pin,
+        # release checksums); never git (installer._route_link).
+        raise GitSourceError("github_url_invalid", "Use the GitHub link for a GitHub repo.")
     target = await executors.run("plugins", resolve_target, src)
     return await executors.run("plugins", fetch_archive, src, target)
 
@@ -891,21 +997,26 @@ def is_git_record(record: Any) -> bool:
             and not getattr(record, "bundled", False))
 
 
-def _base(record: Any, src: Source) -> dict[str, Any]:
-    kind, _label = host_label(src.host, egress.is_local_host(src.host))
-    return {"slug": record.slug, "repo": src.display, "origin": "git",
-            "installed": record.version, "checked_at": time.time(),
-            "host_label_kind": kind}
+def _base(record: Any, src: Source, target: Target | None = None) -> dict[str, Any]:
+    """An answer's common part. The host label comes from the same
+    resolution as the install's (:func:`resolve_target`); without one (a
+    refusal before any lookup) there is none."""
+    out = {"slug": record.slug, "repo": src.display, "origin": "git",
+           "installed": record.version, "source_ref": record.source_ref,
+           "checked_at": time.time()}
+    if target is not None:
+        out["host_label_kind"] = target.label_kind
+    return out
 
 
 def judge(record: Any, src: Source, installed_commit: str | None,
-          tags: dict[str, str]) -> dict[str, Any]:
+          tags: dict[str, str], target: Target | None = None) -> dict[str, Any]:
     """The answer for one plugin from its repo's tags (peeled commits):
     decided by commit, newest by semver (pre-releases only for a
     pre-release install)."""
     from domovoi.plugins_runtime.update_check import compare, parse_version, pick_latest
 
-    base = _base(record, src)
+    base = _base(record, src, target)
     installed = parse_version(record.version)
     if installed is None:
         return {**base, "state": "unreachable", "reason": "the installed version isn't x.y.z"}
@@ -929,20 +1040,22 @@ def check_one(record: Any, *, timeout: float = LS_REMOTE_TIMEOUT_SEC) -> dict[st
     parsed = parse_source_ref(record.source_ref)
     if parsed is None:
         return {"slug": record.slug, "origin": "git", "installed": record.version,
+                "source_ref": record.source_ref,
                 "state": "unreachable", "reason": "its link can't be read",
                 "checked_at": time.time()}
     src, commit = parsed
+    target = None
     try:
         target = resolve_target(src)
         tags = list_tags(src, target, timeout=timeout)
     except GitSourceError as e:
         state = "internet_off" if e.code == "internet_off" else "unreachable"
-        return {**_base(record, src), "state": state, "reason": str(e)}
+        return {**_base(record, src, target), "state": state, "reason": str(e)}
     except Exception as e:  # noqa: BLE001 - one plugin's check, never the run
         log.warning("plugin %s: git update check failed: %s", record.slug, type(e).__name__)
-        return {**_base(record, src), "state": "unreachable",
+        return {**_base(record, src, target), "state": "unreachable",
                 "reason": "the repo's answer couldn't be read"}
-    return judge(record, src, commit, tags)
+    return judge(record, src, commit, tags, target)
 
 
 def check_many(records: Iterable[Any], *, deadline_sec: float = CHECK_ALL_DEADLINE_SEC,
@@ -962,6 +1075,7 @@ def check_many(records: Iterable[Any], *, deadline_sec: float = CHECK_ALL_DEADLI
         left = end - time.monotonic()
         if left <= 1:
             out[rec.slug] = {"slug": rec.slug, "origin": "git", "installed": rec.version,
+                             "source_ref": rec.source_ref,
                              "state": "not_checked", "reason": "time ran out",
                              "checked_at": time.time()}
             continue
@@ -982,7 +1096,7 @@ async def run_checks(records: list[Any], *, only_slug: str | None = None) -> dic
         raise CheckRunning()
     chosen = [r for r in records if only_slug is None or r.slug == only_slug]
     async with _lock:
-        found = await executors.run("plugins", check_many, chosen)
+        found = await executors.run("plugin-checks", check_many, chosen)
     RESULTS.update(found)
     return found
 
@@ -994,7 +1108,8 @@ def view(records: Iterable[Any]) -> dict[str, dict[str, Any]]:
         if not is_git_record(rec):
             continue
         prior = RESULTS.get(rec.slug)
-        if prior and prior.get("installed") == rec.version:
+        if (prior and prior.get("installed") == rec.version
+                and prior.get("source_ref") == rec.source_ref):
             out[rec.slug] = dict(prior)
             continue
         parsed = parse_source_ref(rec.source_ref)

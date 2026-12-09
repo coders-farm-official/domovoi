@@ -259,6 +259,8 @@ EXPECTED_C = [
     "transfer.fsckObjects=true", "fetch.fsckObjects=true",
     "submodule.recurse=false", "fetch.recurseSubmodules=false",
     "gc.auto=0", "maintenance.auto=false", "fetch.writeCommitGraph=false",
+    "pack.threads=1", "core.bigFileThreshold=1m", "fetch.unpackLimit=1",
+    "core.packedGitLimit=256m", "core.packedGitWindowSize=32m", "core.deltaBaseCacheLimit=16m",
     "http.curloptResolve=git.example.lan:443:192.168.1.20",
 ]
 
@@ -454,7 +456,9 @@ def test_work_folders_are_removed_and_swept(monkeypatch, tmp_path):
     root = tmp_path / "domovoi-git"
     monkeypatch.setattr(gs, "_workdir_root", lambda: root)
     old = root / "w-left-by-a-kill"
-    old.mkdir(parents=True)
+    root.mkdir(mode=0o700)
+    os.chmod(root, 0o700)
+    old.mkdir()
     os.utime(old, (time.time() - 2 * gs.WORKDIR_SWEEP_AGE_SEC,) * 2)
     fresh = root / "w-running-now"
     fresh.mkdir()
@@ -763,3 +767,196 @@ def test_the_badge_appears_only_after_a_check_and_says_when():
     assert "checked {checkedAgo(u.checked_at)}" in badge
     assert "today at ${hhmm}" in src
     assert "once a day" not in src and "daily check" not in src
+
+
+# ─── review fixes (2026-12-09) ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("url,canonical", [
+    ("https://GitHub.com/acme/plug", "https://github.com/acme/plug"),
+    ("https://github.com:443/acme/plug@v1.2.0", "https://github.com/acme/plug@v1.2.0"),
+    ("https://github.com./acme/plug.git", "https://github.com/acme/plug.git"),
+    ("https://\uff47\uff49\uff54\uff48\uff55\uff42.com/acme/plug", "https://github.com/acme/plug"),
+    ("https://WWW.github.com/acme/plug", "https://github.com/acme/plug"),
+])
+def test_every_spelling_of_github_takes_the_github_path(url, canonical):
+    assert installer._route_link(url) == ("github", canonical)
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com/acme/plug@v1+build",
+    "https://github.com:8443/acme/plug",
+    "https://github.com/acme/plug/tree/main",
+])
+def test_a_github_link_that_cant_be_canonical_is_refused_not_sent_to_git(url):
+    with pytest.raises(installer.InstallError) as ei:
+        installer._route_link(url)
+    assert ei.value.code == "github_url_invalid"
+
+
+def test_other_hosts_take_the_git_path():
+    assert installer._route_link("https://gitlab.com/acme/plug")[0] == "git"
+
+
+async def test_the_git_wrapper_refuses_a_github_host_itself():
+    with pytest.raises(gs.GitSourceError) as ei:
+        await gs.fetch("https://GitHub.com/acme/plug")
+    assert ei.value.code == "github_url_invalid"
+
+
+async def test_a_github_plugin_is_not_upgraded_from_another_host(monkeypatch):
+    @dataclass
+    class Row:
+        slug: str = "weather"
+        install_source: str = "github"
+        bundled: bool = False
+
+    async def get_plugin(slug):
+        return Row()
+
+    async def no_freeze(_op):
+        return None
+
+    def no_git(*a, **k):
+        raise AssertionError("git must not run")
+
+    class Req:
+        headers = {"content-type": "application/json"}
+
+        async def json(self):
+            return {"source_url": "https://gitlab.com/acme/weather@v2.0.0"}
+
+    monkeypatch.setattr(installer.reg, "get_plugin", get_plugin)
+    monkeypatch.setattr(installer, "_require_unfrozen", no_freeze)
+    monkeypatch.setattr(gs, "_exec", no_git)
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as http:
+        await installer.api_upgrade(Req(), "weather")
+    assert http.value.detail["error"]["code"] == "source_change"
+    assert "uninstall it" in http.value.detail["error"]["message"]
+
+
+def test_the_work_root_is_domovois_own(monkeypatch, tmp_path):
+    monkeypatch.setattr(installer, "staging_root", lambda: tmp_path / "plugins" / ".staging")
+    root = gs._safe_root()
+    assert root == tmp_path / "plugins" / ".git-work" and root.is_dir()
+    if os.name == "posix":
+        assert (root.stat().st_mode & 0o777) == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="owner and mode: POSIX")
+def test_a_work_root_open_to_others_is_refused(monkeypatch, tmp_path):
+    monkeypatch.setattr(installer, "staging_root", lambda: tmp_path / "plugins" / ".staging")
+    root = tmp_path / "plugins" / ".git-work"
+    root.mkdir(parents=True)
+    os.chmod(root, 0o777)
+    with pytest.raises(gs.GitSourceError) as ei:
+        gs._safe_root()
+    assert ei.value.code == "source_workdir_unsafe"
+
+
+def test_a_work_root_that_is_a_link_is_refused(monkeypatch, tmp_path):
+    monkeypatch.setattr(installer, "staging_root", lambda: tmp_path / "plugins" / ".staging")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "plugins").mkdir()
+    try:
+        (tmp_path / "plugins" / ".git-work").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("can't make a symlink here")
+    with pytest.raises(gs.GitSourceError) as ei:
+        gs._safe_root()
+    assert ei.value.code == "source_workdir_unsafe"
+    assert gs.sweep_workdirs(max_age=0) == 0  # a link is never swept through
+
+
+def test_port_zero_is_refused_and_the_pin_port_is_the_links():
+    with pytest.raises(gs.GitSourceError):
+        gs.parse_source("https://git.example.lan:0/alex/plug")
+    s = gs.parse_source("https://git.example.lan:8443/alex/plug")
+    assert s.port == 8443 and s.url == "https://git.example.lan:8443/alex/plug"
+
+
+@needs_git
+def test_one_blob_named_by_many_paths_counts_per_path(repo, monkeypatch):
+    work, bare, _ = repo
+    blob = gf._git(work, "hash-object", "-w", "--stdin", stdin=b"x" * (100 * 1024))
+    for i in range(40):
+        gf._git(work, "update-index", "--add", "--cacheinfo", f"100644,{blob},copies/c{i}.txt")
+    gf._git(work, "commit", "--quiet", "-m", "copies")
+    gf.tag(work, "v3.0.0")
+    gf.push_all(work, bare)
+    monkeypatch.setattr(installer, "MAX_EXTRACTED_BYTES", 1024 * 1024)
+    archived: list[list[str]] = []
+    real = gs._exec
+
+    def spy(argv, env, cwd, **kw):
+        if "archive" in argv:
+            archived.append(argv)
+        return real(argv, env, cwd, **kw)
+    monkeypatch.setattr(gs, "_exec", spy)
+    with pytest.raises(gs.GitSourceError) as ei:
+        gs.fetch_archive(gs.parse_source(LAN_URL + "@v3.0.0"), _lan_target())
+    assert ei.value.code == "source_too_large"
+    assert archived == []
+
+
+def test_git_gets_a_memory_limit_on_linux(monkeypatch):
+    import types
+
+    calls = []
+    fake = types.SimpleNamespace(RLIMIT_AS=9, prlimit=lambda pid, which, lim: calls.append((pid, which, lim)))
+    monkeypatch.setitem(sys.modules, "resource", fake)
+    monkeypatch.setattr(gs.sys, "platform", "linux")
+    gs._limit_memory(1234)
+    assert calls == [(1234, 9, (gs.GIT_ADDRESS_SPACE_BYTES, gs.GIT_ADDRESS_SPACE_BYTES))]
+
+
+def test_work_folders_are_swept_at_start(monkeypatch, tmp_path):
+    import inspect
+
+    from domovoi import main
+
+    root = tmp_path / "git-work"
+    root.mkdir()
+    (root / "w-left").mkdir()
+    monkeypatch.setattr(gs, "_workdir_root", lambda: root)
+    gs.sweep_at_start()
+    assert list(root.iterdir()) == []
+    src = inspect.getsource(main.lifespan)
+    assert "git_source.sweep_at_start()" in src
+    assert src.index("git_source.sweep_at_start()") < src.index("yield")
+
+
+def test_an_answer_for_another_link_is_not_shown(monkeypatch):
+    old = Rec("demo", "1.0.0", f"{LAN_URL}@v1.0.0#{'a' * 40}")
+    monkeypatch.setattr(gs, "RESULTS", {"demo": {"slug": "demo", "origin": "git", "installed": "1.0.0",
+                                                 "source_ref": old.source_ref,
+                                                 "state": "update_available"}})
+    assert gs.view([old])["demo"]["state"] == "update_available"
+    moved = Rec("demo", "1.0.0", f"https://git.example.lan/bob/plug@v1.0.0#{'b' * 40}")
+    assert gs.view([moved])["demo"]["state"] == "not_checked"
+
+
+def test_the_check_labels_the_host_as_the_install_did(monkeypatch):
+    _resolver(monkeypatch, {"code.example.com": ["10.0.0.5"]})
+    monkeypatch.setattr(gs, "list_tags", lambda src, target, timeout: {"v1.0.0": "a" * 40})
+    with egress.override_policy("always"):
+        u = gs.check_one(Rec("demo", "1.0.0", f"{PUBLIC_URL}@v1.0.0#{'a' * 40}"))
+    assert u["host_label_kind"] == "lan"  # resolved, as on the trust screen
+
+
+async def test_check_all_runs_in_its_own_single_worker(monkeypatch):
+    from domovoi import executors
+
+    seen = []
+
+    async def fake_run(name, func, *a, **k):
+        seen.append(name)
+        return {}
+
+    monkeypatch.setattr(executors, "run", fake_run)
+    monkeypatch.setattr(gs, "_lock", None)
+    await gs.run_checks([])
+    assert seen == ["plugin-checks"] and executors.POOL_SIZES["plugin-checks"] == 1
