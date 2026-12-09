@@ -301,7 +301,7 @@ async def test_a_friends_status_is_kept_without_addresses(house) -> None:
     assert set(__import__("json").loads(raw[0])) == {"flags", "router", "nat", "helper"}
 
 
-async def test_a_status_that_cant_go_is_tried_again_with_backoff(house, monkeypatch) -> None:
+async def test_a_status_that_cant_go_is_tried_again_with_backoff(house, monkeypatch, caplog) -> None:
     """r18: right after a restart (Tor not up yet) the STATUS failed
     "Unreachable" and was never sent again; the friend kept an old "off"."""
     from domovoi.friend_houses import connect as fc
@@ -323,10 +323,13 @@ async def test_a_status_that_cant_go_is_tried_again_with_backoff(house, monkeypa
                 raise fc.Unreachable("Tor isn't up yet")
 
     monkeypatch.setattr(ds, "_Signal", Flaky)
+    caplog.set_level(logging.INFO)
     await ds.send_status("fthem", force=True)
     while spawned:
         await spawned.pop(0)
     assert tries["n"] == 3 and _sent(dw.Type.STATUS)      # the third try went
+    # r20: measurable, without addresses.
+    assert "fast transfer: status to The Smiths sent after 3 tries" in caplog.text
     assert "fthem" in ds._STATUS_SENT
     # Never forever: a friend that stays unreachable stops after the last wait.
     tries["n"] = -100
