@@ -4,7 +4,7 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
-## Unreleased — security fixes from the 1.5.1 review, Windows Setup follow-ups
+## Unreleased — security fixes from the 1.5.1 review, plugin checks, Windows Setup follow-ups
 
 Hardening from the review of 1.5.1 (all rated Low, no known misuse):
 
@@ -31,6 +31,24 @@ Hardening from the review of 1.5.1 (all rated Low, no known misuse):
   ends in the wake word.
 - **Plugin settings** refuse a number that isn't finite, and two first
   starts at once can't create two server identities.
+- **An admin can say no to all waiting "Someone new" asks at once**
+  (Settings → Phones & browsers), and the per-address limit is counted
+  before anything is stored, so a burst can't slip past it.
+- **Plugins are checked at every load.** An installed plugin's files are
+  fingerprinted when it's installed and checked each time it loads (core
+  and dashboard); a plugin whose files changed doesn't load and says why.
+  A plugin can't ship a top-level Python file that shadows another module,
+  every path its manifest names must stay inside it, and an install staged
+  but never confirmed is removed after a day. A plugin installed before
+  this records its files at its first load.
+- **A plugin install that can't reach GitHub** says so (`github_unreachable`)
+  instead of failing with a server error.
+- **Downloading many Documents at once** builds the zip on disk, not in
+  memory.
+- **The dashboard loads React's production build** (the same version), so
+  pages are lighter and faster.
+- **The phone apps' Tor library** lists serde_json 1.0.157 (three
+  advisories); the rebuilt library ships with the next app release.
 
 Windows Setup:
 
@@ -44,6 +62,10 @@ Windows Setup:
   preselected.
 - Firewall rules an uninstall couldn't remove are removed at the next
   restart.
+- The tray icon can't start again in the middle of an uninstall and leave
+  its file behind.
+- The kept folder offered first is the newest by its data, not by its
+  name, and a small one shows its size in MB.
 
 ## 2026-12-07 — 1.5.1
 
