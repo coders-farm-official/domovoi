@@ -58,6 +58,7 @@ import itertools
 import logging
 import random
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Protocol
@@ -72,6 +73,7 @@ MAIL_TABLES_PER_PLAYER = 8       # by-mail tables one player may host
 MAIL_TABLES_PER_SOURCE = 16      # ... and one device (its address) may open
 CODE_TRIES = 64                  # room codes tried before giving up
 TICK_FAILS_MAX = 5               # a table whose tick fails this many times in a row is closed
+SEED_BITS = 128                  # a deal's seed: never fewer (R8-MAIN151-2)
 PIC_REF_MIN = 8 * 1024           # a picture (data URL) this long or longer goes to a page once, then by reference
 PIC_IDS_MAX = 512                # pictures the hub remembers an id for
 PIC_IDS_BYTES = 32 * 1024 * 1024  # ... and at most this much of them in all (the oldest go first)
@@ -327,6 +329,7 @@ class Hub:
         self.wall = wall
         self.store = store                     # keeps by-mail tables (store.py)
         self.rng = rng or random.Random()
+        self._seed_rng = rng                   # a test's own, for repeatable deals
         self.conns: dict[int, Conn] = {}
         self.profiles: dict[str, Profile] = {}
         self.rooms: dict[str, Room] = {}
@@ -835,7 +838,16 @@ class Hub:
             self.link.begin_deal(room, houses)
             self.send_local(pid, {"t": "notice", "message": "shuffling with your friends' houses…"})
             return
-        self.finish_start(room, self.rng.randrange(1 << 30))
+        self.finish_start(room, self._fresh_seed())
+
+    def _fresh_seed(self) -> int:
+        """A deal's seed: 128 bits from ``secrets`` (a test's own rng when it
+        passed one). Every game shuffles from it, so a seed small enough to
+        try them all lets a player read every hand from their own
+        (R8-MAIN151-2)."""
+        if self._seed_rng is not None:
+            return self._seed_rng.getrandbits(SEED_BITS)
+        return secrets.randbits(SEED_BITS)
 
     def finish_start(self, room: Room, seed: int) -> None:
         players = [self.profiles[s].public() for s in room.seats]
@@ -1083,7 +1095,8 @@ class Hub:
             "seats": [{"id": s, **{k: v for k, v in self.profiles[s].public().items() if k in ("name", "color", "icon")},
                        **({"key": self.keys[s]} if s in self.keys else {})}
                       for s in room.seats if s in self.profiles],
-            "options": room.options, "seed": room.seed, "events": room.events,
+            "options": room.options, "seed": None if room.seed is None else str(room.seed),
+            "events": room.events,
             "afk": sorted(room.afk), "resigned": sorted(room.resigned), "revealed": room.revealed,
             "deal": ({"secret": room.deal["secret"].hex(), "secrets": [x.hex() for x in room.deal["secrets"]]}
                      if room.deal else None),

@@ -22,6 +22,7 @@ field is written.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -60,11 +61,16 @@ def number_range(spec: "FieldSpec") -> tuple[float | None, float | None]:
     search_max_results -5 and an SDR port of 99999 were all applied)."""
     if spec.kind not in ("int", "float"):
         return None, None
-    lo, hi = spec.min, spec.max
+    # A NaN bound counts as not declared (nothing compares with NaN, so it
+    # would let every value through); an infinite one as no limit on that
+    # side. Either way the bounds handed on are finite (R8-MAIN151-8).
+    lo_declared = spec.min is not None and not math.isnan(spec.min)
+    lo = spec.min if lo_declared and math.isfinite(spec.min) else None
+    hi = spec.max if spec.max is not None and math.isfinite(spec.max) else None
     if spec.name.endswith("_port"):
         lo = PORT_RANGE[0] if lo is None else lo
         hi = PORT_RANGE[1] if hi is None else hi
-    elif lo is None:
+    elif not lo_declared:
         lo = 0.0
     return lo, hi
 
@@ -261,10 +267,13 @@ class PluginConfigRegistry:
         # refused by field before anything applies.
         for name in changes:
             lo, hi = number_range(spec_by_name[name])
-            if lo is None and hi is None:
-                continue
             got = getattr(new_instance, name)
             if isinstance(got, bool) or not isinstance(got, (int, float)):
+                continue
+            if spec_by_name[name].kind in ("int", "float") and not math.isfinite(got):
+                # NaN passes every comparison below; inf passes a missing max.
+                raise ConfigFieldRejected(name, "must be a number")
+            if lo is None and hi is None:
                 continue
             if (lo is not None and got < lo) or (hi is not None and got > hi):
                 if hi is None:

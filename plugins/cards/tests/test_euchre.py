@@ -265,6 +265,31 @@ def test_session_two_people_are_partners_and_moves_go_through() -> None:
     assert not EuchreGame().create(two, {}, 2).deal_matches(s.view("a"), "a")
 
 
+def test_deal_id_is_keyed_so_the_cards_alone_do_not_give_it() -> None:
+    """R8-MAIN151-2: the fingerprint can't be recomputed from the dealt
+    cards (an unkeyed hash of a 24-card deal is brute-forceable from one's
+    own hand), yet the same seed still deals the same fingerprint."""
+    import hashlib
+    import json
+
+    two = [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}]
+    s = EuchreGame().create(two, {}, 7)
+    g = s.engine
+    did = s.view("a")["deal_id"]
+    assert did == g.deal_id() and len(did) == 16
+    assert did != hashlib.sha256(json.dumps(g.dealt).encode()).hexdigest()[:16]
+    # Two engines dealt the very same cards under different keys disagree.
+    other = EuchreGame().create(two, {}, 7).engine
+    other._deal_key = b"another table"
+    assert other.dealt == g.dealt and other.deal_id() != did
+    # No seed: a key of its own, never one an outsider can name.
+    unseeded = eu.Euchre([("a", "A", False), ("b", "B", True), ("c", "C", True), ("d", "D", True)])
+    assert len(unseeded._deal_key) == 32
+    # The friend-house check (same seed, fresh session) still matches.
+    assert EuchreGame().create(two, {}, 7).deal_matches(s.view("a"), "a")
+    assert EuchreGame.online_version == 2
+
+
 def test_a_player_who_leaves_is_played_for() -> None:
     s = EuchreGame().create([{"id": "a", "name": "A"}, {"id": "b", "name": "B"},
                              {"id": "c", "name": "C"}, {"id": "d", "name": "D"}], {}, 5)

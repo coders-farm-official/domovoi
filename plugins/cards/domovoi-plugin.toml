@@ -1,7 +1,7 @@
 [plugin]
 slug = "cards"
 name = "Cards"
-version = "0.3.0"
+version = "0.3.1"
 publisher = "Coders Farm"
 license = "MIT"
 description = "Household card games for players on the same network: Countdown, Go Fish, Spades, Euchre, and Klondike and FreeCell solitaire."
