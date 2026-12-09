@@ -647,6 +647,7 @@ async def _start_helper(port: int) -> "HelperProc | None":
     checkout, say) count as not installed: the pinned ones are downloaded
     (with the same wait after a failure) and the start is tried once more."""
     from domovoi.friend_houses import direct_runtime as drt
+    from domovoi.friend_houses.image_policy import NeedsDownload
     from domovoi.friend_houses.tor_runtime import DockerFailed
 
     for tries_left in (1, 0):
@@ -664,6 +665,14 @@ async def _start_helper(port: int) -> "HelperProc | None":
                 continue
             _STATE["problem"] = "not_installed"
             _note_firewall(False, port)
+            return None
+        except NeedsDownload as e:
+            # No image, and building one needs a download the internet
+            # setting doesn't allow: said plainly, not retried until the
+            # setting changes (a reconcile follows that).
+            await h.stop()
+            log.warning("fast transfer: %s", e)
+            _STATE["problem"] = "needs_download"
             return None
         except (DockerFailed, OSError, HelperDown, asyncio.TimeoutError) as e:
             log.warning("fast transfer: the helper couldn't start (%s)", type(e).__name__)

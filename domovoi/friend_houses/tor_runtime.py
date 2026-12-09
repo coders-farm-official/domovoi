@@ -177,14 +177,18 @@ async def image_info() -> ImageInfo | None:
     return ImageInfo(image_id, sha or None, _parse_created(created))
 
 
-async def build_image() -> str:
+async def build_image(*, refresh: bool = True, offline: bool = False) -> str:
     """Build the image from Dockerfile.tor (no build context: the file is
-    piped in). Returns the new image ID. Needs the internet (apt)."""
+    piped in). Returns the new image ID. ``refresh`` (the monthly one):
+    ``--pull --no-cache``, so apt runs again, or tor stays at its first
+    build's version for ever (audit R6 FH-13); otherwise Docker's cache is
+    used (domovoi/friend_houses/image_policy.py)."""
+    from domovoi.friend_houses import image_policy
+
     sha = dockerfile_sha()
     rc, _, err = await _docker(
-        # --no-cache: the monthly rebuild must run apt again, or tor stays
-        # at its first build's version for ever (audit R6 FH-13).
-        "build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label", f"{DOCKERFILE_LABEL}={sha}", "-",
+        "build", *image_policy.build_flags(refresh=refresh, offline=offline), "-t", IMAGE_TAG,
+        "--label", f"{DOCKERFILE_LABEL}={sha}", "-",
         timeout=BUILD_TIMEOUT_SEC, stdin=DOCKERFILE.read_bytes(),
     )
     if rc != 0:
@@ -225,10 +229,16 @@ async def _adopt(image_id: str) -> None:
 
 
 async def ensure_image() -> str:
-    """The image ID to run, building or rebuilding it when needed."""
+    """The image ID to run, building or rebuilding it when needed
+    (domovoi/friend_houses/image_policy.py: inputs changed or none here: a
+    cached build; due for its monthly refresh: ``--pull --no-cache`` when
+    the internet answer allows, the current image kept when it can't)."""
+    from domovoi.friend_houses import image_policy
+
     info = await image_info()
     reason = "it isn't built yet" if info is None else info.stale()
-    if reason is None:
+    age_only = info is not None and info.dockerfile_sha == dockerfile_sha() and reason is not None
+    if reason is None or age_only:
         assert info is not None
         # Reused when it is the image this house built (recorded for
         # the container guard): one that arrived under the tag some other
@@ -242,8 +252,6 @@ async def ensure_image() -> str:
                         "the Tor container is left as it is", e)
             raise DockerFailed("the record of the Friend Houses Tor image can't be read, so nothing "
                                "was started or replaced; it is tried again later") from None
-        if recorded == info.image_id:
-            return info.image_id
         if recorded is None:
             # Nothing on record at all (a house from before the record, or
             # one whose record was lost): this image is adopted once, as the
@@ -253,17 +261,33 @@ async def ensure_image() -> str:
             # can't leave one here: its archives load under their own names
             # only (apply-update.sh / provision.sh).
             await _adopt(info.image_id)
-            return info.image_id
+            recorded = info.image_id
+        if recorded == info.image_id:
+            if not age_only:
+                return info.image_id
+            # Right but due for its monthly refresh: kept if that can't run.
+            log.info("refreshing the Friend Houses Tor image: %s", reason)
+            image_id = await image_policy.build("the Friend Houses Tor image", build_image,
+                                                dockerfile=DOCKERFILE.read_bytes(), current=info.image_id,
+                                                refresh=True)
+            if image_id != info.image_id:
+                await _note_built(image_id)
+            return image_id
         reason = "the image under its tag isn't the one this house built"
     log.info("building the Friend Houses Tor image: %s", reason)
-    image_id = await build_image()
+    image_id = await image_policy.build("the Friend Houses Tor image", build_image,
+                                        dockerfile=DOCKERFILE.read_bytes())
+    await _note_built(image_id)
+    return image_id
+
+
+async def _note_built(image_id: str) -> None:
     try:
         from domovoi.container_guard.engine import note_tor_image
 
         await note_tor_image(image_id)
     except Exception as e:  # noqa: BLE001 — the guard is told best-effort
         log.warning("the Tor image wasn't recorded for the container guard: %s", e)
-    return image_id
 
 
 # The network is ONE, shared by every Domovoi house on this Docker, and

@@ -211,11 +211,16 @@ async def image_info(ref: str = IMAGE_TAG) -> ImageInfo | None:
     return ImageInfo(image_id, sha or None, _parse_created(created))
 
 
-def build_args(sha: str, iidfile: str | None = None) -> list[str]:
+def build_args(sha: str, iidfile: str | None = None, *, refresh: bool = True, offline: bool = False) -> list[str]:
     """``--iidfile``: Docker writes the exact ID it built there, so the core
-    records its own image even when another build moves the tag meanwhile."""
+    records its own image even when another build moves the tag meanwhile.
+    ``refresh`` (the monthly one): ``--pull --no-cache`` so apt runs again;
+    otherwise Docker's cache (domovoi/friend_houses/image_policy.py)."""
+    from domovoi.friend_houses import image_policy
+
     extra = ["--iidfile", iidfile] if iidfile else []
-    return ["build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={sha}", *extra, "-"]
+    return ["build", *image_policy.build_flags(refresh=refresh, offline=offline), "-t", IMAGE_TAG,
+            "--label", f"{BUILD_LABEL}={sha}", *extra, "-"]
 
 
 async def _note(image_id: str) -> None:
@@ -253,7 +258,17 @@ async def ensure_image() -> str:
         return await _ensure_image()
 
 
+WHAT = "the fast-transfer helper"
+
+
 async def _ensure_image() -> str:
+    """(domovoi/friend_houses/image_policy.py) Built when it isn't here or
+    its inputs (Dockerfile, sources, the pinned modules tar) changed, from
+    Docker's cache; refreshed monthly with ``--pull --no-cache`` when the
+    internet answer allows, the current image kept when that can't run. A
+    restart never rebuilds by itself."""
+    from domovoi.friend_houses import image_policy
+
     context = context_tar()
     want = build_sha(context)
     try:
@@ -261,34 +276,48 @@ async def _ensure_image() -> str:
     except RecordUnreadable:
         raise DockerFailed("the record of the fast-transfer helper image can't be read, so nothing "
                            "was started; it is tried again later") from None
+    current: ImageInfo | None = None
     if recorded:
         mine = await image_info(recorded)
-        if mine is not None and mine.stale(want=want) is None:
-            return mine.image_id  # this house's own build, by its ID, whatever the tag says now
-        reason = str(mine.stale(want=want)) if mine is not None else "this house's image is gone"
+        if mine is not None and mine.build_sha == want:
+            current = mine  # this house's own build, by its ID, whatever the tag says now
+        reason = "the helper's code changed" if mine is not None else "this house's image is gone"
     else:
         info = await image_info()
-        if info is not None and info.stale(want=want) is None:
+        if info is not None and info.build_sha == want:
             # No record yet (the guard's first sight): the current image is adopted.
             await _note(info.image_id)
-            return info.image_id
-        reason = "it isn't built yet" if info is None else str(info.stale(want=want))
+            current = info
+        reason = "it isn't built yet" if info is None else "the helper's code changed"
+
+    async def run(*, refresh: bool, offline: bool) -> str:
+        with tempfile.TemporaryDirectory(prefix="fh-direct-build-") as tmp:
+            iid = Path(tmp) / "iid"
+            rc, _, err = await _docker(*build_args(want, str(iid), refresh=refresh, offline=offline),
+                                       timeout=BUILD_TIMEOUT_SEC, stdin=context)
+            if rc != 0:
+                last = err.strip().splitlines()[-1:] if err.strip() else []
+                raise DockerFailed("building the fast-transfer helper failed"
+                                   + (": " + last[0][:200] if last else ""))
+            try:
+                image_id = iid.read_text(encoding="ascii").strip()
+            except OSError:
+                image_id = ""
+        built = await image_info(image_id) if image_id else None
+        if built is None or built.build_sha != want:
+            raise DockerFailed("the fast-transfer helper was built but can't be found")
+        await _note(built.image_id)
+        return built.image_id
+
+    if current is not None:
+        if not image_policy.refresh_due(current.created):
+            return current.image_id
+        log.info("refreshing the fast-transfer helper image (monthly: Debian's updates)")
+        return await image_policy.build(WHAT, run, dockerfile=DOCKERFILE.read_bytes(), current=current.image_id,
+                                        refresh=True, sentence=image_policy.NEEDS_DOWNLOAD)
     log.info("building the fast-transfer helper image: %s", reason)
-    with tempfile.TemporaryDirectory(prefix="fh-direct-build-") as tmp:
-        iid = Path(tmp) / "iid"
-        rc, _, err = await _docker(*build_args(want, str(iid)), timeout=BUILD_TIMEOUT_SEC, stdin=context)
-        if rc != 0:
-            last = err.strip().splitlines()[-1:] if err.strip() else []
-            raise DockerFailed("building the fast-transfer helper failed" + (": " + last[0][:200] if last else ""))
-        try:
-            image_id = iid.read_text(encoding="ascii").strip()
-        except OSError:
-            image_id = ""
-    built = await image_info(image_id) if image_id else None
-    if built is None or built.build_sha != want:
-        raise DockerFailed("the fast-transfer helper was built but can't be found")
-    await _note(built.image_id)
-    return built.image_id
+    return await image_policy.build(WHAT, run, dockerfile=DOCKERFILE.read_bytes(),
+                                    sentence=image_policy.NEEDS_DOWNLOAD)
 
 
 def run_args(*, image_id: str, outbox: Path, inbox: Path, port: int) -> list[str]:
