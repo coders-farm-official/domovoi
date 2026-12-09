@@ -211,6 +211,17 @@ public enum FileStrings {
     public static func ownCopyDone(_ name: String) -> String { "Your own copy: \(name)" }
     public static func ownCopyFailed(_ why: String) -> String { "couldn’t make your own copy: \(why)" }
     public static func importFailed(_ why: String) -> String { "import failed: \(why)" }
+
+    /// Before a received program is opened (Testing 160, FS-1): asked every
+    /// time, then the raw file is handed over.
+    public static let openAnywayTitle = "Open it anyway?"
+    public static let openAnyway = "Open anyway"
+    public static let openAnywayCancel = "cancel"
+    /// Android's words (`FhShareWords.openAnywayBody`).
+    public static func openAnywayExplain(name: String, friend: String?) -> String {
+        let from = friend.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? "a friend house"
+        return "“\(name)” came from \(from), and it looks like a program. Only open it if you expected it."
+    }
     public static func importing(_ name: String, into library: String) -> String {
         "importing \"\(name)\" → \(library)…"
     }

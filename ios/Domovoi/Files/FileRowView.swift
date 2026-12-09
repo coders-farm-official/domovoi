@@ -57,6 +57,9 @@ struct FileRowView: View {
     /// "Make my own copy?" is showing for this row.
     @State private var askingOwnCopy = false
 
+    /// "Open it anyway?" is showing: a received program was tapped.
+    @State private var askingOpenAnyway = false
+
     var body: some View {
         HStack(spacing: 8) {
             if let action = tappable {
@@ -88,6 +91,14 @@ struct FileRowView: View {
         } message: {
             Text(verbatim: FileStrings.ownCopyExplain)
         }
+        // A file from a friend house the server flags as a program: asked
+        // every time, then the raw file is handed over (Testing 160, FS-1).
+        .alert(Text(verbatim: FileStrings.openAnywayTitle), isPresented: $askingOpenAnyway) {
+            Button(FileStrings.openAnyway) { files.tapped(entry) }
+            Button(FileStrings.openAnywayCancel, role: .cancel) {}
+        } message: {
+            Text(verbatim: FileStrings.openAnywayExplain(name: entry.displayTitle, friend: entry.fromFriend))
+        }
     }
 
     /// Whether this row opens a document editor. One question, asked once —
@@ -104,7 +115,9 @@ struct FileRowView: View {
     }
 
     private func tap() {
-        if edits, let onEdit {
+        if files.asksBeforeOpening(entry) {
+            askingOpenAnyway = true
+        } else if edits, let onEdit {
             onEdit(entry)
         } else {
             files.tapped(entry)

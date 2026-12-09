@@ -52,7 +52,12 @@ public final class KidsListenModel {
 
     // MARK: - what the screens read
 
-    public private(set) var state: State = .idle
+    public private(set) var state: State = .idle {
+        didSet {
+            if state == .live, oldValue != .live { rereadLog() }
+            if oldValue.isBusy, !state.isBusy { rereadLog(); rereadLog(after: Self.logSettle) }
+        }
+    }
     /// The room being listened to (or last listened to).
     public private(set) var room: KidsRoom?
     public private(set) var talkBackMuted = true
@@ -193,6 +198,26 @@ public final class KidsListenModel {
         logNote = nil
         log = parsed.entries
     }
+
+    /// How long after an end the log is read a second time: the house may
+    /// write the end just after the phone hears it (Android's `SETTLE_MS`).
+    static let logSettle: Duration = .seconds(2)
+
+    /// The listen log is read again when a listen-in goes live (its
+    /// "listening now" line), when it ends, and once more a moment later
+    /// (Testing 160, K-2). Not once the model was put down (``abandon()``
+    /// leaves it `.idle`): that house is no longer this one's.
+    private func rereadLog(after delay: Duration? = nil) {
+        let epoch = logEpoch
+        Task { @MainActor [weak self] in
+            if let delay { try? await Task.sleep(for: delay) }
+            guard let self, self.logEpoch == epoch else { return }
+            await self.loadLog()
+        }
+    }
+
+    /// Moved on by ``abandon()``: a log read asked for before it is dropped.
+    @ObservationIgnored private var logEpoch = 0
 
     /// One read as the admin signed in here, or nil (no session, another
     /// server, or the read failed).
@@ -476,6 +501,8 @@ public final class KidsListenModel {
         logHidden = false
         logNote = nil
         logLoaded = false
+        // After `end()`, whose own end asked for log reads: those are dropped.
+        logEpoch += 1
     }
 
     // MARK: - teardown
