@@ -64,9 +64,13 @@ def records_root(installed: Path) -> Path:
 
 
 def _record_path(installed: Path, slug: str) -> Path:
-    if not _SLUG_RE.match(slug or ""):
+    if not isinstance(slug, str) or not _SLUG_RE.fullmatch(slug):
         raise ValueError(f"invalid plugin slug {slug!r}")
-    return records_root(installed) / f"{slug}.json"
+    base = records_root(installed)
+    path = (base / f"{slug}.json").resolve()
+    if not path.is_relative_to(base.resolve()):
+        raise ValueError(f"plugin slug {slug!r} names a path outside the records folder")
+    return path
 
 
 def installed_tree_hash(root: Path) -> str:
