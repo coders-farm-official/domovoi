@@ -76,12 +76,25 @@ KIND_PLUGIN = 3
 # domovoi/friend_houses/share_wire.py's, signed under CTX_SHARE. Its own
 # budget (DIRECT signalling's), never people's messages'.
 KIND_SHARE = 4
-# "This house removed you as a friend" (1.6.0, goodbye.py): a one-byte body
-# (version 1), signed under CTX_UNFRIEND. Sent only to a house whose CAPS
+# "This house removed you as a friend" (1.6.0, goodbye.py): version 2, then
+# the 16-byte tag of the friendship it ends (goodbye.friendship_tag; r20: a
+# notice resent after the two houses became friends again ended the new
+# friendship), signed under CTX_UNFRIEND. Sent only to a house whose CAPS
 # said the feature word core_unfriend (plugin_wire.FEATURE_UNFRIEND), and
 # taken only after such a CAPS on the connection.
 KIND_UNFRIEND = 5
-UNFRIEND_BODY = b"\x01"
+UNFRIEND_VERSION = 2
+UNFRIEND_TAG_BYTES = 16
+
+
+def unfriend_body(tag: bytes) -> bytes:
+    if len(tag) != UNFRIEND_TAG_BYTES:
+        raise ValueError("a friendship tag is 16 bytes")
+    return bytes([UNFRIEND_VERSION]) + tag
+
+
+def is_unfriend_body(body: bytes) -> bool:
+    return len(body) == 1 + UNFRIEND_TAG_BYTES and body[0] == UNFRIEND_VERSION
 KINDS = frozenset({KIND_TEXT, KIND_SPACE, KIND_PLUGIN, KIND_SHARE, KIND_UNFRIEND})
 #: The kinds that are people's messages and lists (the 60-an-hour budget).
 PEOPLE_KINDS = frozenset({KIND_TEXT, KIND_SPACE})
@@ -329,8 +342,8 @@ def signed(keys: fid.HouseKeys, *, kind: int, to: bytes, body: bytes, epoch: byt
         parse_plugin_body(body)
     if kind == KIND_SHARE:
         _check_share(body)
-    if kind == KIND_UNFRIEND and body != UNFRIEND_BODY:
-        raise ValueError("a removal notice's body is its version only")
+    if kind == KIND_UNFRIEND and not is_unfriend_body(body):
+        raise ValueError("a removal notice's body is its version and the friendship's tag")
     if msg_id is not None and len(msg_id) != 16:
         raise ValueError("msg_id is 16 bytes")
     draft = Envelope(kind, keys.house_key, to, msg_id or secrets.token_bytes(16), epoch, seq,
@@ -371,7 +384,7 @@ def parse(data: bytes, *, sender: bytes, recipient: bytes) -> Envelope:
         parse_plugin_body(body)  # kind-specific bounds (review D12)
     elif kind == KIND_SHARE:
         _check_share(body)
-    elif kind == KIND_UNFRIEND and body != UNFRIEND_BODY:
+    elif kind == KIND_UNFRIEND and not is_unfriend_body(body):
         raise BadEnvelope("removal notice body")
     return Envelope(kind, frm, to, msg_id, epoch, seq, sent_at, body, signature)
 

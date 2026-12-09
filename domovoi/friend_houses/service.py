@@ -346,6 +346,11 @@ class _Peer:
     # (goodbye.py): only the client key to reach it is kept; it can't reach
     # this house, and the listener doesn't know it.
     outbound_only: bool = False
+    # ...unless the notice waits for its word (removed before its CAPS
+    # came, r20): then it may call this house for CAPS and PING only (the
+    # listener's "leaving" entry), with its pins (pinned, commit, v2).
+    leaving: bool = False
+    leaving_pins: tuple = (False, None, False)
 
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
@@ -364,9 +369,16 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
     from domovoi.friend_houses import goodbye
 
     current = {p.house_key for p in peers}
-    peers += [_Peer("bye" + bytes(h).hex()[:24], b"", bytes(rp), bytes(ok), bytes(sk), bytes(h), False,
-                    outbound_only=True)
-              for h, sk, ok, rp in await goodbye.pending_houses() if bytes(h) not in current]
+    for g in await goodbye.pending_houses():
+        if bytes(g["house_key"]) in current:
+            continue
+        leaving = not g["word_known"] and g["reach_public"] is not None
+        peers.append(_Peer(
+            "bye" + bytes(g["house_key"]).hex()[:24], bytes(g["reach_public"]) if leaving else b"",
+            bytes(g["reach_private"]), bytes(g["onion_key"]), bytes(g["session_key"]), bytes(g["house_key"]),
+            False, outbound_only=not leaving, leaving=leaving,
+            leaving_pins=(bool(g["pq_pinned"]), bytes(g["pq_commit"]) if g["pq_commit"] else None,
+                          bool(g["v2_seen"]))))
     return peers, {i["id"]: i["expires_at"].timestamp() for i in invites}
 
 
@@ -904,9 +916,17 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None)
     pins = pins or {}
     for p in sorted((p for p in peers if not p.outbound_only), key=lambda p: not p.pending):  # pending first
         entry: dict[str, Any] = {"house": p.house_key.hex(), "pending": p.pending,
-                                 "apps": [] if p.pending else sorted(set(p.apps))}
+                                 "apps": [] if p.pending or p.leaving else sorted(set(p.apps))}
         f = pins.get(p.session_key) if not p.pending else None
-        if f is not None:
+        if p.leaving:
+            # Removed, its notice waiting for its word: CAPS and PING only,
+            # called the way it was pinned.
+            entry["leaving"] = True
+            pinned, commit, v2 = p.leaving_pins
+            entry["pq"], entry["v2"] = bool(pinned), bool(v2)
+            if commit is not None:
+                entry["commit"] = commit.hex()
+        elif f is not None:
             entry["pq"] = f.pinned
             entry["v2"] = f.statement_version >= fid.STATEMENT_V2
             if f.pq_commit is not None:
@@ -955,7 +975,8 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                         type(e).__name__)
             pins, versions = _LAST_PINS["pins"], {}
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
-                       p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only)
+                       p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
+                       p.leaving, p.leaving_pins)
                  for p in peers]
         folder = _write_friend_list(peers, pins)
         _write_invites(invites, versions)
@@ -1401,6 +1422,9 @@ def _on_caps(event: dict) -> None:
     from domovoi.friend_houses import plugin_mail
 
     plugin_mail.on_caps_event(house, proto, slugs, epoch)  # persisted: peer_proto, peer_caps (L8)
+    from domovoi.friend_houses import goodbye
+
+    spawn(goodbye.on_caps(house, slugs), "friend-houses-goodbye-word")  # a notice waiting for its word
     if proto >= fs.PROTO_DIRECT:
         from domovoi.friend_houses import direct_service
 

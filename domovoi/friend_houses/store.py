@@ -88,6 +88,9 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
          "c": code, "by": added_by, "sv": pq["statement_version"], "pc": pq["pq_commit"],
          "pin": bool(pq["pinned"] or pinned)},
     )
+    # A new friendship with a house drops any removal notice still queued
+    # for it (r20: a resent notice ended the new friendship).
+    await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})
 
 
 async def delete_friend(s: AsyncSession, friend_id: str) -> bool:

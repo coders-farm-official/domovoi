@@ -34,6 +34,7 @@ Every route that reaches this is admin-only, GETs included (finding 10).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import time
@@ -525,8 +526,33 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
         return False
     async with _db() as s:
         await store.delete_request(s, row["id"])  # the gift is gone with it
+        friend_row = await store.friend_by_house(s, statement.house_key)
     log.info("Friend Houses: the accept reached the new friend")
+    if friend_row is not None:
+        _caps_soon(friend_row.id, delay=CAPS_AFTER_ACCEPT_SEC)
     return True
+
+
+#: The accepting house's CAPS waits this long after its accept arrived, so
+#: the asking house has made it a friend in its listener first.
+CAPS_AFTER_ACCEPT_SEC = 10.0
+
+
+def _caps_soon(friend_id: str, *, delay: float = 0.0) -> None:
+    """This house's CAPS (with its feature words) to a brand-new friend now,
+    not at the next 5-minute pass (Testing r20: the word took 42 s to 4
+    minutes, and a removal in those first minutes sent nothing)."""
+    from domovoi.friend_houses import plugin_sender
+
+    async def go() -> None:
+        if delay:
+            await asyncio.sleep(delay)
+        plugin_sender.wake(friend_id)
+
+    try:
+        _service().spawn(go(), "friend-houses-caps-new-friend")
+    except Exception:  # noqa: BLE001 — the 5-minute pass sends it
+        pass
 
 
 # ─── 5. accepted (house B) ────────────────────────────────────────────────
@@ -564,8 +590,10 @@ async def on_accepted(event: dict[str, Any]) -> None:
             statement_at=statement.issued_at, reach_public=row["reach_public"],
             reach_private=gift, local_name=name, code=row["code"], added_by="accepted")
         await store.delete_requests_for(s, statement.house_key)  # both directions (R6 FH-11)
+        new_id = (await store.friend_by_house(s, statement.house_key)).id
     await _new_friend(name)
     await _service().reconcile()
+    _caps_soon(new_id)
 
 
 # ─── friends ──────────────────────────────────────────────────────────────
@@ -729,12 +757,17 @@ async def unfriend(friend_id: str) -> bool:
     await shares.before_unfriend(friend_id)
     async with _db() as s:
         row = await store.friend(s, friend_id)
-    if row is not None and await goodbye.queue(friend_id):
+    queued = await goodbye.queue(friend_id) if row is not None else False
+    if queued:
         await goodbye.send_now(row.house_key)
+    elif queued is None:
+        # Removed before its CAPS came (r20): it hears this house's word
+        # now and answers with its own; the notice goes then.
+        await goodbye.say_caps(row.house_key)
     return await drop_friend(friend_id)
 
 
-async def drop_friend(friend_id: str, *, removed_by_them: bool = False) -> bool:
+async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcile_after: float = 0.0) -> bool:
     """The friend goes from this house (a removal here, or the friend's own
     notice that it removed this house). What already arrived stays."""
     from domovoi.friend_houses import plugin_mail, shares
@@ -756,7 +789,16 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False) -> bool:
     if done:
         log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")
         await plugin_mail.after_close(pairs)
-        await _service().reconcile()
+        if reconcile_after > 0:
+            # The removal notice's ack leaves first (r20: the last friend
+            # gone, Tor dropped the main onion and cut the ack off).
+            async def later() -> None:
+                await asyncio.sleep(reconcile_after)
+                await _service().reconcile()
+
+            _service().spawn(later(), "friend-houses-reconcile-after-notice")
+        else:
+            await _service().reconcile()
     return done
 
 

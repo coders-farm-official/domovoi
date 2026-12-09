@@ -186,6 +186,9 @@ class Peer:
     # Its hybrid pins (1.6.0): (pinned, classical_until, pq_commit, v2_seen).
     # NOT part of the equality: a friend pinned during a connection keeps it.
     pq: tuple = field(default=(False, 0.0, None, False), compare=False)
+    # A house this one removed whose removal notice waits for its word
+    # (goodbye.py, r20): it may say its CAPS (and PING), nothing else.
+    leaving: bool = False
 
     def view(self, now: float) -> fs.Friend:
         """The friend with its pins, for the handshake's checks."""
@@ -323,8 +326,8 @@ class State:
         return self._reload(FRIENDS_FILE, self._friends, _read_friends)
 
     def friends(self) -> dict[bytes, fs.Friend]:
-        """Current friends only (not pending)."""
-        return {k: p.friend for k, p in self.peers().items() if not p.pending}
+        """Current friends only (not pending, not leaving)."""
+        return {k: p.friend for k, p in self.peers().items() if not p.pending and not p.leaving}
 
     def invite_open(self, invite_id: bytes) -> bool:
         if self._abandoned.get(invite_id, 0) >= fp.ABANDONED_MAX:
@@ -425,9 +428,10 @@ def _read_friends(path: Path) -> dict[bytes, Peer]:
             session_key, house_key = bytes.fromhex(session_hex), bytes.fromhex(entry["house"])
             if len(session_key) == 32 and len(house_key) == 32:
                 pending = bool(entry.get("pending"))
-                apps = frozenset() if pending else _read_apps(entry.get("apps"))
+                leaving = bool(entry.get("leaving")) and not pending
+                apps = frozenset() if pending or leaving else _read_apps(entry.get("apps"))
                 out[session_key] = Peer(fs.Friend(house_key, session_key), pending, apps,
-                                        _read_pq(entry))
+                                        _read_pq(entry), leaving)
         return out
     except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError) as e:
         # An unreadable list means nobody gets in, never everybody.
@@ -541,9 +545,10 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
         state._per_friend[caller] = state._per_friend.get(caller, 0) + 1
         house = sess.peer_house_key.hex()
         house_key = sess.peer_house_key
-        if sess.hybrid and not peer.pending and state.event_allowed(house_key):
+        member = not peer.pending and not peer.leaving
+        if sess.hybrid and member and state.event_allowed(house_key):
             emit("pq_pin", house=house, how="dfh2")
-        if not peer.pending and state.event_allowed(house_key):
+        if member and state.event_allowed(house_key):
             emit("connected", house=house, statement=sess.peer.statement.to_bytes().hex(),
                  epoch=sess.peer.epoch.hex())
         said_back = False
@@ -569,6 +574,8 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 break
             elif peer.pending:
                 break  # a pending house may only deliver its accept
+            elif peer.leaving and kind not in (fs.Kind.PING, fs.Kind.CAPS):
+                break  # a removed house whose notice waits for its word: CAPS and PING only
             elif kind is fs.Kind.PING:
                 pings += 1
                 if pings > PINGS_PER_CONNECTION:
@@ -589,7 +596,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 if proto >= fs.PROTO_PQ and not sess.hybrid and hello2 is not None:
                     # It speaks DFH2 and called with DFH1: someone cut its
                     # DFH2 call. Pin it and close before its PING (H1).
-                    if state.event_allowed(house_key):
+                    if member and state.event_allowed(house_key):
                         emit("pq_pin", house=house, how="caps")
                     break
                 if state.caps_reportable(house_key, caps):  # a repeat over its budget: not reported

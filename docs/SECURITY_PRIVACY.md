@@ -4282,7 +4282,12 @@ notice), never a way for it to reach this house. Only a house that said it
 reads the notice gets it (each house says so to its friends whatever is
 turned on); an older house is never sent it (it couldn't read it) and sees
 no error. A notice from a house that isn't a
-current friend, or one that arrives again, changes nothing. **Blocking
+current friend, one for an earlier friendship with the same house, or one
+that arrives again, changes nothing: each notice names the friendship it
+ends. A friend removed in the friendship's first moments, before its house
+said it reads the notice, keeps a way to call this house for up to seven
+days, for saying that only (nothing else it sends is taken), so the
+notice can follow. **Blocking
 sends nothing.**
 
 **Blocking** is removing, plus three things. The house's key is kept on a

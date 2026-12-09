@@ -191,8 +191,21 @@ a new key, after which those friends friend this house again.
 
 ## The removal notice: `KIND_UNFRIEND` (1.6.0)
 
-Envelope kind 5. Its body is one byte, its version (1); it is signed under
-its own context, `domovoi-fh-unfriend-v1`. A house sends it when it removes
+Envelope kind 5. Its body is its version (2) and the 16-byte tag of the
+friendship it ends: SHA-256 of `domovoi-fh-friendship-v1`, that
+friendship's code and the two house keys in order, cut to 16 bytes, which
+both houses derive alike. It is signed under its own context,
+`domovoi-fh-unfriend-v1`. The receiver applies it only to the friendship
+with that tag: one for an earlier friendship (its ack lost, the houses
+friends again) is acknowledged and changes nothing, as is a repeat. A
+new friendship drops any notice still queued for that house; retries back
+off (5 minutes doubling to 6 hours) and stop after 40 tries or seven days,
+and a notice that went out once counts as applied when the house then
+refuses the sender at the handshake. The receiver acknowledges before its
+listener's files change. A house removed before its `CAPS` came has the
+notice queued waiting for its word: the sender says its own `CAPS`, and
+until the word comes (or seven days, or a `CAPS` without it) the removed
+house may still call it for `CAPS` and `PING` only. A house sends it when it removes
 a friend (never when it blocks one), only to a friend whose own `CAPS` said
 the feature word `core_unfriend`, after its own `CAPS` on that connection;
 the listener takes it only after a `CAPS` saying that word on the same
