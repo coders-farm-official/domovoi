@@ -858,7 +858,10 @@ const GitUpdatePanel = ({ p, u, onUpgradeUrl, onCheckSource, checking = false })
         {line(`${String(u.repo || '')} · ${String(u.tag || '')}${ago ? ` · checked ${ago}` : ''} · you confirm on the trust screen`)}
       </>
     );
-  } else if (u.state === 'up_to_date' || u.state === 'tag_moved') {
+  } else if (u.state === 'tag_moved') {
+    // Not "up to date": the code at the tag isn't what was installed.
+    state = line(`The tag moved since you installed it · ${String(u.repo || '')}${ago ? ` · checked ${ago}` : ''}`, 'warn');
+  } else if (u.state === 'up_to_date') {
     state = line(`up to date · ${String(u.repo || '')}${ago ? ` · checked ${ago}` : ''}`);
   } else if (u.state === 'internet_off') {
     state = line(`can't check: ${String(u.reason || NEEDS_INTERNET_TEXT)}`);

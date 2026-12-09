@@ -3436,6 +3436,14 @@ pins below). What the house needs and does:
   can install only from public repos for now." `http://`, `ssh://`,
   `git://` and `file://` are refused. Your own server is fine, with a
   certificate the house trusts.
+* **A certificate the house trusts.** The house checks the repo's https
+  certificate against the system's usual certificate authorities, and
+  there is no switch to skip that or to add your own. A home Gitea, Forgejo
+  or NAS with a self-signed certificate can't be used: give it a
+  certificate from a public authority (for example Let's Encrypt, through
+  a name you own), or build the plugin's zip (`domovoi plugin pack`) and
+  use **Install from zip**. Trusting a home server's own certificate is a
+  later option.
 * **A branch or a tag of that repo.** `@v1.2.0` or `@main`; no ref means
   the default branch. Pull-request heads and bare commit ids are refused.
   Names use letters, digits and `. _ / + -`.
@@ -3465,6 +3473,46 @@ pre-release. The answer is decided by commit: **never move a published
 tag**. A household that installed `v1.2.0` sees "The tag v1.2.0 now points
 to a different commit than the one installed. Someone changed the repo
 after you installed." if you do. Release notes aren't read from git hosts.
+
+#### How links are fetched
+
+What the core does with a link, so a publisher knows what to expect
+(docs/SECURITY_PRIVACY.md, "Plugin trust model", has the full list of
+checks):
+
+1. **Which path.** Any spelling of a `github.com` repo (capitals, `:443`,
+   `www.`, a trailing `.git`) is rewritten to
+   `https://github.com/<owner>/<repo>[@ref]` and downloaded as GitHub's
+   archive, with the repository pin and the release's `SHA256SUMS`. A
+   github.com link that can't be written that way is refused. Every other
+   host goes through git. A plugin installed from GitHub isn't upgraded
+   from another host: uninstall it (keeping its data) and install from the
+   new link.
+2. **The link is rebuilt** from its parts (https, the host in lower-case
+   ASCII, the port, the path) and only that reaches git; anything it
+   can't represent (a user or password, `%` encodings, spaces, a `?` or
+   `#` part, a name starting with `-`) is refused.
+3. **Where the host is**, decided before git runs. With the internet
+   answered **No**, a host that isn't on the home network as written
+   (`nas`, `git.lan`, `192.168.1.20`) is refused without a name lookup.
+   Otherwise the name is looked up once: all home-network addresses is the
+   home network, all internet addresses is the internet, a mix is
+   refused. git is held to the address that was checked; it follows no
+   redirect.
+4. **Which commit.** `git ls-remote` must show the ref as a branch or tag
+   of that repo; the core fetches that one commit, checks it is the one
+   named, checks the sizes, and packs the tree with `git archive` into a
+   zip for the ordinary staging (links, case clashes and bad names
+   refused there). The trust screen shows the host and the commit;
+   `source_ref` keeps `<link>@<ref>#<commit>`.
+5. **git itself** runs from a fixed system path, 2.37 or newer, with no
+   user or system config, no proxy, no credentials, no prompts, no hooks,
+   no submodules and no LFS, under size, memory and time limits, in a
+   work folder under the service user's `~/.domovoi/plugins/.git-work`
+   that is removed afterwards. Its own error text is never shown: the page
+   gets a plain sentence.
+6. **Updates** are looked for only when an admin clicks, with `git
+   ls-remote --tags` through the same steps.
 
 #### Publishing so updates are found (1.5.0)
 
