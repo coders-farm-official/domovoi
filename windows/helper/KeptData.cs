@@ -89,9 +89,24 @@ namespace Domovoi.Windows.Helper
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            found.Sort(StringComparer.Ordinal);
-            found.Reverse();
-            return found;
+            // A set-aside house, then a house, then a maybe (KeptName.Order), each newest first.
+            var ranked = new List<KeyValuePair<string, int>>();
+            foreach (string d in found) ranked.Add(new KeyValuePair<string, int>(d, KeptName.Rank(ReadNote(d))));
+            return KeptName.Order(ranked);
+        }
+
+        // kept.json of a kept folder (admin-only, checked above), or null.
+        static string ReadNote(string dir)
+        {
+            try
+            {
+                string p = Path.Combine(dir, KeptName.NoteName);
+                if (!File.Exists(p) || (File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0) return null;
+                if (new FileInfo(p).Length > 4096) return null;
+                return File.ReadAllText(p, Encoding.UTF8);
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
         }
 
         public static void Find(Output o)
@@ -113,6 +128,15 @@ namespace Domovoi.Windows.Helper
                 throw new InvalidOperationException(full + " is not a folder of Domovoi's kept data (" + Paths.KeptPrefix + "<time>, made by the uninstaller)");
             if (File.Exists(Paths.DistroDisk))
                 throw new InvalidOperationException(Paths.DistroDisk + " is already there; Setup won't replace a disk");
+            // Recorded before the disk moves, in the install record (admin-
+            // written, outside the folders the hidden account can change):
+            // from now on the uninstaller keeps this disk, whether or not
+            // the import ever finishes (UninstallDisk.Decide).
+            Ledger l = Steps.LoadLedger();
+            if (l == null) throw new InvalidOperationException("no install record yet (the prepare step makes it)");
+            l.AdoptedKept = true;
+            Steps.SaveLedger(l);
+            o.LogOnly("recorded in the install record: this install brings back kept data (adopted_kept)");
             // Every account may make folders in ProgramData: the kept folder
             // is checked again on one held handle (no link, the path asked
             // for, Administrators' own and closed to everyone else), and the

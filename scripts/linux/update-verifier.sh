@@ -24,9 +24,13 @@
 #            nothing of the checkout itself, not its files, not its object
 #            store, not its config. While signed updates are enforced (the
 #            root-owned allowed-signers file exists), the commit must verify
-#            there, or the run is refused before anything of it runs
+#            there, or the run is refused before root runs anything of it
 #            (last-result.json says so, as apply-update.sh's own refusals
-#            do). Unless the checkout follows origin/main (the
+#            do). A refusal leaves the checkout where the pull put it, and
+#            the services start from its files at their next restart: when
+#            that is not the commit last applied, the error says so, with the
+#            command that moves them back; without applied_sha it says only
+#            what is known (refusal). Unless the checkout follows origin/main (the
 #            development channel), the commit must also be the one last
 #            applied, or come after it and be one a signed Domovoi release
 #            names, checked with the release key (release_gate /
@@ -610,6 +614,35 @@ use_dir() {
   POINTER=$RUN_DIR/verified
 }
 
+# refusal WHY SUFFIX TAIL [AS_IS]: the error of a refused run. Root changed
+# nothing, but the checkout is the service user's and a pull moves it
+# before this runs, and the core and the dashboard start from its files at
+# their next restart (a reboot or a crash as much as a Restart). Root's own
+# applied_sha (in its update dir) names the commit last installed:
+#   - HEAD (VX_SHA) is that commit: AS_IS when given, else WHY SUFFIX TAIL,
+#     as before ("nothing was changed");
+#   - HEAD is another: the files are a commit that was never installed, and
+#     the error says so first, with the command that moves them back (the
+#     checkout's path named once, single-quoted, the SHA followed by a
+#     space, never a full stop), so the core's cut of the error to 500 characters
+#     (git_version.py, _ERROR_MAX_CHARS) keeps it, then WHY and TAIL;
+#   - no applied_sha: no command and no "nothing was changed", only what is
+#     known, then WHY and TAIL.
+refusal() {
+  local why=$1 suffix=$2 tail=$3 as_is=${4-} applied
+  applied=$(read_sha "$UPDATE_DIR/applied_sha")
+  if [ -n "$applied" ] && [ -n "$VX_SHA" ] && [ "$applied" != "$VX_SHA" ]; then
+    printf "Not installed. The files on disk are at %s, a commit that was not installed, and Domovoi's services will start from them at their next restart (a reboot or a crash too). To move them back to %s, the commit last installed, run: sudo -u %s git -C '%s' reset --keep %s (Why: %s%s)" \
+      "${VX_SHA:0:12}" "${applied:0:12}" "$SVC_USER" "$REPO" "$applied" "$why" "$tail"
+  elif [ -z "$applied" ]; then
+    printf "Not installed. Root ran nothing, and this box has no record of the commit it last installed (git reflog shows recent moves). The files on disk are at %s, and Domovoi's services will start from them at their next restart. Why: %s%s" "${VX_SHA:0:12}" "$why" "$tail"
+  elif [ -n "$as_is" ]; then
+    printf '%s' "$as_is"
+  else
+    printf '%s%s%s' "$why" "$suffix" "$tail"
+  fi
+}
+
 # One verifier at a time (the update unit, a by-hand export).
 lock() {
   command -v flock >/dev/null 2>&1 || return 0
@@ -637,10 +670,14 @@ make_copy() {
   vx_mirror || refuse failed verify failed "$VX_ERROR"
   vx_fetch || refuse failed verify failed "$VX_ERROR"
   if ! vx_verify; then
-    refuse refused signature refused "$VX_SIG_DETAIL; signed updates are enforced by $SIGNERS, so nothing was changed. Pull a commit signed by a listed key, or remove that file to turn enforcement off (docs/LINUX_HOST.md, Signed updates)."
+    refuse refused signature refused "$(refusal "$VX_SIG_DETAIL; signed updates are enforced by $SIGNERS" ", so nothing was changed" ". Pull a commit signed by a listed key, or remove that file to turn enforcement off (docs/LINUX_HOST.md, Signed updates).")"
   fi
   # Stable = signed releases only, before anything of the commit is copied.
-  release_gate || refuse refused release refused "$VX_ERROR"
+  # VX_ERROR says "Nothing was changed." itself (the verified-copy block,
+  # shared with provision.sh): kept when the checkout is where it was.
+  if ! release_gate; then
+    refuse refused release refused "$(refusal "${VX_ERROR//Nothing was changed. /}" "" "" "$VX_ERROR")"
+  fi
   vx_export "$parent" || refuse failed verify failed "$VX_ERROR"
   [ -f "$VX_DIR/scripts/linux/apply-update.sh" ] \
     || refuse failed verify failed "commit $VX_SHA has no scripts/linux/apply-update.sh: there is no update to run"

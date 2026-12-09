@@ -1317,6 +1317,10 @@ namespace Domovoi.Windows.Host
         // updates the system on it as it does any existing install. Its
         // checkout is the earlier install's, so it is not held to this
         // job's commit (as a distro imported before that check existed).
+        // The way out when a brought-back disk never loads (corrupt, or a WSL
+        // that can't take it): "run Setup again" alone would loop.
+        public const string KeptWayOut = "If it keeps failing: uninstall Domovoi choosing Keep my data (the data moves to a kept folder), then run Setup and don't bring the kept data back; the kept folder stays for a later try.";
+
         bool ImportKept()
         {
             string vhd = Paths.DistroDisk;
@@ -1328,7 +1332,8 @@ namespace Domovoi.Windows.Host
             bool? reg = Wsl.Registered();
             if (r.ExitCode != 0 || reg != true)
             {
-                Fail("wsl --import-in-place of the kept disk failed (exit " + Inv.S(r.ExitCode) + "): " + FirstLine(r.Stdout + r.Stderr), null);
+                Fail("The data brought back from the last install couldn't be loaded (wsl --import-in-place, exit " + Inv.S(r.ExitCode) + ": "
+                    + FirstLine(r.Stdout + r.Stderr) + "). It is kept, untouched, at " + vhd + "; run Setup again to try again. " + KeptWayOut, null);
                 return false;
             }
             UpdateState("imported", true);
@@ -1338,25 +1343,38 @@ namespace Domovoi.Windows.Host
 
         bool Import(HostJob job)
         {
-            if (job.ImportInPlace && !ImportedBefore()) return ImportKept();
+            string vhd = Paths.DistroDisk;
+            bool exists = File.Exists(vhd), before = ImportedBefore();
+            // The job says whether the disk was brought back from kept data;
+            // the install record too (a job from before that field, or one
+            // that lost it), read only when it matters.
+            bool kept = job.KeptDisk || (exists && !before && !job.ImportInPlace && Ledger.RecordSaysAdoptedKept());
+            LeftDisk what = KeptImport.WithDisk(exists, before, job.ImportInPlace, kept);
+            if (what == LeftDisk.ImportInPlace) return ImportKept();
+            // Once imported, the disk holds the household's data: WSL not
+            // listing it is a problem to look at, never a reason to import
+            // over it. Brought back from kept data, it is the household's
+            // too, imported or not (2026-12-08 security review: it was set
+            // aside for a fresh, empty house, then deleted by an uninstall).
+            if (what == LeftDisk.Refuse)
+            {
+                if (before)
+                    Fail("WSL does not list the distro '" + Paths.DistroName + "', but its disk " + vhd + " is there; Setup won't touch it (see docs/WINDOWS_HOST.md)", null);
+                else
+                    Fail("The data brought back from the last install couldn't be loaded; it is kept, untouched, at " + vhd
+                        + ". Setup won't replace it with a new, empty Domovoi: run Setup again to try loading it again. " + KeptWayOut, null);
+                return false;
+            }
             Status("importing", HostProgress.PhaseImport, 0, "Checking the Ubuntu image");
             if (!File.Exists(job.Image)) { Fail("the Ubuntu image is missing: " + job.Image, null); return false; }
             string sha = Sha256.OfFile(job.Image);
             if (sha != job.ImageSha256) { Fail("the Ubuntu image does not match its pinned SHA-256", null); return false; }
-            string vhd = Paths.DistroDisk;
-            if (File.Exists(vhd))
+            if (what == LeftDisk.SetAside)
             {
-                // Once imported, the disk holds the household's data: WSL not
-                // listing it is a problem to look at, never a reason to import
-                // over it.
-                if (ImportedBefore())
-                {
-                    Fail("WSL does not list the distro '" + Paths.DistroName + "', but its disk " + vhd + " is there; Setup won't touch it (see docs/WINDOWS_HOST.md)", null);
-                    return false;
-                }
-                // A disk left by an import that was killed midway: keep it
-                // aside rather than delete it, then import again.
-                string aside = vhd + ".unregistered-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+                // A disk left by this install's own import, killed midway:
+                // keep it aside rather than delete it, then import again (the
+                // uninstaller keeps any disk set aside so too).
+                string aside = Path.Combine(Paths.Distro, UninstallDisk.SetAsidePrefix) + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
                 log.Write("moving a disk no import finished to " + aside);
                 try { File.Move(vhd, aside); }
                 catch (IOException e) { Fail("a disk no import finished is in use: " + e.Message, null); return false; }

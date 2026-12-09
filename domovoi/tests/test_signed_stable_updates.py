@@ -628,4 +628,5 @@ def test_root_takes_the_harness_key_only_under_the_harness():
     assert 'if [ -n "$ROOT" ] && [ -n "${DOMOVOI_RELEASE_KEY:-}" ]; then VX_RELEASE_KEY=$DOMOVOI_RELEASE_KEY; fi' in prov
     assert "  release_gate_here \"$upd\"\n" in prov
     # The gate runs before the copy is made.
-    assert 'release_gate || refuse refused release refused "$VX_ERROR"\n  vx_export' in text
+    assert 'if ! release_gate; then\n    refuse refused release refused "$(refusal ' in text
+    assert text.index("if ! release_gate; then") < text.index('vx_export "$parent" ||')

@@ -260,12 +260,79 @@ async def test_end_not_in_call():
 
 
 async def test_confirmation_accept():
+    import time
     app = make_app()
     r = await DropInHandler().handle_confirmation(
-        "core.dropin_invite", {"initiator_room": "office"}, True, ctx_for("kitchen", app), None
+        "core.dropin_invite", {"initiator_room": "office", "expires_at": time.time() + 30},
+        True, ctx_for("kitchen", app), None
     )
     assert r.dropin_action == "accept"
     assert r.dropin_room == "office"
+
+
+async def test_a_late_yes_opens_nothing():
+    """Testing F-2: a "yes" 50 s after the ask opened both rooms' mics.
+    Past the ring window, and for an ask with no expiry at all, a yes
+    connects nothing and says so."""
+    import time
+    app = make_app()
+    for data in ({"initiator_room": "office", "expires_at": time.time() - 1},
+                 {"initiator_room": "office"},
+                 {"initiator_room": "office", "expires_at": "soon"},
+                 {"initiator_room": "office", "expires_at": "nan"},
+                 {"initiator_room": "office", "expires_at": float("inf")}):
+        r = await DropInHandler().handle_confirmation(
+            "core.dropin_invite", data, True, ctx_for("kitchen", app), None)
+        assert r.dropin_action is None
+        assert r.dropin_room is None
+        assert "call from the office has ended" in r.text.lower()
+
+
+async def test_the_ask_carries_the_ring_window(monkeypatch):
+    """ring_target_for_dropin parks the ask with an expiry the length of
+    the caller's ring (dropin_ring_timeout_sec)."""
+    import time
+    from domovoi import confirmations, streaming
+
+    parked = {}
+
+    async def _park(s, session_id, *, kind, handler, data, **kw):
+        parked.update(kind=kind, data=data)
+
+    class _Repo:
+        def __init__(self, s):
+            pass
+
+        async def get_or_create(self, sid, room):
+            return "sid-1"
+
+    class _Scope:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(confirmations, "request_confirmation", _park)
+    monkeypatch.setattr("domovoi.db.repositories.SessionRepository", _Repo)
+    monkeypatch.setattr(streaming, "session_scope", lambda: _Scope())
+    monkeypatch.setattr(streaming.settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+
+    class _Target:
+        session_id = None
+        room_id = "kitchen"
+
+        def __getattr__(self, name):
+            raise RuntimeError("stop after parking")
+
+    before = time.time()
+    try:
+        await streaming.ring_target_for_dropin("office", _Target())
+    except RuntimeError:
+        pass
+    assert parked["kind"] == "core.dropin_invite"
+    allowance = streaming.DROPIN_ASK_PROMPT_ALLOWANCE_SEC
+    assert before + 30 + allowance - 1 <= parked["data"]["expires_at"] <= time.time() + 30 + allowance + 1
 
 
 async def test_confirmation_decline():

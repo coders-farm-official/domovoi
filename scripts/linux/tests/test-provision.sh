@@ -47,6 +47,8 @@
 #     phone-app-info / phone-app-download stand in for the Android app's
 #     fetch into the core's cache (phone-app-fail: no internet;
 #     phone-app-none: no release yet; phone-app-unreadable: a bad manifest);
+#     wake-download stands in for the wake word and the base wake models
+#     (wake-fail: no internet; its "check" asks whether both are here);
 #     `-m pip install -r` fails when pip-fail is set.
 #
 # The kit_* cases install from an offline kit (--offline-kit): a kit the
@@ -1332,6 +1334,20 @@ if [ "${1-}" = -c ]; then
       w=$SHIM_ROOT$HOME/.domovoi/wake_models/domovoi_v1.onnx
       if [ "$3" = check ]; then [ -f "$w" ]; exit; fi
       mkdir -p "${w%/*}"; cp "$4" "$w"; exit 0 ;;
+    "#provision:wake-download")
+      w=$SHIM_ROOT$HOME/.domovoi/wake_models/domovoi_v1.onnx
+      o=$SHIM_ROOT$HOME/.domovoi/satellite_media/cache/oww_models
+      if [ "${3-}" = check ]; then [ -f "$w" ] && [ -f "$o/melspectrogram.onnx" ]; exit; fi
+      grep -q 'override_policy("always")' <<<"$2" || { echo "not held open" >&2; exit 1; }
+      echo wake-download >>"$SHIM_STATE/wake-fetches"
+      if [ -f "$SHIM_STATE/wake-fail" ]; then
+        echo "wake word: downloading the Domovoi wake word failed: ConnectError: fixture"
+        echo "base wake models: 17 of 17 wake-word models failed their download or pinned check (0 downloaded, nothing unverified kept): melspectrogram.onnx: ConnectError: fixture"
+        exit 1
+      fi
+      mkdir -p "${w%/*}" "$o"; echo wake >"$w"; echo mel >"$o/melspectrogram.onnx"
+      echo "wake word: the Domovoi wake word is downloaded and verified"
+      echo "base wake models: 17 wake-word models verified in $o (17 downloaded)"; exit 0 ;;
     "#provision:phone-app-from-kit")
       d=$SHIM_ROOT$HOME/.domovoi/satellite_media/cache/android_app/26111301; mkdir -p "$d"
       for a in "${@:3}"; do cp "$a" "$d/${a##*/}"; done
@@ -2344,6 +2360,67 @@ case_phone_app_fetched_under_never() {
   check "here" test -f "$ROOT/home/domovoi/.domovoi/satellite_media/cache/android_app/26111301/domovoi-1.2.0-armeabi-v7a.apk"
   check "phone_app true" eq "$(final_field phone_app)" true
   check "the snippet holds the gate open" grep -qF 'with egress.override_policy("always"):' <<<"$(sed -n "/^PY_PHONE_APP_DOWNLOAD=/,/^raise SystemExit/p" "$SCRIPT")"
+  end_case
+}
+
+# The wake words (owner 2026-12-07): Domovoi's wake word and the base
+# wake models are fetched online in the piper step, whatever the internet
+# answer, the gate held open for that one call.
+case_wake_fetched_under_never() {
+  new_case wake_fetched_under_never
+  run_prov --internet never --skip-models
+  check "exit 0" eq "$RC" 0
+  check "fetched once" eq "$(grep -c . "$STATE/wake-fetches")" 1
+  check "the wake word" test -f "$ROOT/home/domovoi/.domovoi/wake_models/domovoi_v1.onnx"
+  check "the base models" test -f "$ROOT/home/domovoi/.domovoi/satellite_media/cache/oww_models/melspectrogram.onnx"
+  check "the step says so" grep -q '"step":"piper".*"state":"done".*"message":"Voices .*, and the wake words"' "$CASE/progress.jsonl"
+  check "no warning about them" not_said "The wake words couldn't be downloaded"
+  check "the snippet holds the gate open" grep -qF 'with egress.override_policy("always"):' <<<"$(sed -n "/^PY_WAKE_DOWNLOAD=/,/^raise SystemExit/p" "$SCRIPT")"
+  check "the whisper snippet turns the hub's offline mode off" grep -qxF 'os.environ["HF_HUB_OFFLINE"] = "0"' <<<"$(sed -n "/^PY_WHISPER=/,/^print(download_model/p" "$SCRIPT")"
+  # Here now: a rerun fetches nothing.
+  run_prov --internet never --skip-models
+  check "rerun exit 0" eq "$RC" 0
+  check "not fetched again" eq "$(grep -c . "$STATE/wake-fetches")" 1
+  check "piper skipped" eq "$(state_of piper)" skip
+  end_case
+}
+
+# No internet: never fatal. The step finishes and says so, the finish step
+# repeats it, and the next run tries again.
+case_wake_failure_is_not_fatal() {
+  new_case wake_failure_is_not_fatal
+  : >"$STATE/wake-fail"
+  run_prov "${wsl_args[@]}"
+  check "exit 0: the install finishes" eq "$RC" 0
+  check "result ok" eq "$(final_field result)" '"ok"'
+  check "piper done, not failed" eq "$(state_of piper)" done
+  check "the step's summary says it" grep -qF "The wake words couldn't be downloaded: the server fetches the Domovoi wake word itself when it can reach the internet" "$CASE/progress.jsonl"
+  check "a warning with the reason" said "WARNING: The wake words couldn't be downloaded: the server fetches the Domovoi wake word itself when it can reach the internet, and an admin can get the rest with Refresh caches (Settings, Household, Rooms, prepare a room's SD card) (base wake models: 17 of 17"
+  check "counted with the warnings" eq "$(final_field warnings)" 2
+  check "the finish step repeats it" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The wake words couldn't be downloaded")" 1
+  check "the steps after it ran" eq "$(state_of start)" done
+  check "nothing put there" absent "$ROOT/home/domovoi/.domovoi/wake_models/domovoi_v1.onnx"
+  rm -f "$STATE/wake-fail"
+  run_prov "${wsl_args[@]}"
+  check "rerun exit 0" eq "$RC" 0
+  check "fetched on the rerun" eq "$(grep -c . "$STATE/wake-fetches")" 2
+  check "here now" test -f "$ROOT/home/domovoi/.domovoi/wake_models/domovoi_v1.onnx"
+  check "no warning now" not_said "The wake words couldn't be downloaded"
+  end_case
+}
+
+# Under never the core fetches neither and Refresh caches is refused: the
+# run says what does work instead, and never promises the server will.
+case_wake_failure_under_never_says_what_works() {
+  new_case wake_failure_under_never_says_what_works
+  : >"$STATE/wake-fail"
+  run_prov --internet never --skip-models
+  check "exit 0" eq "$RC" 0
+  check "piper done" eq "$(state_of piper)" done
+  check "the never words" said "WARNING: The wake words couldn't be downloaded: run the installer again when this box has internet, or set Internet to Yes or Sometimes (Settings, Privacy, Internet) and press Refresh caches"
+  check "in the step's summary" grep -qF "run the installer again when this box has internet" "$CASE/progress.jsonl"
+  check "and in the finish step" eq "$(sed -n '/dashboard: http:\/\/localhost:6369/,$p' "$CASE/output.log" | grep -c "^provision: The wake words couldn't be downloaded: run the installer again")" 1
+  check "no promise the server fetches it" not_said "the server fetches the Domovoi wake word itself"
   end_case
 }
 
@@ -6480,6 +6557,9 @@ CASES=(
   case_piper_sha_mismatch_stops
   case_phone_app_failure_is_not_fatal
   case_phone_app_fetched_under_never
+  case_wake_fetched_under_never
+  case_wake_failure_is_not_fatal
+  case_wake_failure_under_never_says_what_works
   case_phone_app_already_here_skips
   case_phone_app_no_release_or_unreadable
   case_piper_unpinned_voice_with_a_space

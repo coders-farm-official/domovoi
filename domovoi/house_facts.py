@@ -651,7 +651,8 @@ def _internet_answer(f: HouseFacts) -> str:
         return "Yes. This house is set to use the internet when something needs it." + change
     if f.internet == "sometimes":
         return ("Sometimes. This house uses the internet for small things when the connection "
-                "is up, and skips the big downloads." + change)
+                "is up, and skips the big downloads, except keeping the phone app up to date "
+                "after an update." + change)
     if f.internet == "never":
         return "No. This house is set to never use the internet, so everything stays home." + change
     return ("Yes, when it can. Nobody has answered the internet question yet, so I use the "
