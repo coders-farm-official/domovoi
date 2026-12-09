@@ -92,6 +92,7 @@ class AwayCallEngineTest {
     class FakeAttempt : DirectAttempt {
         override val pub = ByteArray(32) { 3 }
         override val tokenHalf = ByteArray(32) { 4 }
+        override val pqHalf = ByteArray(32) { 5 }
         override val localPort = 50_000
         override val candidates = listOf(Candidate(4, "cached", "203.0.113.9", 50_000), Candidate(4, "stun", "8.8.4.4", 50_001))
         @Volatile var params: DirectLinkParams? = null
@@ -125,7 +126,11 @@ class AwayCallEngineTest {
         val attempt = FakeAttempt()
         val codec = FakeCodec()
         var prepared = 0
-        override fun prepare(): DirectAttempt = attempt.also { prepared++ }
+        @Volatile var askedStun: List<Pair<String, Int>>? = null
+        override fun prepare(stun: List<Pair<String, Int>>): DirectAttempt = attempt.also {
+            prepared++
+            askedStun = stun
+        }
         override fun codec(): CallCodec = codec
     }
 
@@ -163,6 +168,8 @@ class AwayCallEngineTest {
     private val provider = Provider()
     private val audio = FakeAudio()
     private var hasProvider = true
+    private var knownStun = listOf("stun.example.net" to 3478)
+    private val remembered = CopyOnWriteArrayList<List<Pair<String, Int>>>()
 
     private fun engine(connectTimeoutMs: Long = 30_000, backstopMs: Long = 2_000) = AwayCallEngine(
         provider = { if (hasProvider) provider else null },
@@ -170,7 +177,8 @@ class AwayCallEngineTest {
         scope = scope,
         now = { clock },
         ownCandidates = { port -> listOf(Candidate(4, "lan", "192.168.1.30", port), Candidate(6, "ipv6", "2606:4700::7", port)) },
-        random = java.util.Random(1),
+        stunServers = { knownStun },
+        rememberStun = { remembered += it },
         newClientId = { "0f0e0d0c-0b0a-4908-8706-050403020100" },
         pump = false,
         connectTimeoutMs = connectTimeoutMs,
@@ -220,6 +228,29 @@ class AwayCallEngineTest {
         // The documentation range and the LAN address never go.
         assertEquals(listOf("8.8.4.4", "2606:4700:0:0:0:0:0:7"), addresses)
         assertEquals(AwayCallState.Connecting("Kitchen", AwayCallText.CONNECTING), e.state.value)
+    }
+
+    @Test fun stunServersFromAnEarlierAnswerAreAskedAndOnlyAllowedOnesKept() {
+        engine().call(house.link, "kitchen", "Kitchen")
+        eventually("the link opens") { provider.attempt.params != null }
+        assertEquals(listOf("stun.example.net" to 3478), provider.askedStun)
+        // This answer allows outside lookups: its list is kept for the next call.
+        assertEquals(listOf(listOf("stun.example.org" to 3478)), remembered.toList())
+    }
+
+    @Test fun anAnswerThatForbidsOutsideLookupsForgetsTheServers() {
+        house.mediaFirst = HouseReply.Resp(
+            json(mediaResp.toString().replace("\"outside_lookups\":true", "\"outside_lookups\":false")),
+        )
+        engine().call(house.link, "kitchen", "Kitchen")
+        eventually("the link opens") { provider.attempt.params != null }
+        assertEquals(listOf(emptyList<Pair<String, Int>>()), remembered.toList())
+    }
+
+    @Test fun thePqHalfIsTheNativeSides() {
+        engine().call(house.link, "kitchen", "Kitchen")
+        eventually("the link opens") { provider.attempt.params != null }
+        assertEquals(CallProof.b64url(provider.attempt.pqHalf), house.sent[1]["pq_half"]!!.jsonPrimitive.content)
     }
 
     @Test fun theLinkGetsTheHousesHalfThePskAndTheAttemptId() {
@@ -274,10 +305,10 @@ class AwayCallEngineTest {
         assertEquals(listOf(1, 2, 3), sent.map { it.body[0].toInt() })
     }
 
-    @Test fun silenceAndMuteSendNothingButTheClockMoves() {
+    @Test fun aRefusedFrameAndMuteSendNothingButTheClockMoves() {
         val e = connectedCall()
         audio.mic(1)
-        audio.mic(0) // DTX: the encoder had nothing to send
+        audio.mic(0) // the encoder refused it
         e.setMuted(true)
         audio.mic(5)
         e.setMuted(false)

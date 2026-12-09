@@ -62,6 +62,7 @@ internal object OpenSourceLicences {
     const val ORT_NOTICES = "licences/texts/onnxruntime/ThirdPartyNotices.txt"
     const val LIBYUV_LICENCE = "licences/texts/libyuv/LICENSE"
     const val DOMOVOI_TOR_NOTICE = "licences/texts/domovoi-tor/THIRD-PARTY-LICENSES.txt"
+    const val DOMOVOI_CALLS_NOTICE = "licences/texts/domovoi-calls/THIRD-PARTY-LICENSES.txt"
 
     /** The licences the app may contain (docs/CONTRIBUTING.md: permissive
      *  only). MPL-2.0 only for unmodified third-party code or data, and only

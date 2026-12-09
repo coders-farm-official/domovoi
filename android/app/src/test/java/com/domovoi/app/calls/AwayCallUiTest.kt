@@ -10,10 +10,28 @@ import org.junit.Test
 
 /** What the away call's screen and Call buttons show, and the gate. */
 class AwayCallUiTest {
-    @Test fun theGateStaysShutUntilTheNativeLibraryIsWiredIn() {
-        assertFalse(NativeDirectMedia.ENABLED)
+    @Test fun theGateIsShutWithoutTheLibrary() {
+        // A JVM test has no libdomovoi_calls.so: no provider, nothing shows.
+        assertFalse(com.domovoi.app.calls.direct.NativeCalls.available)
         assertNull(NativeDirectMedia.load())
         assertFalse(DirectCallMedia.available)
+    }
+
+    @Test fun theBindingsAddressesReadAsCandidates() {
+        assertEquals(Candidate(6, "ipv6", "2606:4700::7", 50000), NativeDirectMedia.candidateOf("6|2606:4700::7|50000"))
+        assertEquals(Candidate(4, "lan", "192.168.1.30", 50000), NativeDirectMedia.candidateOf("4|192.168.1.30|50000"))
+        assertEquals(Candidate(4, "stun", "8.8.4.4", 41000), NativeDirectMedia.candidateOf("4|8.8.4.4|41000", "stun"))
+        assertNull(NativeDirectMedia.candidateOf("4|8.8.4.4"))
+        assertNull(NativeDirectMedia.candidateOf("4|8.8.4.4|0"))
+    }
+
+    @Test fun pcmCrossesAsLittleEndianBytes() {
+        val pcm = ShortArray(CallPacket.SAMPLES) { (it * 97 - 15_000).toShort() }
+        val bytes = NativeDirectMedia.toBytes(pcm)
+        assertEquals(640, bytes.size)
+        assertEquals(0x68.toByte(), bytes[0]) // -15000 = 0xC568, low byte first
+        assertEquals(0xC5.toByte(), bytes[1])
+        assertEquals(pcm.toList(), NativeDirectMedia.toShorts(bytes).toList())
     }
 
     @Test fun connectingShowsTheRoomAndHangUpButNoLabel() {

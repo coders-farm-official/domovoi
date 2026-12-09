@@ -7,8 +7,8 @@ package com.domovoi.app.calls
  *
  * - each microphone frame (20 ms, 320 samples) is encoded and sent as one
  *   [CallPacket] (audio); the audio clock moves with every frame of time,
- *   sent or not (DTX, mute, an encoder refusal), so the far end sees the gap
- *   where it belongs;
+ *   sent or not (mute, an encoder refusal), so the far end sees the gap
+ *   where it belongs; DTX's 1- or 2-byte silence packets go as they are;
  * - what comes back is checked ([CallPacket.parse]; 50 bad messages end the
  *   call, `damaged`), de-duplicated ([CallSeqGuard]), rate-limited (at most
  *   120 a second looked at) and put in order by [CallJitterBuffer];
@@ -71,8 +71,8 @@ class CallMediaSession(
         counts.sent++
     }
 
-    /** One microphone frame (320 samples). False: nothing went (DTX, a
-     *  refusal, the wrong size, or the call is over). */
+    /** One microphone frame (320 samples). False: nothing went (the encoder
+     *  refused it, the wrong size, or the call is over). */
     fun pushPcm(pcm: ShortArray): Boolean = synchronized(lock) {
         if (ended || pcm.size != CallPacket.SAMPLES) return false
         val at = ts

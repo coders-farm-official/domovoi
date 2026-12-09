@@ -1393,18 +1393,23 @@ handshake against the phone's key.
 Calls between this phone and the house's rooms while the phone is away
 (1.6.0, C2/C2b/C3; the house side is `domovoi/calls_away.py` and
 `domovoi/calls_away_media.py`, the wire is docs/API_REFERENCE.md "Calls
-from away"). **Hidden in this build**: the audio needs the native library
-`native/domovoi-calls` (UDX + secret-stream + libopus 1.5.2 with in-band
-FEC and DTX, behind a C API and a JNI shim), which the app doesn't carry
-yet, so `DirectCallMedia.available` is false and no call control shows.
+from away"). The audio needs `libdomovoi_calls.so` (`native/domovoi-calls`:
+UDX + secret-stream + libopus 1.5.2 with in-band FEC and DTX). Its release
+isn't published yet, so a build carries it only with
+`-Pdomovoi.calls.fromSource` (or `-Pdomovoi.calls.url`); without it
+`DirectCallMedia.available` is false and no call control shows.
 
-- **The plug-in point** is `calls/NativeDirectMedia.kt`, the only file
-  that may name the native code: implement the interfaces in
-  `calls/DirectMedia.kt` (`DirectMediaProvider`, `DirectAttempt`,
-  `DirectLink`, `CallCodec`) over the JNI functions, return the provider
-  from `load()` and set `ENABLED`. Away calling then shows wherever the
-  house's `call.listen` answers `"audio": true` and its signed away status
-  says `"calls": 1` (`AwayCallGate`).
+- **The binding** is `calls/NativeDirectMedia.kt`, the only file that uses
+  the JNI calls (`calls/direct/NativeCalls.kt`), behind the interfaces in
+  `calls/DirectMedia.kt`: prepare (the call's key pair, token half and
+  `pq_half`, its UDP socket and that socket's addresses, and one STUN lookup
+  only through servers an earlier `call.media` answer from the same house
+  listed while allowing outside lookups), open (`dc_link_connect`, a thread
+  waiting for CONNECTED or FAILED, a reader thread on the messages), the
+  codec (PCM as 640-byte little-endian frames; DTX's silence is a 1- or
+  2-byte packet, sent as it is). Away calling shows wherever the library
+  loads, the house's `call.listen` answers `"audio": true` and its signed
+  away status says `"calls": 1` (`AwayCallGate`).
 - **The engine** (`calls/AwayCallEngine.kt`): `call.start` (only from the
   app's open screen: the Call buttons above Chat away) or `call.answer` (a
   ring on the ring-only link, or on Chat's own `call.listen`), then

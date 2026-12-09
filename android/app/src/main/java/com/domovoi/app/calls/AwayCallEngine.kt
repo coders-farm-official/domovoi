@@ -15,7 +15,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -43,8 +42,7 @@ sealed interface AwayCallState {
  *   [answer]: a person answered a ring that came over an away link (the
  *   ring-only link, or the chat's own `call.listen`) (`call.answer`).
  * - Then `call.media` with the phone's half of the direct link (a fresh key
- *   pair and token half from [DirectMediaProvider.prepare], a fresh
- *   `pq_half`, and the phone's globally routable candidates only); with the
+ *   pair, token half and `pq_half` from [DirectMediaProvider.prepare], and the phone's globally routable candidates only); with the
  *   house's half the link runs ([DirectAttempt.open], the call's psk and
  *   attempt id from [CallLinkKeys]); `call.result` says how it went.
  * - Once the link is up: the microphone in 20 ms frames, encoded and sent;
@@ -63,7 +61,10 @@ class AwayCallEngine(
     private val scope: CoroutineScope,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val ownCandidates: (Int) -> List<Candidate> = CallCandidates::own,
-    private val random: java.util.Random = SecureRandom(),
+    /** STUN servers from this house's last `call.media` answer that allowed
+     *  outside lookups, or none ([rememberStun] keeps them). */
+    private val stunServers: () -> List<Pair<String, Int>> = { emptyList() },
+    private val rememberStun: (List<Pair<String, Int>>) -> Unit = {},
     private val newClientId: () -> String = { UUID.randomUUID().toString() },
     private val pump: Boolean = true,
     private val connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
@@ -168,7 +169,7 @@ class AwayCallEngine(
     private suspend fun media(c: Call, callId: String) {
         val p = provider() ?: return finish(c, AwayCallText.REASONS.getValue("helper_down"), tellHouse = true)
         val attempt = try {
-            withContext(Dispatchers.IO) { p.prepare() }
+            withContext(Dispatchers.IO) { p.prepare(stunServers()) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -180,7 +181,7 @@ class AwayCallEngine(
             return
         }
         _state.value = AwayCallState.Connecting(c.room, AwayCallText.CONNECTING)
-        val pq = ByteArray(32).also(random::nextBytes)
+        val pq = attempt.pqHalf
         val candidates = CallCandidates.usable(attempt.candidates + ownCandidates(attempt.localPort))
         val request = AwayCallWire.media(callId, attempt.pub, attempt.tokenHalf, pq, candidates)
         var badAnswer = false
@@ -205,6 +206,8 @@ class AwayCallEngine(
     /** The house's half came: run the link. False: it doesn't fit. */
     private fun openLink(c: Call, callId: String, attempt: DirectAttempt, ans: MediaAnswer?, pq: ByteArray): Boolean {
         if (ans == null || c.ended.get()) return false
+        // For the next call's "stun" candidate: only what this house allows.
+        runCatching { rememberStun(if (ans.outsideLookups) ans.stun else emptyList()) }
         val psk = CallLinkKeys.psk(callId, pq, ans.pqHalf) ?: return false
         val attemptId = CallLinkKeys.attemptId(callId) ?: return false
         val params = DirectLinkParams(

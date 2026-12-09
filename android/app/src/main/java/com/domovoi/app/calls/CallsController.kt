@@ -221,7 +221,28 @@ class CallsController(
         get() = DirectCallMedia.available && houseCalls(serverKey()) == 1 && prefs.holdsAway(norm(serverKey()))
 
     /** The call from away on this phone ([AwayCallEngine]). */
-    val away = AwayCallEngine(provider = { DirectCallMedia.provider }, audio = AndroidCallAudio(context), scope = scope)
+    val away = AwayCallEngine(
+        provider = { DirectCallMedia.provider },
+        audio = AndroidCallAudio(context),
+        scope = scope,
+        // A "stun" candidate only from servers this house listed before,
+        // in an answer that allowed outside lookups.
+        stunServers = { stunFor(serverKey()) },
+        rememberStun = { keepStun(serverKey(), it) },
+    )
+
+    private fun stunFor(server: String): List<Pair<String, Int>> =
+        settings.getString(KEY_STUN + norm(server), null).orEmpty().split('\n').mapNotNull { line ->
+            val host = line.substringBeforeLast(':', "").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val port = line.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: return@mapNotNull null
+            host to port
+        }
+
+    private fun keepStun(server: String, list: List<Pair<String, Int>>) {
+        val key = KEY_STUN + norm(server)
+        if (list.isEmpty()) settings.edit().remove(key).apply()
+        else settings.edit().putString(key, list.take(4).joinToString("\n") { "${it.first}:${it.second}" }).apply()
+    }
 
     private val _awayCallsReady = MutableStateFlow(false)
     /**
@@ -678,6 +699,7 @@ class CallsController(
         private const val KEY_RING_AWAY = "ring_away|"
         private const val KEY_HOUSE_CALLS = "house_calls|"
         private const val KEY_ROOMS = "away_rooms|"
+        private const val KEY_STUN = "away_stun|"
 
         /** The core's port: the house's own convention (6370). */
         const val CORE_PORT = 6370

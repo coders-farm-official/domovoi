@@ -9,19 +9,22 @@ package com.domovoi.app.calls
  * through the interfaces below, so the engine ([AwayCallEngine]) and its
  * tests never need the library.
  *
- * Until the library is in the app, [DirectCallMedia.available] is false and
- * away calling stays hidden ([AwayCallGate]): no control that can't work.
+ * The library is packaged only once its release is published (or with
+ * `-Pdomovoi.calls.fromSource`); without it [DirectCallMedia.available] is
+ * false and away calling stays hidden ([AwayCallGate]).
  */
 object DirectCallMedia {
     /**
      * THE place the native implementation plugs in: [NativeDirectMedia.load]
      * returns the JNI-backed [DirectMediaProvider], or null when the library
-     * isn't in this build (or won't load on this phone). Nothing else in the
-     * app names the native code.
+     * isn't in this build (or won't load on this phone, or is another API
+     * version). Nothing else in the app names the native code.
      */
     val provider: DirectMediaProvider? by lazy { runCatching { NativeDirectMedia.load() }.getOrNull() }
 
-    /** Whether this app can carry a call's audio from away. */
+    /** Whether this app can carry a call's audio from away:
+     *  [com.domovoi.app.calls.direct.NativeCalls.available], false unless
+     *  the library is packaged. */
     val available: Boolean get() = provider != null
 }
 
@@ -32,11 +35,15 @@ object DirectCallMedia {
 interface DirectMediaProvider {
     /**
      * A fresh attempt for one call: binds the call's UDP socket and makes the
-     * phone's half of the link (a new key pair and token half, TRANSPORT.md),
-     * which go to the house in `call.media`. Blocking; call off the main
-     * thread. Throws when the socket can't be bound.
+     * phone's half of the link (a new key pair, token half and `pq_half`,
+     * TRANSPORT.md), which go to the house in `call.media`, with the
+     * socket's own addresses as candidates. [stun]: STUN servers to ask for
+     * this socket's public mapping (one lookup, a "stun" candidate); empty
+     * unless an earlier `call.media` answer from the same house listed them
+     * and said `"outside_lookups": true`. Blocking; call off the main thread.
+     * Throws when the socket can't be bound.
      */
-    fun prepare(): DirectAttempt
+    fun prepare(stun: List<Pair<String, Int>> = emptyList()): DirectAttempt
 
     /**
      * A fresh Opus codec at the call's settings: 16 kHz mono, VOIP, 20 ms
@@ -54,12 +61,14 @@ interface DirectAttempt : AutoCloseable {
     /** The phone's token half, 32 bytes (`token_half`). */
     val tokenHalf: ByteArray
 
+    /** The phone's `pq_half`, 32 bytes: half of the call's psk. */
+    val pqHalf: ByteArray
+
     /** The UDP port the call's socket is bound to (its candidates' port). */
     val localPort: Int
 
-    /** Candidates the native side already knows for its socket (a mapping
-     *  it learned, say); the app adds its own global addresses and filters
-     *  the lot ([CallCandidates.usable]) before any of them go. */
+    /** The socket's own addresses (and a STUN mapping, when asked); the
+     *  engine filters them ([CallCandidates.usable]) before any of them go. */
     val candidates: List<Candidate>
 
     /**
@@ -125,8 +134,8 @@ interface DirectLink : AutoCloseable {
  * 16 kHz mono PCM16. Not thread-safe: the engine calls it under its lock.
  */
 interface CallCodec : AutoCloseable {
-    /** One frame to a packet; null or empty when there is nothing to send
-     *  (DTX's silence) or the encoder refused it. */
+    /** One frame to a packet (1..400 bytes: DTX's silence is a 1- or 2-byte
+     *  packet, sent as it is); null only when the encoder refused it. */
     fun encode(pcm: ShortArray): ByteArray?
 
     /** A packet to one frame, or null on a decoder error. */
