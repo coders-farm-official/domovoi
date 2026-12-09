@@ -146,8 +146,16 @@ object KidsListenWords {
         "initiator_busy" -> "This phone is already in a call."
         "disabled" -> "Drop-in is turned off in the house's settings, and listening in uses it."
         "log_unavailable", "unavailable" -> "Try again in a moment."
-        else -> "The house couldn't start listening in ($code)."
+        // A code this phone doesn't know yet (a newer house): a whole
+        // sentence, never the code itself.
+        else -> UNKNOWN_REFUSAL
     }
+
+    /** What [refusal] says for a code this phone doesn't know. */
+    const val UNKNOWN_REFUSAL = "The house couldn't start listening in."
+
+    /** What [renewRefused] says for a code this phone doesn't know. */
+    const val UNKNOWN_RENEW_REFUSAL = "The house didn't renew listening in."
 
     const val ASK_AN_ADMIN =
         "Ask an admin to allow this phone (Settings › Household › Rooms › the room › Settings › Kids' room)."
@@ -162,7 +170,8 @@ object KidsListenWords {
         else -> "You can't listen in here any more, so listening stopped."
     }
 
-    fun renewRefused(code: String): String = "Not renewed. " + refusal(code)
+    fun renewRefused(code: String): String =
+        refusal(code).let { if (it == UNKNOWN_REFUSAL) UNKNOWN_RENEW_REFUSAL else "Not renewed. $it" }
 
     fun timeUp(limitSec: Long): String =
         "${minutes(limitSec)} are up, so listening stopped. Listen in again to hear the room."
@@ -452,11 +461,21 @@ object KidsListenLog {
         }
     }
 
+    /** Whether the kids' rooms card reads the log again when this phone's
+     *  listen-in reaches [phase]: once it is live (its "listening now"
+     *  line) and once it has ended (how it ended). */
+    fun rereadsOn(phase: ListenPhase): Boolean = phase == ListenPhase.LIVE || phase == ListenPhase.ENDED
+
+    /** How long after the end the log is read a second time: the house
+     *  writes the end a moment after the phone hears it. */
+    const val SETTLE_MS = 2_000L
+
     fun endReason(code: String?): String? = when (code) {
         null -> null
         "ended" -> "ended"
         "time_limit" -> "stopped after 30 minutes"
         "not_allowed" -> "stopped: no longer allowed"
+        "not_kids_room" -> "stopped: no longer a kids' room"
         "room_ended" -> "the room ended it"
         "did_not_start" -> "didn't start"
         "failed" -> "failed"

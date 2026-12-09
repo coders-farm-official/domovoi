@@ -373,6 +373,12 @@ object FhShareWords {
     const val FILE_OWN_COPY = "Make my own copy. It becomes yours, so you can send it like your own files."
     const val FILE_OWN_COPY_DONE = "Your own copy is beside it."
     const val FILE_RECEIVED_TIP = "It came from a friend house. Domovoi doesn’t open it or read it."
+    /** A received file the house flags as a program, before it opens. */
+    const val OPEN_ANYWAY_TITLE = "Open it anyway?"
+    const val OPEN_ANYWAY = "Open anyway"
+    fun openAnywayBody(name: String, friend: String?): String =
+        "“$name” came from ${friend?.takeIf { it.isNotBlank() } ?: "a friend house"}, and it looks like a program. " +
+            "Only open it if you expected it."
 
     const val SEND = "Send to a friend"
     const val NO_FRIEND_READY = "No friend house can take photos right now."

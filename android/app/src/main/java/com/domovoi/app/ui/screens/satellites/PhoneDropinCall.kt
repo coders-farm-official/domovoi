@@ -97,7 +97,7 @@ fun PhoneDropinRow(s: Satellite, roomName: String? = null) {
     if (showCall) {
         PhoneCallDialog(
             client = client,
-            roomId = s.room_id,
+            roomTitle = dropinRoomTitle(s.room_id, roomName),
             onClose = {
                 client.hangUp()
                 client.reset()
@@ -108,7 +108,7 @@ fun PhoneDropinRow(s: Satellite, roomName: String? = null) {
 }
 
 @Composable
-private fun PhoneCallDialog(client: DropinCallClient, roomId: String, onClose: () -> Unit) {
+private fun PhoneCallDialog(client: DropinCallClient, roomTitle: String, onClose: () -> Unit) {
     val state by client.state.collectAsState()
     val muted by client.muted.collectAsState()
     var elapsed by remember { mutableIntStateOf(0) }
@@ -134,7 +134,7 @@ private fun PhoneCallDialog(client: DropinCallClient, roomId: String, onClose: (
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    roomId.replace('_', ' '),
+                    roomTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     color = Domovoi.colors.fg,
                 )
@@ -190,7 +190,7 @@ private fun PhoneCallDialog(client: DropinCallClient, roomId: String, onClose: (
                     }
                 }
                 Text(
-                    "two-way audio with the ${roomId.replace('_', ' ')} room — speakerphone is on",
+                    "two-way audio with $roomTitle — speakerphone is on",
                     style = MaterialTheme.typography.labelSmall,
                     color = Domovoi.colors.fgFaint,
                 )
@@ -198,3 +198,8 @@ private fun PhoneCallDialog(client: DropinCallClient, roomId: String, onClose: (
         }
     }
 }
+
+/** The call dialog's title: the room's name as the house shows it ("Bench
+ *  Room"), and its id ("bench") only when no name is known. */
+internal fun dropinRoomTitle(roomId: String, roomName: String?): String =
+    roomName?.trim()?.takeIf { it.isNotEmpty() } ?: roomId.replace('_', ' ')
