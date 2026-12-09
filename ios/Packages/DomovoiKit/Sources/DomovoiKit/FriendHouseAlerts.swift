@@ -592,7 +592,11 @@ public struct FhNotificationSink: FhSink {
             title: text,
             body: nil,
             threadIdentifier: thread,
-            userInfo: [AlertsPayloadKey.route: FriendHousesGate.route, AlertsPayloadKey.serverKey: serverKey],
+            userInfo: [
+                AlertsPayloadKey.route: FriendHousesGate.route,
+                AlertsPayloadKey.serverKey: serverKey,
+                AlertsPayloadKey.fhTab: FhTab.shares.rawValue,
+            ],
             categoryIdentifier: nil
         )
     }

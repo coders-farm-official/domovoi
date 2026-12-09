@@ -416,6 +416,8 @@ public final class AlertsCenter: Sendable {
             // Another house's message opens nothing here: the inbox on
             // screen would not be the one it came from.
             guard fhTapAllowed(serverKey: serverKey, activeServer: container.store.serverURL) else { return false }
+            // A share's notification opens its own tab.
+            container.requestFriendHousesTab(userInfo[AlertsPayloadKey.fhTab] as? String)
             return container.requestRoute(FriendHousesGate.route)
         case let .claimApprovals(serverKey):
             // Another house's ask: this house has nothing to approve for it.

@@ -1120,6 +1120,7 @@ public final class AppContainer: Sendable {
         var chatThread: PendingChatThread?
         var phoneChat = false
         var chat: ChatOpenRequest?
+        var friendHousesTab: String?
     }
 
     private let payloads = Mutex(Payloads())
@@ -1178,6 +1179,24 @@ public final class AppContainer: Sendable {
         let row = PendingChatThread(thread: thread, title: title ?? PendingChatThread.defaultTitle)
         payloads.withLock { $0.chatThread = row }
         return true
+    }
+
+    /// A friend-share notification was tapped: Friend houses should open on
+    /// the photos & files tab, not on whichever tab it was left on. Out of
+    /// band like the chat thread, because a route carries no parameters.
+    /// Only the tab named `"shares"` is kept.
+    public func requestFriendHousesTab(_ tab: String?) {
+        guard tab == FhTab.shares.rawValue else { return }
+        payloads.withLock { $0.friendHousesTab = tab }
+    }
+
+    /// Friend houses takes the tab, which clears it, so it opens once.
+    public func takePendingFriendHousesTab() -> String? {
+        payloads.withLock { current in
+            let tab = current.friendHousesTab
+            current.friendHousesTab = nil
+            return tab
+        }
     }
 
     /// Chat takes the thread, which clears it, so a later redraw does not

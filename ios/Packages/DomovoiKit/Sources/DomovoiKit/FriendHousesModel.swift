@@ -127,6 +127,8 @@ public final class FriendHousesModel {
 
     /// The screen is up: read now and every 15 s.
     public func start() {
+        // A share's notification was tapped: its tab, whatever was left open.
+        if container.takePendingFriendHousesTab() == FhTab.shares.rawValue { tab = .shares }
         if readFor != ServerCredentials.normalize(server) { serverChanged() }
         guard loop == nil else { return }
         let sleep = self.sleep
