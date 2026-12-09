@@ -212,7 +212,7 @@ def parse_source(url: Any) -> Source:
     could carry a secret)."""
     if not isinstance(url, str):
         raise _bad()
-    text = url.strip()
+    text = url.strip(" ")
     if not text or len(text) > MAX_URL_LEN:
         raise _bad()
     if _CONTROL.search(text) or " " in text or "\\" in text:
@@ -477,7 +477,10 @@ def _dir_size(root: Path) -> int:
                         if e.is_dir(follow_symlinks=False):
                             stack.append(Path(e.path))
                         else:
-                            total += e.stat(follow_symlinks=False).st_size
+                            # os.stat, not the entry's cached size: on
+                            # Windows the folder listing lags a file
+                            # that is still being written.
+                            total += os.stat(e.path, follow_symlinks=False).st_size
                     except OSError:
                         continue
         except OSError:
