@@ -451,6 +451,11 @@ def core_env(home: Path, args) -> dict:
         # tool callback follow these. Name THIS throwaway core instead.
         "CORE_PORT": str(CORE_PORT),
         "LETTA_TOOL_CALLBACK_URL": f"http://host.docker.internal:{CORE_PORT}",
+        # vt runs no web. Untold, the core's away-chat relay and setup link
+        # aim at the LIVE dashboard's loopback port; name the discard port.
+        "WEB_HOST": "127.0.0.1",
+        "WEB_PORT": str(_safety.url_port(DEAD_URL)),
+        "DOMOVOI_URL": CORE_URL,
         # The radio fixtures stream from host.docker.internal:6393 (MPD runs
         # in Docker), a private address the outbound-URL check refuses by
         # design. The product ships the allowlist EMPTY; a throwaway names its
@@ -494,6 +499,7 @@ def core_env(home: Path, args) -> dict:
     # one the shell happens to carry.
     env = _internet.without_internet_pin(os.environ)
     env.update(own)
+    _safety.require_sandboxed(env, "the core")
     return env
 
 
