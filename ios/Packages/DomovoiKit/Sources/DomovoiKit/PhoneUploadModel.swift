@@ -19,6 +19,12 @@ public enum PhoneUploadPath {
     /// Kotlin's and a reader comparing the two files should find it.
     public static let files = "/api/files/upload"
 
+    /// Which of some names are already files in a folder (`files.py`,
+    /// `upload_check`). Asked before a JPEG copy or an edit goes into
+    /// Pictures beside a photo, so they take phone backup's names
+    /// (``PhoneUploadCompanions``).
+    public static let check = "/api/files/upload-check"
+
     /// **The streamed door** (`files.py:1189`): the body IS the file, there
     /// is no multipart, and the server writes it to disk a chunk at a time as
     /// it arrives (`files.py:1036-1048`). Its ceiling is
@@ -159,6 +165,11 @@ public final class PhoneUploadModel {
     private let send: PhoneUploadSend
     private let file: @Sendable (PhoneMediaItem) async throws -> PhoneUploadFile
     private let newBoundary: @Sendable () -> String
+    /// The edit of a photo-library item, for Pictures (nil: none).
+    private let editFile: @Sendable (PhoneMediaItem) async throws -> PhoneUploadFile?
+    /// `upload-check`: which of `names` are in `folder` of `libraryID`.
+    private let existing: PhoneUploadExisting
+    private let converter: any PhoneBackupConverting
 
     /// - Parameters:
     ///   - status: the write-status read. Built by the convenience
@@ -167,13 +178,21 @@ public final class PhoneUploadModel {
     ///     test's.
     ///   - send: the POST. Separated from ``DomovoiClient`` so a test can
     ///     read the file that was sent and the progress that was reported.
+    ///   - editFile: a photo's edit, for an upload into Pictures
+    ///     (``PhoneMediaReading/editFileURL(of:)``).
+    ///   - existing: the house's `upload-check`, for the names of what goes
+    ///     beside a photo in Pictures (``PhoneUploadCompanions``).
+    ///   - converter: makes the JPEG copy (ImageIO; a test's counter).
     public init(
         kind: PhoneUploadKind,
         status: ApiRead<PhoneServerWriteStatus>,
         deviceID: String?,
         file: @Sendable @escaping (PhoneMediaItem) async throws -> PhoneUploadFile,
         send: @escaping PhoneUploadSend,
-        boundary: @Sendable @escaping () -> String = { PhoneMultipart.boundary() }
+        boundary: @Sendable @escaping () -> String = { PhoneMultipart.boundary() },
+        editFile: @Sendable @escaping (PhoneMediaItem) async throws -> PhoneUploadFile? = { _ in nil },
+        existing: @escaping PhoneUploadExisting = { _, _, _ in [] },
+        converter: any PhoneBackupConverting = PhoneBackupImageIOConverter()
     ) {
         self.kind = kind
         self.status = status
@@ -181,6 +200,9 @@ public final class PhoneUploadModel {
         self.file = file
         self.send = send
         self.newBoundary = boundary
+        self.editFile = editFile
+        self.existing = existing
+        self.converter = converter
     }
 
     /// The model a screen builds: the status read keyed to `container`'s
@@ -219,6 +241,13 @@ public final class PhoneUploadModel {
                     contentType: contentType,
                     onProgress: onProgress
                 )
+            },
+            editFile: { try await source.editFileURL(of: $0) },
+            existing: { libraryID, folder, names in
+                let body = try JSONEncoder().encode(PhoneUploadCheckBody(
+                    libraryID: libraryID, path: folder, relPaths: names, deviceID: device ?? ""
+                ))
+                return try await client.post(PhoneUploadPath.check, body: body, as: PhoneUploadCheckReply.self).existing
             }
         )
     }
@@ -413,6 +442,13 @@ public final class PhoneUploadModel {
         let fileOf = self.file
         let post = send
         let row = item
+        // What goes into Pictures beside a photo (``PhoneUploadCompanions``).
+        let beside = PhoneUploadCompanions.applies(to: to)
+        let device = deviceID
+        let editOf = editFile
+        let askExisting = existing
+        let jpeg = converter
+        let current: @Sendable () async -> Bool = { [weak self] in await self?.isCurrent(mine) ?? false }
         Task { @MainActor [weak self] in
             // The file, and what to do with it afterwards. **One `release`
             // per `fileURL(of:)`, on every path out**, which is why it is a
@@ -467,11 +503,48 @@ public final class PhoneUploadModel {
                         key, mine, self
                     )
                 }
-                letGo()
-                guard let self, mine == self.epoch else { return }
                 let reply = (try? JSONDecoder().decode(PhoneUploadReply.self, from: answer))
                     ?? PhoneUploadReply(saved: 0)
-                self.finish(key, mine, phoneUploadDoneText(name, to, reply), picked: rowID)
+                // Into Pictures: the photo's JPEG copy and its edit go after
+                // it, while its file is still in hand (HEIC-ON-PHONE §2,
+                // "Files upload"). Only once the house has said it saved it.
+                var tail = ""
+                if let beside, let device, reply.saved > 0 {
+                    guard await current() else { return letGo() }
+                    // The ring has no percent for what follows the photo.
+                    self?.running.updateValue(nil, forKey: key)
+                    let stored = reply.savedPath.map { PhoneBackupRules.lastSegment($0) }
+                        ?? PhoneMultipart.safePartName(name)
+                    let isAsset: Bool = { if case .asset = row.origin { return true }; return false }()
+                    var edit: PhoneUploadFile?
+                    var editUnreadable = false
+                    if isAsset, inHand == nil {
+                        do { edit = try await editOf(row) } catch is CancellationError {
+                            throw CancellationError()
+                        } catch { editUnreadable = true }
+                    }
+                    let seams = PhoneUploadCompanions.Seams(
+                        existing: { names in try await askExisting(beside.libraryID, beside.folder, names) },
+                        send: { companion, file, type in
+                            guard await current() else { throw CancellationError() }
+                            return try await post(
+                                PhoneUploadPath.streamed(libraryID: beside.libraryID, folder: beside.folder,
+                                                         name: companion, deviceID: device),
+                                file, type, { _, _ in }
+                            )
+                        },
+                        converter: jpeg
+                    )
+                    var result = try await PhoneUploadCompanions.send(
+                        original: sending, uti: handed?.uti, fromPhotoLibrary: isAsset,
+                        stored: stored, edit: edit, seams: seams
+                    )
+                    if editUnreadable { result.edit = .failed }
+                    tail = PhoneMediaStrings.besideTail(result)
+                }
+                letGo()
+                guard let self, mine == self.epoch else { return }
+                self.finish(key, mine, phoneUploadDoneText(name, to, reply) + tail, picked: rowID)
             } catch is CancellationError {
                 letGo()
                 guard let self, mine == self.epoch else { return }
@@ -487,6 +560,10 @@ public final class PhoneUploadModel {
             }
         }
     }
+
+    /// Whether an upload started under `mine` still belongs to the house the
+    /// app is talking to.
+    private func isCurrent(_ mine: Int) -> Bool { mine == epoch }
 
     /// The row is done: stop its ring and say what happened, unless the house
     /// changed under it.
@@ -601,6 +678,34 @@ public typealias PhoneUploadSend = @Sendable (
     _ contentType: String,
     _ onProgress: @Sendable @escaping (Int64, Int64) -> Void
 ) async throws -> Data
+
+/// `upload-check`, as ``PhoneUploadModel`` needs it: which of `names` are
+/// already files in `folder` of `libraryID`.
+public typealias PhoneUploadExisting = @Sendable (
+    _ libraryID: String,
+    _ folder: String,
+    _ names: [String]
+) async throws -> [String]
+
+/// `POST /api/files/upload-check`'s body (`files.py`, `UploadCheckRequest`).
+struct PhoneUploadCheckBody: Encodable {
+    let libraryID: String
+    let path: String
+    let relPaths: [String]
+    let deviceID: String
+
+    enum CodingKeys: String, CodingKey {
+        case libraryID = "library_id"
+        case path
+        case relPaths = "rel_paths"
+        case deviceID = "device_id"
+    }
+}
+
+/// Its answer: the names already there (the refusals aren't needed here).
+struct PhoneUploadCheckReply: Decodable {
+    let existing: [String]
+}
 
 /// Which door an upload is going through, decided before the `Task` starts.
 private enum PhoneUploadRequest: Sendable {

@@ -16,6 +16,7 @@ private final class Posts: @unchecked Sendable {
     }
 
     var count: Int { lock.withLock { paths.count } }
+    var allPaths: [String] { lock.withLock { paths } }
     var lastPath: String? { lock.withLock { paths.last } }
     var lastBody: String { lock.withLock { bodies.last ?? "" } }
 }
@@ -438,6 +439,97 @@ final class PhoneUploadModelTests: XCTestCase {
             posts.lastPath?.contains("library_id=core%3Adocuments") == true,
             "the streamed door carries the library in the query: \(posts.lastPath ?? "nil")"
         )
+    }
+
+    // MARK: - into Pictures: the JPEG copy and the edit (HEIC-ON-PHONE §2)
+
+    /// A house with Pictures and Documents whose streamed door answers the
+    /// one path it saved, as `upload-stream` does; every file on this phone
+    /// is a HEIC.
+    private func picturesModel(
+        posts: Posts,
+        converter: CountingConverter = CountingConverter(),
+        edit: Data? = nil,
+        there: Set<String> = []
+    ) -> PhoneUploadModel {
+        let said = Shared<PhoneServerWriteStatus?>(PhoneServerWriteStatus(
+            libraries: [library("core:pictures", "Pictures"), library("core:documents", "Documents")]
+        ))
+        return PhoneUploadModel(
+            kind: .file,
+            status: status(said),
+            deviceID: "this-phone",
+            file: { item in
+                let url = PhoneUploadSpool.fileURL(in: try PhoneUploadSpool.directory(), for: item.name)
+                try PhoneBackupRulesTests.heicHead().write(to: url)
+                return .spooled(url)
+            },
+            send: { path, body, _, _ in
+                posts.record(path, (try? Data(contentsOf: body)) ?? Data())
+                let rel = URLComponents(string: "http://house.local" + path)?
+                    .queryItems?.first { $0.name == "rel_path" }?.value ?? ""
+                return Data(#"{"saved": "\#(rel)", "skipped": null, "reindex_triggered": false}"#.utf8)
+            },
+            editFile: { _ in
+                guard let edit else { return nil }
+                let url = PhoneUploadSpool.fileURL(in: try PhoneUploadSpool.directory(), for: "render.jpg")
+                try edit.write(to: url)
+                return .spooled(url)
+            },
+            existing: { _, _, names in names.filter { there.contains($0) } },
+            converter: converter
+        )
+    }
+
+    private func relPaths(_ posts: Posts) -> [String] {
+        posts.allPaths.compactMap {
+            URLComponents(string: "http://house.local" + $0)?.queryItems?.first { $0.name == "rel_path" }?.value
+        }
+    }
+
+    func testAHeicIntoPicturesTakesItsJpegCopyAlongAndTheToastSaysSo() async {
+        let posts = Posts()
+        let model = picturesModel(posts: posts)
+        model.start()
+        await settle({ model.target != nil }, "the write status")
+        model.upload(item("IMG_1.HEIC", kind: .image))
+        await waitUntil("the done toast") { model.toast?.hasPrefix("uploaded") == true }
+        XCTAssertEqual(relPaths(posts), ["IMG_1.HEIC", "IMG_1.jpg"], "the original first, then its copy")
+        XCTAssertTrue(posts.allPaths.allSatisfy { $0.contains("library_id=core%3Apictures") })
+        XCTAssertEqual(model.toast, "uploaded \"IMG_1.HEIC\" to Pictures · with a JPEG copy")
+        XCTAssertEqual(model.state(for: PhoneUploadKey.of(item("IMG_1.HEIC", kind: .image), .file)), .ready)
+    }
+
+    func testAnEditedLibraryPhotoTakesItsCopyAndItsEditWithTheFallbackNamesWhenAJpgIsThere() async {
+        let posts = Posts()
+        let model = picturesModel(posts: posts, edit: Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]), there: ["IMG_1.JPG"])
+        model.start()
+        await settle({ model.target != nil }, "the write status")
+        let photo = PhoneMediaItem(id: "A1/L0/001", libraryID: "phone:photos", name: "IMG_1.HEIC", kind: .image,
+                                   sizeBytes: nil, origin: .asset("A1/L0/001"))
+        model.upload(photo)
+        await waitUntil("the done toast") { model.toast?.hasPrefix("uploaded") == true }
+        XCTAssertEqual(relPaths(posts), ["IMG_1.HEIC", "IMG_1.HEIC.jpg", "IMG_1.HEIC-edited.jpg"])
+        XCTAssertEqual(model.toast, "uploaded \"IMG_1.HEIC\" to Pictures · with a JPEG copy and your edit")
+    }
+
+    func testAFileFromAFolderHasNoEditAndAnotherLibraryGetsTheFileAsItIs() async {
+        let posts = Posts()
+        let converter = CountingConverter()
+        let model = picturesModel(posts: posts, converter: converter, edit: Data([0xFF, 0xD8, 0xFF]))
+        model.start()
+        await settle({ model.target != nil }, "the write status")
+        model.upload(item("IMG_2.HEIC", kind: .image), to: .library(id: "core:documents", label: "Documents", path: ""))
+        await waitUntil("the done toast") { model.toast?.hasPrefix("uploaded") == true }
+        XCTAssertEqual(relPaths(posts), ["IMG_2.HEIC"])
+        XCTAssertEqual(model.toast, "uploaded \"IMG_2.HEIC\" to Documents")
+        XCTAssertEqual(converter.count, 0)
+
+        // Into Pictures from a folder: the copy, and no edit (a folder's file
+        // has none, whatever the source would say).
+        model.upload(item("IMG_3.HEIC", kind: .image))
+        await waitUntil("the second toast") { model.toast?.contains("IMG_3") == true && model.toast?.hasPrefix("uploaded") == true }
+        XCTAssertEqual(relPaths(posts), ["IMG_2.HEIC", "IMG_3.HEIC", "IMG_3.jpg"])
     }
 
     // MARK: - the status read itself

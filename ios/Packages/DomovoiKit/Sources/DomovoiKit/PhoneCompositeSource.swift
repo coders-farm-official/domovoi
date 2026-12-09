@@ -76,6 +76,13 @@ public struct PhoneCompositeSource: PhoneMediaReading {
         return try await part.fileURL(of: item)
     }
 
+    /// Routed and forwarded for ``fileURL(of:)``'s reason: without it the
+    /// extension's nil would win, and no edit would ever go with a photo.
+    public func editFileURL(of item: PhoneMediaItem) async throws -> PhoneUploadFile? {
+        guard let part = await owner(of: item.libraryID) else { return nil }
+        return try await part.editFileURL(of: item)
+    }
+
     private func owner(of libraryID: String) async -> (any PhoneMediaReading)? {
         for part in parts {
             if await part.libraries().contains(where: { $0.id == libraryID }) { return part }
@@ -132,5 +139,10 @@ public final class PhoneSwappableSource: PhoneMediaReading, @unchecked Sendable 
     /// protocol extension's default would silently win here.
     public func fileURL(of item: PhoneMediaItem) async throws -> PhoneUploadFile {
         try await current.fileURL(of: item)
+    }
+
+    /// Forwarded for the same reason.
+    public func editFileURL(of item: PhoneMediaItem) async throws -> PhoneUploadFile? {
+        try await current.editFileURL(of: item)
     }
 }
