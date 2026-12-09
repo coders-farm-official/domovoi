@@ -1317,6 +1317,10 @@ namespace Domovoi.Windows.Host
         // updates the system on it as it does any existing install. Its
         // checkout is the earlier install's, so it is not held to this
         // job's commit (as a distro imported before that check existed).
+        // The way out when a brought-back disk never loads (corrupt, or a WSL
+        // that can't take it): "run Setup again" alone would loop.
+        public const string KeptWayOut = "If it keeps failing: uninstall Domovoi choosing Keep my data (the data moves to a kept folder), then run Setup and don't bring the kept data back; the kept folder stays for a later try.";
+
         bool ImportKept()
         {
             string vhd = Paths.DistroDisk;
@@ -1329,7 +1333,7 @@ namespace Domovoi.Windows.Host
             if (r.ExitCode != 0 || reg != true)
             {
                 Fail("The data brought back from the last install couldn't be loaded (wsl --import-in-place, exit " + Inv.S(r.ExitCode) + ": "
-                    + FirstLine(r.Stdout + r.Stderr) + "). It is kept, untouched, at " + vhd + "; run Setup again to try again.", null);
+                    + FirstLine(r.Stdout + r.Stderr) + "). It is kept, untouched, at " + vhd + "; run Setup again to try again. " + KeptWayOut, null);
                 return false;
             }
             UpdateState("imported", true);
@@ -1358,7 +1362,7 @@ namespace Domovoi.Windows.Host
                     Fail("WSL does not list the distro '" + Paths.DistroName + "', but its disk " + vhd + " is there; Setup won't touch it (see docs/WINDOWS_HOST.md)", null);
                 else
                     Fail("The data brought back from the last install couldn't be loaded; it is kept, untouched, at " + vhd
-                        + ". Setup won't replace it with a new, empty Domovoi: run Setup again to try loading it again (see docs/WINDOWS_HOST.md).", null);
+                        + ". Setup won't replace it with a new, empty Domovoi: run Setup again to try loading it again. " + KeptWayOut, null);
                 return false;
             }
             Status("importing", HostProgress.PhaseImport, 0, "Checking the Ubuntu image");

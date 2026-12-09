@@ -1244,7 +1244,11 @@ def test_a_brought_back_disk_is_never_replaced_or_deleted():
     # Setup counts a set-aside disk as a house too, and offers known houses first.
     assert "UninstallDisk.IsSetAside(Path.GetFileName(f))) disk = true;" in steps
     kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
-    assert "return KeptName.Order(ranked);" in kept
+    assert "return KeptName.Order(ranked);" in kept and "KeptName.Rank(ReadNote(d))" in kept
+    # The refusals say the way out, so "run Setup again" can't loop.
+    assert host.count("+ KeptWayOut, null);") == 2
+    assert "uninstall Domovoi choosing Keep my data" in host and "don't bring the kept data back" in host
+    assert "If it keeps" in DOC.read_text(encoding="utf-8")
 
 
 def test_every_helper_switch_setup_passes_parses():

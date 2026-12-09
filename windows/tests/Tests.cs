@@ -1577,17 +1577,30 @@ static partial class Tests
         Run("kept folders: a known house first, never a half-finished import ahead of an older real one", delegate
         {
             True(KeptName.Household(null), "no kept.json (before 1.5.1, only imported disks were kept): a house");
-            True(KeptName.Household(KeptName.Note(true, "imported")), "imported");
-            True(!KeptName.Household(KeptName.Note(false, "never imported")), "maybe half-finished");
+            True(KeptName.Household(KeptName.Note(true, "imported", false)), "imported");
+            True(!KeptName.Household(KeptName.Note(false, "never imported", false)), "maybe half-finished");
             True(KeptName.Household("not json"), "unreadable: a house (keep it first)");
+            Eq(0, KeptName.Rank(KeptName.Note(true, "set aside by DomovoiHost", true)), "a set-aside house");
+            Eq(1, KeptName.Rank(KeptName.Note(true, "imported", false)), "a house");
+            Eq(1, KeptName.Rank(null), "from before 1.5.1");
+            Eq(2, KeptName.Rank(KeptName.Note(false, "set aside by DomovoiHost", true)), "set aside, not known to be a house");
             var order = KeptName.Order(new[]
             {
-                new KeyValuePair<string, bool>(@"C:\ProgramData\Domovoi-kept-20261201-100000", true),
-                new KeyValuePair<string, bool>(@"C:\ProgramData\Domovoi-kept-20261208-100000", false),
-                new KeyValuePair<string, bool>(@"C:\ProgramData\Domovoi-kept-20261205-100000", true),
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261201-100000", 1),
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-100000", 2),
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261205-100000", 1),
             });
             SeqEq(new[] { @"C:\ProgramData\Domovoi-kept-20261205-100000", @"C:\ProgramData\Domovoi-kept-20261201-100000", @"C:\ProgramData\Domovoi-kept-20261208-100000" },
                 order, "houses newest first, then the rest");
+            // A PC the old fault hit: one uninstall keeps the brought-back
+            // house DomovoiHost set aside (first, so the older name) and the
+            // empty house it imported after (newer). The set-aside one wins.
+            var hit = KeptName.Order(new[]
+            {
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-120000", KeptName.Rank(KeptName.Note(true, "set aside by DomovoiHost (ext4.vhdx.unregistered-1)", true))),
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-120001", KeptName.Rank(KeptName.Note(true, "imported", false))),
+            });
+            Eq(@"C:\ProgramData\Domovoi-kept-20261208-120000", hit[0], "the set-aside house is offered first");
         });
         Run("install record: adopted_kept survives a round trip, and an old record has none", delegate
         {

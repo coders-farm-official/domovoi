@@ -497,14 +497,29 @@ what is already gone.
   its own by every uninstall, before `C:\ProgramData\Domovoi` is deleted:
   it may hold a house. Its folder's `kept.json` says whether it is known
   to (brought back from kept data) or may be a half-finished import; Setup
-  offers kept folders that hold a known house first, newest first, then
-  the rest.
+  offers kept folders that hold a known house first (a set-aside house
+  before one imported after it: on a PC an older Setup set a brought-back
+  house aside and imported an empty one, the empty one's folder is
+  newer), newest first, then the rest.
 - **A brought-back disk whose import failed** (1.5.1): run Setup again and
   it imports that same disk in place again (the install record says it
   was brought back, so Setup doesn't need the kept folder, which is gone
   by then). DomovoiHost never sets such a disk aside for a new, empty
   Domovoi: if it can't be loaded, Setup stops saying the data is kept,
-  untouched, in `C:\ProgramData\Domovoi\distro\ext4.vhdx`.
+  untouched, in `C:\ProgramData\Domovoi\distro\ext4.vhdx`. **If it keeps
+  failing** (a damaged disk, or a WSL that can't take it): uninstall
+  Domovoi choosing **Keep my data** (the data moves to a kept folder),
+  then run Setup and don't bring the kept data back (on **Your house's
+  identity**, pick **Start fresh**; a silent Setup picks the kept data by
+  itself, so run this one by hand). The kept folder stays for a later
+  try. **Remove everything** keeps this disk too, on purpose: while it
+  has never loaded, Domovoi can't tell it from your house.
+- **Setup's own undo can leave a kept folder:** a disk DomovoiHost set
+  aside during that install (its own fresh import, killed midway) is kept
+  like any set-aside disk, in a `Domovoi-kept-*` folder whose `kept.json`
+  says it may be a half-finished import, a few GB. Delete the folder if
+  you don't need it; Setup offers it only after any folder that holds a
+  known house.
 - **Remove everything and a disk WSL no longer lists:** if WSL no longer
   lists the distro but its disk is still there, a disk that was never
   imported, or that came back from kept data, is moved to a

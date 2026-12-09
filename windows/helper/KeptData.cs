@@ -89,9 +89,9 @@ namespace Domovoi.Windows.Helper
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            // Those holding a house first (KeptName.Order), each newest first.
-            var ranked = new List<KeyValuePair<string, bool>>();
-            foreach (string d in found) ranked.Add(new KeyValuePair<string, bool>(d, KeptName.Household(ReadNote(d))));
+            // A set-aside house, then a house, then a maybe (KeptName.Order), each newest first.
+            var ranked = new List<KeyValuePair<string, int>>();
+            foreach (string d in found) ranked.Add(new KeyValuePair<string, int>(d, KeptName.Rank(ReadNote(d))));
             return KeptName.Order(ranked);
         }
 

@@ -61,34 +61,52 @@ namespace Domovoi.Windows
         // imported disk was ever kept: a house.
         public const string NoteName = "kept.json";
 
-        public static string Note(bool household, string why)
+        // setAside: a disk DomovoiHost had set aside (ext4.vhdx.unregistered-*).
+        public static string Note(bool household, string why, bool setAside)
         {
             var d = new Dictionary<string, object>();
             d["v"] = 1;
             d["household"] = household;
+            d["set_aside"] = setAside;
             d["why"] = why;
             return Json.Serialize(d);
         }
 
         public static bool Household(string noteText)
         {
-            if (noteText == null) return true;
-            try { return Json.Bool(Json.ParseObject(noteText), "household") != false; }
-            catch (FormatException) { return true; }
+            return Rank(noteText) < 2;
         }
 
-        // The kept folders Setup offers, best first: those holding a house
-        // before those that may not, each newest first (never a half-finished
-        // import ahead of an older real house).
-        public static List<string> Order(IEnumerable<KeyValuePair<string, bool>> folders)
+        // 0: a house DomovoiHost had set aside (on a PC the old fault hit, the
+        // brought-back house it set aside, which beats the empty house it
+        // imported right after, whose folder is newer: 2026-12-08 review);
+        // 1: a house (or a folder from before 1.5.1, or a note that can't be
+        // read); 2: maybe a half-finished import.
+        public static int Rank(string noteText)
         {
-            var house = new List<string>();
-            var other = new List<string>();
-            foreach (var f in folders) (f.Value ? house : other).Add(f.Key);
-            house.Sort(StringComparer.Ordinal); house.Reverse();
-            other.Sort(StringComparer.Ordinal); other.Reverse();
-            house.AddRange(other);
-            return house;
+            if (noteText == null) return 1;
+            Dictionary<string, object> d;
+            try { d = Json.ParseObject(noteText); }
+            catch (FormatException) { return 1; }
+            if (Json.Bool(d, "household") == false) return 2;
+            return Json.Bool(d, "set_aside") == true ? 0 : 1;
+        }
+
+        // The kept folders Setup offers, best first: by Rank (a set-aside
+        // house, then a house, then a maybe), each newest first: never a
+        // half-finished import ahead of an older real house.
+        public static List<string> Order(IEnumerable<KeyValuePair<string, int>> folders)
+        {
+            var byRank = new List<string>[] { new List<string>(), new List<string>(), new List<string>() };
+            foreach (var f in folders) byRank[Math.Max(0, Math.Min(2, f.Value))].Add(f.Key);
+            var all = new List<string>();
+            foreach (var l in byRank)
+            {
+                l.Sort(StringComparer.Ordinal);
+                l.Reverse();
+                all.AddRange(l);
+            }
+            return all;
         }
 
         // "2026-11-22 21:05" for a kept folder's name, or null.
