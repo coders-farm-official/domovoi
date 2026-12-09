@@ -219,6 +219,22 @@ object AwayCallText {
         else -> "The call ended."
     }
 
+    /** The phone's own direct link didn't come up ([AwayCallWire.RESULT_REASONS]). */
+    fun linkFailed(reason: String): String = when (reason) {
+        "timeout" -> "The call couldn't connect in time."
+        "udp_blocked" -> "This network blocks the call's direct connection."
+        "no_direct_path", "link_lost", "cancelled" -> REASONS.getValue(reason)
+        else -> COULDNT_CONNECT
+    }
+
+    const val COULDNT_CONNECT = "The call couldn't connect."
+    const val CALL_ENDED = "Call ended."
+    const val CONNECTING = "Connecting…"
+
+    fun calling(room: String) = "Calling $room…"
+    fun asking(room: String) = "Asking $room…"
+    fun waitingFor(room: String) = "Waiting for $room…"
+
     /** The house's words (domovoi/calls_away.py REASONS). */
     val REASONS = mapOf(
         "calls_off" to "Calls are turned off in this house.",
@@ -240,20 +256,6 @@ object AwayCallText {
         "unavailable" to "Your house is busy. Try again shortly.",
         "cancelled" to "The call was ended before it connected.",
     )
-}
-
-/**
- * The call's audio over the direct link (phase C3): Opus over the
- * fast-transfer link (UDX + secret-stream, TRANSPORT.md's probes, the
- * call's psk). NOT in this build: the app has neither that transport nor
- * an Opus codec with in-band FEC and DTX; both need native code the app
- * doesn't carry yet (android/README.md would list it). Until they land,
- * [available] is false and away calling stays hidden ([AwayCallGate]):
- * the wire, the framing, the candidate filter and the ring-only link are
- * here and tested, ready for it.
- */
-object DirectCallMedia {
-    const val available: Boolean = false
 }
 
 private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull

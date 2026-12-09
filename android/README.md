@@ -1387,6 +1387,43 @@ handshake against the phone's key.
   `enrolled: false` (a new household token, or the phone was removed)
   offers setting up again.
 
+## Calls from away
+
+Calls between this phone and the house's rooms while the phone is away
+(1.6.0, C2/C2b/C3; the house side is `domovoi/calls_away.py` and
+`domovoi/calls_away_media.py`, the wire is docs/API_REFERENCE.md "Calls
+from away"). **Hidden in this build**: the audio needs the native library
+`native/domovoi-calls` (UDX + secret-stream + libopus 1.5.2 with in-band
+FEC and DTX, behind a C API and a JNI shim), which the app doesn't carry
+yet, so `DirectCallMedia.available` is false and no call control shows.
+
+- **The plug-in point** is `calls/NativeDirectMedia.kt`, the only file
+  that may name the native code: implement the interfaces in
+  `calls/DirectMedia.kt` (`DirectMediaProvider`, `DirectAttempt`,
+  `DirectLink`, `CallCodec`) over the JNI functions, return the provider
+  from `load()` and set `ENABLED`. Away calling then shows wherever the
+  house's `call.listen` answers `"audio": true` and its signed away status
+  says `"calls": 1` (`AwayCallGate`).
+- **The engine** (`calls/AwayCallEngine.kt`): `call.start` (only from the
+  app's open screen: the Call buttons above Chat away) or `call.answer` (a
+  ring on the ring-only link, or on Chat's own `call.listen`), then
+  `call.media` with the phone's half (a fresh key pair and token half from
+  the native side, a fresh `pq_half`, only globally routable candidates),
+  the link run with the call's psk and attempt id, `call.result`, and the
+  audio: 20 ms frames of 16 kHz mono in, encoded and sent; back through a
+  jitter buffer, decoded, a lost frame recovered from the next packet's
+  FEC or concealed (`calls/CallMediaSession.kt`, the helper's
+  `fh_direct/src/call.js` rule for rule). Every `ERR`'s `detail` is shown
+  as written; "Future-proof" shows only when `connected` said
+  `future_proof`.
+- **While a call is on**, the ring service (`calls/CallRingService.kt`)
+  runs with the microphone type too and its notification says "Domovoi
+  call", and the call holds transient audio focus in
+  `MODE_IN_COMMUNICATION` (`calls/CallAudio.kt`); the earpiece unless the
+  person picks Speaker. The rooms a phone away can call are read at home
+  (`GET /api/satellites`, rooms with an echo-cancelling microphone) and
+  kept per server.
+
 ## Room mode
 
 

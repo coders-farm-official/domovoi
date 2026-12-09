@@ -27,8 +27,8 @@ import kotlinx.coroutines.launch
  *
  * Type `specialUse` (android/play/DECLARATIONS.md, "Calls"): none of the
  * other types fits a line that waits for a room to ring a person. While a
- * call is live (started from the app on screen: the person pressed Answer)
- * it is a `microphone` service too, so the call keeps its microphone when
+ * call is live (started from the app on screen: the person pressed Answer
+ * or, away, Call) it is a `microphone` service too, so the call keeps its microphone when
  * the person leaves the app.
  */
 class CallRingService : Service() {
@@ -54,8 +54,7 @@ class CallRingService : Service() {
             val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
             scope = s
             s.launch {
-                combine(calls.status, calls.audio.state) { line, call -> line to call }.collect { (line, call) ->
-                    val live = call is DropinCallClient.CallState.Connecting || call is DropinCallClient.CallState.Live
+                combine(calls.status, calls.callLive) { line, live -> line to live }.collect { (line, live) ->
                     if (live != wasInCall) goForeground(line ?: CallsText.CONNECTING, live)
                     else update(line ?: CallsText.CONNECTING)
                 }
@@ -66,12 +65,12 @@ class CallRingService : Service() {
 
     private var wasInCall = false
 
-    private fun inCall(calls: CallsController): Boolean = calls.audio.state.value.let {
+    private fun inCall(calls: CallsController): Boolean = calls.away.busy || calls.audio.state.value.let {
         it is DropinCallClient.CallState.Connecting || it is DropinCallClient.CallState.Live
     }
 
     private fun goForeground(line: String, inCall: Boolean): Boolean {
-        val n = CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value)
+        val n = CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value, inCall = inCall)
         val special = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
@@ -96,7 +95,7 @@ class CallRingService : Service() {
 
     private fun update(line: String) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        runCatching { nm.notify(CallNotifier.LISTENING_ID, CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value)) }
+        runCatching { nm.notify(CallNotifier.LISTENING_ID, CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value, inCall = wasInCall)) }
     }
 
     override fun onDestroy() {

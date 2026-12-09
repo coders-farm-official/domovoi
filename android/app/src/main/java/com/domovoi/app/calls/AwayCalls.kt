@@ -124,6 +124,9 @@ class AwayRingLink(
     @Volatile private var stopWanted = false
     @Volatile private var current: CallLink? = null
 
+    /** The link listening now (a ring on it is answered on it), or null. */
+    val link: CallLink? get() = current
+
     /** What to do after a ring-only listen ended. */
     sealed interface Next {
         data class Reconnect(val afterMs: Long) : Next

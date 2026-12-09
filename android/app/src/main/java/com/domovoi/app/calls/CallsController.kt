@@ -86,6 +86,11 @@ class CallsController(
 
     @Volatile private var answering: Answering? = null
 
+    // Before init: refreshSetting() sets it.
+    private val _ringWhenAway = MutableStateFlow(false)
+    /** "Ring this phone when I'm away" (Android only, opt-in, C2b). */
+    val ringWhenAway: StateFlow<Boolean> = _ringWhenAway
+
     init {
         refreshSetting()
         // A server switch: the line is the old house's; the new one's own
@@ -194,15 +199,13 @@ class CallsController(
 
     // ── Calls from away (C2/C2b): gated ─────────────────────────────────
 
-    private val _ringWhenAway = MutableStateFlow(false)
-    /** "Ring this phone when I'm away" (Android only, opt-in, C2b). */
-    val ringWhenAway: StateFlow<Boolean> = _ringWhenAway
-
     /** What the house's signed away status last said about calls (`calls`),
      *  read at home by the away chat check. */
     fun noteHouseCalls(server: String, calls: Int?) {
         val key = KEY_HOUSE_CALLS + norm(server)
         if (calls == null) settings.edit().remove(key).apply() else settings.edit().putInt(key, calls).apply()
+        // At home: the rooms a call from away can reach, for the Call buttons.
+        if (calls == 1 && DirectCallMedia.available) scope.launch { refreshRooms(server) }
     }
 
     private fun houseCalls(server: String): Int? =
@@ -216,6 +219,155 @@ class CallsController(
      */
     val awayCallingShown: Boolean
         get() = DirectCallMedia.available && houseCalls(serverKey()) == 1 && prefs.holdsAway(norm(serverKey()))
+
+    /** The call from away on this phone ([AwayCallEngine]). */
+    val away = AwayCallEngine(provider = { DirectCallMedia.provider }, audio = AndroidCallAudio(context), scope = scope)
+
+    private val _awayCallsReady = MutableStateFlow(false)
+    /**
+     * A Call button may show: [awayCallingShown], and the last `call.listen`
+     * on an away link answered `"audio": true` ([AwayCallGate]). False again
+     * when that listen ends.
+     */
+    val awayCallsReady: StateFlow<Boolean> = _awayCallsReady
+
+    /** Whether a call is being set up or is live (either kind): the ring
+     *  service holds the microphone type while it is. */
+    val callLive: kotlinx.coroutines.flow.Flow<Boolean> =
+        kotlinx.coroutines.flow.combine(audio.state, away.state) { a, w ->
+            a is DropinCallClient.CallState.Connecting || a is DropinCallClient.CallState.Live ||
+                w is AwayCallState.Connecting || w is AwayCallState.Live
+        }
+
+    /** The ring that came over an away link, and that link (its answer goes there). */
+    @Volatile private var awayRing: Pair<String, CallLink>? = null
+
+    /** A listen's answer on an away link: whether to keep it ([AwayCallGate]). */
+    private fun keepListen(server: String, answer: ListenAnswer): Boolean =
+        AwayCallGate.shown(answer, houseCalls(server), DirectCallMedia.available).also { _awayCallsReady.value = it }
+
+    /** What the house said on an away `call.listen` ([link]: where it came). */
+    private fun onAwayEvent(ev: AwayCallEvent, link: CallLink?) {
+        when (ev) {
+            is AwayCallEvent.Rang -> {
+                if (link == null) return
+                // Already in a call: busy, as the house asks. Never an answer.
+                if (busy()) {
+                    scope.launch { runCatching { AwayCallClient { link }.decline(ev.ring.callId, busy = true) } }
+                    return
+                }
+                awayRing = ev.ring.callId to link
+                _incoming.value = ev.ring
+                _notice.value = null
+                notifier.ring(ev.ring)
+            }
+            is AwayCallEvent.Cancelled -> {
+                notifier.cancelRing(ev.callId)
+                val ring = _incoming.value?.takeIf { it.callId == ev.callId }
+                if (awayRing?.first == ev.callId) awayRing = null
+                if (ring != null) {
+                    _notice.value = CallsText.cancelled(ev.reason)
+                    _incoming.value = null
+                }
+                if (ev.reason != "answered_elsewhere") notifier.missed(ev.callId, ring?.from?.label)
+            }
+            else -> Unit
+        }
+    }
+
+    /** The chat's own connection as a [CallLink]: requests go on whatever
+     *  connection away chat has (never closed here: the chat owns it). */
+    private fun chatLink(session: com.domovoi.app.away.AwaySession): CallLink = object : CallLink {
+        override suspend fun call(request: kotlinx.serialization.json.JsonObject) = session.connection().call(request)
+        override val isOpen: Boolean get() = true
+        override fun close() = Unit
+    }
+
+    /**
+     * Call [roomId] from away (the app's open screen, a person's press of
+     * Call). Null when the call is under way (the call screen shows it),
+     * else the line to show.
+     */
+    fun callRoom(roomId: String, room: String): String? {
+        if (!_awayCallsReady.value || !awayCallingShown) return AwayCallText.REASONS.getValue("helper_down")
+        if (busy()) return AwayCallText.REASONS.getValue("busy")
+        val session = awaySession()
+        session.acquire()
+        val started = away.call(chatLink(session), roomId, room) {
+            session.release()
+            ensureRunning()
+        }
+        if (!started) {
+            session.release()
+            return AwayCallText.REASONS.getValue("busy")
+        }
+        // The service, for the microphone while the person leaves the app.
+        ensureRunning()
+        return null
+    }
+
+    /**
+     * While away chat is on screen: its own `call.listen`, so a room can
+     * ring this phone there (the in-chat ring). Not while "Ring this phone
+     * when I'm away" is on: that link listens, and a newer listen of the
+     * same phone ends the older. Returns when cancelled, or refused for good.
+     */
+    suspend fun listenInChat() {
+        if (!awayCallingShown) return
+        val server = serverKey()
+        val session = awaySession()
+        session.acquire()
+        var attempt = 0
+        try {
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                if (_ringWhenAway.value) {
+                    delay(5_000)
+                    continue
+                }
+                val link = chatLink(session)
+                var kept = true
+                val end = try {
+                    AwayCallClient { link }.listen(
+                        ringOnly = false,
+                        onAnswer = { keepListen(server, it).also { ok -> kept = ok } },
+                        onEvent = { onAwayEvent(it, link) },
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    StreamEnd.Dropped(null)
+                }
+                _awayCallsReady.value = false
+                if (!kept) return
+                when (val next = AwayRingLink.after(end, attempt)) {
+                    is AwayRingLink.Next.Stop -> return
+                    is AwayRingLink.Next.Reconnect -> {
+                        attempt = if (next.afterMs == 0L) 0 else attempt + 1
+                        delay(maxOf(next.afterMs, 1_000))
+                    }
+                }
+            }
+        } finally {
+            if (!_ringWhenAway.value) _awayCallsReady.value = false
+            session.release()
+        }
+    }
+
+    // ── Rooms to call from away ──────────────────────────────────────────
+
+    /** The rooms a phone away can call, read at home: rooms that can take
+     *  calls (a microphone that cancels echo). */
+    fun awayRooms(): List<CallRoom> = CallRoom.decode(settings.getString(KEY_ROOMS + norm(serverKey()), null))
+
+    /** Read the house's rooms (at home) and keep the ones a call can reach. */
+    private suspend fun refreshRooms(server: String) {
+        val rooms = runCatching {
+            val sats = api.getUntracked("/api/satellites", onlyTo = server)
+            val names = runCatching { api.getUntracked("/api/rooms", onlyTo = server) }.getOrNull()
+            CallRoom.fromHouse(sats, names)
+        }.getOrNull() ?: return
+        settings.edit().putString(KEY_ROOMS + norm(server), CallRoom.encode(rooms)).apply()
+    }
 
     /** Turn "Ring this phone when I'm away" on or off. Only offered while
      *  [awayCallingShown]; refused otherwise. */
@@ -253,25 +405,14 @@ class CallsController(
                     }
                 }
             },
-            keep = { AwayCallGate.shown(it, houseCalls(server), DirectCallMedia.available) },
-            onEvent = { ev ->
-                when (ev) {
-                    is AwayCallEvent.Rang -> if (!busy()) {
-                        _incoming.value = ev.ring
-                        notifier.ring(ev.ring)
-                    }
-                    is AwayCallEvent.Cancelled -> {
-                        notifier.cancelRing(ev.callId)
-                        if (_incoming.value?.callId == ev.callId) _incoming.value = null
-                    }
-                    else -> Unit
-                }
-            },
+            keep = { keepListen(server, it) },
+            onEvent = { ev -> onAwayEvent(ev, awayLink?.link) },
             inCall = ::inCall,
         )
         awayLink = link
         awayJob = scope.launch {
             val line = link.run()
+            _awayCallsReady.value = false
             if (line.isNotEmpty()) _status.value = line
         }
     }
@@ -282,7 +423,7 @@ class CallsController(
         awayJob = null
     }
 
-    private fun inCall(): Boolean = audio.state.value.let {
+    private fun inCall(): Boolean = away.busy || audio.state.value.let {
         it is DropinCallClient.CallState.Connecting || it is DropinCallClient.CallState.Live
     }
 
@@ -296,7 +437,7 @@ class CallsController(
     }
 
     /** The service runs for the line at home, the ring-only link away, or both. */
-    private fun mayRunService(): Boolean =
+    private fun mayRunService(): Boolean = away.busy ||
         (mayListen() || (_ringWhenAway.value && awayCallingShown)) && prefs.isPaired() && !HouseholdLock.roomModeActive
 
     private fun mayListen(): Boolean =
@@ -468,8 +609,17 @@ class CallsController(
 
     /** A person pressed Answer on [callId]. The only way a call is answered. */
     fun answer(callId: String): Boolean {
-        val l = line ?: return false
         val ring = _incoming.value?.takeIf { it.callId == callId } ?: return false
+        // A ring from away is answered on the link it came over.
+        awayRing?.takeIf { it.first == callId }?.let { (_, link) ->
+            awayRing = null
+            _incoming.value = null
+            notifier.cancelRing(callId)
+            if (!away.answer(link, ring) { ensureRunning() }) return false
+            ensureRunning()
+            return true
+        }
+        val l = line ?: return false
         val server = serverKey()
         val seed = CallProof.unb64url(prefs.ringKeyFor(server), 32) ?: return false
         val pin = prefs.pinForServer(server)?.fingerprint ?: return false
@@ -484,13 +634,19 @@ class CallsController(
 
     /** A person pressed Decline: the ring ends at once. */
     fun decline(callId: String) {
-        line?.decline(callId)
+        val viaAway = awayRing?.takeIf { it.first == callId }
+        if (viaAway != null) {
+            awayRing = null
+            scope.launch { runCatching { AwayCallClient { viaAway.second }.decline(callId) } }
+        } else {
+            line?.decline(callId)
+        }
         notifier.cancelRing(callId)
         if (_incoming.value?.callId == callId) _incoming.value = null
     }
 
     fun hangUp() {
-        audio.hangUp()
+        if (away.busy) away.hangUp() else audio.hangUp()
     }
 
     fun clearNotice() {
@@ -499,6 +655,7 @@ class CallsController(
 
     /** Whether this phone is in a call already: Domovoi's, or the phone's own. */
     private fun busy(): Boolean {
+        if (away.busy) return true
         val s = audio.state.value
         if (s is DropinCallClient.CallState.Connecting || s is DropinCallClient.CallState.Live) return true
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
@@ -520,6 +677,7 @@ class CallsController(
         private const val KEY_HALTED = "halted|"
         private const val KEY_RING_AWAY = "ring_away|"
         private const val KEY_HOUSE_CALLS = "house_calls|"
+        private const val KEY_ROOMS = "away_rooms|"
 
         /** The core's port: the house's own convention (6370). */
         const val CORE_PORT = 6370

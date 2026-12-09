@@ -116,13 +116,38 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
     val muted by calls.audio.muted.collectAsState()
     val notice by calls.notice.collectAsState()
     val status by calls.status.collectAsState()
+    val awayState by calls.away.state.collectAsState()
+    val awayMuted by calls.away.muted.collectAsState()
+    val awaySpeaker by calls.away.speaker.collectAsState()
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val r = ring
+        // A call from away (C2/C3): its own screen while it is on or just ended.
+        val awayView = AwayCallView.of(awayState, awayMuted, awaySpeaker)
         when {
+            awayView != null && (awayView.inCall || r == null) -> {
+                Title(awayView.title)
+                awayView.line?.let { Line(it) }
+                awayView.label?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = Domovoi.colors.fg) }
+                if (awayView.inCall) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { calls.away.setMuted(!awayMuted) }) { Text(awayView.muteLabel) }
+                        OutlinedButton(onClick = { calls.away.setSpeaker(!awaySpeaker) }) { Text(awayView.speakerLabel) }
+                    }
+                    Button(
+                        onClick = { calls.hangUp() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.err),
+                    ) { Text("Hang up") }
+                } else {
+                    OutlinedButton(onClick = {
+                        calls.away.reset()
+                        onClose()
+                    }) { Text("Close") }
+                }
+            }
             call is CallState.Connecting -> Title("Connecting…")
             call is CallState.Live -> {
                 Title("In a call with ${(call as CallState.Live).peerRoom}")

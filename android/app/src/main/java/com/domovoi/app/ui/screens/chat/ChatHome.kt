@@ -158,37 +158,43 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     val awayHeld = remember(serverUrl, awayTick) { app.prefs.holdsAway(serverUrl) }
     var askAwayOff by remember { mutableStateOf(false) }
     val request by app.pendingChat.collectAsState()
-    ChatHome(
-        request = request,
-        onRequestTaken = { app.pendingChat.value = null },
-        places = places,
-        startable = startable,
-        lastUsed = ChatPlaceKind.of(lastUsed),
-        pins = pins,
-        server = ServerCredentials.normalize(serverUrl),
-        onPin = app.prefs::setChatPinned,
-        onShare = { title, text -> shareText(context, title, text) },
-        serverShareSeen = serverShareSeen || serverKeyed,
-        awayLine = if (away && server != null) {
-            val link by app.away.link.collectAsState()
-            val notes by app.prefs.awayNotes.collectAsState()
-            val readyAt by app.away.readyAt.collectAsState()
-            AwayText.withCountdown(awayListLine(link, notes[ServerCredentials.normalize(serverUrl)]), awaySecondsLeft(readyAt))
-        } else {
-            awayLine?.takeIf { away }
-        },
-        subtitle = chatSubtitle(startable),
-        emptyHint = emptyHint(startable, unsupported),
-        onUsed = { kind ->
-            app.prefs.setChatPlace(kind.key)
-            if (kind == ChatPlaceKind.Server) app.prefs.setChatServerShareSeen()
-        },
-        openThread = pendingThread?.let { (id, title) -> id.toString() to title },
-        onThreadOpened = { app.pendingChatThread.value = null },
-        openNewPhone = pendingPhone,
-        onNewPhoneOpened = { app.pendingPhoneChat.value = false },
-        onAwayOff = if (away && server != null && awayHeld) ({ askAwayOff = true }) else null,
-    )
+    Column(Modifier.fillMaxSize()) {
+        // Calls from away: a Call button per room, only where away calling can work.
+        if (away && server != null && !shared) AwayCallRooms()
+        Box(Modifier.weight(1f)) {
+            ChatHome(
+                request = request,
+                onRequestTaken = { app.pendingChat.value = null },
+                places = places,
+                startable = startable,
+                lastUsed = ChatPlaceKind.of(lastUsed),
+                pins = pins,
+                server = ServerCredentials.normalize(serverUrl),
+                onPin = app.prefs::setChatPinned,
+                onShare = { title, text -> shareText(context, title, text) },
+                serverShareSeen = serverShareSeen || serverKeyed,
+                awayLine = if (away && server != null) {
+                    val link by app.away.link.collectAsState()
+                    val notes by app.prefs.awayNotes.collectAsState()
+                    val readyAt by app.away.readyAt.collectAsState()
+                    AwayText.withCountdown(awayListLine(link, notes[ServerCredentials.normalize(serverUrl)]), awaySecondsLeft(readyAt))
+                } else {
+                    awayLine?.takeIf { away }
+                },
+                subtitle = chatSubtitle(startable),
+                emptyHint = emptyHint(startable, unsupported),
+                onUsed = { kind ->
+                    app.prefs.setChatPlace(kind.key)
+                    if (kind == ChatPlaceKind.Server) app.prefs.setChatServerShareSeen()
+                },
+                openThread = pendingThread?.let { (id, title) -> id.toString() to title },
+                onThreadOpened = { app.pendingChatThread.value = null },
+                openNewPhone = pendingPhone,
+                onNewPhoneOpened = { app.pendingPhoneChat.value = false },
+                onAwayOff = if (away && server != null && awayHeld) ({ askAwayOff = true }) else null,
+            )
+        }
+    }
     if (askAwayOff) {
         val toast = LocalToast.current
         com.domovoi.app.ui.components.ConfirmDialog(
