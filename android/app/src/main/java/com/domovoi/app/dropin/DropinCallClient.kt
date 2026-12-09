@@ -1,14 +1,6 @@
 package com.domovoi.app.dropin
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.AudioTrack
-import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
 import com.domovoi.app.audio.MicArbiter
 import com.domovoi.app.audio.MicOwnership
 import com.domovoi.app.data.Prefs
@@ -28,7 +20,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.net.URI
-import kotlin.concurrent.thread
 
 /**
  * Phone side of a drop-in call — the counterpart of
@@ -54,23 +45,17 @@ class DropinCallClient(
     private val _state = MutableStateFlow<CallState>(CallState.Idle)
     val state: StateFlow<CallState> = _state
 
-    private val _muted = MutableStateFlow(false)
-    val muted: StateFlow<Boolean> = _muted
+    private val audio = CallAudio(context)
+    val muted: StateFlow<Boolean> = audio.muted
 
     private var ws: WebSocket? = null
-    private var record: AudioRecord? = null
-    private var track: AudioTrack? = null
-    private var aec: AcousticEchoCanceler? = null
     @Volatile private var micLease: MicOwnership.Lease? = null
-    @Volatile private var running = false
-    private var prevAudioMode = AudioManager.MODE_NORMAL
-
-    private val sampleRate = 16_000
-    private val frameBytes = 960 // 30 ms of 16 kHz mono PCM16, matching the Pi
 
     /** Resolve the core drop-in WS URL via the web backend's discovery
-     * endpoint, then open the call. Must hold RECORD_AUDIO permission. */
-    suspend fun start(roomId: String) {
+     * endpoint, then open the call. Must hold RECORD_AUDIO permission.
+     * [roomName]: the room's name for the words of a refusal (never its id
+     * when a name is known). */
+    suspend fun start(roomId: String, roomName: String? = null) {
         if (_state.value is CallState.Connecting || _state.value is CallState.Live) return
         // One owner at a time (audio/MicArbiter.kt): no call while room
         // mode or the chat mic has the microphone.
@@ -81,7 +66,7 @@ class DropinCallClient(
         }
         micLease = lease
         _state.value = CallState.Connecting
-        _muted.value = false
+        audio.setMuted(false)
 
         val url = runCatching { resolveWsUrl(roomId) }.getOrElse {
             micLease?.close()
@@ -90,19 +75,17 @@ class DropinCallClient(
             return
         }
 
-        startPlayback()
+        audio.startPlayback()
         // Carries this phone's household device token, like every other call.
         ws = api.http.newWebSocket(
             api.wsRequest(url),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    startMic()
+                    audio.startMic("dropin-mic") { buf, n -> ws?.send(buf.toByteString(0, n)) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    val t = track ?: return
-                    val b = bytes.toByteArray()
-                    runCatching { t.write(b, 0, b.size) }
+                    audio.play(bytes.toByteArray())
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -121,7 +104,7 @@ class DropinCallClient(
                         "error" -> {
                             val code = obj["code"]?.jsonPrimitive?.contentOrNull ?: "refused"
                             teardown()
-                            _state.value = CallState.Failed(friendlyRefusal(code))
+                            _state.value = CallState.Failed(dropinRefusalWords(code, roomName ?: roomId.replace('_', ' ')))
                         }
                     }
                 }
@@ -154,66 +137,8 @@ class DropinCallClient(
             ?: throw java.io.IOException(DROPIN_NO_ADDRESS)
     }
 
-    private fun startPlayback() {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        prevAudioMode = audioManager.mode
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = true
-
-        val minOut = AudioTrack.getMinBufferSize(
-            sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-        )
-        track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(sampleRate)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(maxOf(minOut * 2, frameBytes * 8))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-            .also { it.play() }
-    }
-
-    @SuppressLint("MissingPermission") // caller gates on RECORD_AUDIO
-    private fun startMic() {
-        val minIn = AudioRecord.getMinBufferSize(
-            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-        )
-        val rec = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-            maxOf(minIn * 2, frameBytes * 8),
-        )
-        if (AcousticEchoCanceler.isAvailable()) {
-            aec = AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.enabled = true }
-        }
-        rec.startRecording()
-        record = rec
-        running = true
-        thread(name = "dropin-mic") {
-            val buf = ByteArray(frameBytes)
-            while (running) {
-                val n = rec.read(buf, 0, buf.size)
-                if (n <= 0) continue
-                if (_muted.value) continue
-                // Send exactly what was read — the bridge relays verbatim.
-                ws?.send(buf.toByteString(0, n))
-            }
-        }
-    }
-
     fun setMuted(v: Boolean) {
-        _muted.value = v
+        audio.setMuted(v)
     }
 
     fun hangUp() {
@@ -228,33 +153,27 @@ class DropinCallClient(
     }
 
     private fun teardown() {
-        running = false
         micLease?.close()
         micLease = null
-        runCatching { record?.stop() }
-        runCatching { record?.release() }
-        record = null
-        runCatching { aec?.release() }
-        aec = null
-        runCatching { track?.stop() }
-        runCatching { track?.release() }
-        track = null
+        audio.stop()
         runCatching { ws?.close(1000, "bye") }
         ws = null
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = false
-        audioManager.mode = prevAudioMode
     }
+}
 
-    private fun friendlyRefusal(code: String): String = when (code) {
-        "target_offline" -> "that room isn't connected"
-        "target_no_aec" -> "that room's mic can't do drop-in (needs the XVF3800 array)"
-        "target_busy" -> "that room is already in a call"
-        "initiator_busy" -> "this phone is already in a call"
-        "disabled" -> "drop-in is turned off in settings"
-        else -> "refused: $code"
-    }
+/**
+ * A drop-in's refusal [code] in words. [roomName]: the room called, as the
+ * person knows it. `kids_room` (1.6.0): only its parents or an admin reach
+ * a kids' room, by listening in (dropin/KidsListen.kt).
+ */
+internal fun dropinRefusalWords(code: String, roomName: String): String = when (code) {
+    "target_offline" -> "that room isn't connected"
+    "target_no_aec" -> "that room's mic can't do drop-in (needs the XVF3800 array)"
+    "target_busy" -> "that room is already in a call"
+    "initiator_busy" -> "this phone is already in a call"
+    "disabled" -> "drop-in is turned off in settings"
+    "kids_room" -> KidsListenWords.kidsRoomCall(roomName)
+    else -> "refused: $code"
 }
 
 /** Why a call can't start when there is no address for it: no saved
@@ -269,11 +188,19 @@ internal const val DROPIN_NO_ADDRESS = "couldn't work out the house's address fo
  * refuse either: a house whose DOMOVOI_URL names its LAN address while the
  * phone saved its host name is the same house (core-0191 Low).
  */
-internal fun dropinSocketUrl(serverUrl: String, info: kotlinx.serialization.json.JsonObject, roomId: String, deviceId: String): String? {
+internal fun dropinSocketUrl(
+    serverUrl: String,
+    info: kotlinx.serialization.json.JsonObject,
+    roomId: String,
+    deviceId: String,
+    /** The core's socket: `dropin`, or `kids-listen` for a kids' room
+     *  listen-in (same port, same host rule). */
+    socket: String = "dropin",
+): String? {
     val savedHost = runCatching { URI(serverUrl.trim()).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
     val port = info["domovoi_port"]?.jsonPrimitive?.intOrNull ?: 6370
     if (port !in 1..65535) return null
     val scheme = if (serverUrl.trim().startsWith("https", ignoreCase = true)) "wss" else "ws"
     val room = runCatching { com.domovoi.app.ui.screens.music.pathSegment(roomId) }.getOrNull() ?: return null
-    return "$scheme://$savedHost:$port/v1/dropin/$room?phone_id=${encComponent(deviceId)}"
+    return "$scheme://$savedHost:$port/v1/$socket/$room?phone_id=${encComponent(deviceId)}"
 }

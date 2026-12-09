@@ -25,10 +25,14 @@ object RoomLockRules {
      * says, the phone locks itself, and when it wakes the room is back over
      * the lock screen with the screen held on. A phone with no secure lock
      * (a room-only phone may have none) has nothing to lock behind, so on
-     * the charger it stays on as before.
+     * the charger it stays on as before. While someone listens in on the
+     * room ([listening], a kids' room, 1.6.0) it stays on off the charger
+     * too, so the "is listening" line is not blanked, under the same lock
+     * rule: an unlocked phone still times out and locks itself, and when it
+     * wakes the line is there over the lock screen.
      */
-    fun keepScreenOn(keyguardLocked: Boolean, plugged: Boolean, deviceSecure: Boolean): Boolean =
-        plugged && (keyguardLocked || !deviceSecure)
+    fun keepScreenOn(keyguardLocked: Boolean, plugged: Boolean, deviceSecure: Boolean, listening: Boolean = false): Boolean =
+        (plugged || listening) && (keyguardLocked || !deviceSecure)
 
     /** Whether the room screen shows [RoomStatusText.LOCK_HINT]: a phone
      *  with a lock that is unlocked right now. */

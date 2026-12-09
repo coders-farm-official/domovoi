@@ -100,7 +100,14 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
          *  the `room` frame; 1.5.0); null before that, or from an older
          *  core. The screen says its name, never its id. */
         val place: RoomProtocol.RoomPlace? = null,
+        /** Someone is listening in on this room (a kids' room, 1.6.0): from
+         *  a `dropin_start` marked `listen_in` until `dropin_end` or the
+         *  socket drops. The screen shows it over everything. */
+        val listenIn: ListenIn? = null,
     )
+
+    /** Who is listening in; [listener] null: someone the server didn't name. */
+    data class ListenIn(val listener: String?)
 
     private val _status = MutableStateFlow(Status(muted = store.muted))
     val status: StateFlow<Status> = _status
@@ -295,6 +302,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         runCatching { ws?.close(1000, "room mode stopped") }
         ws = null
         _feed.value = null
+        // The microphone is let go below, so nobody listens in any more.
+        update { if (it.listenIn != null) it.copy(listenIn = null) else it }
         listenThread?.interrupt()
         listenThread?.join(2_000)
         listenThread = null
@@ -639,6 +648,10 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         // (at most 8 s), then the call opens and `dropin_ready` goes out;
         // without it the call opens now, as it always did.
         if (f.awaitReady && replyPlaying()) Log.i(TAG, "drop-in: finishing the reply before opening the call")
+        // A listen-in is shown from this frame on, before any audio flows,
+        // and is never cleared by another call's start: only its end or the
+        // socket dropping clears it.
+        if (f.listenIn) update { it.copy(listenIn = ListenIn(f.listener)) }
         dropin.start(f.awaitReady) { enterCall(f) }
     }
 
@@ -665,6 +678,7 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     private fun onDropinEnd() {
+        update { if (it.listenIn != null) it.copy(listenIn = null) else it }
         synchronized(dropin) {
             // A call still waiting for its announcement is dropped too.
             dropin.cancel()
@@ -693,6 +707,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         features = emptySet()
         // What the server said about this room is not known any more.
         _feed.value = null
+        // No socket, no listen-in.
+        update { if (it.listenIn != null) it.copy(listenIn = null) else it }
         downSince = SystemClock.elapsedRealtime()
         acceptingAudio = false
         speaker.stop()

@@ -237,6 +237,16 @@
             android:name=".roommode.RoomService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <!-- A kids' room listen-in from this phone (dropin/KidsListenService.kt,
+             1.6.0): the parent's talk-back (microphone) and the room's sound
+             on the speaker (mediaPlayback), with its ongoing "listening"
+             notification. Started only from the Listen in screen after the
+             phone's unlock; never restarts itself. The permissions are room
+             mode's, above. -->
+        <service
+            android:name=".dropin.KidsListenService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
         <!-- After a reboot a room that was listening posts "tap to resume":
              Android starts no microphone service from the boot broadcast. -->
         <receiver

@@ -71,6 +71,10 @@ object DeviceKeyRoutes {
         // Claim approval (1.5.0): an approver's answer, proven by its key
         // (the asker's own routes are under /api/devices).
         "/api/claim-requests",
+        // Kids' room listen-in (1.6.0, web/backend/api/kids_rooms.py): the
+        // rooms THIS phone may listen to, and the listen log, which only an
+        // adult's keyed phone reads.
+        "/api/kids-rooms",
     )
 
     /** The room plays that replace a room's queue (music.py `_note_room_start`). */
@@ -90,6 +94,23 @@ object DeviceKeyRoutes {
     /** `/api/people/{id}/claim-requests` and `/api/people/{id}/devices`:
      *  read by the person's own devices, proven by the key (claim approval). */
     private val PERSON_CLAIMS = Regex("^/api/people/[^/]+/(claim-requests|devices)/?$")
+
+    /** The core's one socket that reads the key (1.6.0): a kids' room
+     *  listen-in, `/v1/kids-listen/{room}`, whose rules are the device and
+     *  its person (domovoi/kids_room.py `listener_from`). */
+    private val CORE_SOCKET = Regex("^/v1/kids-listen/([^/]+)/?$")
+
+    /**
+     * Whether an upgrade the app built itself (TokenScope.WsUpgrade) to
+     * ANOTHER port of the active server's host (the core's) carries the key:
+     * only the kids' room listen-in socket. The drop-in socket on the same
+     * port never does.
+     */
+    fun carriesOnCore(path: String): Boolean {
+        val room = CORE_SOCKET.matchEntire(path.substringBefore('?'))?.groupValues?.get(1) ?: return false
+        // A room id as rooms have them (roommode/RoomEnrolment.isRoomId), nothing else.
+        return com.domovoi.app.roommode.RoomEnrolment.isRoomId(room)
+    }
 
     fun carries(path: String): Boolean {
         val p = path.substringBefore('?')
