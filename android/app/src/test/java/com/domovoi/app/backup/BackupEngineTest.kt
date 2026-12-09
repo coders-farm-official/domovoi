@@ -417,6 +417,39 @@ class BackupEngineTest {
         assertNull(ledger.entry(camera.key, "IMG_1.jpg")!!.edit)
     }
 
+    /** `/remove` answering 404 no_folder (the house dropped the folder):
+     *  the same as no_file. The edit is forgotten, the run ends DONE with
+     *  nothing skipped or shown, and the folder isn't added again just to
+     *  remove nothing from it. */
+    @Test fun aRevertInAFolderTheHouseNoLongerHasIsForgottenQuietly() = runBlocking {
+        val house = FakeHouse()
+        val source = FakeSource().apply { put(camera.key, "IMG_1.jpg", jpeg("as shot")) }
+        val ledger = BackupLedger(null)
+        engine(house, source, ledger).run(listOf(camera))
+        source.put(camera.key, "IMG_1.jpg", jpeg("edit"))
+        engine(house, source, ledger).run(listOf(camera))
+        assertTrue(ledger.entry(camera.key, "IMG_1.jpg")!!.edit?.sent == true)
+        source.put(camera.key, "IMG_1.jpg", jpeg("as shot"))
+        house.refuse("remove", BackupRefused(404, "no_folder", "That folder isn't this phone's."))
+        val addsBefore = house.folderAdds.size
+        val r = engine(house, source, ledger).run(listOf(camera))
+        assertEquals(Outcome.DONE, r.outcome)
+        assertNull("no error to show", r.detail)
+        assertEquals(0, r.skippedCount)
+        assertEquals("nothing was removed, so nothing counted", 0, r.editsRemoved)
+        assertTrue(house.removed.isEmpty())
+        assertNull(ledger.entry(camera.key, "IMG_1.jpg")!!.edit)
+        assertEquals("only the run's own POST /folders", addsBefore + 1, house.folderAdds.size)
+        // The next run has nothing left to revert.
+        val again = engine(house, source, ledger).run(listOf(camera))
+        assertEquals(Outcome.DONE, again.outcome)
+        assertTrue(house.removed.isEmpty())
+    }
+
+    @Test fun theRevertRefusalsThatSettleQuietlyAreExactlyTheContractsThree() {
+        assertEquals(setOf("no_file", "no_folder", "not_replaceable"), BackupEngine.REVERT_SETTLED)
+    }
+
     @Test fun aChangedDocumentKeepsTheHousesEarlierRule() = runBlocking {
         val house = FakeHouse()
         val source = FakeSource().apply { put(camera.key, "notes.txt", "one".toByteArray()) }

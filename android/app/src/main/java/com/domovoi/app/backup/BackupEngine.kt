@@ -553,12 +553,12 @@ internal class BackupEngine(
         val ed = ledger.entry(folder.key, file.path)?.edit ?: return
         val sha = ed.sha ?: return
         try {
-            inFolder(folder) { id -> house.remove(id, ed.path, sha) }
+            // Not through inFolder: a folder the house no longer has holds no
+            // edit, so adding it again only to remove nothing is pointless.
+            paced { house.remove(folder.id, ed.path, sha) }
             editsRemoved.incrementAndGet()
         } catch (e: BackupRefused) {
-            // no_file: already gone. not_replaceable: changed on the house,
-            // so it stays there for the household to manage in Files.
-            if (e.code != "no_file" && e.code != "not_replaceable") throw e
+            if (e.code !in REVERT_SETTLED) throw e
         }
         ledger.update(folder.key, file.path) { it.copy(edit = null) }
         ledger.save()
@@ -748,6 +748,15 @@ internal class BackupEngine(
 
         /** How many skipped files a report lists by name. */
         internal const val MAX_LISTED = 200
+
+        /**
+         * `/remove` refusals that settle a revert quietly: the ledger forgets
+         * the edit and nothing is shown. `no_file`: already gone (a repeat, or
+         * deleted in Files). `no_folder`: the house no longer has the folder,
+         * so there is no edit in it to remove. `not_replaceable`: changed on
+         * the house, so it stays there for the household to manage in Files.
+         */
+        internal val REVERT_SETTLED = setOf("no_file", "no_folder", "not_replaceable")
 
         /** How long to wait for a refusal: its Retry-After, else 30 s for
          *  slow_down and 5 s for too_many_uploads; 1 s to 5 min. */
