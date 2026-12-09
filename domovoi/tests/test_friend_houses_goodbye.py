@@ -79,6 +79,11 @@ def _quiet(monkeypatch):
 async def _no_goodbyes_left(db_session):
     async with fm._db() as s:
         await s.execute(text("DELETE FROM friend_houses_goodbyes"))
+    yield
+    # None left for the next module either (a waiting one would put a
+    # "leaving" entry in its friends.json).
+    async with fm._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_goodbyes"))
 
 
 async def _proto(n: int | None, *, knows: bool = True) -> None:
