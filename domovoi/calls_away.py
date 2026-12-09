@@ -353,10 +353,30 @@ async def _listen(app: Any, conn: int, req: int, device_id: str, member: tuple[i
         _state(app).ring_only_conns.setdefault(conn, time.monotonic())
         _state(app).ring_only_devices[conn] = device_id
         _ensure_sweeper(app)
-    # RESP, and the request stays open: rings come as EVENTs on it.
+    # RESP, and the request stays open: rings come as EVENTs on it. The
+    # STUN list comes here too, so a phone can find its own internet
+    # address BEFORE it sends call.media's candidates.
+    stun, outside = await listen_stun()
     await _reply(conn, req, "resp", {"calls": 1, "audio": audio_ready(),
-                                     "ring_timeout_sec": int(getattr(settings, "dropin_ring_timeout_sec", 30) or 30)},
+                                     "ring_timeout_sec": int(getattr(settings, "dropin_ring_timeout_sec", 30) or 30),
+                                     "stun": stun, "outside_lookups": outside},
                  end=False)
+
+
+async def listen_stun() -> tuple[list[dict[str, Any]], bool]:
+    """The house's STUN list and whether it may ask outside servers, as
+    call.media's RESP gives them. Empty and False when the admin chose
+    "Don't ask outside servers", or when the settings can't be read."""
+    from domovoi.friend_houses import direct_service as ds
+
+    try:
+        house = await ds.load_settings()
+    except Exception as e:  # noqa: BLE001 - a listen never fails on this
+        log.info("calls from away: the STUN list couldn't be read (%s)", type(e).__name__)
+        return [], False
+    if house.no_outside_lookups:
+        return [], False
+    return [{"host": n, "port": p} for n, p in house.stun_list], True
 
 
 async def close_line(line: Any, reason: str) -> None:

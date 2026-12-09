@@ -277,7 +277,14 @@ async def test_an_away_phone_is_rung_answers_and_hears_why_it_cant_connect(db_se
     reg = calls.registry(app)
     # Dad's phone is away with the app open: its call.listen is the line.
     await calls_away.handle(7, 1, "dad-phone", _req({"op": "call.listen"}), ring_only=False)
-    assert sent[-1] == (7, 1, "resp", {"calls": 1, "audio": False, "ring_timeout_sec": 5}, False)
+    conn, req_id, kind, body, end = sent[-1]
+    assert (conn, req_id, kind, end) == (7, 1, "resp", False)
+    assert {k: body[k] for k in ("calls", "audio", "ring_timeout_sec")} == {
+        "calls": 1, "audio": False, "ring_timeout_sec": 5}
+    # The STUN list comes with the listen, so the phone can look up its
+    # own address before call.media (the built-in list by default).
+    assert body["outside_lookups"] is True and body["stun"]
+    assert all(set(s) == {"host", "port"} for s in body["stun"])
     assert isinstance(reg.lines["dad-phone"], calls_away.AwayLine)
     # A house that can't carry the audio never rings an away phone; this
     # one says it can (the helper's own tests are test_calls_away_media).
@@ -392,3 +399,20 @@ async def test_nothing_records_when_an_away_phone_could_be_rung(db_session, monk
     assert await snapshot() == before
     assert "dad-phone" not in calls.registry(app).lines
     assert calls_away._state(app).ring_only_conns == {}
+
+
+async def test_the_listen_carries_no_stun_list_when_the_house_asks_no_outside_servers(monkeypatch):
+    from domovoi.friend_houses import direct_runtime as dr
+    from domovoi.friend_houses import direct_service as ds
+
+    async def quiet():
+        return dr.Settings(enabled=True, no_outside_lookups=True)
+
+    monkeypatch.setattr(ds, "load_settings", quiet)
+    assert await calls_away.listen_stun() == ([], False)
+
+    async def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(ds, "load_settings", broken)
+    assert await calls_away.listen_stun() == ([], False)
