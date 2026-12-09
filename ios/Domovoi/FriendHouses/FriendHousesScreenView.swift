@@ -102,6 +102,9 @@ struct FriendHousesScreenView: View {
                 container: model.container,
                 api: fh.gate.api,
                 gate: fh.gate,
+                shares: fh.status?.sharesUnread != nil ? fh.shares : nil,
+                onShareToast: { model.showToast($0) },
+                onPhotos: { model.navigate(.photos) },
                 onBack: { fh.closeConversation() }
             )
             .id(conversation.house)

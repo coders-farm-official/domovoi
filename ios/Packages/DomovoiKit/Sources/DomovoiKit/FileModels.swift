@@ -104,10 +104,18 @@ public struct FileLibrary: Equatable, Sendable, Decodable, Identifiable {
     /// file can be **imported from**.
     public var isRemovable: Bool { kind == "removable" }
 
-    /// The line under a library's name in the picker: `"core · read-only"`.
-    /// `FilesScreen.kt:1010`.
+    /// The line under a library's name in the picker, in plain words:
+    /// `"removable drive · read-only"`, `"plugin"`, or `""` for the house's
+    /// own libraries (never a bare "core" under every one). `""` draws no
+    /// line. `FilesScreen.kt:1010`.
     public var pickerDetail: String {
-        kind + (editable ? "" : " · read-only")
+        let what: String
+        switch kind {
+        case "core", "folder", "": what = ""
+        case "removable": what = "removable drive"
+        default: what = kind
+        }
+        return [what, editable ? "" : "read-only"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
@@ -254,6 +262,19 @@ public struct FileEntry: PagedRow, Equatable, Identifiable {
         fromFriend = (try? values.decodeIfPresent(String.self, forKey: .fromFriend))
             .flatMap { $0 }.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         flagText = (try? values.decodeIfPresent(String.self, forKey: .flagText)).flatMap { $0 }
+    }
+
+    /// The received badge's first line, "From The Smiths", or nil for a
+    /// file of this house's own.
+    public var receivedFrom: String? {
+        fromFriend.map(FileStrings.fromFriend)
+    }
+
+    /// The program flag's line under it (drawn in bold), or nil.
+    public var receivedFlag: String? {
+        guard fromFriend != nil, let flag = flagText?.trimmingCharacters(in: .whitespacesAndNewlines), !flag.isEmpty
+        else { return nil }
+        return flag
     }
 
     /// The received badge (1.6.0): "From The Smiths", and the program flag's

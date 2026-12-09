@@ -383,11 +383,13 @@ struct FileImportSheet: View {
                                                 .font(.subheadline)
                                                 .fixedSize(horizontal: false, vertical: true)
                                                 .multilineTextAlignment(.leading)
-                                            Text(target.pickerDetail)
-                                                .font(.caption)
-                                                .foregroundStyle(Color.fgMuted)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                                .multilineTextAlignment(.leading)
+                                            if !target.pickerDetail.isEmpty {
+                                                Text(target.pickerDetail)
+                                                    .font(.caption)
+                                                    .foregroundStyle(Color.fgMuted)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                                    .multilineTextAlignment(.leading)
+                                            }
                                         }
                                         Spacer(minLength: 0)
                                     }

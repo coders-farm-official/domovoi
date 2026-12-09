@@ -15,6 +15,11 @@ struct FhConversationScreen: View {
     let container: AppContainer
     let api: FriendHousesApi
     let gate: FriendHousesGate
+    /// The Shares tab's state, on a server with shares: this friend's
+    /// cards show in the conversation (``FhSharesModel/forFriend(_:)``).
+    var shares: FhSharesModel?
+    var onShareToast: (String) -> Void = { _ in }
+    var onPhotos: () -> Void = {}
     let onBack: () -> Void
 
     @State private var model: FhConversationModel?
@@ -29,7 +34,7 @@ struct FhConversationScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             if let model {
                 FhConversationHead(model: model, onBack: onBack)
-                FhThreadView(model: model)
+                FhThreadView(model: model, shares: shares, onPhotos: onPhotos)
                 if model.friendId != nil {
                     FhComposer(model: model)
                 }
@@ -47,6 +52,10 @@ struct FhConversationScreen: View {
         .onDisappear {
             visible = false
             model?.stop()
+        }
+        .onChange(of: shares?.toast) { _, said in
+            guard said != nil, let text = shares?.takeToast() else { return }
+            onShareToast(text)
         }
         .onChange(of: scenePhase) { _, phase in
             guard visible else { return }
@@ -103,6 +112,14 @@ struct FhConversationHead: View {
 struct FhThreadView: View {
 
     let model: FhConversationModel
+    var shares: FhSharesModel?
+    var onPhotos: () -> Void = {}
+
+    /// The scroll's last row: under the newest message, or under this
+    /// friend's share cards when there are any.
+    private static let end = "fh.thread.end"
+
+    private var cards: [FhShare] { shares?.forFriend(model.friendId) ?? [] }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -130,13 +147,28 @@ struct FhThreadView: View {
                     if !model.thread.loaded {
                         FhLoading()
                     }
+                    // Shares with this friend (FRIEND-SHARES-PHONE): the
+                    // same cards as the Shares tab, after the messages.
+                    if let shares, !cards.isEmpty {
+                        FhSectionLabel(text: FhShareWords.inConversationHeading)
+                            .accessibilityIdentifier("fh.conversation.shares")
+                        ForEach(cards) { share in
+                            FhShareCard(shares: shares, share: share, onPhotos: onPhotos)
+                            Divider()
+                        }
+                    }
+                    Color.clear.frame(height: 0).id(Self.end)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }
             .onChange(of: model.thread.messages.last?.id) { _, newest in
-                guard let newest else { return }
-                proxy.scrollTo(newest, anchor: .bottom)
+                guard newest != nil else { return }
+                proxy.scrollTo(Self.end, anchor: .bottom)
+            }
+            .onChange(of: cards.map(\.id)) { _, ids in
+                guard !ids.isEmpty else { return }
+                proxy.scrollTo(Self.end, anchor: .bottom)
             }
         }
     }

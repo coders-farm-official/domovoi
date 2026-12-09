@@ -639,6 +639,20 @@ public enum PhotosRules {
         }
     }
 
+    /// The runner's help-desk code after the state, in plain words, or nil
+    /// when the state already says it (`media-failed` beside "couldn’t be
+    /// read"). A code this build doesn't know is shown as sent.
+    public static func codeWords(_ code: String?, state: String?) -> String? {
+        guard let code = code?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else { return nil }
+        switch code {
+        case "media-failed": return state == "failed" ? nil : "couldn’t be read"
+        case "media-interrupted": return "it was interrupted"
+        case "media-missing": return "the file wasn’t there"
+        case "ai-off": return "understanding was off"
+        default: return code
+        }
+    }
+
     public static let mightBeWrongOne = "A description is a computer’s guess at what a picture shows, and is sometimes wrong."
     public static let settingsWhere = "Settings → Chat & AI → Photos and videos, on the dashboard"
     public static let searchHint = "dog at the beach, christmas 2023, snow last winter"

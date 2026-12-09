@@ -592,7 +592,7 @@ public final class PhotoDetailsModel {
         if d.placesShown, let place = d.place, !place.isEmpty { out.append(("Place", place)) }
         out.append(("State", PhotosRules.stateWords(d.state)
             + (d.state == "running" && d.stage != nil ? " (\(d.stage!))" : "")
-            + (d.errorCode.map { " · \($0)" } ?? "")))
+            + (PhotosRules.codeWords(d.errorCode, state: d.state).map { " · \($0)" } ?? "")))
         if let at = d.analysedAt { out.append(("Analysed", PhotosRules.whenLabel(at))) }
         if let model = d.visionModel { out.append(("Vision model", model)) }
         return out

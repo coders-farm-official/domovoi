@@ -85,9 +85,12 @@ struct PhoneLibraryPicker: View {
                             // The reason a row cannot be opened, in the menu
                             // where somebody is choosing it, rather than
                             // after the choice.
-                            Text(list.isGone(library)
+                            let detail = list.isGone(library)
                                 ? PhoneMediaStrings.folderNoLongerReadable
-                                : library.pickerDetail)
+                                : library.pickerDetail
+                            if !detail.isEmpty {
+                                Text(detail)
+                            }
                         }
                     }
                 }

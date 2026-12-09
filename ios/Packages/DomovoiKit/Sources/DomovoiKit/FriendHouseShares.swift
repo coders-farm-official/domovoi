@@ -294,21 +294,39 @@ public struct FhShareEvent: Equatable, Sendable, Decodable {
     public let kind: String
     public let id: String
     public let text: String
+    /// The friend it is from: their alert level decides what a notification
+    /// may say, as for a message.
+    public let friendId: String?
+    /// What this house calls them.
+    public let friendName: String?
+    /// `photos` or `files`.
+    public let purpose: String?
 
-    public init(kind: String, id: String, text: String) {
+    public init(kind: String, id: String, text: String, friendId: String? = nil, friendName: String? = nil,
+                purpose: String? = nil) {
         self.kind = kind
         self.id = id
         self.text = text
+        self.friendId = friendId
+        self.friendName = friendName
+        self.purpose = purpose
     }
 
-    enum CodingKeys: String, CodingKey { case kind, id, text }
+    enum CodingKeys: String, CodingKey {
+        case kind, id, text, purpose, friendId = "friend_id", friendName = "friend_name"
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = c.fhOptional(String.self, .kind) ?? ""
         id = c.fhOptional(String.self, .id) ?? ""
         text = c.fhOptional(String.self, .text) ?? ""
+        friendId = c.fhOptional(String.self, .friendId)
+        friendName = c.fhOptional(String.self, .friendName)
+        purpose = c.fhOptional(String.self, .purpose)
     }
+
+    public var arrived: Bool { kind == "share_arrived" }
 
     /// What the alerts remember it by: the kind's letter and the id, so an
     /// offer that later arrives is news twice.
@@ -546,6 +564,8 @@ public enum FhShareWords {
     public static let sub = "Photos and files between this house and friend houses, over fast transfer."
     public static let waitingHeading = "waiting for an answer"
     public static let inAndOutHeading = "in and out"
+    /// Above a friend's share cards in their conversation.
+    public static let inConversationHeading = "shares"
     public static let none = "nothing shared yet"
     public static let accept = "Accept"
     public static let decline = "Decline"
@@ -563,11 +583,15 @@ public enum FhShareWords {
     /// Where an album that arrived is: Photos, Albums.
     public static let openPhotos = "open Photos"
 
-    /// "From The Smiths · Camping" or "To The Smiths".
+    /// "From The Smiths · Camping" or "To The Smiths". An album here
+    /// already named "From The Smiths" (the name an accepted album gets) is
+    /// the heading by itself, never "From The Smiths · From The Smiths".
     public static func heading(_ s: FhShare) -> String {
         let who = FhWords.friendName(s.friendName)
         let head = s.incoming ? "From \(who)" : "To \(who)"
-        guard let album = s.albumName, !fhBlank(album) else { return head }
+        guard let album = s.albumName?.trimmingCharacters(in: .whitespacesAndNewlines), !album.isEmpty
+        else { return head }
+        if s.incoming, album.lowercased().hasPrefix(head.lowercased()) { return album }
         return "\(head) \u{00B7} \(album)"
     }
 
@@ -579,17 +603,71 @@ public enum FhShareWords {
         "\(done) of \(of) \(files ? (of == 1 ? "file" : "files") : (of == 1 ? "photo" : "photos")) moved"
     }
 
-    /// A files offer's item: "report.pdf · pdf · 1.2 MB · flag".
+    /// A files offer's item: "report.pdf · PDF · 1.2 MB", the type as a
+    /// plain kind (``fhPlainKind(_:)``). Its flag is its own line, in bold
+    /// (``itemFlag(_:)``).
     public static func item(_ i: FhShareItem) -> String {
         var parts = [i.name]
-        if let type = i.type, !fhBlank(type) { parts.append(type) }
+        if let kind = fhPlainKind(i.type) { parts.append(kind) }
         if let size = i.size { parts.append(fhShareSize(size)) }
-        if let flag = i.flagText, !fhBlank(flag) { parts.append(flag) }
         return parts.joined(separator: " \u{00B7} ")
+    }
+
+    /// An item's flag ("A program: …"), or nil.
+    public static func itemFlag(_ i: FhShareItem) -> String? {
+        guard let flag = i.flagText?.trimmingCharacters(in: .whitespacesAndNewlines), !flag.isEmpty else { return nil }
+        return flag
+    }
+
+    /// Where the files that aren't documents land. The server's line says
+    /// Documents → From <friend>, and so they are, but Files lists a
+    /// picture, a program or an archive from that folder under Other: the
+    /// line says so whenever such a file is in the share. Nil when every
+    /// item is a document.
+    public static func otherLine(_ items: [FhShareItem], friend: String?) -> String? {
+        guard items.contains(where: { !FileKinds.isDocument($0.name) }) else { return nil }
+        return "Pictures and other files that aren\u{2019}t documents are listed under Other \u{2192} From \(FhWords.friendName(friend))."
     }
 
     /// The chip's words with the count of shares to look at.
     public static func tabLabel(_ count: Int) -> String { count > 0 ? "\(tab) \(count)" : tab }
+}
+
+/// A file's type as a plain kind, never a MIME type: "picture", "PDF",
+/// "program", "archive"… Nil for none. A type that isn't a MIME type (no
+/// slash) is shown as sent.
+public func fhPlainKind(_ type: String?) -> String? {
+    guard let raw = type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return nil }
+    guard let slash = raw.firstIndex(of: "/") else { return raw }
+    let major = String(raw[..<slash])
+    let minor = String(raw[raw.index(after: slash)...]).split(separator: ";").first.map(String.init) ?? ""
+    func has(_ words: String...) -> Bool { words.contains { minor.contains($0) } }
+    switch major {
+    case "image": return "picture"
+    case "video": return "video"
+    case "audio": return "audio"
+    case "font": return "font"
+    case "text":
+        if has("x-sh", "x-shellscript", "x-python", "x-script", "javascript", "x-perl", "x-ruby", "x-php", "x-bat",
+               "x-powershell") { return "script" }
+        if has("html") { return "web page" }
+        if has("csv", "tab-separated") { return "spreadsheet" }
+        if has("calendar") { return "calendar" }
+        if has("vcard") { return "contact" }
+        return "text"
+    default: break
+    }
+    if minor == "pdf" { return "PDF" }
+    if has("msword", "wordprocessing", "opendocument.text", "rtf") { return "document" }
+    if has("excel", "spreadsheet") { return "spreadsheet" }
+    if has("powerpoint", "presentation") { return "presentation" }
+    if has("zip", "x-tar", "gzip", "x-7z", "x-rar", "x-bzip", "x-xz", "compressed") { return "archive" }
+    if has("msdownload", "x-executable", "x-msi", "android.package-archive", "x-apple-diskimage", "x-sh",
+           "x-mach-binary", "x-elf", "x-dosexec", "x-shellscript") { return "program" }
+    if has("javascript", "x-python", "x-perl", "x-ruby", "x-php") { return "script" }
+    if has("json", "xml", "yaml") { return "text" }
+    if has("epub") { return "book" }
+    return "file"
 }
 
 /// A size the dashboard's way (`fhShareSize`).
@@ -651,6 +729,17 @@ public final class FhSharesModel {
     /// Offers first, then everything else, in the server's order.
     public var waiting: [FhShare] { list?.value?.filter(\.canAnswer) ?? [] }
     public var rest: [FhShare] { list?.value?.filter { !$0.canAnswer } ?? [] }
+
+    /// The cards a friend's conversation shows: that friend's shares that
+    /// wait for an answer or a check, are on their way, or arrived and
+    /// nobody has looked yet, offers first. The rest stay in the Shares tab.
+    public func forFriend(_ friendId: String?) -> [FhShare] {
+        guard let friendId, !friendId.isEmpty else { return [] }
+        let mine = (list?.value ?? []).filter { s in
+            s.friendId == friendId && (s.canAnswer || s.canApprove || s.live || s.new)
+        }
+        return mine.filter(\.canAnswer) + mine.filter { !$0.canAnswer }
+    }
 
     /// The phone moved house: nothing of the last one stays.
     public func reset() {

@@ -391,7 +391,9 @@ struct FilesView: View {
                     // the name, and what kind of library it is.
                     VStack(alignment: .leading) {
                         Text(library.label)
-                        Text(library.pickerDetail)
+                        if !library.pickerDetail.isEmpty {
+                            Text(library.pickerDetail)
+                        }
                     }
                 }
             }
