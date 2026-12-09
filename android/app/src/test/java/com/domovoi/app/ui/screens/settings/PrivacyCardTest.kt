@@ -62,9 +62,10 @@ class PrivacyCardTest {
     @Test fun thePhoneChatsPointsOnlyWhereTheyAre() {
         val with = privacyPoints(assistant = true)
         val without = privacyPoints(assistant = false)
-        assertEquals(7, with.size)
-        assertEquals(5, without.size)
+        assertEquals(8, with.size)
+        assertEquals(6, without.size)
         assertTrue(PRIVACY_CALENDAR_POINT in with && PRIVACY_CALENDAR_POINT in without)
+        assertTrue(PRIVACY_BACKUP_POINT in with && PRIVACY_BACKUP_POINT in without)
         assertTrue(without.none { it.contains("phone chat", ignoreCase = true) || it.contains("home server") || it.contains("lookup") })
         assertTrue(without.any { it.startsWith("Room mode, which you turn on yourself") })
         assertTrue(with.any { it.startsWith("Phone chats open the microphone only after you tap it") })
@@ -91,6 +92,23 @@ class PrivacyCardTest {
         listOf("never leave", "only network use", "on-device assistant", "The assistant").forEach {
             assertTrue("the card still says '$it'", it !in all)
         }
+    }
+
+    /** Phone backup, on every install: what is backed up, that the whole
+     *  household sees it, and that the phone never deletes from the house,
+     *  the same as the backup screen says it (BackupWords). */
+    @Test fun theCardSaysWhatPhoneBackupCopiesWhoSeesItAndThatItNeverDeletes() {
+        val p = PRIVACY_BACKUP_POINT
+        assertTrue(p, p.startsWith("If you turn on Phone backup"))
+        assertTrue(p, "folders you choose" in p && "photos, videos and other files" in p)
+        assertTrue(p, "Domovoi server, and nowhere else" in p && "home Wi-Fi" in p)
+        assertTrue(p, "JPEG copy" in p && "-edited" in p && "only if you allow it" in p)
+        assertTrue(p, "Everyone in your household can see the backups." in p)
+        assertTrue(p, "never deletes it from the house" in p)
+        // The backup screen's own two sentences agree.
+        assertTrue(com.domovoi.app.backup.BackupWords.HOUSEHOLD_SEES.startsWith("Everyone in your household can see"))
+        assertTrue(com.domovoi.app.backup.BackupWords.DELETE_KEEPS.contains("never removes it from the house"))
+        assertTrue("before the line about analytics", PRIVACY_POINTS.indexOf(p) < PRIVACY_POINTS.lastIndex)
     }
 
     @Test fun aboutAndTheLocalSettingsBothShowIt() {
