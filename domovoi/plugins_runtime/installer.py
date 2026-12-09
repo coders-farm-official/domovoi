@@ -1203,6 +1203,22 @@ async def _github_hosts_only(request: Any) -> None:
         )
 
 
+GITHUB_UNREACHABLE_SENTENCE = (
+    "Domovoi couldn't reach GitHub (no connection, no answer in time, or a "
+    "certificate problem). Check the house's internet connection and try again."
+)
+
+
+def github_network_error(e: BaseException) -> InstallError:
+    """A network failure on a GitHub fetch (connect, timeout, TLS, a
+    dropped connection) as the installer's usual refusal, never a bare
+    500. The egress gate's own refusal stays ``internet_off``."""
+    if isinstance(e, egress.InternetTurnedOffConnectError):
+        return InstallError("internet_off", egress.TURNED_OFF_REASON)
+    log.info("plugin install: GitHub unreachable (%s)", type(e).__name__)
+    return InstallError("github_unreachable", GITHUB_UNREACHABLE_SENTENCE)
+
+
 async def download_github_zip(github_url: str) -> tuple[bytes, str]:
     """Resolve + download a repo archive with a streaming size cap.
     Returns (zip bytes, 'url@ref').
@@ -1231,6 +1247,15 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
     headers = {
         "User-Agent": "domovoi/1.5.0 (+github.com/coders-farm-official/domovoi)"
     }
+    try:
+        return await _download_github_archive(owner, repo, ref, github_url, headers)
+    except httpx.TransportError as e:
+        raise github_network_error(e) from None
+
+
+async def _download_github_archive(
+    owner: str, repo: str, ref: str | None, github_url: str, headers: dict[str, str]
+) -> tuple[bytes, str]:
     async with egress.async_client(
         follow_redirects=True, timeout=60,
         event_hooks={"request": [_github_hosts_only]},
