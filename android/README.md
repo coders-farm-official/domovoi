@@ -444,6 +444,8 @@ the feature is first used.
 |---|---|
 | `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE` | Reach the Domovoi server; tell Wi-Fi from mobile data; room mode's Wi-Fi link facts |
 | `READ_MEDIA_AUDIO`, `READ_MEDIA_VIDEO`, `READ_MEDIA_IMAGES` (Android 13+), `READ_EXTERNAL_STORAGE` (up to Android 12L), `WRITE_EXTERNAL_STORAGE` (up to Android 9) | The phone's own Music, Videos and Files tabs; saving downloads. Folders in Files come through the system picker, never an all-files permission |
+| `READ_MEDIA_VISUAL_USER_SELECTED` (Android 14+) | Lets the person allow only the photos and videos they select, and keeps that choice; the Files and Videos tabs and phone backup then see only those, and the backup screen says so ("change selection") |
+| `ACCESS_MEDIA_LOCATION` (Android 10+) | Phone backup (and an upload to the house) keeps the place already written in a photo; asked once with its reason, optional. Never the phone's own location |
 | `POST_NOTIFICATIONS` (Android 13+) | Timer and reminder alerts, downloads, room mode |
 | `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS` | The chat mic, drop-ins and room mode; asked on first use |
 | `CAMERA` (optional hardware) | Scanning a room code; taking a picture for a phone chat; asked on first use |

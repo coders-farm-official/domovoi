@@ -39,7 +39,8 @@ internal fun privacyPolicyLink(url: String = PRIVACY_POLICY_URL): String? =
  * to the home server that only a tap starts ("ask the home server", "use
  * home server", "a letter for the home server", "send to home"), the
  * dependency list (OpenSourceLicencesTest: no analytics, advertising or
- * crash-reporting library). docs/PRIVACY_POLICY.md says the same.
+ * crash-reporting library), phone backup's screen and engine (BackupWords,
+ * BackupEngineTest: home only, one way). docs/PRIVACY_POLICY.md says the same.
  */
 internal fun privacyPoints(assistant: Boolean): List<String> = listOfNotNull(
     "What the app keeps stays in its private storage on this phone, outside cloud backups and phone-to-phone " +
@@ -67,6 +68,7 @@ internal fun privacyPoints(assistant: Boolean): List<String> = listOfNotNull(
     (if (assistant) "Phone chats, reply reports and problem reports stay" else "Problem reports stay") +
         " on this phone until you delete them; the app sends none of them anywhere unless you share one yourself.",
     PRIVACY_CALENDAR_POINT,
+    PRIVACY_BACKUP_POINT,
     "There is no analytics, advertising or crash-reporting service in the app.",
 )
 
@@ -76,6 +78,16 @@ internal const val PRIVACY_CALENDAR_POINT =
         "else: their events' titles, times and places (private events as \"busy\" only), never descriptions or " +
         "guests. Everyone in your household can see them, and Domovoi can read them out in any room. Turning " +
         "it off, or forgetting the server, deletes that copy."
+
+/** Phone backup (1.6.0, backup/), off until set up: what it copies, that
+ *  the whole household sees it, and that the phone never deletes from the
+ *  house (BackupWords says the same on the backup screen). */
+internal const val PRIVACY_BACKUP_POINT =
+    "If you turn on Phone backup, the folders you choose (photos, videos and other files) are copied to your " +
+        "Domovoi server, and nowhere else, only on your home Wi-Fi. HEIC photos also get a JPEG copy, a photo " +
+        "you edit goes as an \"-edited\" copy, and photos keep the place they were taken only if you allow it. " +
+        "Everyone in your household can see the backups. Deleting something on this phone never deletes it " +
+        "from the house."
 
 /** This install's points: the phone chats' only where they are in the app
  *  (64-bit installs, [AssistantSupport]). */

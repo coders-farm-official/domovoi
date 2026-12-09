@@ -53,6 +53,10 @@ uninstalling the app deletes it.
   reminder's words, so it can ring when the app is closed.
 - **Room mode's** room key and settings, when you make the phone a room.
 - **Audiobooks you save to the phone** and your place in them.
+- **Phone backup's record**, if you turn it on: the folders you chose,
+  and for each server a list of the files it has backed up there with
+  their fingerprints (SHA-256), so nothing is sent twice, plus a summary
+  of the last backup.
 
 ## The microphone
 
@@ -196,7 +200,10 @@ When no server is connected, the app can play the music and videos on the
 phone and show its photos and the folders you add, with the media
 permissions Android asks you for. They are read on the phone and not sent
 anywhere. A file goes to your Domovoi server only when you upload it there
-yourself.
+yourself, or when phone backup, which you turn on, copies the folders you
+chose (see "Phone backup" below). On Android 14 and later you can allow
+only the photos and videos you select; the app then sees, shows and backs
+up only those.
 
 Music, podcasts and videos you save from your server with "save to device"
 are handed to Android's download manager and land in the Downloads/Domovoi
@@ -273,6 +280,73 @@ off first, or ask whoever runs the server, who can remove a phone's
 calendars in its dashboard. Either way the server deletes a phone's
 calendars by itself after 7 days without an update from that phone, and
 when its household token is replaced.
+
+**Phone backup, only if you turn it on** (since 1.6.0). Off until you set
+it up (Files, or the card on Home), and only on a phone that is paired
+with your Domovoi server and belongs to a person in the household, never
+on a shared screen or a phone in room mode. You choose the folders:
+Camera and Screenshots, and any folder you pick with Android's folder
+picker. The app then copies their files (photos, videos and anything else
+in them) to **your Domovoi server only**, never to Coders Farm or anyone
+else, one way, and only on your home Wi-Fi: the server refuses a backup
+that comes from away. It runs when you start it or, if you turn that on,
+every few hours on Wi-Fi at home when the battery isn't low. With each
+file it sends the file's place inside the folder, its size, the time it
+was last changed and its fingerprint (SHA-256), and asks the server first
+which files it already has, so nothing is sent twice.
+
+- **Where they are kept.** On your server, as files: photos and other
+  files in its Pictures folder, videos in its Videos folder, each under
+  "Phone backups", your name, this phone's name and the folder's name.
+  They are stored as sent; your server makes thumbnails of photos, as it
+  does for any picture in its folders. Each person has a backup limit
+  (50 GB, or less on a server with little free space, unless an admin
+  changes it).
+- **Who sees them.** Everyone in your household: the backups show in
+  Files and Photos on every phone and browser in the house, and the
+  household's admins can change your limit. The screen says so before the
+  first backup.
+- **Deleting.** Deleting something on the phone never deletes it from
+  the house, and stopping a folder keeps everything already backed up from
+  it. What is backed up stays until someone removes it in Files. A file
+  that changes on the phone (other than a photo, below) is backed up again,
+  and the house keeps the earlier version beside it.
+- **JPEG copies.** A HEIC or HEIF photo (the format many phones and
+  iPhones use) is backed up as it is, and the phone also makes a JPEG copy
+  of it and sends it beside it (`IMG_1.HEIC` and `IMG_1.jpg`), so every
+  screen can show it. The copy is made on the phone, at most 4096 pixels
+  on its long side, and keeps the photo's date, the camera's details and,
+  when the photo has one, the place it was taken; nothing else of the
+  photo's hidden data. Copies count toward your limit. A phone that can't
+  read HEIC (Android 8, or one without a HEIC decoder) backs up the photo
+  only, and says so.
+- **Edits.** If you edit a photo on the phone and the edit is saved over
+  the photo, the house keeps the photo as it was first backed up and gets
+  the edit as a separate `-edited` copy beside it (a JPEG, when the phone
+  can make one). A later edit replaces that copy, and undoing the edit
+  removes it: this is the one file the phone ever replaces or removes on
+  the house, and only the copy this phone's backup sent there itself,
+  never an original, a JPEG copy, someone else's file or a file changed in
+  Files. Only your latest edit counts toward your limit. An edit saved as
+  a new photo is backed up like any other photo.
+- **Where your photos were taken.** Since Android 10, Android hides from
+  apps the place written in a photo unless the app holds the permission
+  to read it (`ACCESS_MEDIA_LOCATION`). The first time you start a
+  backup of Camera or Screenshots, the app explains this and asks ("Keep
+  where your photos were taken?"); it's optional, and "Back up without
+  places" backs up the photos without it. Allowed, your backed-up photos and their JPEG copies
+  keep the place, as they have it on the phone, and it goes only to your
+  Domovoi server. This permission reads only the place already written in
+  your photos, never the phone's own location, and the app never uses it
+  to find where you are.
+
+**Uploading a photo into Pictures.** When you upload a HEIC or HEIF photo
+from the phone into your server's Pictures folder yourself (Files, "Your
+device", or Files' own upload), the phone sends the photo as it is and then
+a JPEG copy of it beside it, made the same way as backup's copies. Uploads
+into any other folder are sent as they are. Whether an uploaded photo, and
+so its copy, keeps the place it was taken follows the same permission as
+phone backup (Android's own file picker may leave the place out).
 
 Your server is run by you or your household, on your own hardware; what it
 keeps is described in its own documentation

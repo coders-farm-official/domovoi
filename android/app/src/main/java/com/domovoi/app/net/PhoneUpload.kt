@@ -113,20 +113,30 @@ internal suspend fun uploadStream(
 }
 
 /**
- * Both doors' replies as one [UploadResult]: `/api/files/upload` lists the
- * saved names, `/api/music/library/upload` counts them (and lists them under
- * `files`). Skipped is a list on both.
+ * The house's upload replies as one [UploadResult], whichever shape `saved`
+ * takes: `/api/files/upload` lists the saved names, `/api/music/library/upload`
+ * counts them (and lists them under `files`), and `/api/files/upload-stream`
+ * (not used by this app today) answers ONE path string, `""` when skipped.
+ * Skipped is a list on the first two and a reason string on the third.
  */
 internal fun parseUploadReply(reply: JsonElement): UploadResult {
     val obj = reply as? JsonObject ?: JsonObject(emptyMap())
     val saved = when (val s = obj["saved"]) {
         is JsonArray -> s.size
-        is JsonPrimitive -> s.intOrNull ?: 0
+        is JsonPrimitive -> when {
+            s.isString -> if (s.content.isNotBlank()) 1 else 0
+            else -> s.intOrNull ?: 0
+        }
+        else -> 0
+    }
+    val skipped = when (val k = obj["skipped"]) {
+        is JsonArray -> k.size
+        is JsonPrimitive -> if (k.isString && k.content.isNotBlank()) 1 else 0
         else -> 0
     }
     return UploadResult(
         saved = saved,
-        skipped = (obj["skipped"] as? JsonArray)?.size ?: 0,
+        skipped = skipped,
         reindexTriggered = obj["reindex_triggered"]?.jsonPrimitive?.booleanOrNull ?: false,
     )
 }
@@ -146,7 +156,37 @@ internal suspend fun uploadContentUri(
     uri: Uri,
     fallbackName: String,
     onPercent: (Int) -> Unit,
-): UploadResult = withContext(Dispatchers.IO) {
+): UploadResult = parseUploadReply(sendContentUri(context, app, path, fields, uri, fallbackName, onPercent).reply)
+
+/** One file [sendContentUri] sent: the server's [reply], the uri its bytes
+ *  were read through ([readUri]: the original, with its place, when
+ *  allowed), the name and length sent. */
+internal class SentContent(val reply: JsonElement, val readUri: Uri, val name: String, val size: Long)
+
+/**
+ * A MediaStore photo as its original, with the place it was taken, when
+ * the app may read that (ACCESS_MEDIA_LOCATION, Android 10+); otherwise
+ * Android hands every app the photo without it (HEIC plan A.5). [uri] as it
+ * is when the original can't be opened.
+ */
+internal fun readableUri(context: Context, uri: Uri): Uri {
+    val resolver = context.contentResolver
+    return com.domovoi.app.backup.originalUri(context, uri).let { u ->
+        if (u == uri || runCatching { resolver.openInputStream(u)?.close() }.isSuccess) u else uri
+    }
+}
+
+/** [uploadContentUri], answering what was sent (Files' upload into
+ *  Pictures sends a JPEG copy beside a HEIC: backup/UploadCopy.kt). */
+internal suspend fun sendContentUri(
+    context: Context,
+    app: AppContainer,
+    path: String,
+    fields: List<Pair<String, String>>,
+    uri: Uri,
+    fallbackName: String,
+    onPercent: (Int) -> Unit,
+): SentContent = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
     var name: String? = null
     var size = -1L
@@ -158,20 +198,16 @@ internal suspend fun uploadContentUri(
             }
         }
     }
-    // A MediaStore photo as its original, with the place it was taken, when
-    // the app may read that (ACCESS_MEDIA_LOCATION, Android 10+); otherwise
-    // Android hands every app the photo without it (HEIC plan A.5).
-    val readUri = com.domovoi.app.backup.originalUri(context, uri).let { u ->
-        if (u == uri || runCatching { resolver.openInputStream(u)?.close() }.isSuccess) u else uri
-    }
+    val readUri = readableUri(context, uri)
     // Fail here, with the file named, rather than mid-request as a transport error.
     resolver.openInputStream(readUri)?.close() ?: throw FileNotFoundException("can't read \"$fallbackName\" on this phone")
     val mime = resolver.getType(uri) ?: "application/octet-stream"
+    val sentName = name?.takeIf { it.isNotBlank() } ?: fallbackName
     val reply = uploadStream(
         api = app.api,
         path = path,
         fields = fields,
-        name = name?.takeIf { it.isNotBlank() } ?: fallbackName,
+        name = sentName,
         mime = mime,
         length = size,
         open = {
@@ -179,8 +215,21 @@ internal suspend fun uploadContentUri(
         },
         onPercent = onPercent,
     )
-    parseUploadReply(reply)
+    SentContent(reply, readUri, sentName, size)
 }
+
+/**
+ * The names the house saved, in order, as stored (deduped: `IMG_1 (1).HEIC`):
+ * `/api/files/upload`'s `saved` list of names, or `/api/files/upload-stream`'s
+ * one path string (its last segment; none when `""`). Empty for the music
+ * door, which counts them, and for an older reply.
+ */
+internal fun savedNames(reply: JsonElement): List<String> =
+    when (val s = (reply as? JsonObject)?.get("saved")) {
+        is JsonArray -> s.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        is JsonPrimitive -> listOfNotNull(s.takeIf { it.isString }?.content?.substringAfterLast('/')?.takeIf { it.isNotBlank() })
+        else -> emptyList()
+    }.map { it.substringAfterLast('/') }.filter { it.isNotBlank() }
 
 /**
  * Which phone uploads are running, and how far each has got: a whole percent,

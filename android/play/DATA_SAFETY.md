@@ -321,6 +321,17 @@ are."), with "Back up without places" as the other answer. It reads only
 the place already written in a photo, never the phone's own location. The
 same rule applies to Files' "upload" of a photo to the house.
 
+**Files uploads into Pictures.** A HEIC/HEIF photo the person uploads into
+the house's Pictures library (Files, "Your device", or Files' own upload)
+also gets a JPEG copy made on the phone and sent beside it, to the same
+server, with the same allowlisted metadata as backup's copies. Nothing new
+to declare under either option.
+
+**Partial photo access (Android 14+).** `READ_MEDIA_VISUAL_USER_SELECTED`
+is declared, so a person can allow only the photos and videos they select;
+backup then backs up only those and the backup screen says so. This
+narrows what the app reads; nothing new to declare.
+
 **Recommended entries.** Option A, as for every household-server path
 above: **Photos and videos: not declared** (sent only to the user's own
 server, which they run), and **Location: not declared** (a photo's place
@@ -331,9 +342,13 @@ functionality", with the same encryption caveat as calendars.
 
 **Owner checklist (1.6.0):**
 
-- [ ] Add phone backup to `docs/PRIVACY_POLICY.md`, "What goes to your
+- [x] Add phone backup to `docs/PRIVACY_POLICY.md`, "What goes to your
       Domovoi server": the chosen folders' files, JPEG copies and edits,
-      with the place in photos when allowed.
+      with the place in photos when allowed (done; also "Uploading a photo
+      into Pictures", and the backup record under "What stays on the
+      phone").
+      The in-app privacy card says it too (`PRIVACY_BACKUP_POINT`).
+- [ ] Give the policy a new "Effective" date when the release goes live.
 - [ ] Check **Sensitive app permissions** lists nothing for
       `ACCESS_MEDIA_LOCATION` *(unverified)*.
 - [ ] The dataSync declaration (DECLARATIONS.md §3) now also covers backup.

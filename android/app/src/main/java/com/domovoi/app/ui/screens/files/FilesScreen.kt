@@ -390,6 +390,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                     // Why one was skipped, in the server's words: "Documents
                     // shows documents, spreadsheets and PDFs. Upload this in Other…"
                     r.firstSkipped?.let { parts.append(" · ").append(it) }
+                    r.copyNote?.let { parts.append(" · ").append(it) }
                     toast(parts.toString())
                     pager.reload()
                 }

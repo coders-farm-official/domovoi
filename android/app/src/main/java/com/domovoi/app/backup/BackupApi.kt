@@ -234,7 +234,8 @@ interface BackupHouse {
     suspend fun finish(uploadId: String): FinishReply
     suspend fun cancel(uploadId: String)
     /** Remove this phone's own edit at [path] (a Revert). 404 `no_file`
-     *  means it is gone already. */
+     *  means it is gone already; 404 `no_folder`, that the house no longer
+     *  has the folder (so no edit in it either). */
     suspend fun remove(folderId: Long, path: String, sha256: String): RemoveReply
 }
 

@@ -30,6 +30,8 @@ internal class FakeHouse(
     val finished = mutableListOf<String>()
     val removed = mutableListOf<String>()
     val cancelled = mutableListOf<String>()
+    /** Every POST /folders, by key. */
+    val folderAdds = mutableListOf<String>()
     var maxOpenSeen = 0
     private var serial = 0
 
@@ -58,6 +60,7 @@ internal class FakeHouse(
 
     override suspend fun addFolder(key: String, label: String): BackupFolderInfo {
         maybeRefuse("folders")
+        folderAdds += key
         val id = folders.getOrPut(key) { (folders.size + 7).toLong() }
         stored.getOrPut(id) { LinkedHashMap() }
         return BackupFolderInfo(id, key, label)

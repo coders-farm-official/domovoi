@@ -248,8 +248,13 @@ internal class ServerFileSource(private val app: AppContainer) : FileSource {
     override suspend fun import(sourceLibraryId: String, entry: FileEntry, target: FileLibrary): ImportResult =
         importFile(app, sourceLibraryId, entry.rel, target.id, "")
 
+    // Into Pictures, a HEIC also gets its JPEG copy beside it (backup/UploadCopy.kt).
     override suspend fun upload(context: Context, libraryId: String, path: String, uris: List<Uri>): UploadResult =
-        uploadFiles(context, app, libraryId, path, uris)
+        if (libraryId == com.domovoi.app.ui.screens.photos.PICTURES_LIBRARY) {
+            com.domovoi.app.backup.uploadIntoPictures(context, app, libraryId, path, uris)
+        } else {
+            uploadFiles(context, app, libraryId, path, uris)
+        }
 
     override suspend fun delete(libraryId: String, entry: FileEntry): DeleteResult =
         deleteFiles(app, libraryId, listOf(entry.rel), recursive = entry.isDir)
