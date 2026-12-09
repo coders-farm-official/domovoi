@@ -287,3 +287,27 @@ def test_the_dashboard_rows_carry_the_range(ranged) -> None:
     assert (rows["sdr_http_port"]["min"], rows["sdr_http_port"]["max"]) == (1.0, 65535.0)
     assert (rows["dedup_window_sec"]["min"], rows["dedup_window_sec"]["max"]) == (0.0, None)
     assert (rows["offset_db"]["min"], rows["offset_db"]["max"]) == (-20, 20)
+
+
+# R8-MAIN151-8: NaN fails every comparison, and inf passes a missing max.
+@pytest.mark.parametrize("value", [float("nan"), "nan", "NaN", float("inf"), "inf", float("-inf")])
+def test_a_number_that_is_not_finite_is_refused(ranged, value) -> None:
+    from domovoi.plugins_runtime.config_bridge import ConfigFieldRejected
+
+    r, env = ranged
+    with pytest.raises(ConfigFieldRejected) as e:
+        r.write_values("rngtest", {"interval_sec": value})          # a floor (0), no max
+    assert (e.value.field, str(e.value)) == ("interval_sec", "must be a number")
+    assert r.get("rngtest").interval_sec == 5.0 and not env.exists()
+
+
+def test_a_bound_that_is_not_finite_is_not_handed_on() -> None:
+    from domovoi.plugins_runtime.config_bridge import number_range
+
+    def spec(name="x_sec", **kw):
+        return FieldSpec(name=name, label="L", help="h", group="g", kind="float", **kw)
+
+    assert number_range(spec(min=float("nan"), max=float("nan"))) == (0.0, None)
+    assert number_range(spec(min=float("-inf"), max=float("inf"))) == (None, None)
+    assert number_range(spec(min=-5, max=float("inf"))) == (-5, None)
+    assert number_range(spec(name="a_port", min=float("nan"))) == (1.0, 65535.0)
