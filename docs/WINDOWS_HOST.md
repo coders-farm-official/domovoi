@@ -355,7 +355,7 @@ from the internet, if the house allows it, or from a newer kit.
 | `C:\ProgramData\Domovoi` (`distro`, `wsl`, `backups`, `logs`, `state`, `host`): SYSTEM and Administrators only, with `domovoi-svc` allowed where it needs it. Household accounts can't open it. Setup only uses this folder if it made it. | Made administrators-only again, then deleted, only if Setup made it (files still in use are deleted at the next restart). |
 | The media folder and its `Music`, `Pictures`, `Videos`, `Documents`, `Audiobooks`, `Podcasts`: made if missing; `domovoi-svc` may read and write them (an inherited rule); a root folder Setup makes also lets every user of the PC (Users) read and write everything in it, and has its own rules (nothing inherited from `C:\Users\Public`): only SYSTEM and Administrators may rename or delete the root folder itself. On the root, `domovoi-svc` may add to it but not rename or delete it. An existing folder keeps all its own other rules. | Setup's rule for `domovoi-svc` comes off. A folder Setup made is removed **only if it is empty**. No file in a media folder is ever deleted. |
 | `C:\Program Files\Domovoi` (`DomovoiHost.exe`, `DomovoiSetupHelper.exe`, `DomovoiTray.exe`, `DomovoiSatelliteSetup.exe`, `domovoi.ico`, the uninstaller) and its Apps entry. | Deleted, after everything above is gone. |
-| The tray icon's start at every account's sign-in: value `DomovoiTray` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` (`"C:\Program Files\Domovoi\DomovoiTray.exe" --autostart`), and **Domovoi** in the Start menu (opens the dashboard, and brings a hidden icon back). Setup starts the icon for the account that ran it once the install has worked. | Every account's running icon is ended first (before the uninstall's other steps, and before Setup replaces the file on a repair); then the value and the Start menu entry are removed. |
+| The tray icon's start at every account's sign-in: value `DomovoiTray` under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` (`"C:\Program Files\Domovoi\DomovoiTray.exe" --autostart`), and **Domovoi** in the Start menu (opens the dashboard, and brings a hidden icon back). Setup starts the icon for the account that ran it once the install has worked. | The uninstall removes the value first (only when it starts this install's `DomovoiTray.exe`; no other `Run` value is touched, and the uninstalling account's own `HKCU\...\Run` `DomovoiTray` goes the same way), so Windows' delayed sign-in start can't bring the icon back halfway through; then every account's running icon is ended (before the uninstall's other steps, and before Setup replaces the file on a repair), ended again right before the program's files go (waiting a few seconds while one still exits), and `DomovoiTray.exe` is tried a few more times if it was still in use. An uninstall that stops short puts the value back. Setup's icon started at sign-in once the value is gone just quits, without registering itself. Then the Start menu entry is removed. |
 | Written by the icon itself, per account (not by Setup): `HKCU\Software\Domovoi\Tray` (`KeepAwake`, `StartWithWindows`) and its log, `%LOCALAPPDATA%\Domovoi\tray.log`. | The uninstalling account's settings are removed; other accounts' two values and the logs stay (they hold nothing of Domovoi's data). |
 | Only when missing (not on a PC that already runs WSL 2.7.14 or later): the Windows feature **Virtual Machine Platform**, and **WSL 2.7.14**. Only when they need a restart: a copy of Setup in `C:\Program Files\Domovoi\resume` and a `DomovoiSetupResume` value under `HKLM\...\CurrentVersion\RunOnce` that runs it (Windows deletes the value when it runs). | Virtual Machine Platform and WSL are left in place: they are shared with anything else that uses WSL. The copy and a leftover `DomovoiSetupResume` value are deleted. |
 
@@ -513,7 +513,8 @@ what is already gone.
   half-finished import (a disk set aside before the data came back is
   only a maybe); Setup
   offers kept folders that hold a known house first (a set-aside house
-  before one imported after it), newest first, then the rest. When the
+  before one imported after it), newest first (by when the folder's disk
+  was last written, not by the time in the folder's name), then the rest. When the
   best one is only a maybe, Setup offers it as "a Domovoi disk that may be
   a half-finished install", not picked: **Start fresh** stays the choice,
   a silent Setup's too. One case it
@@ -537,7 +538,8 @@ what is already gone.
   way. While such a disk waits, **Your house's identity** offers no kept
   folder over it, only carrying on with it, and a silent Setup carries on
   by itself, even with `/usekept=` naming another folder (that folder is
-  left as it is) or `/identity=` naming a house identity backup (not used:
+  left as it is; Setup's log names each kept folder it leaves as it is
+  while it carries on) or `/identity=` naming a house identity backup (not used:
   the brought-back disk keeps its own identity, the one its rooms trust). DomovoiHost never sets such a disk aside for a new, empty
   Domovoi: if it can't be loaded, Setup stops saying the data is kept,
   untouched, in `C:\ProgramData\Domovoi\distro\ext4.vhdx`. **If it keeps
@@ -598,7 +600,9 @@ Setup repairs or updates an install) brings the old one back:
 - **Use the data kept from the last install (recommended)**, picked when
   Setup finds a `C:\ProgramData\Domovoi-kept-<time>` a keep-data uninstall
   left (administrators only, owned by Administrators, not a link; the best
-  one: known houses first, newest first). Setup moves its disk into
+  one: known houses first, newest first by when its disk was last
+  written; the page shows that time and the disk's size, in MB below
+  1 GB). Setup moves its disk into
   `C:\ProgramData\Domovoi\distro` (its access rules reset to that folder's,
   for the new hidden account), removes the emptied kept folder (its
   `kept.json` is all that is left; anything else in it and the folder

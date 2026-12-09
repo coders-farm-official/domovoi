@@ -797,7 +797,8 @@ def test_uninstall_aborts_unless_the_helper_finished():
     Inno before it deletes the program and the Apps entry."""
     s = SCRIPT.read_text(encoding="ascii")
     body = s[s.index("procedure CurUninstallStepChanged"):]
-    assert "if Code = 0 then\n    Exit;" in body
+    # Exit (to the file removal) only at 0, after the trays are ended again.
+    assert "if Code = 0 then\n  begin\n    StopTraysBeforeRemoval;\n    Exit;\n  end;" in body
     assert body.rstrip().endswith("Abort;\nend;")
 
 
@@ -871,6 +872,81 @@ def test_setup_installs_starts_and_removes_the_tray():
     assert r"RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Domovoi\Tray')" in un
     assert r'Name: "{autoprograms}\Domovoi"; Filename: "{app}\DomovoiTray.exe"; Parameters: "--open"' in s
     assert "DomovoiTray.exe" in BUILD.read_text(encoding="ascii")
+
+
+def test_uninstall_keeps_the_tray_from_coming_back():
+    """2026-12-09 VM test: a keep-data uninstall about 2 minutes after a
+    restart ended the trays, then Windows' delayed sign-in start brought one
+    back a second later, which held DomovoiTray.exe and kept the program
+    folder ("Failed to delete the file; it may be in use (5)"). The
+    uninstaller now removes the tray's sign-in start (this install's only;
+    no other Run value) before it ends the trays, ends them again right
+    before the files go (waiting while one still exits), retries the tray's
+    file after, and puts the sign-in start back when it stops short. A tray
+    of Setup's started at sign-in with its machine-wide value gone quits
+    and registers nothing (unit-tested: Startup.SetupCopyOrphaned)."""
+    s = SCRIPT.read_text(encoding="ascii")
+    assert r"TrayRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';" in s and "TrayRunName = 'DomovoiTray';" in s
+    remove = _pascal_block(s, "function RemoveTrayRunValue(")
+    # Only a value that starts this install's tray is removed.
+    assert remove.index(r"if Pos(Lowercase(ExpandConstant('{app}\DomovoiTray.exe')), Lowercase(V)) = 0 then") \
+        < remove.index("as it is: it isn''t this install''s tray") < remove.index("RegDeleteValue(Root, TrayRunKey, TrayRunName)")
+    assert "RegDeleteValue(" in remove and remove.count("RegDeleteValue(") == 1
+    runs = _pascal_block(s, "procedure RemoveTrayRuns;")
+    assert "RemoveTrayRunValue(HKLM, 'HKLM');" in runs and "RemoveTrayRunValue(HKCU, 'HKCU');" in runs
+    restore = _pascal_block(s, "procedure RestoreTrayRuns;")
+    assert "RegWriteStringValue(HKLM, TrayRunKey, TrayRunName, RemovedTrayRunHklm)" in restore
+    before = _pascal_block(s, "procedure StopTraysBeforeRemoval;")
+    assert before.index("StopTrays;") < before.index("if not TrayRunning then") < before.index("Sleep(500);")
+    running = _pascal_block(s, "function TrayRunning: Boolean;")
+    assert r"ExpandConstant('{sys}\tasklist.exe'), '/FI " in running and "\t" not in running
+    un = s[s.index("procedure CurUninstallStepChanged"):]
+    un = un[: un.index("\nend;\n")]
+    post = un[un.index("if CurUninstallStep = usPostUninstall then"): un.index("if CurUninstallStep <> usUninstall then")]
+    main = un[un.index("if CurUninstallStep <> usUninstall then"):]
+    # Removed first, then the trays ended, then the helper.
+    assert main.index("RemoveTrayRuns;\n  StopTrays;") < main.index("ExecAndLogOutput(HelperExe, Params,")
+    # Ended again right before each path that lets Uninstall remove the files.
+    assert "if Code = 0 then\n  begin\n    StopTraysBeforeRemoval;\n    Exit;\n  end;" in main
+    four = main[main.index("if Code = 4 then"):main.index("if Code = 3 then")]
+    assert four.index("StopTraysBeforeRemoval;") < four.index("Exit;")
+    # Stopped short: the sign-in start comes back, Domovoi stays installed.
+    assert main.rstrip().endswith("RestoreTrayRuns;\n  Abort;")
+    # The tray's file retried after Uninstall's own removal, before the folder.
+    assert post.index(r"Later := ExpandConstant('{app}\DomovoiTray.exe');") < post.index("DeleteFile(Later)") \
+        < post.index("RemoveDir(ExpandConstant('{app}'))")
+    tray = (WIN / "tray" / "Program.cs").read_text(encoding="ascii")
+    assert tray.index("Startup.SetupCopyOrphaned(exe, machine, opt.Autostart, Startup.SetupFolder)) return 0;") \
+        < tray.index("LocalCopy.Ensure(exe, machine)")
+
+
+def test_kept_data_newest_by_the_disk_and_carry_on_names_what_it_leaves():
+    """2026-12-09 VM test: the identity page picked the kept folder whose
+    NAME had the latest time, and a small disk showed as "0.0 GB"; carrying
+    on with a waiting brought-back disk didn't name, in Setup's log, the
+    other kept folders it leaves as they are. Ranking by the disk's last
+    write within each rank and the size text are unit-tested (Tests.cs)."""
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    assert "ranked.Add(new KeptFolder(d, rank, Written(d)));" in kept
+    assert "File.GetLastWriteTimeUtc(Path.Combine(dir, DiskName))" in kept
+    find = kept[kept.index("public static void Find(Output o)"):]
+    find = find[: find.index("\n        }\n")]
+    assert 'o.Kv("kept_size", KeptName.SizeText(disk.Length));' in find and "kept_gb" not in find
+    assert find.index('o.Kv("carry_on"') < find.index('foreach (string other in all) o.Kv("kept_left", other);') \
+        < find.index("if (waiting || all.Count == 0) return;")
+    common = (WIN / "common" / "KeepIdentity.cs").read_text(encoding="ascii")
+    order = common[common.index("public static List<string> Order("):]
+    order = order[: order.index("\n        }\n")]
+    assert "b.Written.CompareTo(a.Written)" in order and "StringComparer.Ordinal" not in order
+    s = SCRIPT.read_text(encoding="ascii")
+    assert "kept_gb" not in s and s.count("KvValue(Lines, 'kept_size') + ').") == 2
+    left = _pascal_block(s, "procedure LogKeptLeft(")
+    assert "KvValues(Lines, 'kept_left')" in left and "' as it is');" in left
+    look = _pascal_block(s, "procedure FindKeptData")
+    carry = look[look.index("if KeptCarryOn then\n  begin"): look.index("else if (KeptDir <> '')")]
+    assert "LogKeptLeft(Lines);" in carry
+    waiting = _pascal_block(s, "function KeptWaitingNow")
+    assert "if Result then\n      LogKeptLeft(Lines);" in waiting
 
 
 @requires_windows_build
