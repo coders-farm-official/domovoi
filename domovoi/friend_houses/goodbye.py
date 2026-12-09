@@ -85,7 +85,7 @@ WORD_WAIT_HOURS = 24
 NOTICE_TEXT = "{name} removed you as a friend."
 #: Waits between tries (then the last, repeated), and the most tries; the
 #: seven days still bound it.
-RETRY_AFTER_SEC: tuple[int, ...] = (300, 600, 1200, 2400, 4800, 9600, 21600)
+RETRY_AFTER_SEC: tuple[int, ...] = (30, 90, 300, 600, 1200, 2400, 4800, 9600, 21600)
 MAX_ATTEMPTS = 40
 #: Tries in a row that couldn't reach the house before the notice is given
 #: up: after it went out once (its ack lost; the house most likely applied
@@ -94,6 +94,13 @@ MAX_ATTEMPTS = 40
 #: for days.
 UNREACHABLE_AFTER_SENT = 3
 UNREACHABLE_MAX = 6
+#: Tries in a row refused at the handshake (its listener no longer knows
+#: this house: it removed this one too) before the notice is given up as
+#: pointless (Testing r23: two houses that removed each other kept their
+#: notices for days; only "Unreachable" counted).
+REFUSED_MAX = 3
+#: last_error words the give-up streak counts.
+_NO_WAY = ("Unreachable", "Refused")
 #: The receiver's reconcile after applying a notice waits this long, so the
 #: ack leaves first.
 APPLY_AFTER_SEC = 3.0
@@ -240,15 +247,25 @@ async def queue(friend_id: str) -> bool | None:
 async def _pending(house_key: bytes | None = None) -> list[dict[str, Any]]:
     """The notices due now (or one house's, due or not), word known."""
     async with _db() as s:
-        await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE expires_at <= now() "
-                             "OR attempts >= :m"), {"m": MAX_ATTEMPTS})
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen, msg_id, envelope, "
-            "sent_once, attempts, CASE WHEN last_error = 'Unreachable' THEN attempts ELSE 0 END AS unreachable "
+            "sent_once, attempts, CASE WHEN last_error IN ('Unreachable', 'Refused') THEN attempts ELSE 0 END "
+            "AS unreachable "
             "FROM friend_houses_goodbyes WHERE word_known AND "
             "(CAST(:h AS bytea) IS NULL AND next_at <= now() OR house_key = :h)"),
             {"h": house_key})).mappings().all()
     return [dict(r) for r in rows]
+
+
+async def _expire() -> int:
+    """Notices past their seven days (or MAX_ATTEMPTS): gone, logged once."""
+    async with _db() as s:
+        gone = (await s.execute(text(
+            "DELETE FROM friend_houses_goodbyes WHERE word_known AND (expires_at <= now() OR attempts >= :m) "
+            "RETURNING house_key"), {"m": MAX_ATTEMPTS})).all()
+    if gone:
+        log.info("Friend Houses: %d removal notice(s) never delivered in seven days; dropped", len(gone))
+    return len(gone)
 
 
 def _friend_of(row: dict[str, Any]) -> Any:
@@ -360,41 +377,71 @@ async def on_caps(house: bytes, slugs: tuple[str, ...]) -> None:
 
 
 async def deliver(house_key: bytes | None = None) -> int:
-    """Try every waiting notice (or one house's). Delivered ones go."""
+    """Try every waiting notice (or one house's). Delivered ones go. A
+    house already being tried (the retry pass, the 30-second sweep and a
+    removal's first try all call this) is skipped."""
+    from domovoi.friend_houses import session as fs
+
+    return await _deliver(fs, house_key)
+
+
+_IN_FLIGHT: set[bytes] = set()
+
+
+async def _deliver(fs: Any, house_key: bytes | None) -> int:
     sent = 0
+    gave_up: list[bytes] = []
+    expired = await _expire()
     for row in await _pending(house_key):
+        hk = bytes(row["house_key"])
+        if hk in _IN_FLIGHT:
+            continue
+        _IN_FLIGHT.add(hk)
         try:
             ok = await _send(row)
             err = None if ok else "not acknowledged"
         except _Applied:
             ok, err = True, None
             log.info("Friend Houses: a removal notice was already applied (the house refuses this one now)")
+        except fs.SessionRefused:
+            ok, err = False, "Refused"  # its listener closed on this house: not a friend there
         except Exception as e:  # noqa: BLE001 — offline: tried again on the next pass
             ok, err = False, type(e).__name__
+        finally:
+            _IN_FLIGHT.discard(hk)
         async with _db() as s:
             if ok:
                 await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"),
                                 {"h": row["house_key"]})
                 sent += 1
             else:
-                unreachable = err == "Unreachable"
+                unreachable = err in _NO_WAY
                 streak = int(row.get("unreachable") or 0) + 1 if unreachable else 0
-                limit = UNREACHABLE_AFTER_SENT if row.get("sent_once") else UNREACHABLE_MAX
+                limit = (UNREACHABLE_AFTER_SENT if row.get("sent_once")
+                         else REFUSED_MAX if err == "Refused" else UNREACHABLE_MAX)
                 if unreachable and streak >= limit:
                     await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"),
                                     {"h": row["house_key"]})
-                    log.info("Friend Houses: a removal notice was given up: the house couldn't be reached "
-                             "%d times in a row%s", streak,
+                    why = ("it no longer knows this house (it ended the friendship too)" if err == "Refused"
+                           else "it couldn't be reached")
+                    log.info("Friend Houses: a removal notice was given up: %s, %d tries in a row%s", why, streak,
                              " after it went out once (most likely applied)" if row.get("sent_once") else "")
+                    gave_up.append(row["house_key"])
                     continue
                 wait = RETRY_AFTER_SEC[min(int(row["attempts"]), len(RETRY_AFTER_SEC) - 1)]
                 await s.execute(text(
                     "UPDATE friend_houses_goodbyes SET attempts = attempts + 1, last_error = :e, "
                     "next_at = now() + make_interval(secs => :w) WHERE house_key = :h"),
-                    {"e": ("Unreachable" if unreachable else (err or ""))[:200], "w": wait,
-                     "h": row["house_key"]})
+                    {"e": (err if unreachable else (err or ""))[:200], "w": wait, "h": row["house_key"]})
     if sent:
         log.info("Friend Houses: %d removal notice(s) delivered", sent)
+    if sent or gave_up or expired:
+        # Their Tor keys (bye keys) go with the rows (Testing r23: an
+        # expired row's key stayed until some later reconcile).
+        try:
+            await _service().reconcile()
+        except Exception:  # noqa: BLE001 — the next reconcile does it
+            pass
     return sent
 
 

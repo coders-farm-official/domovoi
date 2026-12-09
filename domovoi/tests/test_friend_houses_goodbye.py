@@ -79,6 +79,11 @@ def _quiet(monkeypatch):
 async def _no_goodbyes_left(db_session):
     async with fm._db() as s:
         await s.execute(text("DELETE FROM friend_houses_goodbyes"))
+    yield
+    # None left for the next module either (a waiting one would put a
+    # "leaving" entry in its friends.json).
+    async with fm._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_goodbyes"))
 
 
 async def _proto(n: int | None, *, knows: bool = True) -> None:
@@ -952,3 +957,78 @@ async def test_r22_a_request_with_the_friendships_own_code_is_a_repeat(house) ->
                          "reach_private": (b"\x09" * 32).hex(), "code": "1234", "name": "The Smiths"})
     async with fm._db() as s:
         assert await store.friend_by_house(s, house.them.house_key) is not None
+
+
+
+# ─── Testing r23 ─────────────────────────────────────────────────────────
+
+
+async def _a_notice(house, **cols) -> None:
+    async with fm._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_goodbyes"))
+        await s.execute(text(
+            "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, msg_id, envelope) "
+            "VALUES (:h, 'x', :k, :k, :m, '\\x00')"),
+            {"h": house.them.house_key, "k": house.them.session_key, "m": secrets.token_bytes(16)})
+        for col, val in cols.items():
+            await s.execute(text(f"UPDATE friend_houses_goodbyes SET {col} = :v"), {"v": val})
+
+
+async def test_r23_houses_that_removed_each_other_give_their_notices_up(house, monkeypatch) -> None:  # noqa: F811
+    """Its listener no longer knows this house (it removed this one too):
+    each try is refused at the handshake. Given up after REFUSED_MAX, and
+    the bye key goes with a reconcile."""
+    async def refused(*a, **k):
+        raise fs.ClosedBeforeAnswer("the stream closed before message 2")
+
+    reconciled: list = []
+
+    async def reconcile(*a, **k):
+        reconciled.append(1)
+
+    monkeypatch.setattr(fc, "open_session", refused)
+    real = fm._service()
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
+        reconcile=reconcile, my_hello=real.my_hello, socks_path=real.socks_path))
+    await _a_notice(house)
+    for n in range(1, goodbye.REFUSED_MAX + 1):
+        async with fm._db() as s:
+            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+        await goodbye.deliver()
+        assert (await _goodbyes() == []) == (n == goodbye.REFUSED_MAX), n
+    assert reconciled == [1]
+
+
+async def test_r23_a_first_try_that_failed_goes_again_at_30_then_90_seconds(house, monkeypatch) -> None:  # noqa: F811
+    async def slow(*a, **k):
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    monkeypatch.setattr(fc, "open_session", slow)
+    await _a_notice(house)
+    waits = []
+    for _ in range(3):
+        async with fm._db() as s:
+            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+        await goodbye.deliver()
+        async with fm._db() as s:
+            waits.append(int((await s.execute(text(
+                "SELECT extract(epoch FROM next_at - now()) FROM friend_houses_goodbyes"))).scalar()))
+    assert 25 <= waits[0] <= 30 and 85 <= waits[1] <= 90 and 295 <= waits[2] <= 300
+
+
+async def test_r23_the_seven_day_expiry_is_logged_and_withdraws_the_key(house, monkeypatch, caplog) -> None:  # noqa: F811
+    import logging
+
+    caplog.set_level(logging.INFO)
+    reconciled: list = []
+
+    async def reconcile(*a, **k):
+        reconciled.append(1)
+
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    await _a_notice(house)
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_goodbyes SET expires_at = now() - interval '1 minute'"))
+    await goodbye.deliver()
+    assert await _goodbyes() == [] and reconciled == [1]
+    assert "never delivered in seven days" in caplog.text
