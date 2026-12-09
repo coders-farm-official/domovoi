@@ -170,6 +170,9 @@ public enum FhWords {
 public enum FhTab: String, CaseIterable, Sendable {
     case messages
     case shared
+    /// Photos and files between friend houses (1.6.0), only on a server that
+    /// has them (``FhStatus/sharesUnread`` is there).
+    case shares
 
     /// Only while this phone holds admin (``FriendHousesAdminModel``).
     case connections
@@ -178,6 +181,7 @@ public enum FhTab: String, CaseIterable, Sendable {
         switch self {
         case .messages: return FhWords.tabMessages
         case .shared: return FhWords.tabShared
+        case .shares: return FhShareWords.tab
         case .connections: return FhWords.tabConnections
         }
     }

@@ -243,9 +243,13 @@ public struct FriendHousesAdminApi: Sendable {
 /// The tabs this phone shows: the household's two, and the admin one while
 /// this phone holds admin (signed in, or kept today) and is not a shared
 /// screen. `fhTabsFor`.
-public func fhTabsFor(_ admin: AdminSession.State, sharedScreen: Bool) -> [FhTab] {
-    if admin == .signedOut || sharedScreen { return [.messages, .shared] }
-    return [.messages, .shared, .connections]
+public func fhTabsFor(_ admin: AdminSession.State, sharedScreen: Bool, shares: Bool = false) -> [FhTab] {
+    var tabs: [FhTab] = [.messages, .shared]
+    // Shares (1.6.0) after the lists, the dashboard's order, on a server
+    // that has them.
+    if shares { tabs.append(.shares) }
+    if admin == .signedOut || sharedScreen { return tabs }
+    return tabs + [.connections]
 }
 
 /// The admin tab's words (`FhAdminWords`), with the iPhone's Face ID where
