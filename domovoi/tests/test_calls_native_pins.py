@@ -99,3 +99,21 @@ def test_the_jni_calls_are_the_kotlin_ones() -> None:
     assert exported and exported == declared
     assert "package com.domovoi.app.calls.direct" in kt
     assert "Java_com_domovoi_app_calls_direct_NativeCalls_##name" in c
+
+
+def test_both_apps_fetch_the_same_published_release() -> None:
+    """domovoi-calls-1.0.0 is published: Android's domovoiCallsRelease names
+    it, the iPhone's Package.swift fetches the same release (published =
+    true), and Package.swift's checksum is SHA256SUMS's line for the zip."""
+    version = re.search(r'^DC_VERSION="?([0-9.]+)"?', (REPO / FOLDER / "sources.sh").read_text(encoding="utf-8"), re.M)
+    assert version, "sources.sh has no DC_VERSION"
+    tag = f"domovoi-calls-{version.group(1)}"
+    gradle = (REPO / "android/app/build.gradle.kts").read_text(encoding="utf-8")
+    assert f'val domovoiCallsRelease: String? = "{tag}"' in gradle
+    package = (REPO / "ios/Vendor/domovoi-calls/Package.swift").read_text(encoding="utf-8")
+    assert re.search(r"^let published = true$", package, re.M)
+    assert f'let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/{tag}"' in package
+    checksum = re.search(r'^let checksum = "([0-9a-f]{64})"$', package, re.M)
+    sums = (REPO / "ios/Vendor/domovoi-calls/SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    zip_line = [line.split()[0] for line in sums if line.endswith("  DomovoiCalls.xcframework.zip")]
+    assert checksum and zip_line == [checksum.group(1)]

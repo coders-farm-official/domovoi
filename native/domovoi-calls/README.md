@@ -147,17 +147,25 @@ built them: `android/native/domovoi-calls/SHA256SUMS` and `BUILD-INFO.txt`,
 `ios/Vendor/domovoi-calls/SHA256SUMS`, `BUILD-INFO.txt` and the `checksum`
 in its `Package.swift`.
 
-**Not published yet.** Until the owner publishes `domovoi-calls-1.0.0`:
+**Published.** The owner published `domovoi-calls-1.0.0`, so normal builds
+fetch it and check every byte:
 
-- Android: `domovoiCallsRelease` in `android/app/build.gradle.kts` is null,
-  so a build packages no library (and `NativeCalls.available` is false)
-  unless it is given `-Pdomovoi.calls.fromSource` (this computer's
-  build-android.sh output, held to SHA256SUMS) or `-Pdomovoi.calls.url`.
-- iPhone: `published` in `ios/Vendor/domovoi-calls/Package.swift` is false,
-  so the package is an empty stand-in module (`canImport(DomovoiCallsFFI)`
-  is false) unless `DOMOVOI_CALLS_XCFRAMEWORK` names a local build:
+- Android: `domovoiCallsRelease` in `android/app/build.gradle.kts` is
+  `"domovoi-calls-1.0.0"`, so every build packages the library for each ABI
+  it ships (`NativeCalls.available` is true). `-Pdomovoi.calls.fromSource`
+  (this computer's build-android.sh output, held to SHA256SUMS) or
+  `-Pdomovoi.calls.url` take it from elsewhere, still hash-checked.
+- iPhone: `published` in `ios/Vendor/domovoi-calls/Package.swift` is true,
+  so SwiftPM downloads the release's `DomovoiCalls.xcframework.zip` and
+  refuses it unless it matches `checksum` (`canImport(DomovoiCallsFFI)` is
+  true). `DOMOVOI_CALLS_XCFRAMEWORK` names a local build instead (Debug
+  only):
   `export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip`
   (relative to `ios/Vendor/domovoi-calls`).
+
+A new version isn't published at first: `domovoiCallsRelease` is null and
+`published` false (an Android build then packages no library, and the
+iPhone's package is an empty stand-in module) until its release is.
 
 A release is: build both platforms with `--install` (records the hashes,
 BUILD-INFO and Package.swift's checksum), check a second clean build gives
@@ -182,7 +190,7 @@ for all four ABIs. Sizes (1.0.0): arm64-v8a 595,888 bytes, armeabi-v7a
 
 The app's Gradle task `domovoiCallsLibs` (as `domovoiTorLibs`) packages
 `libdomovoi_calls.so` for each ABI it ships: downloaded from the release
-(once published, cached in the Gradle home's `caches/domovoi-calls/`), or
+(cached in the Gradle home's `caches/domovoi-calls/`), or
 `-Pdomovoi.calls.fromSource[=<dir>]`, or `-Pdomovoi.calls.url=<base>`, and
 stops the build on any hash mismatch. `NativeCallsLibraryTest` checks what it
 packaged: the recorded bytes, each for its ABI, every `external fun` of

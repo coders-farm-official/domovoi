@@ -121,8 +121,9 @@ targets:
           - $(BUILT_PRODUCTS_DIR)/libdomovoi_tor.a
       # Calls from away's library, the same way (scripts/check-calls-binary.sh):
       # a Release build refuses DOMOVOI_CALLS_XCFRAMEWORK, and a linked
-      # libdomovoi_calls.a must hash to Vendor/domovoi-calls/SHA256SUMS. Before
-      # its release is published the package is a stand-in and links nothing.
+      # libdomovoi_calls.a must hash to Vendor/domovoi-calls/SHA256SUMS. (Only
+      # while a new version isn't published is the package a stand-in that
+      # links nothing.)
       - name: Check the calls library
         script: '"${SRCROOT}/scripts/check-calls-binary.sh"'
         basedOnDependencyAnalysis: false
