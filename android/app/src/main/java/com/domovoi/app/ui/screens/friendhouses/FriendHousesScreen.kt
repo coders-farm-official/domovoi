@@ -121,6 +121,15 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
     // The admin tab is there only while this phone holds admin.
     val admin by app.admin.state.collectAsState()
     val tabs = fhTabsFor(admin, com.domovoi.app.net.LocalSharedScreen.current, shares = status?.let(::fhSharesUnread) != null)
+    // A share's notification: open on "photos & files" (once that tab is there).
+    val wantedTab by app.pendingFriendHouseTab.collectAsState()
+    LaunchedEffect(wantedTab, tabs) {
+        val want = wantedTab ?: return@LaunchedEffect
+        if (want in tabs) {
+            tab = want
+            app.pendingFriendHouseTab.value = null
+        }
+    }
     if (tab !in tabs) tab = FhTab.Messages
     var open by rememberSaveable(server) { mutableStateOf<String?>(null) }
     var inbox by remember(server) { mutableStateOf<FhRead<List<FhConversation>>?>(null) }

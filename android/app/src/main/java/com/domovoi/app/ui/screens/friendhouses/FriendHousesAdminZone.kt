@@ -70,6 +70,10 @@ import java.time.LocalDate
 /** The tabs this phone shows: the household's two, and the admin one while
  *  this phone holds admin (signed in, or kept today) and is not a shared
  *  screen. */
+/** The tab a notification's [com.domovoi.app.friendhouses.EXTRA_FH_TAB] asks for; null (any other value) keeps the usual one. */
+fun fhTabForRequest(extra: String?): FhTab? =
+    if (extra == com.domovoi.app.friendhouses.FH_TAB_SHARES) FhTab.Shares else null
+
 fun fhTabsFor(admin: AdminSession.State, shared: Boolean, shares: Boolean = false): List<FhTab> = buildList {
     add(FhTab.Messages)
     add(FhTab.Shared)

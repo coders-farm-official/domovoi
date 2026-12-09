@@ -36,6 +36,11 @@ import kotlinx.serialization.json.Json
 /** The route a friend houses notification's tap asks MainActivity for. */
 const val FRIEND_HOUSES_ROUTE = "friend-houses"
 
+/** Extra on that tap: which Friend houses tab to open on. Only a share's
+ *  notification sends it ([FH_TAB_SHARES]: "photos & files"). */
+const val EXTRA_FH_TAB = "com.domovoi.app.extra.FRIEND_HOUSES_TAB"
+const val FH_TAB_SHARES = "shares"
+
 /** The gate as the shell reads it: the last verdict, for the server it
  *  came from (normalised). */
 data class FhGateState(val server: String = "", val availability: FhAvailability = FhAvailability.Hidden) {
@@ -189,7 +194,7 @@ class FriendHouses(
 
     /** The background sync's tick (TimerSyncReceiver). Never throws. */
     suspend fun onBackgroundTick(): FhTick =
-        alerts.backgroundTick(onLan = runCatching { Discovery.onLan(ctx) }.getOrDefault(false))
+        alerts.backgroundTick(onLan = Discovery.onLanSettled(ctx))
 
     private companion object {
         const val TAG = "FriendHouses"
@@ -248,12 +253,13 @@ class FriendHouseNotifier(context: Context) : FhSink {
 
     override fun canPost(): Boolean = canPost(ctx)
 
-    private fun openIntent(house: String): PendingIntent = PendingIntent.getActivity(
+    private fun openIntent(house: String, share: Boolean): PendingIntent = PendingIntent.getActivity(
         ctx,
         house.hashCode(),
         Intent(ctx, MainActivity::class.java)
             .setAction(ACTION_OPEN)
             .putExtra(EXTRA_ROUTE, FRIEND_HOUSES_ROUTE)
+            .apply { if (share) putExtra(EXTRA_FH_TAB, FH_TAB_SHARES) }
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -277,7 +283,7 @@ class FriendHouseNotifier(context: Context) : FhSink {
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
-            .setContentIntent(openIntent(note.house))
+            .setContentIntent(openIntent(note.house, note.share))
         if (note.count > 1) builder.setNumber(note.count)
         note.text?.let {
             builder.setContentText(it)
