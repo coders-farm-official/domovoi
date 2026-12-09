@@ -1574,6 +1574,55 @@ static partial class Tests
             job.KeptDisk = false;
             True(!job.ToJson().ContainsKey("kept_disk") && !HostJob.FromJson(Json.ParseObject(Json.Serialize(job.ToJson()))).KeptDisk, "absent: false");
         });
+        Run("kept import: a disk the 1.5.0 Setup brought back is carried on from too (2026-12-08 review, note 1)", delegate
+        {
+            // Waiting(adopted, previousInPlace, diskExists, imported)
+            True(KeptImport.Waiting(true, false, true, false), "the record says brought back");
+            True(KeptImport.Waiting(false, true, true, false), "no adopted_kept (1.5.0), but the last job imported in place: still waiting");
+            True(KeptImport.Waiting(true, true, true, false), "both");
+            True(!KeptImport.Waiting(false, true, true, true), "the last job's import finished: a plain repair");
+            True(!KeptImport.Waiting(false, true, false, false), "no disk: nothing to carry on with");
+            True(!KeptImport.Waiting(false, false, true, false), "a fresh import's own disk: not brought back");
+            True(KeptImport.InPlace(false, true, true, false) == KeptImport.Waiting(true, false, true, false), "InPlace agrees with Waiting");
+        });
+        Run("kept import: adopted_kept is cleared only once DomovoiHost recorded the import (note 4)", delegate
+        {
+            True(KeptImport.ClearAdopted(true, true), "brought back and imported: cleared");
+            True(!KeptImport.ClearAdopted(true, false), "brought back, not imported yet: kept");
+            True(!KeptImport.ClearAdopted(false, true), "nothing to clear");
+            var l = FullLedger();
+            l.AdoptedKept = true;
+            l.AdoptedAt = "20261208120000";
+            Eq("20261208120000", Ledger.FromJson(l.ToJson()).AdoptedAt, "adopted_at through JSON");
+            var d = FullLedger().ToJson();
+            d.Remove("adopted_at");
+            Eq<string>(null, Ledger.FromJson(d).AdoptedAt, "a record from before: none");
+        });
+        Run("set-aside disks: a house only when set aside after the adoption (note 5)", delegate
+        {
+            string at = "20261208120000";
+            True(!UninstallDisk.SetAsideHouse(false, at, "ext4.vhdx.unregistered-20261208130000"), "nothing brought back: a maybe");
+            True(UninstallDisk.SetAsideHouse(true, at, "ext4.vhdx.unregistered-20261208130000"), "set aside after: the house");
+            True(UninstallDisk.SetAsideHouse(true, at, "ext4.vhdx.unregistered-20261208120000"), "the same second: the house");
+            True(!UninstallDisk.SetAsideHouse(true, at, "ext4.vhdx.unregistered-20261208115959"), "set aside before the data came back: a maybe");
+            True(!UninstallDisk.SetAsideHouse(true, at, "ext4.vhdx.unregistered-abc"), "not DomovoiHost's name: a maybe");
+            True(!UninstallDisk.SetAsideHouse(true, at, "ext4.vhdx.unregistered-202612081300001"), "too many digits: a maybe");
+            True(UninstallDisk.SetAsideHouse(true, null, "ext4.vhdx.unregistered-1"), "a record from before adopted_at: as before, a house");
+            True(UninstallDisk.SetAsideHouse(true, "garbled", "ext4.vhdx.unregistered-20261208130000"), "an unreadable time: as before, a house");
+            Eq(at, new DateTime(2026, 12, 8, 12, 0, 0).ToString(UninstallDisk.TimeFormat, System.Globalization.CultureInfo.InvariantCulture), "the form DomovoiHost and adopt-kept write");
+        });
+        Run("kept folders: the mark Setup words them by, and what an emptied one holds (notes 2, item 7)", delegate
+        {
+            True(KeptName.HouseholdRank(0) && KeptName.HouseholdRank(1), "a set-aside house, a house");
+            True(!KeptName.HouseholdRank(2), "a maybe");
+            True(KeptName.OnlyNote(new[] { "kept.json" }), "only the note");
+            True(KeptName.OnlyNote(new[] { "KEPT.JSON" }), "any case");
+            True(!KeptName.OnlyNote(new[] { "kept.json", "ext4.vhdx" }), "the disk still there");
+            True(!KeptName.OnlyNote(new[] { "kept.json", "notes.txt" }), "anything else");
+            True(!KeptName.OnlyNote(new[] { "ext4.vhdx" }), "no note");
+            True(!KeptName.OnlyNote(new string[0]), "empty already");
+            True(!KeptName.OnlyNote(null), "nothing");
+        });
         Run("kept folders: a known house first, never a half-finished import ahead of an older real one", delegate
         {
             True(KeptName.Household(null), "no kept.json (before 1.5.1, only imported disks were kept): a house");
@@ -2373,6 +2422,28 @@ static partial class Tests
         }
     }
 
+    // Runs Firewall.RemoveAtStartupScript against stand-in cmdlets: one
+    // Domovoi Hyper-V rule for WSL, one of another VM creator, one rule of
+    // someone else's, and the mDNS rule; installed: the DomovoiHost service
+    // is there; removeFails: the Hyper-V removal throws.
+    static List<string> RunFirewallAtStartup(bool installed, bool removeFails)
+    {
+        string fakes = "$script:log = New-Object System.Collections.ArrayList\n" +
+            "function Get-Service { param($Name, $ErrorAction) " + (installed ? "[pscustomobject]@{ Name = $Name }" : "$null") + " }\n" +
+            "function Get-NetFirewallHyperVRule { param($ErrorAction) @([pscustomobject]@{ Name = 'Domovoi-Core-6370'; VMCreatorId = '" + Firewall.WslVmCreatorId + "' }, " +
+            "[pscustomobject]@{ Name = 'Domovoi-Other-1'; VMCreatorId = '{00000000-0000-0000-0000-000000000000}' }, [pscustomobject]@{ Name = 'Theirs-80'; VMCreatorId = '" + Firewall.WslVmCreatorId + "' }) }\n" +
+            "function Remove-NetFirewallHyperVRule { param($Name) " + (removeFails ? "throw 'access denied'" : "[void]$script:log.Add('removed hv ' + $Name)") + " }\n" +
+            "function Get-NetFirewallRule { param($Name, $ErrorAction) [pscustomobject]@{ Name = $Name } }\n" +
+            "function Remove-NetFirewallRule { param($Name) [void]$script:log.Add('removed fw ' + $Name) }\n" +
+            "function Unregister-ScheduledTask { param($TaskName, $TaskPath, $Confirm, $ErrorAction) [void]$script:log.Add('unregistered ' + $TaskPath + $TaskName) }\n";
+        using (var ps = PowerShell.Create())
+        {
+            ps.AddScript(fakes + "try { & {\n" + Firewall.RemoveAtStartupScript() + "\n} | Out-Null } catch { }\n$script:log");
+            var outp = ps.Invoke();
+            return outp.Where(x => x != null).Select(x => x.ToString()).ToList();
+        }
+    }
+
     static void ParsesAsPowerShell(string script, string what)
     {
         Token[] tokens; ParseError[] errors;
@@ -2422,6 +2493,26 @@ static partial class Tests
             int at = reg.IndexOf("-EncodedCommand ", StringComparison.Ordinal) + "-EncodedCommand ".Length;
             string b64 = reg.Substring(at, reg.IndexOf('\'', at) - at);
             Eq(ProfileTask.CleanupScript(RealSid), System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(b64)), "the encoded command is the cleanup script");
+        });
+        Run("firewall task: removes only Domovoi's rules at the next restart, only while Domovoi isn't installed, then itself (item 9)", delegate
+        {
+            string unreg = @"unregistered \DomovoiRemoveFirewallRules";
+            SeqEq(new[] { "removed hv Domovoi-Core-6370", "removed fw Domovoi-mDNS-5353", unreg }, RunFirewallAtStartup(false, false), "Domovoi gone: its rules go, then the task");
+            SeqEq(new[] { unreg }, RunFirewallAtStartup(true, false), "Domovoi installed again: its rules stay; the task still goes");
+            SeqEq(new[] { unreg }, RunFirewallAtStartup(false, true), "the removal failed: the task still goes (one try)");
+            ParsesAsPowerShell(Firewall.RemoveAtStartupScript(), "the startup script");
+            string reg = FirewallTask.RegisterScript(Environment.SystemDirectory);
+            ParsesAsPowerShell(reg, "the register script");
+            True(reg.Contains("New-ScheduledTaskTrigger -AtStartup") && reg.Contains("-UserId 'S-1-5-18'") && reg.Contains("-TaskName 'DomovoiRemoveFirewallRules'"), "startup, SYSTEM, its name");
+            True(!reg.Contains("$env:"), "nothing from the environment");
+            Throws<ArgumentException>(delegate { FirewallTask.RegisterScript(@"C:\Win'dows\System32"); }, "a quote in the folder");
+            int at = reg.IndexOf("-EncodedCommand ", StringComparison.Ordinal) + "-EncodedCommand ".Length;
+            string b64 = reg.Substring(at, reg.IndexOf('\'', at) - at);
+            Eq(Firewall.RemoveAtStartupScript(), System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(b64)), "the encoded command is the startup script");
+            // Steps.PowerShell passes the register script encoded again: it
+            // must fit a Windows command line (32767 characters).
+            int line = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(reg)).Length + 120;
+            True(line < 32000, "the helper's command line fits: " + line);
         });
     }
 

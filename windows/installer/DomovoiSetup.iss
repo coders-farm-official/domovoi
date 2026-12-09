@@ -167,6 +167,16 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; was hidden). Removed by the uninstaller.
 Name: "{autoprograms}\Domovoi"; Filename: "{app}\DomovoiTray.exe"; Parameters: "--open"; Comment: "Open Domovoi's dashboard"
 
+[Dirs]
+; The program folder goes with the uninstall once it is empty, even when it
+; was there before this Setup ran. Inno Setup removes {app} only if it made
+; it, and a first install that has to restart Windows (Virtual Machine
+; Platform, WSL) makes it itself, before Inno's own steps, for the resume
+; copy (MakeResumeCopy): every uninstall then left an empty
+; C:\Program Files\Domovoi, and each later install found it there and never
+; recorded it either.
+Name: "{app}"; Flags: uninsalwaysuninstall
+
 [UninstallDelete]
 ; The copy Setup runs after a restart (CreateRunOnceEntry), if one was made.
 Type: filesandordirs; Name: "{app}\resume"
@@ -233,11 +243,14 @@ var
   { The house identity (S3-4): kept data, a backup file, or fresh. }
   IdentityPage: TWizardPage;
   RadioIdentityKept, RadioIdentityBackup, RadioIdentityFresh: TNewRadioButton;
-  IdentityKeptText: TNewStaticText;
+  IdentityKeptText, IdentityBackupText, IdentityFreshText: TNewStaticText;
   IdentityEdit: TNewEdit;
   IdentityBrowse: TNewButton;
   KeptDir: String;
   KeptLooked: Boolean;
+  { The data brought back last time still waits for its import (the
+    helper's kept-data carry_on=yes): Setup carries on with it. }
+  KeptCarryOn: Boolean;
   { The uninstaller: keep the data (the default) or remove everything. }
   UninstallKeepData: Boolean;
   DownloadPage: TDownloadWizardPage;
@@ -1182,8 +1195,8 @@ begin
   Y := IdentityKeptText.Top + IdentityKeptText.Height + ScaleY(8);
   RadioIdentityBackup := NewRadio(IdentityPage, 'Restore the house identity from a backup file.', Y);
   RadioIdentityBackup.OnClick := @IdentityChoiceClick;
-  T := AddText(IdentityPage, 'The file from Settings > System > About & updates > House identity backup. Your rooms reconnect; the database starts fresh.', RadioIdentityBackup.Top + RadioIdentityBackup.Height, ScaleX(18), True, False);
-  Y := T.Top + T.Height + ScaleY(4);
+  IdentityBackupText := AddText(IdentityPage, 'The file from Settings > System > About & updates > House identity backup. Your rooms reconnect; the database starts fresh.', RadioIdentityBackup.Top + RadioIdentityBackup.Height, ScaleX(18), True, False);
+  Y := IdentityBackupText.Top + IdentityBackupText.Height + ScaleY(4);
   IdentityEdit := TNewEdit.Create(IdentityPage);
   IdentityEdit.Parent := IdentityPage.Surface;
   IdentityEdit.SetBounds(ScaleX(18), Y, IdentityPage.SurfaceWidth - ScaleX(18) - ScaleX(90), ScaleY(21));
@@ -1195,13 +1208,39 @@ begin
   Y := Y + ScaleY(30);
   RadioIdentityFresh := NewRadio(IdentityPage, 'Start fresh, with a new identity.', Y);
   RadioIdentityFresh.OnClick := @IdentityChoiceClick;
-  T := AddText(IdentityPage, 'For a first install. Rooms set up for an earlier install must be set up again.', RadioIdentityFresh.Top + RadioIdentityFresh.Height, ScaleX(18), True, False);
+  IdentityFreshText := AddText(IdentityPage, 'For a first install. Rooms set up for an earlier install must be set up again.', RadioIdentityFresh.Top + RadioIdentityFresh.Height, ScaleX(18), True, False);
   RadioIdentityKept.Enabled := False;
   RadioIdentityFresh.Checked := True;
   IdentityChoiceClick(nil);
 end;
 
-{ Ask the helper (read-only) for the newest kept data, once. }
+{ The controls under the kept data's text, moved to fit it once its words
+  are known (FindKeptData), the way CreateIdentityPage first placed them. }
+procedure LayoutIdentityPage;
+var
+  Y: Integer;
+begin
+  IdentityKeptText.AdjustHeight;
+  Y := IdentityKeptText.Top + IdentityKeptText.Height + ScaleY(8);
+  RadioIdentityBackup.Top := Y;
+  IdentityBackupText.Top := RadioIdentityBackup.Top + RadioIdentityBackup.Height;
+  Y := IdentityBackupText.Top + IdentityBackupText.Height + ScaleY(4);
+  IdentityEdit.Top := Y;
+  IdentityBrowse.Top := Y - ScaleY(1);
+  Y := Y + ScaleY(30);
+  RadioIdentityFresh.Top := Y;
+  IdentityFreshText.Top := RadioIdentityFresh.Top + RadioIdentityFresh.Height;
+end;
+
+{ Ask the helper (read-only) for the best kept data, once. A known house
+  (kept_household=yes) is offered as the data kept from the last install
+  and picked; a disk that may be a half-finished install (kept.json says
+  household false) is offered in those words and not picked, so Start
+  fresh stays the choice, a silent Setup's too (2026-12-08 security review,
+  note 2). Data brought back last time that still waits for its import
+  (carry_on=yes): Setup carries on with it whatever is picked (the job step
+  imports it in place), so no kept folder is offered over it and the other
+  choices are off; a silent Setup just carries on (note 3). }
 procedure FindKeptData;
 var
   Lines: TArrayOfString;
@@ -1211,14 +1250,37 @@ begin
     Exit;
   KeptLooked := True;
   KeptDir := '';
+  KeptCarryOn := False;
   if RunHelper(TmpHelper, 'kept-data', Lines, Code) and (Code = 0) then
-    KeptDir := KvValue(Lines, 'kept_dir');
-  if KeptDir <> '' then
+  begin
+    KeptCarryOn := KvValue(Lines, 'carry_on') = 'yes';
+    if not KeptCarryOn then
+      KeptDir := KvValue(Lines, 'kept_dir');
+  end;
+  if KeptCarryOn then
+  begin
+    RadioIdentityKept.Caption := 'Carry on with the data brought back from your last install.';
+    IdentityKeptText.Caption := 'It is still waiting to be loaded: the last try didn''t finish. Setup loads it again, and your database, settings and the house identity come back.';
+    RadioIdentityKept.Enabled := True;
+    RadioIdentityKept.Checked := True;
+    RadioIdentityBackup.Enabled := False;
+    RadioIdentityFresh.Enabled := False;
+    Log('Kept data: the data brought back last time still waits in the distro folder; Setup carries on with it');
+  end
+  else if (KeptDir <> '') and (KvValue(Lines, 'kept_household') = 'no') then
+  begin
+    RadioIdentityKept.Caption := 'Use the Domovoi disk found on this PC.';
+    IdentityKeptText.Caption := 'Found: ' + KeptDir + ' (kept ' + KvValue(Lines, 'kept_when') + ', ' + KvValue(Lines, 'kept_gb') + ' GB). A Domovoi disk that may be a half-finished install: Setup can''t tell whether it holds your house. Pick it only if your last install''s data isn''t anywhere else.';
+    RadioIdentityKept.Enabled := True;
+    Log('Kept data: ' + KeptDir + ' may be a half-finished install; offered, not picked');
+  end
+  else if KeptDir <> '' then
   begin
     IdentityKeptText.Caption := 'Found: ' + KeptDir + ' (kept ' + KvValue(Lines, 'kept_when') + ', ' + KvValue(Lines, 'kept_gb') + ' GB). Your database, settings and the house identity come back, and your rooms reconnect by themselves.';
     RadioIdentityKept.Enabled := True;
     RadioIdentityKept.Checked := True;
   end;
+  LayoutIdentityPage;
   IdentityChoiceClick(nil);
 end;
 
@@ -1716,9 +1778,10 @@ begin
       AiReported := KvValue(Lines, 'ai');
       PhoneAppReported := KvValue(Lines, 'phone_app');
       CheckoutKept := KvValue(Lines, 'checkout_kept');
-      if AiReported <> '' then
-        if not RunHelper(AppHelper, 'record-ai', Ignored, Code) or (Code <> 0) then
-          Log('record-ai did not work: ' + KvValue(Ignored, 'error'));
+      { Every time: record-ai also clears the record's adopted_kept once
+        DomovoiHost has recorded the brought-back disk imported. }
+      if not RunHelper(AppHelper, 'record-ai', Ignored, Code) or (Code <> 0) then
+        Log('record-ai did not work: ' + KvValue(Ignored, 'error'));
       Result := True;
       Exit;
     end;
@@ -3122,8 +3185,12 @@ end;
   firewall rules are left open: the household must learn of it, Setup's
   own silent undo included): shown under /SILENT and /VERYSILENT, but not
   under /SUPPRESSMSGBOXES, which an unattended uninstall uses and which
-  must never block it (owner, 2026-12-07); the log and the exit code say
-  it then. Otherwise not under /VERYSILENT or /SUPPRESSMSGBOXES
+  must never block it (owner, 2026-12-07); only the logs say it then (this
+  uninstaller's log and the helper's %TEMP%\domovoi-uninstall-<time>.log):
+  the exit code doesn't. An uninstall that stopped or isn't finished keeps
+  Domovoi in Installed apps; one that finished with Domovoi's firewall
+  rules left still exits 0 (its helper schedules one more try at the next
+  restart, FirewallTask). Otherwise not under /VERYSILENT or /SUPPRESSMSGBOXES
   (2026-12-07 VM test: "Your data was kept" stood over a scripted silent
   run); a plain /SILENT run shows it. }
 procedure UninstallNotice(const Instruction, Text: String; const Typ: TMsgBoxType; const HelperExe, LogFile: String; const Always: Boolean);
@@ -3164,6 +3231,15 @@ begin
       RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DomovoiTray');
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Domovoi\Tray');
     RegDeleteKeyIfEmpty(HKCU, 'Software\Domovoi');
+    { The program folder, if nothing is left in it: a fallback for its
+      entry in the Dirs section (uninsalwaysuninstall), which is what
+      removes it after Uninstall's own files. RemoveDir removes only an
+      empty folder. }
+    if DirExists(ExpandConstant('{app}')) then
+      if RemoveDir(ExpandConstant('{app}')) then
+        Log('Removed the empty program folder ' + ExpandConstant('{app}'))
+      else
+        Log('The program folder ' + ExpandConstant('{app}') + ' is not empty yet; Uninstall removes it once its own files are gone');
     Exit;
   end;
   if CurUninstallStep <> usUninstall then

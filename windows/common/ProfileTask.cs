@@ -88,4 +88,38 @@ namespace Domovoi.Windows
             return sb.ToString();
         }
     }
+
+    // Domovoi's firewall rules that an uninstall couldn't remove (or list
+    // again): one more try at the next restart, by a one-time startup task
+    // run as SYSTEM, the way ProfileTask works (2026-12-08 security review:
+    // an unattended uninstall that leaves them ends with exit code 0, and
+    // they let the home network reach those ports on any WSL VM). It
+    // removes only Domovoi's own rules (Firewall.RemoveAtStartupScript),
+    // only while Domovoi isn't installed again, and unregisters itself
+    // whatever happened. Fixed text, no input; Windows' own powershell.exe
+    // by the System32 path the helper passes.
+    public static class FirewallTask
+    {
+        public const string TaskName = "DomovoiRemoveFirewallRules";
+
+        static readonly Regex PlainDir = new Regex(@"^[A-Za-z]:\\[A-Za-z0-9 ._\\-]+\z");
+
+        // What the elevated helper runs to register the task. Prints "scheduled".
+        public static string RegisterScript(string systemDirectory)
+        {
+            if (systemDirectory == null || !PlainDir.IsMatch(systemDirectory)) throw new ArgumentException("not a plain system folder: " + systemDirectory);
+            string exe = Path.Combine(systemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Firewall.RemoveAtStartupScript()));
+            var sb = new StringBuilder();
+            sb.Append("$ErrorActionPreference = 'Stop'\n");
+            sb.Append("$action = New-ScheduledTaskAction -Execute '").Append(exe).Append("' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ").Append(encoded).Append("'\n");
+            sb.Append("$trigger = New-ScheduledTaskTrigger -AtStartup\n");
+            sb.Append("$principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest\n");
+            sb.Append("$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)\n");
+            sb.Append("Register-ScheduledTask -TaskName '").Append(TaskName).Append("' -TaskPath '\\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings ");
+            sb.Append("-Description 'Tries once more to remove the firewall rules Domovoi''s uninstaller could not remove (only while Domovoi is not installed), then deletes itself. Made by Domovoi''s uninstaller.' -Force | Out-Null\n");
+            sb.Append("'scheduled'\n");
+            return sb.ToString();
+        }
+    }
 }

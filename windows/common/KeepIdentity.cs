@@ -28,7 +28,34 @@ namespace Domovoi.Windows
         // there, not imported yet (Setup run again, its kept folder gone).
         public static bool InPlace(bool asked, bool adopted, bool diskExists, bool imported)
         {
-            return asked || (adopted && diskExists && !imported);
+            return asked || Waiting(adopted, false, diskExists, imported);
+        }
+
+        // A brought-back disk waits in the distro folder for its import:
+        // the install record says brought back (adopted), or, for a disk
+        // the 1.5.0 Setup brought back (it wrote no adopted_kept), the job
+        // Setup wrote last asked for an import in place (previousInPlace,
+        // job.json: administrators write it); and the disk is there and
+        // DomovoiHost has not recorded it imported. Setup run again then
+        // carries on with that disk: imported in place, never set aside,
+        // and no other kept folder is brought back over it (2026-12-08
+        // security review, notes 1 and 3).
+        public static bool Waiting(bool adopted, bool previousInPlace, bool diskExists, bool imported)
+        {
+            return (adopted || previousInPlace) && diskExists && !imported;
+        }
+
+        // adopted_kept goes once DomovoiHost has recorded the brought-back
+        // disk imported (host-state.json's "imported", which it writes only
+        // after wsl --import-in-place finished and WSL lists the distro):
+        // from then on the disk is an imported house like any other, and a
+        // later uninstall goes by that. Never before: while the import
+        // hasn't finished, adopted_kept is what keeps the disk. adopt-kept
+        // refuses when DomovoiHost had already recorded an import (KeptData),
+        // so "imported" can't be a leftover from before the adoption.
+        public static bool ClearAdopted(bool adopted, bool imported)
+        {
+            return adopted && imported;
         }
 
         // DomovoiHost's import with a disk already in the distro folder:
@@ -74,7 +101,24 @@ namespace Domovoi.Windows
 
         public static bool Household(string noteText)
         {
-            return Rank(noteText) < 2;
+            return HouseholdRank(Rank(noteText));
+        }
+
+        // A rank (Rank) that is known to hold a house: Setup offers such a
+        // folder as "the data kept from the last install", preselected; a
+        // maybe only as a disk that may be a half-finished install, with
+        // Start fresh still the choice (2026-12-08 security review, note 2).
+        public static bool HouseholdRank(int rank)
+        {
+            return rank < 2;
+        }
+
+        // What is left in a kept folder after Setup took its disk: only
+        // kept.json (any case), so the folder can go. Anything else, or
+        // nothing at all (no note to delete), is not this.
+        public static bool OnlyNote(string[] names)
+        {
+            return names != null && names.Length == 1 && string.Equals(names[0], NoteName, StringComparison.OrdinalIgnoreCase);
         }
 
         // 0: a house DomovoiHost had set aside (on a PC the old fault hit, the

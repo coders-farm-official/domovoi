@@ -1,9 +1,13 @@
 // What a keep-data uninstall kept, and the house identity backup (S3-4,
 // owner decision 2026-11-22: keep the house identity across a reinstall).
 //
-//   kept-data              read-only: the newest C:\ProgramData\Domovoi-kept-<time>
-//                          that holds a distro disk (kept_dir=, kept_gb=), for
-//                          Setup's "use the kept data" choice
+//   kept-data              read-only: the best C:\ProgramData\Domovoi-kept-<time>
+//                          that holds a distro disk (kept_dir=, kept_gb=, and
+//                          kept_household=yes|no: known to hold a house, or
+//                          maybe a half-finished install), for Setup's "use
+//                          the kept data" choice; carry_on=yes and no folder
+//                          when data brought back earlier still waits in the
+//                          distro folder (Setup carries on with that instead)
 //   adopt-kept --dir DIR   move that disk back into C:\ProgramData\Domovoi\distro
 //                          (after the account step made the folder), its access
 //                          rules reset to the folder's, so DomovoiHost imports
@@ -70,9 +74,17 @@ namespace Domovoi.Windows.Helper
             }
         }
 
-        // The kept folders, newest first.
+        // The kept folders, best first (KeptName.Order).
         public static List<string> Candidates()
         {
+            Dictionary<string, int> ranks;
+            return Candidates(out ranks);
+        }
+
+        // ranks: each folder's KeptName.Rank.
+        public static List<string> Candidates(out Dictionary<string, int> ranks)
+        {
+            ranks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var found = new List<string>();
             string parent = Path.GetDirectoryName(Paths.ProgramData);
             string prefix = Path.GetFileName(Paths.KeptPrefix);
@@ -91,7 +103,12 @@ namespace Domovoi.Windows.Helper
             }
             // A set-aside house, then a house, then a maybe (KeptName.Order), each newest first.
             var ranked = new List<KeyValuePair<string, int>>();
-            foreach (string d in found) ranked.Add(new KeyValuePair<string, int>(d, KeptName.Rank(ReadNote(d))));
+            foreach (string d in found)
+            {
+                int rank = KeptName.Rank(ReadNote(d));
+                ranks[d] = rank;
+                ranked.Add(new KeyValuePair<string, int>(d, rank));
+            }
             return KeptName.Order(ranked);
         }
 
@@ -109,25 +126,60 @@ namespace Domovoi.Windows.Helper
             catch (UnauthorizedAccessException) { return null; }
         }
 
+        // The install record, or null when there is none or it can't be read.
+        static Ledger RecordOrNull()
+        {
+            try { return Steps.LoadLedger(); }
+            catch (FormatException) { return null; }
+        }
+
         public static void Find(Output o)
         {
-            List<string> all = Candidates();
+            Dictionary<string, int> ranks;
+            List<string> all = Candidates(out ranks);
             o.Kv("kept_count", Inv.S(all.Count));
-            if (all.Count == 0) return;
+            // Data brought back earlier still waits in the distro folder
+            // (its import failed): Setup carries on with it, and offers no
+            // kept folder to bring back over it (adopt-kept would refuse;
+            // 2026-12-08 security review, note 3).
+            bool waiting = Steps.KeptWaiting(RecordOrNull());
+            o.Kv("carry_on", waiting ? "yes" : "no");
+            if (waiting || all.Count == 0) return;
             string d = all[0];
             long bytes = new FileInfo(Path.Combine(d, DiskName)).Length;
             o.Kv("kept_dir", d);
             o.Kv("kept_gb", (bytes / (1024.0 * 1024 * 1024)).ToString("0.0", CultureInfo.InvariantCulture));
             o.Kv("kept_when", KeptName.When(Path.GetFileName(d)) ?? "");
+            // A known house, or maybe a half-finished install (kept.json
+            // household:false): Setup words and preselects them differently.
+            o.Kv("kept_household", KeptName.HouseholdRank(ranks[d]) ? "yes" : "no");
         }
 
         public static void Adopt(Output o, string dir)
         {
             string full = Path.GetFullPath(dir).TrimEnd('\\');
+            // Setup run again while the data it brought back last time still
+            // waits for its import: carry on with that disk (the job step
+            // imports it in place), whatever kept folder was asked for, and
+            // leave that folder as it is. A silent Setup that picked another
+            // kept folder used to stop here every time (2026-12-08 security
+            // review, note 3).
+            if (File.Exists(Paths.DistroDisk) && Steps.KeptWaiting(RecordOrNull()))
+            {
+                o.Kv("carry_on", "yes");
+                o.Say("the data brought back last time is still waiting in " + Paths.Distro + ": Setup carries on with it (DomovoiHost imports it in place) and leaves " + full + " as it is");
+                return;
+            }
             if (!Candidates().Exists(c => string.Equals(c, full, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(full + " is not a folder of Domovoi's kept data (" + Paths.KeptPrefix + "<time>, made by the uninstaller)");
             if (File.Exists(Paths.DistroDisk))
                 throw new InvalidOperationException(Paths.DistroDisk + " is already there; Setup won't replace a disk");
+            // DomovoiHost recorded an import here, yet its disk is gone:
+            // something is off, and it would refuse a disk brought back now
+            // anyway. Refused before anything moves, so "imported" can never
+            // be a leftover from before an adoption (KeptImport.ClearAdopted).
+            if (Steps.HostImported())
+                throw new InvalidOperationException("DomovoiHost recorded an import in " + Paths.Distro + ", but its disk isn't there; Setup won't bring kept data back over it (see docs/WINDOWS_HOST.md)");
             // Recorded before the disk moves, in the install record (admin-
             // written, outside the folders the hidden account can change):
             // from now on the uninstaller keeps this disk, whether or not
@@ -135,6 +187,7 @@ namespace Domovoi.Windows.Helper
             Ledger l = Steps.LoadLedger();
             if (l == null) throw new InvalidOperationException("no install record yet (the prepare step makes it)");
             l.AdoptedKept = true;
+            l.AdoptedAt = DateTime.UtcNow.ToString(UninstallDisk.TimeFormat, CultureInfo.InvariantCulture);
             Steps.SaveLedger(l);
             o.LogOnly("recorded in the install record: this install brings back kept data (adopted_kept)");
             // Every account may make folders in ProgramData: the kept folder
@@ -152,8 +205,20 @@ namespace Domovoi.Windows.Helper
                     if (distro == null) throw new InvalidOperationException(Paths.Distro + " isn't ready (the account step makes it)");
                     MoveDisk(kept, distro, full);
                 }
-                try { HeldFolder.DeleteIfEmpty(kept); }
-                catch (System.ComponentModel.Win32Exception) { }
+                // The folder Setup just took the disk from, emptied: its
+                // kept.json alone is left, which says nothing any more. It
+                // goes (opened in the held folder, a plain file, never by
+                // path), then the folder. Anything else in it: both stay.
+                try
+                {
+                    if (OnlyNoteLeft(full))
+                        using (SafeFileHandle note = HeldFolder.OpenFileIn(kept, KeptName.NoteName))
+                            if (note != null) HeldFolder.DeleteOnClose(note);
+                    if (HeldFolder.DeleteIfEmpty(kept)) o.Say("removed the emptied kept folder " + full);
+                }
+                catch (System.ComponentModel.Win32Exception e) { o.LogOnly("left the kept folder " + full + ": " + e.Message); }
+                catch (IOException e) { o.LogOnly("left the kept folder " + full + ": " + e.Message); }
+                catch (InvalidOperationException e) { o.LogOnly("left the kept folder " + full + ": " + e.Message); }
             }
             // The disk kept the rules it had in the kept folder (moves keep a
             // file's security): give it the distro folder's, which let the
@@ -163,6 +228,13 @@ namespace Domovoi.Windows.Helper
             fs.SetAccessRuleProtection(false, false);
             File.SetAccessControl(Paths.DistroDisk, fs);
             o.Say("moved the kept disk from " + full + " back into " + Paths.Distro + " (DomovoiHost imports it in place)");
+        }
+
+        // After the disk moved out: nothing in the folder but kept.json.
+        static bool OnlyNoteLeft(string dir)
+        {
+            string[] left = Directory.GetFileSystemEntries(dir);
+            return KeptName.OnlyNote(Array.ConvertAll(left, Path.GetFileName));
         }
 
         // The backup's bytes, if it is plausibly a house identity backup.

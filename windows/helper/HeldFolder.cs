@@ -494,6 +494,15 @@ namespace Domovoi.Windows.Helper
 
         // -- deleting ---------------------------------------------------
 
+        // Marks an open file (OpenFileIn: opened with Delete, checked a plain
+        // file) for deletion when its handle closes.
+        public static void DeleteOnClose(SafeFileHandle h)
+        {
+            byte yes = 1;
+            if (!SetFileInformationByHandle(h, FileDispositionInfo, ref yes, 1))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "can't delete the file");
+        }
+
         // Marks the folder (opened with Delete) for deletion when its handle
         // closes. False, and nothing changed, when anything is in it.
         public static bool DeleteIfEmpty(SafeFileHandle h)
