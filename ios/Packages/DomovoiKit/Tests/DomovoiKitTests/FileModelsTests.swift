@@ -59,7 +59,7 @@ final class FileModelsTests: XCTestCase {
         let readOnly = try decode(#"{"id":"core:other","kind":"core","editable":false}"#, as: FileLibrary.self)
         XCTAssertEqual("read-only", readOnly.pickerDetail)
         let plugin = try decode(#"{"id":"plugin:comics","kind":"plugin","editable":true}"#, as: FileLibrary.self)
-        XCTAssertEqual("plugin", plugin.pickerDetail)
+        XCTAssertEqual("from a plugin", plugin.pickerDetail)
     }
 
     func testTheLibrariesAnswerCarriesTheServersDocumentTable() throws {

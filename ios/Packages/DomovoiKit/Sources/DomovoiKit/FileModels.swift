@@ -104,18 +104,18 @@ public struct FileLibrary: Equatable, Sendable, Decodable, Identifiable {
     /// file can be **imported from**.
     public var isRemovable: Bool { kind == "removable" }
 
-    /// The line under a library's name in the picker, in plain words:
-    /// `"removable drive · read-only"`, `"plugin"`, or `""` for the house's
-    /// own libraries (never a bare "core" under every one). `""` draws no
-    /// line. `FilesScreen.kt:1010`.
+    /// The line under a library's name in the picker: what kind of library
+    /// it is, where that says something ("removable drive", "from a
+    /// plugin"; nothing for the house's own), and "read-only". Never the
+    /// bare `kind` code ("core" under every library, Testing). `""` draws
+    /// no line. Android's `libraryNote`.
     public var pickerDetail: String {
-        let what: String
-        switch kind {
-        case "core", "folder", "": what = ""
-        case "removable": what = "removable drive"
-        default: what = kind
+        let what: String? = switch kind {
+        case "removable": "removable drive"
+        case "plugin": "from a plugin"
+        default: nil
         }
-        return [what, editable ? "" : "read-only"].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [what, editable ? nil : "read-only"].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

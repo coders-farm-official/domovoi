@@ -443,21 +443,25 @@ extension FhNotify {
 
     /// A share's notification under the friend's `alert` level, the
     /// messages' rule (``noteFor(alert:house:name:body:count:newestId:)``):
-    /// `read` says the event's sentence, `sender` only who it is from
-    /// ("Photos from <name>", "Files from <name>"), and `inbox`, a level
-    /// this build doesn't know, or no level at all (not a friend now)
-    /// nothing.
+    /// `read` says the event's sentence (cleaned and cut), `sender` only the
+    /// house and whether photos or files ("An offer of photos from The
+    /// Smiths", "Files from The Smiths arrived"; no count, no person), and
+    /// `inbox`, a level this build doesn't know, or no level at all (not a
+    /// friend now) nothing. Android's `FhNotify.noteForShare`.
     public static func shareNote(_ event: FhShareEvent, alert: String?) -> String? {
         switch alert {
         case "read": return shareText(event.text)
-        case "sender": return shareFrom(event.friendName, files: event.purpose == "files")
+        case "sender": return shareSenderText(event)
         default: return nil
         }
     }
 
-    /// The `sender` level's words: who, and nothing of what or how many.
-    public static func shareFrom(_ name: String?, files: Bool) -> String {
-        "\(files ? "Files" : "Photos") from \(cleanName(name))"
+    /// The `sender` level's words (Android's `shareSenderText`).
+    public static func shareSenderText(_ event: FhShareEvent) -> String {
+        let things = event.purpose == "files" ? "files" : "photos"
+        let who = cleanName(event.friendName)
+        return event.arrived ? "\(things.prefix(1).uppercased() + things.dropFirst()) from \(who) arrived"
+            : "An offer of \(things) from \(who)"
     }
 
     /// A share's notification text: the server's sentence, control

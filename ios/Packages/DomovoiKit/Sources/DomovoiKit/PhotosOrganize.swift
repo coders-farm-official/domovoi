@@ -444,9 +444,12 @@ public enum PhotosOrganizeRules {
     /// "12 photos", "1 photo".
     public static func photosCount(_ n: Int) -> String { "\(PhotosRules.count(n)) \(n == 1 ? "photo" : "photos")" }
 
-    /// An album's line under its name.
+    /// An album's line under its name; "From <friend>" only when the name
+    /// doesn't say it already (an arrived album is named "From The Smiths").
     public static func albumLine(_ a: PhotoAlbum) -> String {
-        photosCount(a.count) + (a.isPrivate ? " · only me" : "") + (a.follows.map { " · " + fromFriend($0.friendName) } ?? "")
+        let from = a.follows.map { fromFriend($0.friendName) }
+            .flatMap { a.name.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix($0.lowercased()) ? nil : $0 }
+        return photosCount(a.count) + (a.isPrivate ? " · only me" : "") + (from.map { " · " + $0 } ?? "")
     }
 
     // MARK: photos from friend houses (1.6.0), the dashboard's words

@@ -196,7 +196,7 @@ final class FriendHouseSharesTests: XCTestCase {
         await model.loadDetail(idA)
         XCTAssertEqual(1, fh.count("GET /api/friend-houses/shares/\(idA)"))
         let d = try XCTUnwrap(model.details[idA]?.value)
-        XCTAssertEqual("setup.exe \u{00B7} exe \u{00B7} 2 KB", FhShareWords.item(d.items[0]))
+        XCTAssertEqual("setup.exe \u{00B7} program \u{00B7} 2 KB", FhShareWords.item(d.items[0]))
         XCTAssertEqual("A program", FhShareWords.itemFlag(d.items[0]), "the flag is its own (bold) line")
         XCTAssertEqual("Saved to: Documents → From The Smiths", d.savedTo)
     }
@@ -281,7 +281,7 @@ final class FriendHouseSharesTests: XCTestCase {
     }
 
     func testAShareNotificationFollowsTheFriendsAlertLevel() async {
-        for (alert, said) in [("inbox", nil), ("sender", "Photos from The Smiths"), ("read", "Sam at The Smiths wants to share 3 photos"),
+        for (alert, said) in [("inbox", nil), ("sender", "An offer of photos from The Smiths"), ("read", "Sam at The Smiths wants to share 3 photos"),
                               ("loud", nil)] as [(String, String?)] {
             let fh = FhHouse()
             let sink = Sink()
@@ -295,9 +295,12 @@ final class FriendHouseSharesTests: XCTestCase {
             XCTAssertEqual(said == nil ? 0 : 1, sink.shares.count, "level \(alert)")
             XCTAssertEqual(["o" + idA], store.read(serverKey: "k")?.shareKeys, "dealt with, even when quiet")
         }
-        XCTAssertEqual("Files from The Smiths",
-                       FhNotify.shareNote(FhShareEvent(kind: "share_offer", id: idA, text: "x", friendName: "The Smiths",
+        XCTAssertEqual("Files from The Smiths arrived",
+                       FhNotify.shareNote(FhShareEvent(kind: "share_arrived", id: idA, text: "x", friendName: "The Smiths",
                                                        purpose: "files"), alert: "sender"))
+        XCTAssertEqual("An offer of photos from The Smiths",
+                       FhNotify.shareNote(FhShareEvent(kind: "share_offer", id: idA, text: "x", friendName: "The Smiths"),
+                                          alert: "sender"), "no purpose: photos")
         XCTAssertNil(FhNotify.shareNote(FhShareEvent(kind: "share_offer", id: idA, text: "x"), alert: nil),
                      "not a friend now: nothing")
     }
@@ -435,17 +438,17 @@ final class FriendHouseSharesTests: XCTestCase {
     // MARK: - the words (Testing, cycle 160)
 
     func testAFilesTypeIsAPlainKindNeverAMimeType() {
-        XCTAssertEqual("script", fhPlainKind("text/x-sh"))
-        XCTAssertEqual("picture", fhPlainKind("image/jpeg"))
-        XCTAssertEqual("PDF", fhPlainKind("application/pdf"))
-        XCTAssertEqual("archive", fhPlainKind("application/zip"))
-        XCTAssertEqual("program", fhPlainKind("application/x-msdownload"))
-        XCTAssertEqual("document", fhPlainKind("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
-        XCTAssertEqual("spreadsheet", fhPlainKind("application/vnd.ms-excel"))
-        XCTAssertEqual("text", fhPlainKind("text/plain"))
-        XCTAssertEqual("file", fhPlainKind("application/octet-stream"))
-        XCTAssertNil(fhPlainKind(nil))
-        XCTAssertNil(fhPlainKind("  "))
+        XCTAssertEqual("script", fhPlainKind(name: "run.sh", type: "text/x-sh"))
+        XCTAssertEqual("script", fhPlainKind(name: "run", type: "text/x-sh"), "no extension: the MIME type decides")
+        XCTAssertEqual("picture", fhPlainKind(name: "IMG_1.HEIC", type: "application/octet-stream"), "the extension first")
+        XCTAssertEqual("PDF", fhPlainKind(name: "a", type: "application/pdf"))
+        XCTAssertEqual("archive", fhPlainKind(name: "a", type: "application/zip"))
+        XCTAssertEqual("program", fhPlainKind(name: "setup.exe", type: nil))
+        XCTAssertEqual("slides", fhPlainKind(name: "deck.key", type: nil))
+        XCTAssertEqual("document", fhPlainKind(name: "a", type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+        XCTAssertEqual("spreadsheet", fhPlainKind(name: "a", type: "application/vnd.ms-excel"))
+        XCTAssertEqual("text", fhPlainKind(name: "a", type: "text/plain"))
+        XCTAssertEqual("file", fhPlainKind(name: ".bashrc", type: "application/octet-stream"))
         let item = FhShareItem(index: 0, name: "run.sh", type: "text/x-sh", size: 2048, flagText: "A script")
         XCTAssertEqual("run.sh \u{00B7} script \u{00B7} 2 KB", FhShareWords.item(item))
     }
@@ -453,41 +456,52 @@ final class FriendHouseSharesTests: XCTestCase {
     func testAnArrivedAlbumsHeadingSaysFromTheFriendOnce() {
         let arrived = FhShare(id: idA, friendName: "Birch House", album: "x", albumName: "From Birch House", state: "done")
         XCTAssertEqual("From Birch House", FhShareWords.heading(arrived))
-        let titled = FhShare(id: idA, friendName: "Birch House", albumName: "From Birch House: Camping", state: "done")
-        XCTAssertEqual("From Birch House: Camping", FhShareWords.heading(titled))
+        let titled = FhShare(id: idA, friendName: "Birch House", albumName: "From Birch House: Beach", state: "done")
+        XCTAssertEqual("From Birch House \u{00B7} Beach", FhShareWords.heading(titled))
         let own = FhShare(id: idA, friendName: "Birch House", albumName: "Camping")
         XCTAssertEqual("From Birch House \u{00B7} Camping", FhShareWords.heading(own))
+        XCTAssertEqual("From Birch Houses", FhShareWords.albumTail("From Birch Houses", friend: "Birch House"),
+                       "another name that merely starts so is kept")
         let out = FhShare(id: idA, direction: "out", friendName: "Birch House", albumName: "From Birch House")
         XCTAssertEqual("To Birch House \u{00B7} From Birch House", FhShareWords.heading(out))
+        let album = PhotoAlbum(id: 4, name: "From Birch House", count: 3, follows: AlbumFollows(friendName: "Birch House", theirTitle: ""))
+        XCTAssertEqual("3 photos", PhotosOrganizeRules.albumLine(album), "no second \u{201C}From Birch House\u{201D}")
     }
 
     func testAPictureSentAsAFileSaysItIsListedUnderOther() {
-        let docs = [FhShareItem(index: 0, name: "notes.pdf")]
-        XCTAssertNil(FhShareWords.otherLine(docs, friend: "Birch House"))
-        let mixed = docs + [FhShareItem(index: 1, name: "IMG_0001.JPG", type: "image/jpeg")]
-        XCTAssertEqual("Pictures and other files that aren\u{2019}t documents are listed under Other \u{2192} From Birch House.",
-                       FhShareWords.otherLine(mixed, friend: "Birch House"))
+        let doc = FhShareItem(index: 0, name: "notes.pdf")
+        let picture = FhShareItem(index: 1, name: "IMG_0001.JPG", type: "image/jpeg")
+        XCTAssertNil(FhShareWords.otherLine([doc], friend: "Birch House"))
+        XCTAssertEqual("In Files, it is in Other \u{2192} From Birch House.",
+                       FhShareWords.otherLine([picture], friend: "Birch House"))
+        XCTAssertEqual("In Files, they are in Other \u{2192} From Birch House.",
+                       FhShareWords.otherLine([picture, FhShareItem(index: 2, name: "a.zip")], friend: "Birch House"))
+        XCTAssertEqual("In Files, what isn\u{2019}t a document is in Other \u{2192} From Birch House.",
+                       FhShareWords.otherLine([doc, picture], friend: "Birch House"))
     }
 
     func testAPhotosStateSaysPlainWordsNotTheRunnersCode() {
-        XCTAssertNil(PhotosRules.codeWords("media-failed", state: "failed"), "\"couldn’t be read\" says it already")
-        XCTAssertEqual("the file wasn’t there", PhotosRules.codeWords("media-missing", state: "skipped"))
-        XCTAssertEqual("understanding was off", PhotosRules.codeWords("ai-off", state: "skipped"))
-        XCTAssertEqual("help-desk-7", PhotosRules.codeWords("help-desk-7", state: "failed"))
-        XCTAssertNil(PhotosRules.codeWords(nil, state: "done"))
+        XCTAssertNil(PhotosRules.errorWords("media-failed"), "\"couldn’t be read\" says it already")
+        XCTAssertEqual("the file wasn’t there", PhotosRules.errorWords("media-missing"))
+        XCTAssertEqual("AI is off", PhotosRules.errorWords("ai-off"))
+        XCTAssertNil(PhotosRules.errorWords("help-desk-7"), "a code is never shown as it is")
+        XCTAssertNil(PhotosRules.errorWords(nil))
     }
 
     func testAFriendsConversationShowsTheirLiveShares() async {
         let fh = FhHouse()
-        let model = sharesModel(fh)
         let rows = [
             #"{"id":"\#(idA)","direction":"in","friend_id":"fsmiths","state":"done","text":"Arrived.","live":false,"new":false}"#,
             #"{"id":"\#(idB)","direction":"in","friend_id":"fsmiths","state":"offered","text":"An offer.","live":true,"can_answer":true}"#,
             #"{"id":"\#(String(repeating: "c3", count: 16))","direction":"out","friend_id":"fsmiths","state":"moving","text":"Sending.","live":true}"#,
             #"{"id":"\#(String(repeating: "d4", count: 16))","direction":"in","friend_id":"fjones","state":"offered","text":"Other friend.","live":true,"can_answer":true}"#,
         ]
-        fh.answer("GET", "/api/friend-houses/shares", #"{"shares":[\#(rows.joined(separator: ","))]}"#)
+        fh.answer("GET", "/api/friend-houses/shares?friend_id=fsmiths", #"{"shares":[\#(rows.joined(separator: ","))]}"#)
+        let (container, store) = fhContainer(fh, server: server)
+        let model = FhSharesModel(api: FriendHousesApi(client: container.client), active: { store.serverURL },
+                                  friendId: "fsmiths")
         await model.read(server, look: false)
+        XCTAssertEqual(1, fh.count("GET /api/friend-houses/shares?friend_id=fsmiths"), "only this friend's are asked for")
         XCTAssertEqual([idB, String(repeating: "c3", count: 16)], model.forFriend("fsmiths").map(\.id),
                        "the offer first, then what is moving; not a seen arrival, not another friend's")
         XCTAssertEqual([], model.forFriend(nil).map(\.id))

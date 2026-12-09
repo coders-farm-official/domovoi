@@ -15,14 +15,18 @@ struct FhConversationScreen: View {
     let container: AppContainer
     let api: FriendHousesApi
     let gate: FriendHousesGate
-    /// The Shares tab's state, on a server with shares: this friend's
-    /// cards show in the conversation (``FhSharesModel/forFriend(_:)``).
-    var shares: FhSharesModel?
+    /// The server has photos and files between houses (1.6.0): this
+    /// friend's share cards show under the messages.
+    var sharesOn = false
     var onShareToast: (String) -> Void = { _ in }
     var onPhotos: () -> Void = {}
     let onBack: () -> Void
 
     @State private var model: FhConversationModel?
+    /// This friend's shares only (`GET /shares?friend_id=`), read on open
+    /// and every 10 s while the conversation is up; arrivals shown here are
+    /// seen (Android's `ConversationView`).
+    @State private var shares: FhSharesModel?
     @State private var visible = false
     /// Left for the background since the reads last ran (see
     /// ``FriendHousesScreenView``'s `away`).
@@ -57,6 +61,7 @@ struct FhConversationScreen: View {
             guard said != nil, let text = shares?.takeToast() else { return }
             onShareToast(text)
         }
+        .task(id: conversation.house) { await readShares() }
         .onChange(of: scenePhase) { _, phase in
             guard visible else { return }
             if phase == .background {
@@ -67,6 +72,25 @@ struct FhConversationScreen: View {
                 away = false
                 model?.start()
             }
+        }
+    }
+}
+
+extension FhConversationScreen {
+
+    /// How often this friend's shares are read again (the messages' pace).
+    static let sharesPollMs: Int64 = 10_000
+
+    /// Read this friend's shares now and every 10 s until the view goes.
+    @MainActor
+    func readShares() async {
+        guard sharesOn, let friendId = conversation.friendId, FhPaths.isFriendId(friendId) else { return }
+        let store = container.store
+        let model = shares ?? FhSharesModel(api: api, active: { store.serverURL }, friendId: friendId)
+        shares = model
+        while !Task.isCancelled {
+            if await model.read(store.serverURL, look: true) { gate.refresh() }
+            do { try await Task.sleep(for: .milliseconds(Self.sharesPollMs)) } catch { return }
         }
     }
 }
