@@ -211,7 +211,7 @@ namespace Domovoi.Windows.Helper
                 // path), then the folder. Anything else in it: both stay.
                 try
                 {
-                    if (OnlyNoteLeft(full))
+                    if (KeptName.OnlyNote(HeldFolder.ListNames(kept).ToArray()))
                         using (SafeFileHandle note = HeldFolder.OpenFileIn(kept, KeptName.NoteName))
                             if (note != null) HeldFolder.DeleteOnClose(note);
                     if (HeldFolder.DeleteIfEmpty(kept)) o.Say("removed the emptied kept folder " + full);
@@ -228,13 +228,6 @@ namespace Domovoi.Windows.Helper
             fs.SetAccessRuleProtection(false, false);
             File.SetAccessControl(Paths.DistroDisk, fs);
             o.Say("moved the kept disk from " + full + " back into " + Paths.Distro + " (DomovoiHost imports it in place)");
-        }
-
-        // After the disk moved out: nothing in the folder but kept.json.
-        static bool OnlyNoteLeft(string dir)
-        {
-            string[] left = Directory.GetFileSystemEntries(dir);
-            return KeptName.OnlyNote(Array.ConvertAll(left, Path.GetFileName));
         }
 
         // The backup's bytes, if it is plausibly a house identity backup.

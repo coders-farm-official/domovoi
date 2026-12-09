@@ -460,7 +460,7 @@ what is already gone.
     (the command is in its log). Another run of the uninstaller would do no
     better, but it sets up one more try at the next restart: a one-time
     startup task, **`DomovoiRemoveFirewallRules`** (runs as SYSTEM),
-    removes Domovoi's rules then, unless Domovoi has been installed again
+    removes Domovoi's rules two minutes after Windows starts (trying up to five times, 30 seconds apart, while the firewall service comes up), unless Domovoi has been installed again
     by then (its own Setup looks after its rules), and deletes itself
     whatever happened. A Windows without the Hyper-V firewall cmdlets, or a rule that
     is already gone, counts as removed, not as a failure.
@@ -537,7 +537,8 @@ what is already gone.
   way. While such a disk waits, **Your house's identity** offers no kept
   folder over it, only carrying on with it, and a silent Setup carries on
   by itself, even with `/usekept=` naming another folder (that folder is
-  left as it is). DomovoiHost never sets such a disk aside for a new, empty
+  left as it is) or `/identity=` naming a house identity backup (not used:
+  the brought-back disk keeps its own identity, the one its rooms trust). DomovoiHost never sets such a disk aside for a new, empty
   Domovoi: if it can't be loaded, Setup stops saying the data is kept,
   untouched, in `C:\ProgramData\Domovoi\distro\ext4.vhdx`. **If it keeps
   failing** (a damaged disk, or a WSL that can't take it): uninstall

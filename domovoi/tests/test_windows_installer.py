@@ -1544,13 +1544,15 @@ def test_an_adopted_kept_folder_left_empty_goes():
     kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
     adopt = kept[kept.index("public static void Adopt("):]
     adopt = adopt[: adopt.index("\n        }\n")]
-    assert adopt.index("MoveDisk(kept, distro, full);") < adopt.index("if (OnlyNoteLeft(full))") \
+    # The check and the delete both go through the held folder (review of
+    # 262015c01, nit 3): no listing by path.
+    assert adopt.index("MoveDisk(kept, distro, full);") < adopt.index("if (KeptName.OnlyNote(HeldFolder.ListNames(kept).ToArray()))") \
         < adopt.index("HeldFolder.OpenFileIn(kept, KeptName.NoteName)") < adopt.index("HeldFolder.DeleteOnClose(note);") \
         < adopt.index("if (HeldFolder.DeleteIfEmpty(kept))")
-    only = kept[kept.index("static bool OnlyNoteLeft("):]
-    assert "KeptName.OnlyNote(" in only[: only.index("\n        }\n")]
+    assert "OnlyNoteLeft" not in kept and "GetFileSystemEntries" not in kept
     held = (WIN / "helper" / "HeldFolder.cs").read_text(encoding="ascii")
     assert "public static void DeleteOnClose(SafeFileHandle h)" in held
+    assert "public static List<string> ListNames(SafeFileHandle h)" in held and "GetFileInformationByHandleEx(h, cls, buf, size)" in held
 
 
 def test_set_aside_disks_are_houses_only_after_the_adoption():
@@ -1628,3 +1630,46 @@ def test_the_doc_follow_ups_after_1_5_1():
     log = doc[doc.index("`/LOG=file` log goes on in `file-resume.log`"):]
     log = log[: log.index("Windows runs the")]
     assert "point `/LOG=` only at a folder that\nonly administrators can change" in log
+
+
+def test_a_backup_identity_never_goes_over_a_waiting_disk():
+    """Review of 262015c01 (should-fix): a silent /identity=<backup> while
+    an adopted disk waited still passed --restore-identity, and DomovoiHost
+    would import the brought-back disk, then replace its identity with the
+    backup's (the rooms would no longer trust the house). Setup ignores the
+    backup then, as it ignores /usekept=, and says why in its log; the job
+    step drops it too whenever the import is in place
+    (KeptImport.DropRestore, unit-tested)."""
+    s = SCRIPT.read_text(encoding="ascii")
+    args = _pascal_block(s, "function IdentityJobArgs")
+    assert args.index("if UseKeptDir <> '' then") < args.index("else if IdentityBackupFile <> '' then") \
+        < args.index("if KeptWaitingNow then") < args.index("Log('House identity backup ") < args.index("' --restore-identity '")
+    waiting = _pascal_block(s, "function KeptWaitingNow")
+    assert "if KeptLooked then\n    Result := KeptCarryOn" in waiting
+    assert "RunHelper(AppHelper, 'kept-data', Lines, Code) and (Code = 0) and (KvValue(Lines, 'carry_on') = 'yes')" in waiting
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    job = steps[steps.index("public static void WriteJob("):]
+    job = job[: job.index("\n        }\n")]
+    assert job.index("importInPlace = inPlace;") < job.index("if (KeptImport.DropRestore(restoreIdentity != null, importInPlace))") \
+        < job.index("restoreIdentity = null;") < job.index("if (restoreIdentity != null)") < job.index("KeptData.ReadBackup(restoreIdentity)")
+    assert job.index("byte[] doc = KeptData.ReadBackup(restoreIdentity);") < job.index("job.RestoreIdentity = Paths.RestoreIdentityFile;")
+    common = (WIN / "common" / "KeepIdentity.cs").read_text(encoding="ascii")
+    assert "return restoreAsked && inPlace;" in common
+
+
+def test_the_firewall_task_waits_for_the_firewall_service():
+    """Review of 262015c01 (nit): an -AtStartup task can run before the
+    firewall service answers; the listing throws, the finally unregisters
+    the task, and the one try is wasted. It now starts two minutes after
+    startup and tries up to five times, 30 s apart, before it gives up (the
+    script is run against stand-ins in windows/tests/Tests.cs)."""
+    tasks = (WIN / "common" / "ProfileTask.cs").read_text(encoding="ascii")
+    reg = tasks[tasks.index("public static class FirewallTask"):]
+    assert reg.index("New-ScheduledTaskTrigger -AtStartup") < reg.index("$trigger.Delay = '\").Append(Firewall.StartupDelay)") < reg.index("Register-ScheduledTask")
+    firewall = (WIN / "common" / "Firewall.cs").read_text(encoding="ascii")
+    assert 'public const string StartupDelay = "PT2M";' in firewall
+    assert "public const int StartupTries = 5, StartupRetrySeconds = 30;" in firewall
+    script = firewall[firewall.index("public static string RemoveAtStartupScript()"):]
+    script = script[: script.index("\n        }\n")]
+    assert script.index("Get-Service -Name") < script.index('"for ($try = 1; ; $try++) {\\n"') < script.index("RemoveBody()") \
+        < script.index('"break\\n"') < script.index('") { throw }\\n"') < script.index('"Start-Sleep -Seconds "') < script.index("} finally {")

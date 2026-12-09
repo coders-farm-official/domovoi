@@ -1304,13 +1304,37 @@ begin
     Result := Trim(IdentityEdit.Text);
 end;
 
+{ Data brought back last time still waits for its import (carry_on): from
+  the identity page when it was shown, else asked now (read-only), so a
+  silent or resumed run knows too. }
+function KeptWaitingNow: Boolean;
+var
+  Lines: TArrayOfString;
+  Code: Integer;
+begin
+  if KeptLooked then
+    Result := KeptCarryOn
+  else
+    Result := RunHelper(AppHelper, 'kept-data', Lines, Code) and (Code = 0) and (KvValue(Lines, 'carry_on') = 'yes');
+end;
+
+{ A house identity backup (/identity= or the page) never goes over data
+  brought back that still waits: that disk is imported in place with its
+  own identity, the one its rooms trust, and the backup's would replace it
+  (2026-12-08 review of 262015c01). Ignored like /usekept= then; the job
+  step drops it too (KeptImport.DropRestore). }
 function IdentityJobArgs: String;
 begin
   Result := '';
   if UseKeptDir <> '' then
     Result := ' --import-in-place'
   else if IdentityBackupFile <> '' then
-    Result := ' --restore-identity ' + AddQuotes(IdentityBackupFile);
+  begin
+    if KeptWaitingNow then
+      Log('House identity backup ' + IdentityBackupFile + ' not used: the data brought back from the last install still waits, and Setup carries on with it and its own identity')
+    else
+      Result := ' --restore-identity ' + AddQuotes(IdentityBackupFile);
+  end;
 end;
 
 { -- the finish page ---------------------------------------------------- }

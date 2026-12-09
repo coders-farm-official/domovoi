@@ -114,6 +114,7 @@ namespace Domovoi.Windows
             sb.Append("$ErrorActionPreference = 'Stop'\n");
             sb.Append("$action = New-ScheduledTaskAction -Execute '").Append(exe).Append("' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ").Append(encoded).Append("'\n");
             sb.Append("$trigger = New-ScheduledTaskTrigger -AtStartup\n");
+            sb.Append("$trigger.Delay = '").Append(Firewall.StartupDelay).Append("'\n");
             sb.Append("$principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest\n");
             sb.Append("$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)\n");
             sb.Append("Register-ScheduledTask -TaskName '").Append(TaskName).Append("' -TaskPath '\\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings ");

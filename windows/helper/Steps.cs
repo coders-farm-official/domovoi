@@ -498,20 +498,6 @@ namespace Domovoi.Windows.Helper
                 opts.OfflineKit = OfflineKit.MountPoint;
                 opts.ScriptHasOfflineKit = ProvisionScript.SupportsOfflineKit(scriptText);
             }
-            // S3-4: a house identity backup, copied into host\in (the account
-            // reads, can't change it). Only its shape is looked at here; the
-            // service user's python in the distro checks the key pair before
-            // it is used (provision.sh --restore-identity). Never logged.
-            string restoreSha = null;
-            if (restoreIdentity != null)
-            {
-                byte[] doc = KeptData.ReadBackup(restoreIdentity);
-                File.WriteAllBytes(Paths.RestoreIdentityFile, doc);
-                restoreSha = Sha256.OfFile(Paths.RestoreIdentityFile);
-                opts.RestoreIdentity = ProvisionArgs.InDistroRestoreIdentity;
-                opts.ScriptHasRestoreIdentity = ProvisionScript.SupportsRestoreIdentity(scriptText);
-                o.Say("the house identity backup goes to the new install (checked inside before it is used)");
-            }
             if (importInPlace && !File.Exists(Paths.DistroDisk))
                 throw new InvalidOperationException("--import-in-place: there is no kept disk in " + Paths.Distro + " (adopt-kept first)");
             // Setup run again after a brought-back disk's import failed: its
@@ -536,6 +522,30 @@ namespace Domovoi.Windows.Helper
             if (inPlace && !importInPlace)
                 o.Say("the data brought back from the last install is still waiting in " + Paths.Distro + ": DomovoiHost imports it in place again");
             importInPlace = inPlace;
+            // A house identity backup never goes over a disk imported in
+            // place: that disk has its own identity, the one the rooms trust,
+            // and provision.sh would replace it with the backup's. A silent
+            // Setup run again with /identity= while brought-back data waits
+            // (2026-12-08 review of 262015c01) used to pass both.
+            if (KeptImport.DropRestore(restoreIdentity != null, importInPlace))
+            {
+                o.Say("the house identity backup is not used: the data brought back from the last install is imported in place with its own identity");
+                restoreIdentity = null;
+            }
+            // S3-4: a house identity backup, copied into host\in (the account
+            // reads, can't change it). Only its shape is looked at here; the
+            // service user's python in the distro checks the key pair before
+            // it is used (provision.sh --restore-identity). Never logged.
+            string restoreSha = null;
+            if (restoreIdentity != null)
+            {
+                byte[] doc = KeptData.ReadBackup(restoreIdentity);
+                File.WriteAllBytes(Paths.RestoreIdentityFile, doc);
+                restoreSha = Sha256.OfFile(Paths.RestoreIdentityFile);
+                opts.RestoreIdentity = ProvisionArgs.InDistroRestoreIdentity;
+                opts.ScriptHasRestoreIdentity = ProvisionScript.SupportsRestoreIdentity(scriptText);
+                o.Say("the house identity backup goes to the new install (checked inside before it is used)");
+            }
             if (lanIp == "auto")
             {
                 Preflight.LanInfo lan = Preflight.Lan();

@@ -24,6 +24,7 @@
 // as it was reviewed).
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -490,6 +491,54 @@ namespace Domovoi.Windows.Helper
                 if (added) dest.DangerousRelease();
                 Marshal.FreeHGlobal(buf);
             }
+        }
+
+        // -- listing ----------------------------------------------------
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int infoClass, IntPtr info, uint size);
+
+        const int FileFullDirectoryInfo = 14, FileFullDirectoryRestartInfo = 15;
+        const int ERROR_NO_MORE_FILES = 18;
+        // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength at 60,
+        // FileName at 68.
+        const int DirNextOff = 0, DirNameLenOff = 60, DirNameOff = 68;
+
+        // The names in the folder H is open on (opened with list access, as
+        // every held folder is), read through the handle itself: never
+        // looked up by path again. "." and ".." left out.
+        public static List<string> ListNames(SafeFileHandle h)
+        {
+            var names = new List<string>();
+            const int size = 64 * 1024;
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try
+            {
+                int cls = FileFullDirectoryRestartInfo;
+                while (true)
+                {
+                    if (!GetFileInformationByHandleEx(h, cls, buf, size))
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        if (err == ERROR_NO_MORE_FILES) break;
+                        throw new Win32Exception(err, "can't list the folder");
+                    }
+                    cls = FileFullDirectoryInfo;
+                    int off = 0;
+                    while (true)
+                    {
+                        IntPtr e = IntPtr.Add(buf, off);
+                        int len = Marshal.ReadInt32(e, DirNameLenOff);
+                        string name = Marshal.PtrToStringUni(IntPtr.Add(e, DirNameOff), len / 2);
+                        if (name != "." && name != "..") names.Add(name);
+                        int next = Marshal.ReadInt32(e, DirNextOff);
+                        if (next == 0) break;
+                        off += next;
+                    }
+                }
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+            return names;
         }
 
         // -- deleting ---------------------------------------------------

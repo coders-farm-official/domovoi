@@ -53,6 +53,16 @@ namespace Domovoi.Windows
         // hasn't finished, adopted_kept is what keeps the disk. adopt-kept
         // refuses when DomovoiHost had already recorded an import (KeptData),
         // so "imported" can't be a leftover from before the adoption.
+        // The job step: a house identity backup is dropped whenever the disk
+        // is imported in place (asked, or brought-back data waiting): that
+        // disk keeps its own identity, the one its rooms trust, and the
+        // backup's would replace it (2026-12-08 review of 262015c01: a
+        // silent /identity= while an adopted disk waited passed both).
+        public static bool DropRestore(bool restoreAsked, bool inPlace)
+        {
+            return restoreAsked && inPlace;
+        }
+
         public static bool ClearAdopted(bool adopted, bool imported)
         {
             return adopted && imported;
