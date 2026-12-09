@@ -633,7 +633,9 @@ def _track(coro, name: str) -> asyncio.Task | None:
     except RuntimeError:
         coro.close()
         return None
-    task = loop.create_task(coro, name=name)
+    from domovoi.friend_houses import store
+
+    task = loop.create_task(store.quiet_if_gone(coro), name=name)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     return task
