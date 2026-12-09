@@ -83,7 +83,9 @@ ios/scripts/build-sim.sh
 ```
 
 (relative to `ios/Vendor/domovoi-calls`; SwiftPM doesn't check a local
-file's checksum, build-ios.sh holds it to SHA256SUMS). Its licence notice is
-`native/domovoi-calls/THIRD-PARTY-LICENSES.txt`, which goes to
-`ios/licences/notices/domovoi-calls/` with its `LicenceRule` when the app
-links the library.
+file's checksum, build-ios.sh holds it to SHA256SUMS). DomovoiKit depends on
+it (iOS only) and binds it in `DirectCallNative.swift` where
+`canImport(DomovoiCallsFFI)`. Its licence notice is
+`native/domovoi-calls/THIRD-PARTY-LICENSES.txt`, copied to
+`ios/licences/notices/domovoi-calls/` with its `LicenceRule`; copy it again
+whenever a pin moves.

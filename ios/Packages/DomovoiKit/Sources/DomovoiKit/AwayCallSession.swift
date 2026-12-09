@@ -8,8 +8,8 @@ import Foundation
 //
 // * the microphone's 20 ms frames (640 bytes, 16 kHz mono PCM16) are encoded
 //   as Opus and sent as one unordered message each, under the 10-byte call
-//   header (``AwayCallPacket``); the audio clock moves with every frame,
-//   sent or not (DTX);
+//   header (``AwayCallPacket``), DTX's tiny packets too; the audio clock
+//   moves with every frame, sent or not;
 // * what comes back is checked: anything ``AwayCallPacket/parse(_:)`` refuses
 //   counts as bad, and 50 bad end the call (`damaged`); a repeat or a seq 64
 //   behind the newest is dropped; at most 120 messages a second are looked at;
@@ -253,13 +253,14 @@ public final class AwayCallSession: @unchecked Sendable {
         counts.sent += 1
     }
 
-    /// One 640-byte frame of the microphone. False when nothing went (DTX,
-    /// an encoder refusal, the wrong size, the call over).
+    /// One 640-byte frame of the microphone. False when nothing went (an
+    /// encoder refusal, the wrong size, the call over).
     @discardableResult
     public func pushPCM(_ frame: Data) -> Bool {
         lock.withLock {
             guard endedReason == nil, frame.count == AwayCallTiming.pcmBytes else { return false }
-            // The audio clock moves with every frame of time, sent or not.
+            // The audio clock moves with every frame of time, sent or not (an
+            // encoder refusal). DTX's 1- or 2-byte packets go as they are.
             let at = ts
             ts = ts &+ UInt32(AwayCallOpus.frameSamples)
             guard let packet = codec.encode(frame), !packet.isEmpty, packet.count <= AwayCallPacket.audioMax

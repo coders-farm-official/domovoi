@@ -8,37 +8,32 @@ import Foundation
 // (the answers, the candidate filter, the error sentences) and
 // `domovoi/fh_direct/src/call.js` (the audio packets).
 //
-// ## What this build does NOT do, and why away calling stays hidden
+// ## Where the audio goes
 //
 // The audio of a call from away goes on a DIRECT link, never over Tor: the
 // house's fast-transfer helper speaks UDX (`udx-native`) with
 // `@hyperswarm/secret-stream` (Noise with a mixed-in psk) on top, and the
-// audio is libopus 1.5.2 with in-band FEC and DTX. This iPhone build has
-// neither a UDX/secret-stream implementation nor an Opus codec that can be
-// told to use FEC and DTX: Apple's AudioToolbox encodes and decodes Opus
-// (`kAudioFormatOpus`) but exposes only the bit rate (no FEC, no DTX, no
-// packet-loss hint, and no "decode the next packet's FEC" for a lost one).
-// Both would be new native code (libopus, libudx and libsodium, or ports of
-// them), which is the owner's call, so it isn't added here.
+// audio is libopus 1.5.2 with in-band FEC and DTX. Apple's AudioToolbox Opus
+// exposes only the bit rate, so the phone's side is native code:
+// `native/domovoi-calls` (`ios/Vendor/domovoi-calls`, the module
+// `DomovoiCallsFFI`), behind ``DirectCallMedia`` (`DirectCallNative.swift`).
+// The engine (`AwayCallsModel.swift`) and call.js's session
+// (`AwayCallSession.swift`) run on top of it.
 //
-// So ``AwayCallGate/phoneCarriesAudio`` is false, and ``AwayCallGate/shown``
-// is false with it: the app never offers away calling and never opens a
-// `call.listen` it could not answer. Everything that doesn't need the link
-// is here and tested, ready for it: the seven requests, their answers and
-// events, the gate, the candidate filter, the psk, the packet format and the
-// sentences; the engine (`AwayCallsModel.swift`) and the audio
-// (`AwayCallSession.swift`) on top of them; and the protocol the native
-// library implements (`DirectCallMedia.swift`, whose header names the single
-// plug-in point).
+// ``AwayCallGate/phoneCarriesAudio`` is whether this build links the library.
+// Until its release is published the vendor package is an empty stand-in
+// (unless `DOMOVOI_CALLS_XCFRAMEWORK` names a local build), so the gate is
+// false and the app never offers away calling nor opens a `call.listen` it
+// could not answer.
 // ===========================================================================
 
 /// Whether to show calling from away.
 public enum AwayCallGate {
 
     /// Whether this build can carry a call's audio (the direct link and the
-    /// Opus codec). False: see the file's header. Becomes
-    /// ``DirectCallNative/available`` when the native library is wired in.
-    public static let phoneCarriesAudio = false
+    /// Opus codec): the native call library is linked
+    /// (``DirectCallNative/available``; `ios/Vendor/domovoi-calls`).
+    public static let phoneCarriesAudio = DirectCallNative.available
 
     /// Shown only when the house's `call.listen` answered `"audio": true`,
     /// its SIGNED away status says `"calls": 1`, and this phone can carry the

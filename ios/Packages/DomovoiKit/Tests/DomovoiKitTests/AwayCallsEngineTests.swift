@@ -10,21 +10,26 @@ import XCTest
 
 // MARK: - fakes
 
-/// A codec whose packets say what went in: `[0xA0, first byte]`; nil for an
-/// all-zero frame (DTX). Decode answers 640 bytes of the packet's second
-/// byte, FEC 640 of 0xFE, concealment 640 of 0xCC.
+/// A codec whose packets say what went in: `[0xA0, first byte]`; for an
+/// all-zero frame a 1-byte DTX packet `[0xD7]`, as libopus makes; nil only
+/// while `refuses` (an encoder error). Decode answers 640 bytes of the
+/// packet's second byte (zeros for DTX), FEC 640 of 0xFE, concealment 640 of
+/// 0xCC.
 final class FakeCallCodec: DirectCallCodec, @unchecked Sendable {
     var encoded = 0, decoded = 0, fec = 0, concealed = 0
     var fecWorks = true
+    var refuses = false
 
     func encode(_ pcm: Data) -> Data? {
         encoded += 1
-        guard let first = pcm.first(where: { $0 != 0 }) else { return nil }
+        if refuses { return nil }
+        guard let first = pcm.first(where: { $0 != 0 }) else { return Data([0xD7]) }
         return Data([0xA0, first])
     }
 
     func decode(_ packet: Data) -> Data? {
         decoded += 1
+        if packet == Data([0xD7]) { return Data(count: AwayCallTiming.pcmBytes) }
         guard packet.count == 2, packet[packet.startIndex] == 0xA0 else { return nil }
         return Data(repeating: packet[packet.startIndex + 1], count: AwayCallTiming.pcmBytes)
     }
@@ -52,6 +57,9 @@ final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
         ])
     /// What `open` does: connect at this step, or fail with this reason.
     var opens: Result<String, DirectCallLinkFailed> = .success("punch")
+    /// Whether the link mixed the psk in.
+    var pq = true
+    private(set) var knownStun: [String]?
     let codec = FakeCallCodec()
     private(set) var prepared = 0
     private(set) var params: DirectCallLinkParams?
@@ -63,8 +71,9 @@ final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
     var sentPackets: [AwayCallPacket] { sent.compactMap(AwayCallPacket.parse) }
     var closed: Int { lock.withLock { _closed } }
 
-    func prepare() async throws -> DirectCallOffer {
+    func prepare(knownStun: [String]) async throws -> DirectCallOffer {
         prepared += 1
+        self.knownStun = knownStun
         return offer
     }
 
@@ -74,7 +83,7 @@ final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
         switch opens {
         case .success(let step):
             lock.withLock { self.events = events }
-            return DirectCallOpened(step: step)
+            return DirectCallOpened(step: step, pq: pq)
         case .failure(let failed):
             throw failed
         }
@@ -196,20 +205,25 @@ final class AwayCallSessionTests: XCTestCase {
         return (session, link)
     }
 
-    /// Each frame is one audio message with the next seq; the clock moves 320
-    /// samples a frame, sent or not (DTX).
-    func testFramesGoUpAsAudioPacketsAndTheClockMovesThroughDTX() {
+    /// Each frame is one audio message with the next seq, DTX's 1-byte
+    /// packets too (sent as they are, as call.js does); an encoder refusal
+    /// sends nothing; the clock moves 320 samples a frame either way.
+    func testFramesGoUpAsAudioPacketsAndTheClockMovesThroughARefusal() {
         let clock = TestClock()
-        let (session, link) = make(clock)
+        let codec = FakeCallCodec()
+        let (session, link) = make(clock, codec: codec)
         XCTAssertTrue(session.pushPCM(frame(5)))
-        XCTAssertFalse(session.pushPCM(frame(0)), "a DTX frame sends nothing")
+        XCTAssertTrue(session.pushPCM(frame(0)), "DTX's tiny packet goes")
+        codec.refuses = true
+        XCTAssertFalse(session.pushPCM(frame(6)), "an encoder refusal sends nothing")
+        codec.refuses = false
         XCTAssertTrue(session.pushPCM(frame(7)))
         XCTAssertFalse(session.pushPCM(Data(count: 960)), "only 20 ms frames")
         let sent = link.sentPackets
-        XCTAssertEqual(sent.map(\.kind), [.audio, .audio])
-        XCTAssertEqual(sent.map(\.seq), [0, 1])
-        XCTAssertEqual(sent.map(\.ts), [0, 640])
-        XCTAssertEqual(sent.map(\.body), [Data([0xA0, 5]), Data([0xA0, 7])])
+        XCTAssertEqual(sent.map(\.kind), [.audio, .audio, .audio])
+        XCTAssertEqual(sent.map(\.seq), [0, 1, 2])
+        XCTAssertEqual(sent.map(\.ts), [0, 320, 960])
+        XCTAssertEqual(sent.map(\.body), [Data([0xA0, 5]), Data([0xD7]), Data([0xA0, 7])])
     }
 
     /// Packets 20 ms apart, a tick after each, then the buffer drained: the
@@ -394,6 +408,17 @@ final class AwayCallsModelTests: XCTestCase {
     private var speaker: [Bool] = []
     private let housePQ = Data(repeating: 4, count: 32)
     private let phonePQ = Data(repeating: 9, count: 32)
+    private var mediaAnswer: [String: Any] {
+        [
+            "pub": AwayKeyCodec.base64url(Data(repeating: 3, count: 32)),
+            "token_half": AwayKeyCodec.base64url(Data(repeating: 5, count: 32)),
+            "pq_half": AwayKeyCodec.base64url(housePQ),
+            "candidates": [["family": 4, "kind": "stun", "address": "8.8.4.4", "port": 5000],
+                           ["family": 4, "kind": "lan", "address": "10.0.0.2", "port": 5000]],
+            "stun": [["host": "stun.example.org", "port": 3478]],
+            "outside_lookups": true, "go_delay_ms": 250, "step": "punch",
+        ]
+    }
 
     override func setUp() async throws {
         memory = InMemoryAwayCallMemory()
@@ -408,15 +433,7 @@ final class AwayCallsModelTests: XCTestCase {
         link.replies = [
             "call.listen": .open(["calls": 1, "audio": true, "ring_timeout_sec": 30]),
             "call.start": .resp(["call_id": callID, "state": "connecting"]),
-            "call.media": .open([
-                "pub": AwayKeyCodec.base64url(Data(repeating: 3, count: 32)),
-                "token_half": AwayKeyCodec.base64url(Data(repeating: 5, count: 32)),
-                "pq_half": AwayKeyCodec.base64url(housePQ),
-                "candidates": [["family": 4, "kind": "stun", "address": "8.8.4.4", "port": 5000],
-                               ["family": 4, "kind": "lan", "address": "10.0.0.2", "port": 5000]],
-                "stun": [["host": "stun.example.org", "port": 3478]],
-                "outside_lookups": true, "go_delay_ms": 250, "step": "punch",
-            ]),
+            "call.media": .open(mediaAnswer),
         ]
     }
 
@@ -481,9 +498,9 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertFalse(m.wantsLink)
         XCTAssertFalse(m.canCall)
         XCTAssertTrue(link.requests.isEmpty)
-        XCTAssertFalse(AwayCallGate.phoneCarriesAudio, "kept off until the native library is wired in")
-        XCTAssertFalse(DirectCallNative.available)
-        XCTAssertNil(DirectCallNative.make())
+        XCTAssertEqual(AwayCallGate.phoneCarriesAudio, DirectCallNative.available,
+                       "the gate is whether this build links the native library")
+        XCTAssertEqual(DirectCallNative.make() != nil, DirectCallNative.available)
     }
 
     /// Shown only with "audio": true AND the signed "calls": 1, away and on
@@ -585,6 +602,39 @@ final class AwayCallsModelTests: XCTestCase {
         let m = model()
         await live(m, futureProof: false)
         XCTAssertNil(m.call?.futureProofLabel)
+    }
+
+    /// ...nor unless the link itself mixed the psk in.
+    func testNoFutureProofLabelUnlessTheLinkMixedThePSK() async {
+        media.pq = false
+        let m = model()
+        await live(m, futureProof: true)
+        XCTAssertTrue(m.call?.futureProof == true)
+        XCTAssertNil(m.call?.futureProofLabel)
+    }
+
+    /// STUN only from an earlier answer of the same house that allowed
+    /// outside lookups; none the first time, none after one that didn't.
+    func testStunComesOnlyFromAnEarlierAnswerThatAllowedIt() async {
+        let m = model()
+        await live(m)
+        XCTAssertEqual(media.knownStun, [], "nothing known the first time")
+        XCTAssertEqual(memory.stun(for: server), ["stun.example.org:3478"])
+        m.hangUp()
+        m.dismiss()
+        media = FakeDirectCallMedia()
+        let second = model()
+        await live(second)
+        XCTAssertEqual(media.knownStun, ["stun.example.org:3478"])
+
+        second.hangUp()
+        var answer = mediaAnswer
+        answer["outside_lookups"] = false
+        link.replies["call.media"] = .open(answer)
+        media = FakeDirectCallMedia()
+        let third = model()
+        await live(third)
+        XCTAssertEqual(memory.stun(for: server), [], "a house that says no to outside lookups")
     }
 
     /// An ask-first room being asked, then the house's `ended` in words.
@@ -733,5 +783,82 @@ final class AwayCallsModelTests: XCTestCase {
         await waitFor { self.link.ops().contains("call.decline") }
         XCTAssertEqual(link.requests.last, .callDecline(callID: other, busy: true))
         XCTAssertEqual(m.call?.phase, .live)
+    }
+}
+
+// MARK: - the native library itself (only where the build links it)
+
+/// The real `dc_opus_*` and `dc_link_*` through ``DirectCallNative``: in a
+/// build with `DOMOVOI_CALLS_XCFRAMEWORK` (or the published release). In a
+/// build with the stand-in module each case says so and passes.
+final class DirectCallNativeTests: XCTestCase {
+
+    private func media() throws -> any DirectCallMedia {
+        guard DirectCallNative.available, let media = DirectCallNative.make() else {
+            throw XCTSkip("this build doesn't link the native call library")
+        }
+        return media
+    }
+
+    private func tone(_ phase: Int) -> Data {
+        var samples = [Int16](repeating: 0, count: 320)
+        for i in samples.indices {
+            samples[i] = Int16(8000 * sin(Double(phase * 320 + i) * 2 * .pi * 440 / 16000))
+        }
+        return samples.withUnsafeBytes { Data($0) }
+    }
+
+    /// The house's codec: a tone encodes and decodes to 20 ms frames,
+    /// silence makes DTX's tiny packets (never nothing), a lost frame comes
+    /// back from the next packet's FEC or concealment.
+    func testTheCodec() throws {
+        let codec = try media().makeCodec()
+        var packets: [Data] = []
+        for i in 0..<10 {
+            let packet = try XCTUnwrap(codec.encode(tone(i)))
+            XCTAssertTrue((1...400).contains(packet.count))
+            packets.append(packet)
+        }
+        for p in packets { XCTAssertEqual(codec.decode(p)?.count, 640) }
+        XCTAssertEqual(codec.decodeFEC(packets[5])?.count, 640)
+        XCTAssertEqual(codec.conceal()?.count, 640)
+        var quiet: [Int] = []
+        for _ in 0..<30 { quiet.append(try XCTUnwrap(codec.encode(Data(count: 640))).count) }
+        XCTAssertTrue(quiet.suffix(10).allSatisfy { $0 <= 2 }, "DTX: tiny packets for silence, \(quiet)")
+        XCTAssertNil(codec.encode(Data(count: 10)), "only 20 ms frames")
+    }
+
+    /// A call's link: its key and token half, a bound port on every
+    /// candidate, and a close that is safe to repeat.
+    func testPrepareAndClose() async throws {
+        let media = try media()
+        let offer = try await media.prepare(knownStun: [])
+        XCTAssertEqual(offer.pub.count, 32)
+        XCTAssertEqual(offer.tokenHalf.count, 32)
+        XCTAssertNotEqual(offer.pub, offer.tokenHalf)
+        for c in offer.candidates {
+            XCTAssertTrue(["lan", "ipv6"].contains(c.kind), c.kind)
+            XCTAssertTrue((1...65535).contains(c.port))
+        }
+        media.close()
+        media.close()
+        media.send(Data([1, 2, 3]))
+    }
+
+    /// A link that can reach nothing fails with call.result's words.
+    func testALinkThatReachesNothingFails() async throws {
+        let media = try media()
+        _ = try await media.prepare(knownStun: [])
+        let params = DirectCallLinkParams(
+            attemptID: Data(repeating: 1, count: 16), psk: Data(repeating: 2, count: 32),
+            housePub: Data(repeating: 3, count: 32), houseTokenHalf: Data(repeating: 4, count: 32),
+            houseCandidates: [], stun: [], outsideLookups: false, step: "dial", goDelayMs: 0)
+        do {
+            _ = try await media.open(params) { _ in }
+            XCTFail("connected to nothing")
+        } catch let failed as DirectCallLinkFailed {
+            XCTAssertTrue(AwayCallResult.reasons.contains(failed.reason), failed.reason)
+        }
+        media.close()
     }
 }

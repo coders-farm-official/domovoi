@@ -7,20 +7,11 @@ import Foundation
 //
 // The native library (`native/domovoi-calls`: UDX + secret-stream + libopus
 // 1.5.2 with in-band FEC and DTX, an xcframework with a module map) is the
-// ONE thing that implements this. Until it is wired in,
-// ``DirectCallNative/make()`` answers nil and ``AwayCallGate/phoneCarriesAudio``
-// is false, so the app never offers away calling.
-//
-// ## The single plug-in point
-//
-// 1. `DirectCallNative.swift`'s `#if canImport(DomovoiCallsFFI)` branch: a
-//    class over the library's C API conforming to ``DirectCallMedia`` (and
-//    its codec to ``DirectCallCodec``), returned by ``DirectCallNative/make()``.
-// 2. ``AwayCallGate/phoneCarriesAudio``: `DirectCallNative.available`
-//    instead of `false`.
-//
-// Nothing else changes: the app's wiring already asks ``DirectCallNative``
-// for each call's media.
+// ONE thing that implements this: `DirectCallNative.swift`, over the
+// library's C API (`DomovoiCallsFFI`), when the build links it
+// (`ios/Vendor/domovoi-calls`). Without it ``DirectCallNative/make()``
+// answers nil and ``AwayCallGate/phoneCarriesAudio`` is false, so the app
+// never offers away calling.
 // ===========================================================================
 
 /// What this phone offers for one call's direct link: made fresh for the
@@ -82,8 +73,14 @@ public struct DirectCallOpened: Equatable, Sendable {
     /// Which step connected: `dial`, `ipv6` or `punch`
     /// (``AwayCallResult/steps``), as `call.result` says it.
     public let step: String
+    /// The psk was mixed into the link's keys. "Future-proof" needs this AND
+    /// the house's `connected` saying so.
+    public let pq: Bool
 
-    public init(step: String) { self.step = step }
+    public init(step: String, pq: Bool) {
+        self.step = step
+        self.pq = pq
+    }
 }
 
 /// The link didn't open; `reason` is one of ``AwayCallResult/reasons``, as
@@ -111,9 +108,13 @@ public enum DirectCallLinkEvent: Equatable, Sendable {
 public protocol DirectCallMedia: AnyObject, Sendable {
 
     /// Bind the call's UDP socket and make this attempt's key pair and token
-    /// half; gather the socket's candidates. Throws when the socket can't be
-    /// bound at all (the engine ends the call with `failed`).
-    func prepare() async throws -> DirectCallOffer
+    /// half; gather the socket's candidates. `knownStun` (`host:port`) is the
+    /// STUN list of an earlier `call.media` answer from the same house that
+    /// said `"outside_lookups": true`, else empty: the house's own list only
+    /// comes after the candidates went, and with none the link asks no STUN
+    /// server. Throws when the socket can't be bound at all (the engine ends
+    /// the call with `failed`).
+    func prepare(knownStun: [String]) async throws -> DirectCallOffer
 
     /// Run `params.step` as the initiator after `params.goDelayMs`, with the
     /// psk mixed into the handshake. Returns once the stream is open (the
@@ -139,9 +140,10 @@ public protocol DirectCallMedia: AnyObject, Sendable {
 /// (640 bytes). Called from one thread at a time (the session's lock).
 public protocol DirectCallCodec: AnyObject {
 
-    /// One 640-byte frame into one Opus packet (1…400 bytes), or nil/empty
-    /// when DTX says there is nothing to send for it (or the encoder
-    /// refused): the audio clock moves on either way.
+    /// One 640-byte frame into one Opus packet (1…400 bytes; DTX makes 1- or
+    /// 2-byte packets for silence, which are sent as they are, as call.js
+    /// does), or nil when the encoder refused it: then nothing goes, and the
+    /// audio clock moves on all the same.
     func encode(_ pcm: Data) -> Data?
 
     /// One packet into 640 bytes, or nil when it can't be decoded.

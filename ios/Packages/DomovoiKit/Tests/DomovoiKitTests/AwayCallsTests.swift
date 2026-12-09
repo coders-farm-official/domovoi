@@ -74,10 +74,10 @@ final class AwayCallsTests: XCTestCase {
         XCTAssertFalse(AwayCallGate.shown(listenAudio: nil, statusCalls: 1, phoneCarriesAudio: true), "an older house")
         XCTAssertFalse(AwayCallGate.shown(listenAudio: true, statusCalls: 0, phoneCarriesAudio: true))
         XCTAssertFalse(AwayCallGate.shown(listenAudio: true, statusCalls: 1, phoneCarriesAudio: false))
-        // This build carries no away audio (no direct link, no Opus with FEC
-        // and DTX): never shown.
-        XCTAssertFalse(AwayCallGate.phoneCarriesAudio)
-        XCTAssertFalse(AwayCallGate.shown(listenAudio: true, statusCalls: 1))
+        // The build's own: shown only where it links the native call
+        // library (the direct link, Opus with FEC and DTX).
+        XCTAssertEqual(AwayCallGate.phoneCarriesAudio, DirectCallNative.available)
+        XCTAssertEqual(AwayCallGate.shown(listenAudio: true, statusCalls: 1), DirectCallNative.available)
     }
 
     /// The signed status's `"calls": 1` is read from the verified document

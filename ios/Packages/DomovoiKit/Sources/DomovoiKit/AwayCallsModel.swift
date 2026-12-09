@@ -112,6 +112,10 @@ public protocol AwayCallMemory: AnyObject, Sendable {
     func setRooms(_ rooms: [AwayCallRoom], for server: String)
     func calls(for server: String) -> Int
     func setCalls(_ calls: Int, for server: String)
+    /// The STUN list (`host:port`) of the house's last `call.media` answer
+    /// that said `"outside_lookups": true`; empty otherwise.
+    func stun(for server: String) -> [String]
+    func setStun(_ stun: [String], for server: String)
     func forget(server: String)
 }
 
@@ -141,9 +145,14 @@ public final class DefaultsAwayCallMemory: AwayCallMemory, @unchecked Sendable {
         defaults.set(calls == 1 ? 1 : 0, forKey: key("calls", server))
     }
 
+    public func stun(for server: String) -> [String] { defaults.stringArray(forKey: key("stun", server)) ?? [] }
+
+    public func setStun(_ stun: [String], for server: String) { defaults.set(stun, forKey: key("stun", server)) }
+
     public func forget(server: String) {
         defaults.removeObject(forKey: key("rooms", server))
         defaults.removeObject(forKey: key("calls", server))
+        defaults.removeObject(forKey: key("stun", server))
     }
 }
 
@@ -152,8 +161,12 @@ public final class InMemoryAwayCallMemory: AwayCallMemory, @unchecked Sendable {
     private let lock = NSLock()
     private var rooms: [String: [AwayCallRoom]] = [:]
     private var calls: [String: Int] = [:]
+    private var stuns: [String: [String]] = [:]
 
     public init() {}
+
+    public func stun(for server: String) -> [String] { lock.withLock { stuns[server] ?? [] } }
+    public func setStun(_ list: [String], for server: String) { lock.withLock { stuns[server] = list } }
 
     public func rooms(for server: String) -> [AwayCallRoom] { lock.withLock { rooms[server] ?? [] } }
     public func setRooms(_ list: [AwayCallRoom], for server: String) { lock.withLock { rooms[server] = list } }
@@ -163,6 +176,7 @@ public final class InMemoryAwayCallMemory: AwayCallMemory, @unchecked Sendable {
         lock.withLock {
             rooms[server] = nil
             calls[server] = nil
+            stuns[server] = nil
         }
     }
 }
@@ -254,15 +268,19 @@ public struct AwayCall: Equatable, Sendable {
     public let incoming: Bool
     public internal(set) var callID: String?
     public internal(set) var phase: Phase
-    /// The house said the key mixing covered this call.
+    /// The house said the key mixing covered this call (`connected`).
     public internal(set) var futureProof = false
+    /// The link says the psk was mixed into its keys.
+    public internal(set) var linkPQ = false
     /// The system call screen didn't take the ring: the app's own rings.
     public internal(set) var ringsInApp = false
 
     public var isOver: Bool { if case .ended = phase { return true } else { return false } }
 
     /// "Future-proof", or nil: never a negative label.
-    public var futureProofLabel: String? { futureProof && !isOver ? AwayCallStrings.futureProof : nil }
+    public var futureProofLabel: String? {
+        futureProof && linkPQ && !isOver ? AwayCallStrings.futureProof : nil
+    }
 }
 
 /// The audio clock's tick count, from the ticker's queue.
@@ -643,7 +661,7 @@ public final class AwayCallsModel {
         self.media = media
         let offer: DirectCallOffer
         do {
-            offer = try await media.prepare()
+            offer = try await media.prepare(knownStun: deps.memory.stun(for: deps.server()))
         } catch {
             guard let now = current(token) else { return }
             return failBeforeMedia(now, callID: callID)
@@ -687,6 +705,9 @@ public final class AwayCallsModel {
 
     private func openLink(_ house: AwayCallMediaAnswer, callID: String, raw: Data, pq: Data, token: Int) {
         guard let c = current(token) else { return }
+        // Kept for the next call's candidates: only a list the house let the
+        // phone use ("outside_lookups": true).
+        deps.memory.setStun(house.outsideLookups ? house.stun : [], for: deps.server())
         guard let media,
               let psk = AwayCallKeys.psk(callID: raw, phonePQHalf: pq,
                                          housePQHalf: AwayKeyCodec.unbase64url(house.pqHalf, size: 32) ?? Data()),
@@ -702,10 +723,12 @@ public final class AwayCallsModel {
         let link = self.link
         linkTask = Task { @MainActor [weak self] in
             let result: AwayCallResult
+            var pq = false
             do {
                 let opened = try await media.open(params) { event in
                     if case .message(let data) = event { pipe.receive(data) }
                 }
+                pq = opened.pq
                 result = .connected(step: AwayCallResult.steps.contains(opened.step) ? opened.step : house.step)
             } catch {
                 result = .failed(reason: (error as? DirectCallLinkFailed)?.reason ?? "failed")
@@ -718,6 +741,10 @@ public final class AwayCallsModel {
             Task { _ = try? await Self.resp(link, .callResult(callID: callID, result: result)) }
             switch result {
             case .connected:
+                if var now = self.current(token) {
+                    now.linkPQ = pq
+                    self.call = now
+                }
                 self.startAudio(media, token: token)
             case .failed(let reason):
                 // The house ends the call with its `ended`; if it says

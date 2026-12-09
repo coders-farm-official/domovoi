@@ -45,6 +45,15 @@ import PackageDescription
 // ios/Vendor/README.md). iOS only: `DomovoiTorEngine` calls its three C
 // functions (`import DomovoiTorFFI`), and is compiled only where the module
 // is there.
+//
+// ## Calls from away's native library (1.6.0): ios/Vendor/domovoi-calls
+//
+// `DomovoiCalls.xcframework` (native/domovoi-calls: the direct link and the
+// call codec, libsodium, libopus, libuv and libudx, all permissive), the
+// module `DomovoiCallsFFI`. Until its release is published the package is an
+// empty stand-in, unless DOMOVOI_CALLS_XCFRAMEWORK names a local build
+// (ios/Vendor/README.md); `DirectCallNative` compiles its binding only where
+// the module is there.
 let package = Package(
     name: "DomovoiKit",
     platforms: [
@@ -57,6 +66,7 @@ let package = Package(
     dependencies: [
         .package(path: "../../Vendor/onnxruntime-swift-package-manager"),
         .package(path: "../../Vendor/domovoi-tor"),
+        .package(path: "../../Vendor/domovoi-calls"),
     ],
     targets: [
         .target(
@@ -67,6 +77,10 @@ let package = Package(
                 // Mac slice, so `swift test` here builds without it and
                 // `AwayTransports.forApp()` is the placeholder on the Mac.
                 .product(name: "DomovoiTor", package: "domovoi-tor", condition: .when(platforms: [.iOS])),
+                // Calls from away's native library (DomovoiCallsFFI), iOS
+                // only, as the Tor: `DirectCallNative.swift` uses it where
+                // the module is there.
+                .product(name: "DomovoiCalls", package: "domovoi-calls", condition: .when(platforms: [.iOS])),
             ],
             // What the Rust static library needs from the system, as rustc's
             // native-static-libs says (build-ios.sh prints it): libiconv,
