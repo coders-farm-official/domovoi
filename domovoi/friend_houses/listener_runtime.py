@@ -234,12 +234,12 @@ async def ensure_image() -> str:
 
     what = "the Friend Houses listener image"
     info = await image_info()
-    previous = None
+    previous, previous_created = None, None
     if info is None:
         reason = "it isn't built yet"
     elif info.build_sha != build_sha():
         reason = "the listener's code changed"
-        previous = info.refreshed
+        previous, previous_created = info.refreshed, info.created
     else:
         # Reused when it is the image this house built (recorded for
         # the container guard), never one that came under the tag another
@@ -275,7 +275,8 @@ async def ensure_image() -> str:
             return image_id
         reason = "the image under its tag isn't the one this house built"
     log.info("building the Friend Houses listener image: %s", reason)
-    image_id = await image_policy.build(what, build_image, previous_label=previous)
+    image_id = await image_policy.build(what, build_image, previous_label=previous,
+                                        previous_created=previous_created)
     await _note_built(image_id)
     return image_id
 

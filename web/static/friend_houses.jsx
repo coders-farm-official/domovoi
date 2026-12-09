@@ -353,7 +353,7 @@ const FhMadeFile = ({ made, fire, onDone }) => {
       ) : (
         <div style={fhRow}>
           <StatusDot tone="warn" live/>
-          <span>Getting the private connection ready… this can take a few minutes the first time.</span>
+          <span>Setting up this friend file's address… usually under a minute, a few minutes the first time.</span>
         </div>
       )}
     </div>

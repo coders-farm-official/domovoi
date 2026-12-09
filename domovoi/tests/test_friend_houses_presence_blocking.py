@@ -50,13 +50,16 @@ async def house(tmp_path, monkeypatch, db_session):
         calls.append("reconcile")
         return True
 
+    async def apply_soon():
+        calls.append("reconcile")
+
     async def move():
         calls.append("move")
         return True
 
     fake = SimpleNamespace(my_hello=my_hello, socks_path=lambda: tmp_path / "socks",
                            schedule_reconcile=lambda: calls.append("schedule_reconcile"),
-                           reconcile=reconcile, reconcile_within=reconcile_within,
+                           reconcile=reconcile, reconcile_within=reconcile_within, apply_soon=apply_soon,
                            move_to_new_address=move, schedule_deliveries=lambda: None,
                            pairing_onion=lambda: bytes([7]) * 32,
                            spawn=lambda coro, name: coro.close())

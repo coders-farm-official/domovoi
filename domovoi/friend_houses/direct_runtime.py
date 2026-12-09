@@ -284,12 +284,13 @@ async def _ensure_image() -> str:
                            "was started; it is tried again later") from None
     current: ImageInfo | None = None
     previous: str | None = None
+    previous_created = None
     if recorded:
         mine = await image_info(recorded)
         if mine is not None and mine.build_sha == want:
             current = mine  # this house's own build, by its ID, whatever the tag says now
         elif mine is not None:
-            previous = mine.refreshed
+            previous, previous_created = mine.refreshed, mine.created
         reason = "the helper's code changed" if mine is not None else "this house's image is gone"
     else:
         info = await image_info()
@@ -324,7 +325,7 @@ async def _ensure_image() -> str:
             return current.image_id
         return await image_policy.build(WHAT, run, current=current.image_id, refresh=True, last_refresh=last)
     log.info("building the fast-transfer helper image: %s", reason)
-    return await image_policy.build(WHAT, run, previous_label=previous)
+    return await image_policy.build(WHAT, run, previous_label=previous, previous_created=previous_created)
 
 
 def run_args(*, image_id: str, outbox: Path, inbox: Path, port: int) -> list[str]:

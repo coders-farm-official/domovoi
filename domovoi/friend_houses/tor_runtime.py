@@ -18,9 +18,16 @@ The container:
   installers add firewall rules that stop that subnet reaching the host and
   the home network (spike S1 found a container on a plain Docker network
   could open connections to the house's own ports: threat-model finding 22);
-* restarts itself only after a crash (``on-failure``), never after a reboot:
-  the core starts it at boot when it's wanted, so "never" can't be undone
-  by Docker bringing it back (finding 26).
+* has NO restart policy: only the core starts it, with the settings in
+  force at that moment, so "never" can't be undone by Docker bringing it
+  back (finding 26). Its old ``on-failure`` policy did exactly that after a
+  host reboot (Testing r24: three Tor containers came back by themselves,
+  before any core, with the internet answer they had before). A container
+  still carrying a restart policy (made by an older Domovoi) is made again.
+  A crash is the core's to notice: the service's Tor watch
+  (``service.TOR_WATCH_SEC``) starts it again with the current settings,
+  and stops trying after :data:`domovoi.friend_houses.service.TOR_CRASHES_MAX`
+  crashes in ten minutes, saying so on the Friend Houses page.
 
 The image is rebuilt when ``Dockerfile.tor`` changes and when it is older
 than :data:`MAX_AGE_DAYS`, so Debian's security fixes for tor get in
@@ -243,12 +250,12 @@ async def ensure_image() -> str:
 
     what = "the Friend Houses Tor image"
     info = await image_info()
-    previous = None
+    previous, previous_created = None, None
     if info is None:
         reason = "it isn't built yet"
     elif info.dockerfile_sha != dockerfile_sha():
         reason = "Dockerfile.tor changed"
-        previous = info.refreshed
+        previous, previous_created = info.refreshed, info.created
     else:
         # Reused when it is the image this house built (recorded for
         # the container guard): one that arrived under the tag some other
@@ -284,7 +291,8 @@ async def ensure_image() -> str:
             return image_id
         reason = "the image under its tag isn't the one this house built"
     log.info("building the Friend Houses Tor image: %s", reason)
-    image_id = await image_policy.build(what, build_image, previous_label=previous)
+    image_id = await image_policy.build(what, build_image, previous_label=previous,
+                                        previous_created=previous_created)
     await _note_built(image_id)
     return image_id
 
@@ -357,7 +365,7 @@ def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int) -> lis
         "--user", f"{uid}:{gid}",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", "256m", "--pids-limit", "128", "--cpus", "0.5",
-        "--restart", "on-failure:5",
+        # No --restart: only the core starts Tor (see the module doc).
         "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-tor",
         *_house_labels(),
         "-v", f"{data}:/var/lib/fh", "-v", f"{run}:/run/fh",
@@ -409,7 +417,16 @@ async def image_current() -> bool:
     recreate it, so it reads its config afresh."""
     image_id = await ensure_image()
     rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
-    return rc == 0 and out.strip() == image_id and not await _made_for_old_folder()
+    return (rc == 0 and out.strip() == image_id and not await _made_for_old_folder()
+            and not await _has_restart_policy())
+
+
+async def _has_restart_policy() -> bool:
+    """The container has a restart policy (an older Domovoi made it with
+    ``on-failure``): Docker could start it by itself, so it is made again."""
+    rc, out, _ = await _docker("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", container(),
+                               timeout=15.0)
+    return rc == 0 and out.strip() not in ("", "no")
 
 
 async def start(*, data: Path, run: Path) -> None:
@@ -419,7 +436,7 @@ async def start(*, data: Path, run: Path) -> None:
     image_id = await ensure_image()
     await ensure_network()
     rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
-    if rc == 0 and (out.strip() != image_id or await _made_for_old_folder()):
+    if rc == 0 and (out.strip() != image_id or await _made_for_old_folder() or await _has_restart_policy()):
         await remove()
         rc = 1
     if rc == 0:

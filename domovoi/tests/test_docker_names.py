@@ -184,14 +184,19 @@ def test_mount_sources_compare_across_docker_desktop_forms() -> None:
 class _FakeTorDocker:
     """tor_runtime._docker: an existing container on the current image."""
 
-    def __init__(self, exists: bool = True) -> None:
+    def __init__(self, exists: bool = True, policy: str = "no") -> None:
         self.calls: list[tuple[str, ...]] = []
         self.exists = exists
+        self.policy = policy
 
     async def __call__(self, *args: str, timeout: float = 60.0, stdin: bytes | None = None):
         self.calls.append(args)
         if args[0] == "inspect":
-            return (0, "sha256:img\n", "") if self.exists else (1, "", "No such object")
+            if not self.exists:
+                return 1, "", "No such object"
+            if "RestartPolicy" in args[2]:
+                return 0, self.policy + "\n", ""
+            return 0, "sha256:img\n", ""
         return 0, "", ""
 
 
@@ -213,7 +218,9 @@ async def test_an_upgraded_house_starts_its_adopted_tor_without_renaming_or_recr
     monkeypatch.setattr(rt, "ensure_image", _no_image)
     monkeypatch.setattr(rt, "ensure_network", _no_network)
     await rt.start(data=tmp_path / "d", run=tmp_path / "r")
-    assert docker.calls == [("inspect", "-f", "{{.Image}}", "domovoi-tor"), ("start", "domovoi-tor")]
+    assert docker.calls == [("inspect", "-f", "{{.Image}}", "domovoi-tor"),
+                            ("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", "domovoi-tor"),
+                            ("start", "domovoi-tor")]
     assert not any(c[0] in ("rm", "run", "rename", "create") for c in docker.calls)
 
 
@@ -619,3 +626,22 @@ def test_the_house_knows_its_names_before_anything_makes_a_container() -> None:
 def test_uuid_helpers() -> None:
     dn.set_for_tests(str(uuid.UUID(HOUSE_A)))
     assert dn.suffix() == SFX_A and dn.instance_id() == HOUSE_A
+
+
+async def test_r24_a_tor_container_with_a_restart_policy_is_made_again_without_one(monkeypatch, tmp_path) -> None:
+    """An older Domovoi made Tor with ``--restart on-failure:5``, and Docker
+    brought it back by itself after a host reboot (Testing r24). Such a
+    container is made again, with no restart policy."""
+    from domovoi.friend_houses import tor_runtime as rt
+
+    dn.set_for_tests(HOUSE_A, FH_ADOPTED)
+    docker = _FakeTorDocker(exists=True, policy="on-failure")
+    monkeypatch.setattr(rt, "_docker", docker)
+    monkeypatch.setattr(rt, "ensure_image", _no_image)
+    monkeypatch.setattr(rt, "ensure_network", _no_network)
+    assert await rt.image_current() is False  # so a boot finding it running starts it afresh
+    docker.calls.clear()
+    await rt.start(data=tmp_path / "d", run=tmp_path / "r")
+    assert ("rm", "-f", "domovoi-tor") in docker.calls
+    run = [c for c in docker.calls if c[0] == "run"][0]
+    assert "--restart" not in run

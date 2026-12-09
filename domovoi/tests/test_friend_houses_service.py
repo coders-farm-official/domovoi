@@ -109,6 +109,11 @@ def house(tmp_path, monkeypatch):
 
     monkeypatch.setattr(svc, "_away_inputs", fake_away_inputs)
     monkeypatch.setattr(svc, "_start_retries", lambda: None)
+    # The Tor watch (a crash restarts Tor through a reconcile) is driven by
+    # hand here: svc.check_tor().
+    monkeypatch.setattr(svc, "_start_tor_watch", lambda: None)
+    monkeypatch.setattr(svc, "_TOR_WATCH", {"task": None, "crashes": [], "gave_up": False})
+    monkeypatch.setitem(svc._STATE, "tor_died", False)
     # Background work a reconcile starts ("I'm back" to every friend, event
     # handling) is recorded, not run: a task left running would touch the
     # database after the next test's TRUNCATE.
@@ -141,6 +146,7 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setitem(svc._STATE, "applied", None)
     monkeypatch.setitem(svc._STATE, "applied_digest", None)
     monkeypatch.setitem(svc._STATE, "last_reload", 0.0)
+    monkeypatch.setitem(svc._STATE, "reload_owed", False)
     # "Came online" is read from was_on: a test that ran earlier in this
     # worker (any order under xdist) must not leave the house already on.
     monkeypatch.setitem(svc._STATE, "was_on", False)
@@ -283,11 +289,14 @@ def test_the_container_is_locked_down() -> None:
     args = rt.run_args(image_id="sha256:abc", data=tc.Path("/d"), run=tc.Path("/r"), uid=990, gid=990)
     joined = " ".join(args)
     for flag in ("--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
-                 "--user 990:990", "--network domovoi-fh", "--restart on-failure:5",
+                 "--user 990:990", "--network domovoi-fh",
                  "--memory 256m", "--pids-limit 128"):
         assert flag in joined
+    # No restart policy at all: only the core starts Tor, with the settings
+    # in force then (Testing r24: on-failure brought it back after a reboot
+    # with an old internet answer). A crash is the core's Tor watch's.
     for forbidden in ("--privileged", "--network host", "-p ", "--publish", "docker.sock",
-                      "unless-stopped", "always"):
+                      "--restart", "unless-stopped", "always", "on-failure"):
         assert forbidden not in joined
     assert args[-1] == "sha256:abc"  # runs the exact image ID the core built
 
@@ -531,3 +540,188 @@ async def test_no_firewall_rules_no_tor(house, monkeypatch) -> None:
     monkeypatch.setenv("DOMOVOI_MANAGE_FH_FIREWALL", "0")  # the administrator's own firewall
     await svc.reconcile()
     assert "start" in house.docker.calls
+
+
+# ─── Testing r24: pairing changes never wait on Tor ──────────────────────
+
+
+def _spaced(monkeypatch) -> None:
+    """Reloads 60 s apart, and one just happened."""
+    import time as _time
+
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 60.0)
+    svc._STATE["last_reload"] = _time.monotonic()
+
+
+def _cancel_reload_timer() -> None:
+    handle = svc._STATE.pop("reload_handle", None)
+    if handle is not None:
+        handle.cancel()
+
+
+@linux_only
+async def test_r24_a_reload_inside_the_spacing_is_put_off_not_waited_for(house, monkeypatch) -> None:
+    """An accept waited ~60 s: the reconcile slept out the reload spacing
+    under its lock. Now it returns at once; the listener's files are
+    already written, and the reload follows when the spacing is up."""
+    import time as _time
+
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert house.docker.calls == ["start"]
+    _spaced(monkeypatch)
+    house.friends.append(_friend(2))
+    house.invites["ab" * 16] = 4_000_000_000.0
+    try:
+        started = _time.monotonic()
+        await svc.reconcile()
+        assert _time.monotonic() - started < 5
+        assert house.docker.calls == ["start"]  # no reload yet
+        friends = json.loads((house.root / "friend-houses" / "listener" / "friends.json").read_text())
+        assert len(friends) == 2  # but the listener knows the new friend already
+        assert svc.pairing_onion() is None  # the new file's address isn't handed out yet
+        assert svc._STATE["reload_owed"]
+        assert svc._STATE.get("reload_handle") is not None
+        svc._STATE["last_reload"] = 0.0  # the spacing is up: the timer's reconcile
+        await svc.reconcile()
+        assert house.docker.calls == ["start", "reload"]
+        assert svc.pairing_onion() == bytes([1]) * 32
+        assert not svc._STATE["reload_owed"]
+        # An accept tried before the reload goes again right after it.
+        assert "friend-houses-deliver" in house.spawned
+    finally:
+        _cancel_reload_timer()
+
+
+@linux_only
+async def test_r24_a_file_withdrawn_then_a_new_one_still_gets_its_reload(house, monkeypatch) -> None:
+    """Both inside the spacing: Tor's config ends where it began, but the
+    pairing keys were forgotten, so the owed reload still runs and the new
+    file gets a new address."""
+    house.enable()
+    house.friends.append(_friend(1))
+    house.invites["ab" * 16] = 4_000_000_000.0
+    await svc.reconcile()
+    assert svc.pairing_onion() is not None
+    _spaced(monkeypatch)
+    try:
+        house.invites.clear()
+        await svc.reconcile()
+        assert svc.pairing_onion() is None  # withdrawn: not handed out again
+        house.invites["cd" * 16] = 4_000_000_000.0
+        await svc.reconcile()
+        assert house.docker.calls == ["start"]
+        svc._STATE["last_reload"] = 0.0
+        await svc.reconcile()
+        assert house.docker.calls == ["start", "reload"]
+    finally:
+        _cancel_reload_timer()
+
+
+@linux_only
+async def test_r24_apply_soon_writes_the_listener_files_and_leaves_tor_to_the_background(house,
+                                                                                        monkeypatch) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    order: list[str] = []
+
+    async def write(**kw):
+        order.append("files")
+
+    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "schedule_reconcile", lambda: order.append("reconcile"))
+    await svc.apply_soon()
+    assert order == ["files", "reconcile"]
+
+
+@linux_only
+async def test_r24_the_first_friend_restart_says_why(house, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.invites["ab" * 16] = 4_000_000_000.0
+    await svc.reconcile()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert house.docker.calls == ["start", "restart"]
+    assert "never goes in by reload" in caplog.text
+
+
+# ─── Testing r24: Tor has no restart policy; the core restarts a crash ───
+
+
+def _crashed(house, monkeypatch) -> list:
+    asked: list = []
+    monkeypatch.setattr(svc, "schedule_reconcile", lambda: asked.append("reconcile"))
+    house.docker.container = "stopped"  # it exited by itself
+    return asked
+
+
+@linux_only
+async def test_r24_a_crashed_tor_is_started_again_with_the_current_settings(house, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert await svc.check_tor() is True and house.docker.calls == ["start", "state"]  # running: nothing
+    asked = _crashed(house, monkeypatch)
+    assert await svc.check_tor() is True
+    assert asked == ["reconcile"]
+    assert "stopped by itself; starting it again with the current settings" in caplog.text
+    await svc.reconcile()  # what the watch asked for
+    assert house.docker.calls[-1] == "start" and house.docker.container == "running"
+    assert svc.status()["status"] == "on"
+    assert "friend-houses-im-back" in house.spawned  # friends hear it's back
+
+
+@linux_only
+@pytest.mark.parametrize("now", ["never", "off"])
+async def test_r24_a_crashed_tor_stays_stopped_under_never_or_off(house, monkeypatch, now) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    _crashed(house, monkeypatch)
+    assert await svc.check_tor() is True
+    if now == "never":
+        house.policy["value"] = "never"
+    else:
+        house.enable(False)
+    await svc.reconcile()
+    assert "start" not in house.docker.calls[1:]  # never started again
+    assert not svc.tor_wanted()
+
+
+@linux_only
+async def test_r24_a_crash_loop_stops_the_restarts_and_says_so(house, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    for n in range(1, svc.TOR_CRASHES_MAX + 1):
+        asked = _crashed(house, monkeypatch)
+        alive = await svc.check_tor()
+        if n < svc.TOR_CRASHES_MAX:
+            assert alive and asked == ["reconcile"]
+            await svc.reconcile()
+        else:
+            assert alive is False and asked == []  # the watch ends; no more starts
+    starts = house.docker.calls.count("start")
+    assert starts == svc.TOR_CRASHES_MAX  # the first start and four restarts
+    st = svc.status()
+    assert st["status"] == "error" and "stopped by itself 5 times in 10 minutes" in st["detail"]
+    assert "not starting it again" in caplog.text
+    await svc.reconcile()  # any later reconcile (an accept, say) doesn't start it either
+    assert house.docker.calls.count("start") == starts and svc.status()["status"] == "error"
+    # Turning Friend Houses off and on tries again.
+    house.enable(False)
+    await svc.reconcile()
+    house.enable()
+    await svc.reconcile()
+    assert house.docker.calls.count("start") == starts + 1 and svc.status()["status"] == "on"

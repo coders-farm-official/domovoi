@@ -23,9 +23,12 @@ fast-transfer helper (``direct_runtime``) and the friend photos decoder
   once.
 * **The refresh's age** is its own label, :data:`REFRESHED_LABEL`, set by a
   refresh and carried over by a cached build (from the image it replaces,
-  else the file), never the image's Created time: a cached build after an
-  input change can bring back an old apt layer, and the refresh would come
-  too early, or, with the Created time new, too late.
+  else the file), never the new image's Created time: a cached build after
+  an input change can bring back an old apt layer, and the refresh would
+  come too early, or, with the Created time new, too late. A replaced image
+  with neither a label nor a record (built before 1.6.0) carries ITS
+  Created time; "now" is only for a first build with nothing before it
+  (Testing r24: stamped "now", its first refresh could come 30 days late).
 
 Under "never" these images don't run (Friend Houses goes dark), so a build
 there is refused with a log line only, never a page sentence. A restart
@@ -138,13 +141,17 @@ def label_args(stamp: str) -> list[str]:
     return ["--label", f"{REFRESHED_LABEL}={stamp}"]
 
 
-def carried(what: str, previous: Any) -> str:
+def carried(what: str, previous: Any, previous_created: datetime | None = None) -> str:
     """The refresh time a cached build carries: the replaced image's label,
-    else the recorded last refresh, else now (a first build)."""
+    else the recorded last refresh, else the replaced image's Created time
+    (an image from before the label), else now (a first build)."""
     for value in (previous, _load().get(what, {}).get("refreshed_at")):
         t = parse_time(value)
         if t is not None:
             return _iso(t)
+    if isinstance(previous_created, datetime):
+        t = previous_created if previous_created.tzinfo is not None else previous_created.replace(tzinfo=timezone.utc)
+        return _iso(t)
     return _iso(datetime.now(timezone.utc))
 
 
@@ -159,12 +166,14 @@ def _hold(what: str, key: Any, message: str, *args: Any) -> None:
 
 async def build(what: str, run: Callable[..., Awaitable[str]], *, current: str | None = None,
                 refresh: bool = False, last_refresh: datetime | None = None, previous_label: Any = None,
-                now: datetime | None = None) -> str:
+                previous_created: datetime | None = None, now: datetime | None = None) -> str:
     """The image ID to use. ``run(refresh=..., refreshed_at=...)`` builds
     (with that :data:`REFRESHED_LABEL`) and returns the new ID, raising
     :class:`DockerFailed`. ``current``: the image that is right except that
     its refresh is due (``last_refresh``: when it last was). Otherwise a
-    cached build carrying ``previous_label``. ``what``: words for the log."""
+    cached build carrying ``previous_label`` (the replaced image's label;
+    ``previous_created``: its Created time, see :func:`carried`).
+    ``what``: words for the log."""
     now = now or datetime.now(timezone.utc)
     if refresh and current:
         days = age_days(last_refresh, now)
@@ -192,7 +201,7 @@ async def build(what: str, run: Callable[..., Awaitable[str]], *, current: str |
     if not internet_allowed():
         # Friend Houses doesn't run under "never"; a build here would download.
         raise DockerFailed(f"building {what} needs the internet, which this house's setting doesn't allow")
-    return await run(refresh=False, refreshed_at=carried(what, previous_label))
+    return await run(refresh=False, refreshed_at=carried(what, previous_label, previous_created))
 
 
 def reset() -> None:

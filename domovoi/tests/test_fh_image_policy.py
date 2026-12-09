@@ -321,3 +321,51 @@ def test_build_flags_and_the_state_file(_state):
     image_policy._record("x", failed_at="2026-12-01T00:00:00Z")
     image_policy._record("x", refreshed_at="2026-12-02T00:00:00Z", failed_at=None)
     assert json.loads(_state.read_text()) == {"x": {"refreshed_at": "2026-12-02T00:00:00Z"}}
+
+
+# ─── Testing r24: an image from before the label ─────────────────────────
+
+
+CREATED_EARLIER = "2026-11-10T08:00:00+00:00"
+
+
+@pytest.mark.parametrize("which", ["tor", "listener"])
+async def test_r24_a_replaced_image_without_label_or_record_carries_its_created_time(monkeypatch, which):
+    """An image built before 1.6.0 has no refreshed-at label, and no record
+    in the file: a cached build carries ITS Created time, not "now" (which
+    put the first monthly refresh up to 30 days late)."""
+    mod = rt if which == "tor" else lrt
+    calls: list = []
+    images = {"sha256:cur": ("old inputs", CREATED_EARLIER, None)}
+    _patch(monkeypatch, _docker(images, {"t": "sha256:cur"}, calls))
+
+    async def note_built(i):
+        pass
+    monkeypatch.setattr(mod, "_note_built", note_built)
+    assert await mod.ensure_image() == "sha256:new"
+    (build,) = _builds(calls)
+    assert _label(build) == "2026-11-10T08:00:00Z"
+
+
+async def test_r24_the_helper_carries_created_and_a_record_still_wins(monkeypatch, helper, _state):
+    calls: list = []
+    _patch(monkeypatch, _docker({"sha256:mine": ("an older build", CREATED_EARLIER, None)},
+                                {"t": "sha256:mine"}, calls))
+    assert await drt.ensure_image() == "sha256:new"
+    assert _label(_builds(calls)[0]) == "2026-11-10T08:00:00Z"
+    # A recorded refresh is more exact than Created: it comes first.
+    helper["rec"] = "sha256:mine"
+    _state.write_text(json.dumps({drt.WHAT: {"refreshed_at": "2026-11-25T00:00:00Z"}}))
+    calls.clear()
+    _patch(monkeypatch, _docker({"sha256:mine": ("an older build", CREATED_EARLIER, None)},
+                                {"t": "sha256:mine"}, calls, built_id="sha256:second"))
+    assert await drt.ensure_image() == "sha256:second"
+    assert _label(_builds(calls)[0]) == "2026-11-25T00:00:00Z"
+
+
+def test_r24_carried_order(_state):
+    created = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
+    assert image_policy.carried("x", "2026-11-20T00:00:00Z", created) == "2026-11-20T00:00:00Z"
+    assert image_policy.carried("x", None, created) == "2026-11-01T12:00:00Z"
+    stamp = image_policy.parse_time(image_policy.carried("x", None, None))  # a first build: now
+    assert abs((stamp - datetime.now(timezone.utc)).total_seconds()) < 120

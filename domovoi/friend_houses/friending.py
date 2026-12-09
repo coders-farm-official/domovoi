@@ -154,9 +154,11 @@ def _days(days: object) -> int:
 
 async def make_invite(*, days: int | None = None, label: str | None = None,
                       created_by: str | None = None) -> dict[str, Any]:
-    """Make a friend file. Returns the invite, with ``file`` (text and a
-    download name) when the pairing address is ready, which on a first run
-    can take a few minutes (the Tor image is built)."""
+    """Make a friend file. Returns the invite at once, with ``file`` (text
+    and a download name) when the pairing address is ready; otherwise the
+    page asks again (:func:`invite_with_file`) until it is: up to a minute
+    while Tor's next reload is due, a few minutes on a first run (the Tor
+    image is built)."""
     _require_on()
     days = _days(days) if days is not None else await invite_days_default()
     label = ff.clean_name(label)[:80] if label else None
@@ -171,7 +173,7 @@ async def make_invite(*, days: int | None = None, label: str | None = None,
                                   created_by=created_by,
                                   version=ff.VERSION_PQ if _pq_ready() else ff.VERSION)
         await _set_notice(s, None)  # a new file answers a "file closed" notice
-    await _service().reconcile_within(60.0)
+    await _service().apply_soon()  # Tor follows in the background (r24)
     log.info("Friend Houses: made a friend file (%d days)", days)
     return await invite_with_file(invite_id)
 
@@ -211,7 +213,7 @@ async def cancel_invite(invite_id: str) -> bool:
     async with _db() as s:
         done = await store.cancel_invite(s, invite_id)
     if done:
-        await _service().reconcile()
+        await _service().apply_soon()  # Tor follows in the background (r24)
     return done
 
 
@@ -286,7 +288,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
             invite_id=f.invite_id.hex(), reach_public=reach.public, reach_gift=reach.private,
             friend_file=f.to_text(), days=min(days, MAX_DAYS + ACCEPT_GRACE_DAYS))
     log.info("Friend Houses: friend file imported; asking %s", f.fingerprint)
-    await _service().reconcile_within(60.0)
+    await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
     return {"id": request_id, "state": "unsent"}
 
@@ -493,7 +495,7 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         await store.update_request(s, request_id, state="accepted", local_name=name,
                                    reach_public=gift.public, reach_gift=gift.private)
     await _new_friend(name)
-    await _service().reconcile_within(60.0)
+    await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
     return {"friend_id": friend_id, "name": name}
 
@@ -507,7 +509,7 @@ async def withdraw(request_id: str) -> bool:
             return False
         done = await store.delete_request(s, request_id)
     if done:
-        await _service().reconcile()  # withdraw their reach key from Tor
+        await _service().apply_soon()  # their reach key leaves Tor in the background
     return done
 
 
@@ -823,6 +825,13 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
     if done:
         log.warning("Friend Houses: a friend house was removed%s", " (by its own choice)" if removed_by_them else "")
         await plugin_mail.after_close(pairs)
+        from domovoi.friend_houses import direct_service, messages
+
+        # Fast transfer's and the outbox's memory of this friendship go
+        # with it, so a re-friend starts clean (Testing r24).
+        direct_service.forget_friend(friend_id)
+        if row is not None:
+            messages.forget_house(row.house_key)
         # The listener's files were rewritten just above (it refuses the
         # friend from its next frame); Tor's key goes with a reconcile in the
         # background. A removal never waits on one (Testing r22: a reconcile

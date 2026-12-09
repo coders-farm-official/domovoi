@@ -433,6 +433,21 @@ def _isolate_command_captures(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _friend_houses_quick_retries_off(monkeypatch):
+    """Friend Houses' quick retries after a failed delivery or fast-transfer
+    CAPS (+30 s, +90 s; Testing r24) are off unless a test turns them on:
+    a test's fake friend that can't be reached would otherwise sleep them
+    out in every suite that drains its background work. Fresh counts too."""
+    from domovoi.friend_houses import direct_service, messages
+
+    monkeypatch.setattr(messages, "QUICK_RETRY_SEC", ())
+    monkeypatch.setattr(messages, "_FAILS", {})
+    monkeypatch.setattr(messages, "_QUICK", {})
+    monkeypatch.setattr(direct_service, "CAPS_RETRY_SEC", ())
+    monkeypatch.setattr(direct_service, "_CAPS_RETRY", {})
+
+
+@pytest.fixture(autouse=True)
 def _internet_answer_unset():
     """Every test starts with the internet answer UNSET (today's
     behaviour), whatever the machine says: a stray ``domovoi/.env`` (an ft

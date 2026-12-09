@@ -229,7 +229,11 @@ for a word gets it. A notice that can't reach the house is given up after
 most likely applied it and no longer lets this one in), or after 6 when it
 never went (the house stays away), or after 3 tries in a row refused at
 the handshake (its listener no longer knows this house: it removed this
-one too), logged once. A first try that fails goes again after 30 s and
+one too), logged once. Once a house has refused at the handshake, a later
+try that can't reach it counts as refused too (it removed this house and
+then withdrew its key, so its onion is closed to this one), so two houses
+that removed each other both end within minutes (Testing r24: the second
+one ran 6 tries, ~38 minutes). A first try that fails goes again after 30 s and
 90 s, then every 5 minutes doubling to 6 hours. A notice past its seven
 days is dropped with one log line. Every row that goes takes its Tor key
 with it (a reconcile).
@@ -238,6 +242,39 @@ The listener remembers each house's last reported `CAPS` (a repeat is
 reported within 12 an hour); that memory is forgotten whenever the house's
 entry in `friends.json` changes (removed, asked again, friends again,
 leaving), so a new friendship's first `CAPS` always reaches the core.
+The core's own per-friend memory for fast transfer (when it last answered
+a `CAPS` with its `STATUS`, the last `STATUS` it sent, its retries) is
+keyed on the friendship and dropped when the friendship ends, so a
+re-friend starts clean; a `CAPS` counts as answered only once the
+`STATUS` actually went (Testing r24: kept per house, and marked before
+the answer was tried, it left a share waiting 13+ minutes). A fast-transfer
+`CAPS` that can't go is tried again after 30 s and 90 s.
+
+Anything queued for a friend (messages, shared-list changes, share offers)
+whose delivery can't reach it goes again after 30 s, then 90 s, counted
+from the last time that house was reached (or from the start of the
+friendship), before the 5-minute pass takes over. A house's onion can
+take a few minutes to be reachable after its Tor restarted for its first
+friend (Testing r24: the first chat to the accepting house waited
+151-313 s). That restart is needed: a house's own onion is never added by
+reload, because an onion's first client added by reload leaves it open for
+a while (spike S1), and the core logs why at info.
+
+Pairing changes an admin makes (a friend file made or withdrawn, a file
+imported, a request accepted or taken back) return at once: the listener's
+files are rewritten straight away and Tor follows in the background.
+Tor's reloads stay at least 60 s apart; a change inside that time rides
+the next reload. A new friend file (with its pairing address) is
+only handed out once Tor has that address; until then the page says it is
+being set up.
+
+Tor's container has no restart policy: only the core starts it, with the
+settings in force then (Testing r24: with `on-failure`, Docker brought it
+back after a reboot with an old internet answer). The core checks every
+minute that a Tor it wants is running and starts a crashed one again with
+the current settings; after 5 crashes in 10 minutes it stops and says so
+on the Friend Houses page, until Friend Houses is turned off and on or
+Domovoi restarts.
 
 A friend request from a house that is a current friend here, on a friend
 file still open here and with another code than the friendship's, is a

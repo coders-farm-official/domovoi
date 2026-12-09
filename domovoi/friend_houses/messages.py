@@ -9,7 +9,12 @@ once. A message leaves the outbox only when the friend acknowledges that it
 stored it. Undelivered messages are retried every few minutes, at once when
 the friend says "I'm back" (an ``IM_BACK`` frame), and fail after
 :data:`OUTBOX_DAYS` days, which the sender sees as "Not delivered"
-(finding 32: never silent loss).
+(finding 32: never silent loss). The first two tries that can't reach a
+friend (since it was last reached, or since the friendship began) go again
+at +30 s and +90 s (:data:`QUICK_RETRY_SEC`), before the 5-minute pass: a
+new friend's onion can take a few minutes to be reachable (Testing r24: the
+first chat to a house that just accepted waited 151-313 s). Share offers
+and shared-list changes ride the same outbox, so they get the same.
 
 **Receiving.** The listener process checks the envelope (size, signature,
 "from this friend to this house") and asks core to store it. :func:`on_message`
@@ -80,6 +85,14 @@ _FLUSHING: dict[bytes, asyncio.Lock] = {}
 _LAST_ANNOUNCED: dict[bytes, float] = {}
 # Friends with a flush already scheduled for the end of their alert gap.
 _GAP_FLUSH: set[bytes] = set()
+#: After a flush that couldn't reach a friend: the waits before the next
+#: tries, by how many failed in a row since it was last reached (the same
+#: first steps as removal notices, goodbye.RETRY_AFTER_SEC); after these,
+#: the service's 5-minute pass.
+QUICK_RETRY_SEC: tuple[float, ...] = (30.0, 90.0)
+# house -> failed flushes in a row since last reached; house -> its waiting retry.
+_FAILS: dict[bytes, int] = {}
+_QUICK: dict[bytes, asyncio.Task] = {}
 #: A held batch read aloud says at most this many of its messages.
 BATCH_READ_MAX = 3
 
@@ -247,7 +260,9 @@ async def _flush_once(house_key: bytes) -> int:
             me=hello, friend=fs.Friend(friend.house_key, friend.session_key))
     except (fc.Unreachable, fs.SessionRefused) as e:
         await _note_failure([r[0] for r in queued], str(e))
+        _unreached(house_key)
         return 0
+    _reached(house_key)
     from domovoi.friend_houses import presence
 
     await presence.saw(house_key, sess.peer.statement)
@@ -338,6 +353,45 @@ async def _await_ack(sess: fs.Session, msg_id: bytes) -> tuple[fs.Kind | None, b
             ignored += 1
             if ignored > IGNORED_FRAMES_PER_WAIT:
                 return None, b""
+
+
+def _reached(house_key: bytes) -> None:
+    _FAILS.pop(house_key, None)
+
+
+def _unreached(house_key: bytes) -> None:
+    """A flush couldn't reach this friend: the next try at +30 s, then
+    +90 s (:data:`QUICK_RETRY_SEC`), then the 5-minute pass."""
+    n = _FAILS.get(house_key, 0)
+    _FAILS[house_key] = n + 1
+    if n >= len(QUICK_RETRY_SEC):
+        return
+    old = _QUICK.get(house_key)
+    if old is not None and not old.done():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(QUICK_RETRY_SEC[n])
+        if _QUICK.get(house_key) is asyncio.current_task():
+            _QUICK.pop(house_key, None)
+        await _flush_now(house_key)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = _service().spawn(later(), "friend-houses-flush-soon")
+    if isinstance(task, asyncio.Task):
+        _QUICK[house_key] = task
+
+
+def forget_house(house_key: bytes) -> None:
+    """The friendship with this house ended: its failed-try count and any
+    quick retry go, so a new friendship starts with the quick tries."""
+    _FAILS.pop(house_key, None)
+    task = _QUICK.pop(house_key, None)
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
 
 
 async def _note_failure(row_ids: list[int], reason: str) -> None:
