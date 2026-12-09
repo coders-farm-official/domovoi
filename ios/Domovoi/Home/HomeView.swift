@@ -142,6 +142,16 @@ struct HomeView: View {
     @State private var memories: PhotoMemoriesModel?
     @State private var memoryThumbs: PhotoThumbStore?
 
+    /// "Is my house OK?" (1.6.0, `GET /api/house-check`): a paired phone
+    /// only, every minute while Home is up. Built in `.task` for ``home``'s
+    /// reason.
+    @State private var houseCheck: HouseCheckModel?
+
+    /// The guest Wi-Fi card (1.6.0, `GET /api/guest-wifi`): the household's
+    /// phones only (``guestWifiOnHome(paired:shared:)``), read as Home comes
+    /// up. Built in `.task` for ``home``'s reason.
+    @State private var guestWifi: GuestWifiModel?
+
     /// Whether this view is on screen, as `onAppear`/`onDisappear` report it.
     ///
     /// Not a nicety: Home is a `NavigationStack` root, so it is still in the
@@ -196,6 +206,14 @@ struct HomeView: View {
                 memoryThumbs = PhotoThumbStore(in: model.container)
             }
             memories?.start(paired: model.isPaired, shared: shared)
+            if houseCheck == nil {
+                houseCheck = HouseCheckModel(container: model.container)
+            }
+            houseCheck?.start(paired: model.isPaired)
+            if guestWifi == nil {
+                guestWifi = GuestWifiModel(container: model.container)
+            }
+            guestWifi?.start(paired: model.isPaired, shared: shared)
         }
         .onAppear { visible = true }
         // `repeatOnLifecycle(STARTED)` on Android: the loops stop with the
@@ -206,6 +224,8 @@ struct HomeView: View {
             groups?.stop()
             updates?.stop()
             memories?.stop()
+            houseCheck?.stop()
+            guestWifi?.stop()
             // **The announce send is deliberately NOT cancelled here**, and
             // that is a named divergence: Android's runs in the composable's
             // scope and dies with the screen. The toast it produces is the
@@ -241,10 +261,15 @@ struct HomeView: View {
             if visible {
                 updates?.start(paired: paired)
                 memories?.start(paired: paired, shared: shared)
+                houseCheck?.start(paired: paired)
+                guestWifi?.start(paired: paired, shared: shared)
             }
         }
         .onChange(of: shared) { _, now in
-            if visible { memories?.start(paired: model.isPaired, shared: now) }
+            if visible {
+                memories?.start(paired: model.isPaired, shared: now)
+                guestWifi?.start(paired: model.isPaired, shared: now)
+            }
         }
         // Same guard, same reason: `LaunchedEffect(live, lifecycle)` does not
         // run for a composable that is gone. A socket change missed while Home
@@ -334,6 +359,10 @@ struct HomeView: View {
         // the first-run hint. Its own rule (``ClaimModel/whoIsUsingVisible``).
         WhoIsUsingCard(model: model)
 
+        // "Is my house OK?" (1.6.0): where the web has it, above the
+        // attention card.
+        HomeHouseCheckView(doc: houseCheck?.doc, shared: shared) { model.openSettingsTab("health") }
+
         HomeAttentionView(
             state: home.attention(
                 shared: shared,
@@ -398,8 +427,12 @@ struct HomeView: View {
             groupsShown: groups?.access(paired: model.isPaired).showsControls ?? false,
             onGroup: { _, choice in group(choice, in: home) },
             houseRooms: houseList,
-            onOpenSatellite: { room, sat in model.openRoom(room, satellite: sat, satellitesTab: sat == nil) }
+            onOpenSatellite: { room, sat in model.openRoom(room, satellite: sat, satellitesTab: sat == nil) },
+            listen: model.listenAlong.map { ListenAlongJoin(model: $0, paired: model.isPaired) }
         )
+
+        // The guest Wi-Fi card (1.6.0): where typed chat's "show" points.
+        HomeGuestWifiView(card: guestWifi?.card)
 
         HomeAnnounceView(
             onlineCount: announceOnline,

@@ -192,16 +192,27 @@ public struct HomeNowPlaying: Equatable, Sendable, Decodable {
     /// recomputes them.
     public let group: NowPlayingGroup?
 
-    public init(state: String? = nil, song: HomeSong? = nil, elapsedSec: Double? = nil, group: NowPlayingGroup? = nil) {
+    /// The room's live stream, as Music's ``NowPlayingRoom/streamURL``:
+    /// what Home's "Listen along" plays (1.6.0). Nil from an older house.
+    public let streamURL: String?
+
+    /// The phones listening along to this room, by name (V089).
+    public let listeners: [ListenAlongListener]
+
+    public init(state: String? = nil, song: HomeSong? = nil, elapsedSec: Double? = nil, group: NowPlayingGroup? = nil,
+                streamURL: String? = nil, listeners: [ListenAlongListener] = []) {
         self.state = state
         self.song = song
         self.elapsedSec = elapsedSec
         self.group = group
+        self.streamURL = streamURL
+        self.listeners = listeners
     }
 
     enum CodingKeys: String, CodingKey {
-        case state, song, group
+        case state, song, group, listeners
         case elapsedSec = "elapsed_sec"
+        case streamURL = "stream_url"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -212,7 +223,17 @@ public struct HomeNowPlaying: Equatable, Sendable, Decodable {
         // Lenient: a group that will not decode is no group, never a rooms
         // read thrown away.
         group = try? c.decodeIfPresent(NowPlayingGroup.self, forKey: .group)
+        streamURL = (try? c.decodeIfPresent(String.self, forKey: .streamURL)) ?? nil
+        listeners = ((try? c.decodeIfPresent([ListenAlongListener].self, forKey: .listeners)) ?? nil) ?? []
     }
+}
+
+/// A Home room as Music's room cards see it, for "Listen along" (1.6.0):
+/// the same rule (``ListenAlongRules/mayJoin(_:paired:away:canPlay:)``)
+/// reads the same fields. Nil for a room that isn't connected.
+public func homeListenAlongRoom(_ room: HomeRoom) -> NowPlayingRoom? {
+    guard room.online, let np = room.nowPlaying else { return nil }
+    return NowPlayingRoom(roomID: room.roomID, state: np.state, streamURL: np.streamURL, listeners: np.listeners)
 }
 
 /// `HomeWifi` (`HomeModels.kt:139`).

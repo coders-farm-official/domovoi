@@ -165,6 +165,54 @@ public struct RoomFeedMedia: Equatable, Sendable {
     }
 }
 
+/// The guest Wi-Fi card on this room's screen (1.6.0, the `guest_wifi`
+/// part of `room_display`, domovoi/guest_wifi.py): for the two minutes
+/// after someone here said "show" to the house's offer; gone with a frame
+/// whose `guest_wifi` is null, or after ``expiresInMS``.
+public struct RoomFeedGuestWifi: Equatable, Sendable {
+    public var ssid: String
+    /// Nil for an open network.
+    public var password: String?
+    public var securityLabel: String?
+    /// The QR code's rows (``GuestWifiQR/rows(_:)``); nil: none drawn.
+    public var qr: [String]?
+    public var expiresInMS: Int64
+
+    public init(ssid: String, password: String?, securityLabel: String?, qr: [String]?, expiresInMS: Int64) {
+        self.ssid = ssid
+        self.password = password
+        self.securityLabel = securityLabel
+        self.qr = qr
+        self.expiresInMS = expiresInMS
+    }
+}
+
+/// The recipe step this room is cooking (1.6.0, the `cooking` part of
+/// `room_display`, domovoi/recipes/cooking.py): while a saved recipe is read
+/// aloud here ("let's cook banana bread"); gone with a frame whose
+/// `cooking` is null ("stop cooking", or six idle hours). The words are the
+/// recipe's, drawn as text, never markup.
+public struct RoomFeedCooking: Equatable, Sendable {
+    public var recipeID: Int64
+    public var title: String
+    /// From 1.
+    public var step: Int
+    /// How many steps.
+    public var of: Int
+    public var text: String
+    /// The heading the step sits under, or nil.
+    public var section: String?
+
+    public init(recipeID: Int64, title: String, step: Int, of: Int, text: String, section: String?) {
+        self.recipeID = recipeID
+        self.title = title
+        self.step = step
+        self.of = of
+        self.text = text
+        self.section = section
+    }
+}
+
 /// One `room_display` frame, as the room keeps it (Android's `RoomFeed`).
 public struct RoomFeed: Equatable, Sendable {
     public var nowPlaying: RoomFeedNowPlaying?
@@ -179,6 +227,10 @@ public struct RoomFeed: Equatable, Sendable {
     public var sentAtMS: Int64?
     /// Photo and video results (1.5.0); nil: none, or an older core.
     public var media: RoomFeedMedia?
+    /// The guest Wi-Fi card (1.6.0); nil: none, or an older core.
+    public var guestWifi: RoomFeedGuestWifi?
+    /// The recipe step cooking here (1.6.0); nil: none, or an older core.
+    public var cooking: RoomFeedCooking?
 
     public init(
         nowPlaying: RoomFeedNowPlaying?,
@@ -186,7 +238,9 @@ public struct RoomFeed: Equatable, Sendable {
         ringing: RoomFeedRinging?,
         receivedAt: Int64 = 0,
         sentAtMS: Int64? = nil,
-        media: RoomFeedMedia? = nil
+        media: RoomFeedMedia? = nil,
+        guestWifi: RoomFeedGuestWifi? = nil,
+        cooking: RoomFeedCooking? = nil
     ) {
         self.nowPlaying = nowPlaying
         self.timers = timers
@@ -194,6 +248,8 @@ public struct RoomFeed: Equatable, Sendable {
         self.receivedAt = receivedAt
         self.sentAtMS = sentAtMS
         self.media = media
+        self.guestWifi = guestWifi
+        self.cooking = cooking
     }
 }
 
@@ -246,7 +302,10 @@ public protocol RoomDisplaySource: AnyObject, Sendable {
 ///      "ringing": null | {"fire_id":N,"kind":"timer"|"alarm","label":..},
 ///      "media": null | {"id":N,"said":..,"count":N,"more":bool,"expires_in_ms":N,   (1.5.0)
 ///                       "items":[{"kind":"image"|"video","thumb":"/v1/room-media/{token}",
-///                                 "caption":..,"date":"YYYY-MM-DD","at_s":N}]}}
+///                                 "caption":..,"date":"YYYY-MM-DD","at_s":N}]},
+///      "guest_wifi": null | {"ssid":..,"password":..|null,"security":..,"security_label":..,   (1.6.0)
+///                            "qr_text":..,"qr":["#..#",..],"expires_in_ms":N},
+///      "cooking": null | {"recipe_id":N,"title":..,"step":N,"of":N,"text":..,"section":..|null}}   (1.6.0)
 ///
 /// `media` (``RoomFeedMedia``): the results of "show me photos of the beach"
 /// said here, at most six, for `expires_in_ms`; null otherwise, and gone with
@@ -293,12 +352,59 @@ public enum RoomDisplayFeed {
         // frame that fails.
         var media: RoomFeedMedia?
         if case .object(let m)? = o["media"] { media = Self.media(m) }
+        // The same for the guest Wi-Fi card (1.6.0).
+        var guestWifi: RoomFeedGuestWifi?
+        if case .object(let w)? = o["guest_wifi"] { guestWifi = Self.guestWifi(w) }
+        // And the recipe step (1.6.0).
+        var cooking: RoomFeedCooking?
+        if case .object(let k)? = o["cooking"] { cooking = Self.cooking(k) }
         return RoomFeed(
             nowPlaying: nowPlaying,
             timers: timers,
             ringing: ringing,
             sentAtMS: long(o, "sent_at_ms"),
-            media: media
+            media: media,
+            guestWifi: guestWifi,
+            cooking: cooking
+        )
+    }
+
+    /// A step's longest text kept (a recipe's step is a paragraph at most).
+    static let maxStepText = 2_000
+
+    private static func cooking(_ o: [String: RoomJSON]) -> RoomFeedCooking? {
+        guard let id = long(o, "recipe_id"), let step = long(o, "step"), let of = long(o, "of"),
+              step >= 1, of >= step, of <= 10_000,
+              let words = str(o, "text")?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty
+        else { return nil }
+        return RoomFeedCooking(
+            recipeID: id,
+            title: text(o, "title") ?? "",
+            step: Int(step),
+            of: Int(of),
+            text: String(words.prefix(maxStepText)),
+            section: text(o, "section")
+        )
+    }
+
+    /// The card's longest stay: the server says two minutes; a value past
+    /// this is a mistake, and the screen still clears.
+    static let maxGuestWifiMS: Int64 = 300_000
+
+    private static func guestWifi(_ o: [String: RoomJSON]) -> RoomFeedGuestWifi? {
+        // A Wi-Fi name is at most 32 bytes, a password 63 characters.
+        guard let ssid = str(o, "ssid"), !ssid.isEmpty, ssid.utf8.count <= 64 else { return nil }
+        let password = str(o, "password").flatMap { $0.isEmpty || $0.count > 128 ? nil : $0 }
+        var rows: [String]?
+        if case .array(let raw)? = o["qr"] {
+            rows = GuestWifiQR.rows(raw.compactMap { if case .string(let r) = $0 { return r } else { return nil } })
+        }
+        return RoomFeedGuestWifi(
+            ssid: ssid,
+            password: password,
+            securityLabel: text(o, "security_label"),
+            qr: rows,
+            expiresInMS: WireNumber.clamp(long(o, "expires_in_ms") ?? 120_000, to: 0...maxGuestWifiMS)
         )
     }
 

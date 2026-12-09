@@ -318,11 +318,11 @@ public actor AwayConnection {
     }
 
     /// Whether `EVENT`s follow this `RESP` (loopback.py's `_streams`): every
-    /// `chat.send` (§8 item 3: a repeated `client_id` too), and a
-    /// `chat.stream` that found a reply running.
+    /// `chat.send` (§8 item 3: a repeated `client_id` too), every
+    /// `chat.lookup` (1.6.0), and a `chat.stream` that found a reply running.
     static func eventsFollow(_ request: AwayRequest, _ resp: [String: Any]) -> Bool {
         switch request {
-        case .send: return true
+        case .send, .lookup: return true
         case .stream: return resp["streaming"] as? Bool == true
         default: return false
         }
@@ -337,7 +337,7 @@ public actor AwayConnection {
     /// How many requests hold a slot (for the tests: nothing may stay held
     /// once its flow has ended).
     public var openRequests: Int { pending.count }
-    public var sendRunning: Bool { pending.values.contains { $0.request.isSend } }
+    public var sendRunning: Bool { pending.values.contains { $0.request.runsReply } }
 
     private func end(_ req: UInt32, _ error: (any Error)?) {
         guard let p = pending.removeValue(forKey: req) else { return }
@@ -363,10 +363,11 @@ public actor AwayConnection {
             guard (declared == nil) == (picture == nil), declared?.size ?? 0 == picture?.count ?? 0 else {
                 throw AwayWireError("the picture and its declaration disagree")
             }
-            if pending.values.contains(where: { $0.request.isSend }) { throw AwayErr.sendRunning }
         } else if picture != nil {
             throw AwayWireError("only chat.send carries a picture")
         }
+        // One reply at a time per device: a send, or a lookup card's answer.
+        if request.runsReply, pending.values.contains(where: { $0.request.runsReply }) { throw AwayErr.sendRunning }
         while pending.count >= AwayWire.maxOpenRequests {
             try await withCheckedThrowingContinuation { slotWaiters.append($0) }
             if let closed { throw closed }

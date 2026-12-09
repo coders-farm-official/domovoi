@@ -322,6 +322,20 @@ final class ShellStringsTests: XCTestCase {
         return text.contains("\"satellite satellites pi speaker microphone room announce wifi\"")
     }()
 
+    /// 1.6.0's Settings sections the Android app may not have yet (Guest
+    /// Wi-Fi, built on both apps in parallel): while its `SettingsScreen.kt`
+    /// lacks a key, that section is checked against the dashboard's own
+    /// words (`web/static/settings.jsx`, its curly apostrophes read
+    /// straight, as the Kotlin writes them) instead. The day the Kotlin has it,
+    /// the Kotlin is read again.
+    private static let kotlinLacks160: Set<String> = {
+        let url = repositoryRoot.appendingPathComponent(
+            "android/app/src/main/java/com/domovoi/app/ui/screens/settings/SettingsScreen.kt"
+        )
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        return Set(["guest-wifi"].filter { !text.contains("\"\($0)\"") })
+    }()
+
     /// a128ef06's words, as its `SettingsScreen.kt` writes them.
     private static let nav04Words: [String: String] = [
         "rooms": "satellite satellites pi speaker microphone mic room announce announcement wifi wi-fi "
@@ -983,8 +997,9 @@ final class ShellStringsTests: XCTestCase {
     /// the table they were ported from.
     func testEverySettingsSectionMatchesTheKotlin() throws {
         // 19 since next/1.5.0's "Keep voice history" met this branch's
-        // "Admin on this phone" (each list was 18 on its own).
-        XCTAssertEqual(19, SettingsSection.all.count)
+        // "Admin on this phone" (each list was 18 on its own); 20 with
+        // 1.6.0's Guest Wi-Fi.
+        XCTAssertEqual(20, SettingsSection.all.count)
         XCTAssertEqual(5, SettingsGroup.allCases.count)
         // Before the merge brings the regroup's Kotlin, the fields it added
         // are pinned one by one against adb2ad06's own literals
@@ -1022,7 +1037,22 @@ final class ShellStringsTests: XCTestCase {
             }
             XCTAssertEqual(["phonebar", "phone-bar"], SettingsSection.named("app-layout")?.aliases)
         }
-        for section in SettingsSection.all where !(pinned && section.key == "people") {
+        let web = (try? String(
+            contentsOf: Self.repositoryRoot.appendingPathComponent("web/static/settings.jsx"), encoding: .utf8
+        )) ?? ""
+        for key in Self.kotlinLacks160 {
+            let section = try XCTUnwrap(SettingsSection.named(key))
+            // The Kotlin (Android's 6bce591fd) writes the dashboard's
+            // apostrophe straight, and so does this table.
+            let plain = web.replacingOccurrences(of: "\u{2019}", with: "'")
+            for literal in ["id: '\(section.key)'", "label: '\(section.label)'", "sub: '\(section.sub)'",
+                            "words: '\(section.words)'"] {
+                XCTAssertTrue(plain.contains(literal), "\(key): the dashboard says \(literal)")
+            }
+            XCTAssertEqual(section.dashboard, key)
+        }
+        for section in SettingsSection.all where !(pinned && section.key == "people")
+            && !Self.kotlinLacks160.contains(section.key) {
             let wordsPinned = nav04Pinned && Self.nav04Words[section.key] != nil
             assertKotlinSaysWhole(section.label)
             assertKotlinSaysWhole(section.sub)
@@ -1032,7 +1062,7 @@ final class ShellStringsTests: XCTestCase {
             if let dashboard = section.dashboard { assertKotlinSaysWhole(dashboard) }
         }
         // The keys are unique, and every alias resolves.
-        XCTAssertEqual(19, Set(SettingsSection.all.map(\.key)).count)
+        XCTAssertEqual(20, Set(SettingsSection.all.map(\.key)).count)
         XCTAssertEqual("rooms", SettingsSection.named("satellites")?.key)
         XCTAssertEqual("phones-and-browsers", SettingsSection.named("connection")?.key)
         XCTAssertEqual("advanced", SettingsSection.named("configuration")?.key)

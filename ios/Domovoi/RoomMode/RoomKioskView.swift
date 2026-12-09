@@ -281,6 +281,14 @@ struct RoomKioskView<Footer: View>: View {
         let hasTimers = !s.timers.isEmpty || s.nextAlarm != nil
         return VStack(spacing: gap) {
             if withRinging, let r = s.ringing { ringingCard(r, s, c) }
+            // The guest Wi-Fi card someone here just asked to see (1.6.0).
+            if let wifi = s.guestWifi {
+                RoomGuestWifiCard(wifi: wifi, compact: s.compact, palette: c)
+            }
+            // The recipe step cooking here (1.6.0), in large type.
+            if let cooking = s.cooking {
+                RoomCookingCard(cooking: cooking, compact: s.compact, palette: c)
+            }
             // Results someone just asked for come first after a ringing timer.
             if let media = s.media {
                 RoomMediaCard(media: media, compact: s.compact, palette: c, loadImage: { path in await model.art(path) })

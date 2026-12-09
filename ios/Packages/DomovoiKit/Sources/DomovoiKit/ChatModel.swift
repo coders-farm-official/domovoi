@@ -154,6 +154,20 @@ public final class ChatModel {
     /// the header can follow (``AwayChatController/linkAnswered()``).
     @ObservationIgnored public var awayAnswered: (@MainActor (Error?) -> Void)?
 
+    /// The open chat's away history said `lookup_cards: true` (1.6.0): the
+    /// house answers a lookup card's buttons from away (`chat.lookup`).
+    /// False from an older house, which keeps the "works when you're home"
+    /// line under the card.
+    public private(set) var awayLookupCards = false
+
+    /// Lookup cards answered here from away, shown answered at once, by the
+    /// card's message id.
+    public private(set) var awayCardAnswers: [Int64: ChatMoreLookupCard] = [:]
+
+    /// What the house said about an answer to a card (its id and the line):
+    /// already answered, gone, busy or AI off.
+    public private(set) var awayCardLine: (id: Int64, text: String)?
+
     // MARK: private chats (1.5.0, ``ChatPrivacyRules``)
 
     /// The open thread's access as the server last said it (its messages'
@@ -642,6 +656,7 @@ public final class ChatModel {
         storedAccess = nil
         threadAiOff = nil
         unsharing = false
+        resetAwayCards()
         transcript.clear()
         // Away, a reply still being written for this phone is picked up once
         // the rows are in (`chat.stream`).
@@ -660,6 +675,7 @@ public final class ChatModel {
         threadAiOff = nil
         shareNew = false
         unsharing = false
+        resetAwayCards()
         transcript.clear()
     }
 
@@ -670,6 +686,7 @@ public final class ChatModel {
         storedAccess = nil
         unsharing = false
         privateNoteUp = false
+        resetAwayCards()
         transcript.clear()
         refreshLists()
     }
@@ -1381,6 +1398,7 @@ extension ChatModel {
         unsharing = false
         threadAiOff = nil
         unsentAway = [:]
+        resetAwayCards()
         refreshLists()
         if let openThread {
             transcript.clear()
@@ -1406,7 +1424,11 @@ extension ChatModel {
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
                 if let thread = list.thread, thread.id == id { self.storedAccess = thread }
                 if let off = list.aiOff { self.threadAiOff = (off, list.aiOffNotice) }
+                self.awayLookupCards = list.lookupCards
                 self.transcript.load(list.messages, thisDeviceID: who)
+                // The rows are the house's word now: a card answered here
+                // reads back answered (or not, when the answer never landed).
+                self.awayCardAnswers = [:]
                 self.awayAnswered?(nil)
                 if resume { self.resumeAway(id, link: link, epoch: epoch) }
             } catch {
@@ -1505,6 +1527,97 @@ extension ChatModel {
             self.endStream()
             if ok, !Task.isCancelled, self.openThread == start.chatID { self.loadMessages(start.chatID) }
         }
+    }
+
+    private func resetAwayCards() {
+        awayLookupCards = false
+        awayCardAnswers = [:]
+        awayCardLine = nil
+    }
+
+    /// The lookup card on a row away: answered here, or as the house sent it.
+    public func awayLookupCard(_ message: ChatLiveMessage) -> ChatMoreLookupCard? {
+        guard let id = message.id else { return nil }
+        return awayCardAnswers[id] ?? message.stats?.lookupCard
+    }
+
+    /// Whether a lookup card's buttons are offered away: the house takes
+    /// `chat.lookup`, the card is still pending, and a send could go now.
+    public func awayLookupAnswerable(_ message: ChatLiveMessage) -> Bool {
+        guard onAway, awayLookupCards, message.role == "assistant",
+              let card = awayLookupCard(message), card.isPending else { return false }
+        return canSend
+    }
+
+    /// Why a pending card's buttons aren't offered away, as Android's
+    /// `lookupUnanswerable`: an older house answers them at home only; a
+    /// chat this phone reads and doesn't write can't answer them. Nil when
+    /// they work (or the card is answered).
+    public func awayLookupUnanswerable(_ message: ChatLiveMessage) -> String? {
+        guard onAway, message.stats?.hasLookupCard == true else { return nil }
+        guard awayLookupCards else { return AwayStrings.lookupAtHome }
+        guard awayLookupCard(message)?.isPending == true, !openWritable else { return nil }
+        return AwayStrings.lookupReadOnly
+    }
+
+    /// The house's line about an answer to this card, if there is one.
+    public func awayCardLine(for message: ChatLiveMessage) -> String? {
+        guard let id = message.id, let line = awayCardLine, line.id == id else { return nil }
+        return line.text
+    }
+
+    /// Answer a lookup card from away (`chat.lookup`, 1.6.0): the card shows
+    /// the answer at once, the reply streams in as a send's does, and the
+    /// chat is read again when it has landed. A refusal puts the card back
+    /// as it was (except `already_answered`, where the chat is read again so
+    /// the card shows the answer it got) and says why under it.
+    @discardableResult
+    public func decideAwayLookup(_ message: ChatLiveMessage, decision: String) -> Bool {
+        guard let link = awayBox.link, let chatID = openThread, let id = message.id,
+              AwayRequest.lookupDecisions.contains(decision), awayLookupAnswerable(message),
+              let card = awayLookupCard(message) else { return false }
+        awayCardAnswers[id] = card.answered(decision)
+        awayCardLine = nil
+        sending = true
+        let epoch = houseEpoch
+        stream = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let start: AwaySendStart
+            do {
+                start = try await link.lookup(chatID: chatID, messageID: id, decision: decision)
+            } catch {
+                guard self.stillHome(epoch), self.openThread == chatID else { return }
+                self.awayAnswered?(error)
+                self.sending = false
+                self.awayCardAnswers[id] = nil
+                let err = error as? AwayErr
+                switch err?.code {
+                case "already_answered":
+                    self.awayCardLine = (id, AwayStrings.lookupAlreadyAnswered)
+                    self.loadMessages(chatID)
+                case "not_found":
+                    self.awayCardLine = (id, AwayStrings.lookupNotFound)
+                case "ai_off":
+                    self.awayAiOff = true
+                    self.threadAiOff = (true, self.threadAiOff?.notice)
+                    self.awayCardLine = (id, AwayStrings.line(for: err!))
+                default:
+                    if let wait = err?.retryAfter, wait > 0 { self.holdAwaySends(seconds: wait) }
+                    self.awayCardLine = (id, awayFailureLine(error))
+                }
+                return
+            }
+            guard self.stillHome(epoch), !Task.isCancelled, self.openThread == chatID,
+                  self.transcript.beginResume() else {
+                if self.stillHome(epoch) { self.sending = false }
+                return
+            }
+            let ok = await self.consumeAway(start.events, epoch: epoch, hadPicture: false)
+            guard self.stillHome(epoch) else { return }
+            self.endStream()
+            if ok, !Task.isCancelled, self.openThread == chatID { self.loadMessages(chatID) }
+        }
+        return true
     }
 
     /// Hold sends for `seconds` (the house's `retry_after`).

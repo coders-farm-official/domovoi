@@ -37,6 +37,16 @@ public enum AwayStrings {
     /// Under a "May I look this up online?" card away (core-0099): its
     /// buttons can't be answered over away chat in 1.5.0.
     public static let lookupAtHome = "Looking things up online works when you're home."
+    /// A lookup card's answer from away (1.6.0, `chat.lookup`), refused
+    /// with `already_answered`: the chat is read again to show its answer.
+    /// Shared with Android exactly.
+    public static let lookupAlreadyAnswered = "That was already answered."
+    /// Refused with `not_found`: the card isn't in this chat any more.
+    /// Shared with Android exactly.
+    public static let lookupNotFound = "That question isn't there any more."
+    /// Under a card in a chat this phone may read and not write: its
+    /// answers would be refused. Shared with Android exactly.
+    public static let lookupReadOnly = "Only someone who can write in this chat can answer this."
     /// Turning it off from away when nothing changed (ERR unavailable or
     /// rate on `away.leave`, or the house not reached). Shared with Android.
     public static let leaveKept = "Your house couldn't turn chat from away off just now, so it's still on. Try again shortly."

@@ -83,7 +83,8 @@ final class SettingsPlaceTests: XCTestCase {
         XCTAssertEqual(SettingsSection.all.count, counted)
         // The table's own order survives the filter.
         XCTAssertEqual(
-            ["rooms", "people", "phones-and-browsers", "music-mix", "printers", "phone-calendars", "admin-on-phone"],
+            ["rooms", "people", "phones-and-browsers", "guest-wifi", "music-mix", "printers", "phone-calendars",
+             "admin-on-phone"],
             sections(of: .household).map(\.key)
         )
     }
@@ -98,8 +99,8 @@ final class SettingsPlaceTests: XCTestCase {
         )
         XCTAssertEqual(
             [
-                ["Rooms", "People", "Phones & browsers", "Music mix", "Printers & scanners", "Phone calendars",
-                 "Admin on this phone"],
+                ["Rooms", "People", "Phones & browsers", "Guest Wi-Fi", "Music mix", "Printers & scanners",
+                 "Phone calendars", "Admin on this phone"],
                 ["Wake words", "Voices", "Greetings"],
                 ["Models", "Chat"],
                 ["Internet", "Keep voice history", "Command recordings"],
@@ -114,7 +115,7 @@ final class SettingsPlaceTests: XCTestCase {
     /// calendars.
     func testASharedScreenLeavesPeopleOutOfSettingsToo() {
         XCTAssertEqual(
-            ["Rooms", "Phones & browsers", "Music mix", "Printers & scanners"],
+            ["Rooms", "Phones & browsers", "Guest Wi-Fi", "Music mix", "Printers & scanners"],
             sections(of: .household, sharedScreen: true).map(\.label)
         )
         XCTAssertEqual(.group(.household), settingsPlace(of: "phone-calendars", sharedScreen: true))
