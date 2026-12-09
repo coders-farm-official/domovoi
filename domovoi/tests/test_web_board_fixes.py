@@ -30,7 +30,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import web.backend.api.podcasts as podcasts_api
-from domovoi import egress
+from domovoi import admin_auth, egress
 from domovoi.tests.auth_testkit import HEADER, install_fake_db
 from domovoi.workers import podcast_feed_poller as poller
 from web.backend.api import calendar as calendar_api
@@ -115,6 +115,7 @@ def subscribe(monkeypatch):
     """POST a subscription with the feed check on and the internet allowed.
     Returns (call, stored): ``stored`` is set when the row would be written."""
     install_fake_db(monkeypatch, admin=True, device_token=DEVICE_TOKEN)
+    admin_auth.URL_FETCH_LIMITER.reset()  # the precheck is paced (R8-MAIN151-5)
     monkeypatch.setattr(podcasts_api, "FEED_PRECHECK", True)
     monkeypatch.setattr(egress, "internet_turned_off", lambda: False)
     stored: list[bool] = []
@@ -173,7 +174,7 @@ def test_a_slow_feed_never_holds_the_subscribe_up(monkeypatch) -> None:
     monkeypatch.setattr(egress, "internet_turned_off", lambda: False)
     import time as _time
 
-    monkeypatch.setattr(poller, "_parse_feed_blocking", lambda url: _time.sleep(0.5))
+    monkeypatch.setattr(poller, "_parse_feed_blocking", lambda url, **_: _time.sleep(0.5))
     asyncio.run(podcasts_api._refuse_what_is_not_a_feed("https://feeds.example.com/show"))
 
 
@@ -184,7 +185,7 @@ def test_with_the_internet_off_nothing_is_read(monkeypatch) -> None:
     def never(url):
         raise AssertionError("fetched with the internet off")
 
-    monkeypatch.setattr(poller, "_parse_feed_blocking", never)
+    monkeypatch.setattr(poller, "_parse_feed_blocking", lambda url, **_: never(url))
     asyncio.run(podcasts_api._refuse_what_is_not_a_feed("https://feeds.example.com/show"))
 
 

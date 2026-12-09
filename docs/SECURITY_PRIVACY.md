@@ -1285,6 +1285,15 @@ Podcast subscribe/poll, news feed attach/re-test and the radio plugin's
 station writes (favorite, play, a stream-URL edit, the simulcast lookup)
 sit on the device tier; model pull, cancel and delete on the admin tier.
 
+A podcast subscribe by feed URL reads the feed once before storing it (to
+refuse a web page). That read is paced by the same per-source limit (an
+admin passes; anyone else gets the 10-a-minute budget, `429` past it, with
+no allowlist: the address is checked by the rules below first), at most
+**3 run at once** house-wide (one more is `503` "busy, try again"), and the
+fetch itself has the 6-second budget the subscribe waits, so a slow server
+can't hold one of the web process's shared threads after the answer went
+back.
+
 **Where the server will go** (`domovoi/net_safety.py`, used by every
 fetcher — the podcast poller, the news fetcher, the radio stream relays
 (the browser's, and the core's player relay for any plugin's room play) and sampler, the model pull):
