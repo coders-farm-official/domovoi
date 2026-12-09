@@ -78,6 +78,13 @@ def runtime(monkeypatch, tmp_path):
     installed = tmp_path / "home" / ".domovoi" / "plugins" / "installed"
     installed.mkdir(parents=True)
     monkeypatch.setattr(installer, "installed_root", lambda: installed)
+    # One installed/ for every reader, as in a house: the loader's tree
+    # check (PLG-5) holds a zip row to installed/<slug> and its hash.
+    from domovoi.plugins_runtime import loader as _loader_mod
+    from domovoi.plugins_runtime import tree_hash as _tree_hash
+
+    monkeypatch.setattr(_loader_mod, "installed_root", lambda: installed)
+    monkeypatch.setattr(_tree_hash, "installed_root", lambda: installed)
     monkeypatch.setattr(installer, "data_root", lambda: tmp_path / "data")
     monkeypatch.setattr(installer, "previous_root", lambda: tmp_path / "previous")
     log_file = tmp_path / "events.log"

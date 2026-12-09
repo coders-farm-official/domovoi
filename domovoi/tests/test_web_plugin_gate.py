@@ -77,7 +77,7 @@ def _row(slug: str, install_dir: Path, *, enabled: bool = True) -> dict[str, Any
         "license": "MIT",
         "enabled": enabled,
         "bundled": False,
-        "install_source": "zip",
+        "install_source": "dev",  # a folder in tmp_path: a dev registration (zip rows must be installed/<slug>, PLG-5)
         "source_ref": None,
         "install_dir": str(install_dir),
         "manifest": {

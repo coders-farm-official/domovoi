@@ -1259,6 +1259,17 @@ refused at install and at every load.
   write into your own plugin folder at run time: keep state in
   `sdk.data_dir` or your schema. A plugin installed before the hash was
   kept is recorded as it is at its first load.
+* **Its `__pycache__` folders are removed before every load.** Python
+  writes them at import, so the hash leaves them out, and a compiled file
+  planted there would run in place of the checked source. Once the hash
+  matches, both processes delete every `__pycache__` in the folder and
+  then import, so Python compiles again from the source that was checked.
+  If one can't be deleted the plugin isn't loaded, and the load error
+  says so. Never ship a `__pycache__` in your zip (`pack` leaves them out).
+* **An installed plugin lives in `installed/<slug>`.** What a folder is held
+  to follows the registry row's install source, not where the folder
+  happens to be: a zip or GitHub install whose folder is a symlink or
+  anywhere other than `installed/<slug>` is not loaded.
 * Bundled plugins (the checkout's `plugins/`) and dev registrations
   (`domovoi plugin dev`) are not hashed: their files are git's and yours,
   and change with every pull and edit. The layout rules above still apply

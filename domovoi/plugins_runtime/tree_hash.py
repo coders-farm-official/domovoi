@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import stat
 from pathlib import Path
 
@@ -215,7 +216,7 @@ def verify(
                 record(installed, slug, version, now)
             except OSError as e:
                 log.warning("plugin %s: could not record its tree hash: %s", slug, e)
-        return None
+        return clear_bytecode(install_dir)
     want = recorded(installed, slug, version)
     if want is None:
         return (
@@ -227,4 +228,69 @@ def verify(
             f"its files changed since it was installed (tree hash {now[:12]}, "
             f"installed {want[:12]}); not loaded — reinstall or upgrade it"
         )
+    return clear_bytecode(install_dir)
+
+
+def clear_bytecode(root: Path) -> str | None:
+    """Remove every ``__pycache__`` under ``root`` (R8F-PLUGLOAD-1). The
+    tree hash leaves them out because Python writes them at import, which
+    means a planted ``.pyc`` whose header matches the untouched source (or
+    one marked "unchecked") would run without the hash noticing. Removed
+    after the hash matched and before the import, Python compiles again
+    from the checked source. A symlinked ``__pycache__`` is unlinked, never
+    followed. None when done; otherwise why the plugin must not load."""
+    root = Path(root)
+    failed: list[str] = []
+    for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+        if "__pycache__" not in dirnames:
+            continue
+        dirnames.remove("__pycache__")
+        cache = Path(dirpath) / "__pycache__"
+        try:
+            if cache.is_symlink():
+                try:
+                    cache.unlink()
+                except (IsADirectoryError, PermissionError):
+                    os.rmdir(cache)    # a Windows directory link
+            else:
+                shutil.rmtree(cache)
+        except OSError as e:
+            failed.append(f"{cache.relative_to(root).as_posix()}: {e.strerror or e}")
+    if failed:
+        return (
+            "its compiled-code caches (__pycache__) could not be removed before "
+            "loading, so code the install check can't see might run ("
+            + "; ".join(failed[:3]) + "); not loaded"
+        )
     return None
+
+
+def placement_problem(slug: str, install_dir: Path, installed: Path) -> str | None:
+    """A zip or GitHub install's folder is ``installed/<slug>`` itself:
+    not a symlink, directly in ``installed`` (resolved). None when it is."""
+    d = Path(install_dir)
+    try:
+        if d.is_symlink():
+            return f"its folder {d} is a symlink; an installed plugin's folder never is; not loaded"
+        if d.resolve().parent != Path(installed).resolve() or d.name != slug:
+            return (
+                f"its folder {d} is not {Path(installed) / slug}, where the installer "
+                f"puts it; not loaded — reinstall it"
+            )
+    except OSError as e:
+        return f"its folder {d} could not be checked ({e}); not loaded"
+    return None
+
+
+def check_install(
+    slug: str, version: str, install_dir: Path, *, installed: Path, record_missing: bool,
+) -> str | None:
+    """Everything a zip or GitHub install is held to before its code
+    loads, in either process: its folder is ``installed/<slug>``
+    (:func:`placement_problem`), its files are the ones confirmed
+    (:func:`verify`, by the registry row's ``version``, the record taken
+    from beside ``installed``), and its ``__pycache__`` folders are gone
+    (:func:`clear_bytecode`). None when it may load."""
+    return placement_problem(slug, install_dir, installed) or verify(
+        slug, version, install_dir, installed=installed, record_missing=record_missing,
+    )

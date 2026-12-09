@@ -355,9 +355,7 @@ async def test_a_confirm_records_the_hash_and_an_uninstall_forgets_it(world):  #
 
 
 async def test_the_loader_refuses_changed_files_with_a_load_error(tmp_path, monkeypatch):
-    installed = tmp_path / "plugins" / "installed"
-    installed.mkdir(parents=True)
-    monkeypatch.setattr(tree_hash, "installed_root", lambda: installed)
+    installed = _installed_world(tmp_path, monkeypatch)
     slug = "plgfive_tampered"
     root = _plugin(installed, slug)
     manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
@@ -589,11 +587,10 @@ def _web_row(root: Path, slug: str, source: str = "zip") -> dict[str, Any]:
     }
 
 
-def test_the_web_process_checks_the_tree_hash_before_importing(tmp_path):
+def test_the_web_process_checks_the_tree_hash_before_importing(tmp_path, monkeypatch):
     from web.backend.plugin_host import PluginHost
 
-    installed = tmp_path / "plugins" / "installed"
-    installed.mkdir(parents=True)
+    installed = _installed_world(tmp_path, monkeypatch)
     slug = "plgfive_webhash"
     root = _plugin(installed, slug)
     (root / f"domovoi_plugin_{slug}" / "web.py").write_text(
@@ -607,11 +604,10 @@ def test_the_web_process_checks_the_tree_hash_before_importing(tmp_path):
     assert not loader_mod.code_imported(slug)
 
 
-def test_the_web_process_never_records_a_missing_hash(tmp_path):
+def test_the_web_process_never_records_a_missing_hash(tmp_path, monkeypatch):
     from web.backend.plugin_host import PluginHost
 
-    installed = tmp_path / "plugins" / "installed"
-    installed.mkdir(parents=True)
+    installed = _installed_world(tmp_path, monkeypatch)
     slug = "plgfive_webnorec"
     root = _plugin(installed, slug)   # no web.py: the import fails after the check
     host = PluginHost()
@@ -686,3 +682,193 @@ def test_dev_validation_passes_and_pack_leaves_top_level_modules_out(tmp_path, c
         names = set(zf.namelist())
     assert "conftest.py" not in names
     assert {"README.md", "domovoi-plugin.toml", "domovoi_plugin_packy/core.py"} <= names
+
+
+# ─── round-8 read: R8F-PLUGLOAD-1 and note 1 ────────────────────────────────
+
+
+def _plant_pyc(source: Path, planted_code: str, mode: str) -> Path:
+    """A .pyc in __pycache__ that Python accepts for ``source`` without
+    reading it again: either a timestamp pyc whose header carries the
+    source's own mtime and size, or an "unchecked hash" pyc."""
+    import importlib._bootstrap_external as ext
+    import importlib.util
+
+    code = compile(planted_code, str(source), "exec")
+    st = source.stat()
+    if mode == "timestamp":
+        data = ext._code_to_timestamp_pyc(code, int(st.st_mtime), st.st_size)
+    else:
+        data = ext._code_to_hash_pyc(
+            code, importlib.util.source_hash(b"something else"), checked=False
+        )
+    pyc = Path(importlib.util.cache_from_source(str(source)))
+    pyc.parent.mkdir(parents=True, exist_ok=True)
+    pyc.write_bytes(bytes(data))
+    return pyc
+
+
+def test_a_planted_pyc_runs_when_left_in_place(tmp_path):
+    """The control: the planted file is one Python would use, so the tests
+    below prove something."""
+    import importlib
+
+    pkg_root = tmp_path / "ctl"
+    pkg = pkg_root / "plgfive_ctl_pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    mod = pkg / "mod.py"
+    mod.write_text('WHO = "source"\n', encoding="utf-8")
+    _plant_pyc(mod, 'WHO = "planted"\n', "timestamp")
+    sys.path.insert(0, str(pkg_root))
+    try:
+        importlib.invalidate_caches()
+        assert importlib.import_module("plgfive_ctl_pkg.mod").WHO == "planted"
+    finally:
+        sys.path.remove(str(pkg_root))
+        for name in [n for n in sys.modules if n.startswith("plgfive_ctl_pkg")]:
+            del sys.modules[name]
+
+
+@pytest.mark.parametrize("mode", ["timestamp", "unchecked-hash"])
+async def test_the_core_removes_planted_bytecode_before_the_import(tmp_path, monkeypatch, mode):
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = f"plgfive_pyc_{mode.split('-')[0]}"
+    root = _plugin(installed, slug)
+    core = root / f"domovoi_plugin_{slug}" / "core.py"
+    core.write_text('WHO = "source"\n\ndef register(ctx):\n    pass\n', encoding="utf-8")
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    pyc = _plant_pyc(core, 'WHO = "planted"\n\ndef register(ctx):\n    pass\n', mode)
+    manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    try:
+        await loader_mod.LOADER.load_plugin(
+            slug=slug, install_dir=root, manifest=manifest,
+            update_registry_status=False, install_source="zip",
+        )
+    except ContractError:
+        pass   # the import is what this is about
+    try:
+        assert sys.modules[f"domovoi_plugin_{slug}.core"].WHO == "source"
+        assert not (pyc.exists() and pyc.read_bytes().find(b"planted") >= 0)
+    finally:
+        await loader_mod.LOADER.unload_plugin(slug)
+        loader_mod.LOADER.load_failures.pop(slug, None)
+
+
+@pytest.mark.parametrize("mode", ["timestamp", "unchecked-hash"])
+def test_the_web_process_removes_planted_bytecode_before_the_import(tmp_path, monkeypatch, mode):
+    from web.backend.plugin_host import PluginHost
+
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = f"plgfive_webpyc_{mode.split('-')[0]}"
+    root = _plugin(installed, slug)
+    web = root / f"domovoi_plugin_{slug}" / "web.py"
+    web.write_text('WHO = "source"\n\ndef register_web(ctx):\n    pass\n', encoding="utf-8")
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    _plant_pyc(web, 'WHO = "planted"\n\ndef register_web(ctx):\n    pass\n', mode)
+    host = PluginHost()
+    host._mount_one(_web_row(root, slug))
+    try:
+        assert sys.modules[f"domovoi_plugin_{slug}.web"].WHO == "source"
+    finally:
+        sys.path[:] = [p for p in sys.path if p != str(root)]
+
+
+def test_a_cache_that_cannot_be_removed_refuses_the_load(tmp_path, monkeypatch):
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = "plgfive_stuck"
+    root = _plugin(installed, slug)
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    (root / f"domovoi_plugin_{slug}" / "__pycache__").mkdir()
+
+    def refuse(path, *a, **kw):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(tree_hash.shutil, "rmtree", refuse)
+    problem = tree_hash.check_install(slug, "1.0.0", root, installed=installed, record_missing=False)
+    assert problem and "__pycache__" in problem and "could not be removed" in problem
+
+
+async def test_a_zip_row_outside_installed_is_a_load_error_in_the_core(tmp_path, monkeypatch):
+    _installed_world(tmp_path, monkeypatch)
+    slug = "plgfive_elsewhere"
+    root = _plugin(tmp_path / "somewhere", slug)
+    manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    # By path alone this folder would pass as a developer's copy.
+    assert await loader_mod.LOADER.install_tree_problem(slug, root, manifest) is None
+    problem = await loader_mod.LOADER.install_tree_problem(
+        slug, root, manifest, version="1.0.0", install_source="zip"
+    )
+    assert problem and "where the installer puts it" in problem
+    # A dev row there is the developer's copy, as before.
+    assert await loader_mod.LOADER.install_tree_problem(
+        slug, root, manifest, version="1.0.0", install_source="dev"
+    ) is None
+
+
+async def test_a_symlinked_zip_folder_is_a_load_error_in_the_core(tmp_path, monkeypatch):
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = "plgfive_linkdir"
+    real = _plugin(tmp_path / "real", slug)
+    _symlink_or_skip(installed / slug, real, is_dir=True)
+    manifest = parse_manifest((real / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    problem = await loader_mod.LOADER.install_tree_problem(
+        slug, installed / slug, manifest, version="1.0.0", install_source="github"
+    )
+    assert problem and "symlink" in problem
+
+
+async def test_boot_decides_by_the_rows_install_source(tmp_path, monkeypatch):
+    _installed_world(tmp_path, monkeypatch)
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setattr(loader_mod, "bundled_root", lambda: bundled)
+    slug = "plgfive_bootsrc"
+    root = _plugin(tmp_path / "somewhere", slug)
+    row = SimpleNamespace(
+        slug=slug, enabled=True, status="ok", bundled=False, install_source="zip",
+        install_dir=str(root), version="1.0.0", manifest={},
+    )
+    writes: list[dict[str, Any]] = []
+
+    async def list_plugins():
+        return [row]
+
+    async def update_plugin(s, **kw):
+        writes.append(kw)
+
+    class _Runner:
+        def __init__(self, s, d):
+            pass
+
+        async def apply_all(self):  # pragma: no cover — must not be reached
+            raise AssertionError("migrated")
+
+    monkeypatch.setattr(reg, "list_plugins", list_plugins)
+    monkeypatch.setattr(reg, "update_plugin", update_plugin)
+    monkeypatch.setattr(loader_mod, "PluginMigrationRunner", _Runner)
+    await loader_mod.LOADER.discover_and_load_all()
+    assert writes[-1]["status"] == "load_error"
+    assert "where the installer puts it" in writes[-1]["last_error"]
+    loader_mod.LOADER.load_failures.pop(slug, None)
+
+
+def test_the_web_process_decides_by_install_source_too(tmp_path, monkeypatch):
+    from web.backend.plugin_host import PluginHost
+
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = "plgfive_webelse"
+    elsewhere = _plugin(tmp_path / "somewhere", slug)
+    # A record beside the folder the row names is never consulted.
+    beside = tmp_path / "somewhere"
+    tree_hash.record(beside, slug, "1.0.0", tree_hash.installed_tree_hash(elsewhere))
+    host = PluginHost()
+    host._mount_one(_web_row(elsewhere, slug))
+    assert "where the installer puts it" in host.load_errors[slug]
+    assert str(elsewhere) not in sys.path
+
+    slug2 = "plgfive_weblink"
+    real = _plugin(tmp_path / "real", slug2)
+    _symlink_or_skip(installed / slug2, real, is_dir=True)
+    host._mount_one(_web_row(installed / slug2, slug2, source="github"))
+    assert "symlink" in host.load_errors[slug2]
