@@ -370,9 +370,12 @@ differs from the Android app:
   for this device only: it is not synced to iCloud Keychain or moved to
   another phone. The app's private storage also holds the audiobooks you
   save to the phone and your place in them, the timer and reminder alarms it
-  mirrors from your server (left out of backups), and problem reports that
+  mirrors from your server (left out of backups), problem reports that
   iOS hands the app about its own crashes (left out of backups, never sent
-  anywhere). Deleting the app deletes its storage.
+  anywhere), and, if you turn on phone backup, its record: your choices,
+  and for each server a list of what it has backed up there with the
+  files' fingerprints (SHA-256), so nothing is sent twice (the list is left
+  out of backups). Deleting the app deletes its storage.
 - **The microphone** is used only for features you start, and iOS shows its
   microphone indicator whenever it is on. Holding the talk button in Chat,
   and the intercom ("drop in"), send the sound to **your Domovoi server** to
@@ -389,10 +392,11 @@ differs from the Android app:
   the app shows your photos and videos so you can play them, or send one to
   your house when you choose to. Saving a photo or video from your house
   into your photos asks for permission to add to them. Nothing is sent
-  anywhere unless you send it.
+  anywhere unless you send it, or turn on phone backup (below).
 - **Files and folders.** Folders you pick with the Files picker are read on
-  the phone. Files you save from your server ("save to device") are handed
-  to the share sheet, and go wherever you put them.
+  the phone, and sent to your server only if you send a file or add the
+  folder to phone backup. Files you save from your server ("save to
+  device") are handed to the share sheet, and go wherever you put them.
 - **Local network.** iOS asks before the app looks for your Domovoi server
   on your Wi-Fi; it asks the addresses there whether they are a Domovoi
   server. Plain HTTP is allowed only to addresses on your home network, as
@@ -420,6 +424,62 @@ differs from the Android app:
   the server in the app, and the app deletes the server's copy (if the
   server no longer accepts the phone, ask whoever runs it). Uninstalling
   the app does not reach the server: turn sharing off first.
+- **Phone backup, only if you turn it on.** Off until you set it up (Files,
+  or the card on Home), and only on a phone that is paired with your
+  Domovoi server and belongs to a person in the household, never on a
+  shared screen or a phone in room mode. You choose what it copies: the
+  photos and videos in your Photos app (all of them, or only those you let
+  the app see), and any folders you add with the Files picker. It copies
+  them to **your Domovoi server only**, never to Coders Farm or anyone
+  else, one way, and only on your home Wi-Fi: the server refuses a backup
+  that comes from away. A photo kept only in iCloud is first downloaded to
+  the phone by iOS, from Apple, as the Photos app would. With each file the
+  app sends its place in the backup, its size, its time and its
+  fingerprint (SHA-256), and asks the server first which files it already
+  has, so nothing is sent twice. Backup runs only while the app is open
+  (when you start it, or when you open the app) or when iOS gives the app
+  time in the background, which it decides itself (usually overnight, on
+  the charger).
+  - **Where they are kept, and who sees them.** On your server, as files:
+    photos and other files in its Pictures folder, videos in its Videos
+    folder, under "Phone backups", your name and this phone's name, as
+    sent. Everyone in your household can see them, in Files and Photos on
+    every phone and browser in the house, and the screen says so before
+    the first backup. Each person has a backup limit, set on the server.
+  - **Deleting.** Deleting something on the phone never deletes it from
+    the house, and removing a folder keeps everything already backed up
+    from it. What is backed up stays until someone removes it in Files. A
+    file in an added folder that changes on the phone is backed up again,
+    and the house keeps the earlier version beside it.
+  - **JPEG copies.** A HEIC or HEIF photo, and an iPhone ProRAW photo, is
+    backed up as it is, and the phone also makes a JPEG copy and sends it
+    beside it (`IMG_1.HEIC` and `IMG_1.jpg`), so every screen can show it.
+    The copy is made on the phone, at most 4096 pixels on its long side,
+    and keeps the photo's date, the camera's details and, when the photo
+    has one, the place it was taken; nothing else of the photo's hidden
+    data. Copies count toward your limit. They are made reliably only
+    while the app is open.
+  - **Edits.** The original goes as it was taken. If you edit a photo in
+    the Photos app, its latest edit goes beside it as a separate `-edited`
+    copy (a JPEG, when the phone can make one). A later edit replaces that
+    copy, and reverting the edit removes it: this is the one file the phone
+    ever replaces or removes on the house, and only the copy this phone's
+    backup sent there itself. Only your latest edit counts toward your
+    limit.
+  - **Where your photos were taken.** When you allow the app to see your
+    photos, iOS gives it each photo's original file, with the place it was
+    taken written in it when the photo has one. There is no separate
+    permission for this on an iPhone, so backed-up photos, their JPEG
+    copies and their edits keep the place, and it goes only to your
+    Domovoi server. The app never uses the phone's own location.
+- **Uploading a photo into Pictures.** When you send a photo into your
+  server's Pictures folder yourself (Files, "Your device"), the phone sends
+  the photo as it is, then beside it a JPEG copy of a HEIC, HEIF or ProRAW
+  photo, made the same way as backup's copies, and the latest edit of a
+  photo from your library that you've edited, as an `-edited` copy. It is a
+  one-off: nothing is replaced later. Uploads into any other folder are
+  sent as they are. A photo from your library keeps the place it was taken,
+  as in backup.
 - **Notifications** for timers and reminders are made on the phone; no
   push service is used.
 - **What goes to the internet:** internet radio and other streams your

@@ -94,6 +94,25 @@ public enum PhoneBackupStrings {
         "JPEG copies of HEIC photos, and edits, are made reliably only while the app is open."
     public static let deletingKeeps = "Deleting something on this phone never removes it from the house."
 
+    // MARK: - the privacy card
+
+    /// The Settings privacy card's sentence about phone backup
+    /// (``SystemSettingsPrivacy/phoneBackup``): Android's
+    /// `PRIVACY_BACKUP_POINT` (`PrivacyCard.kt`), in the iPhone's terms.
+    /// What is backed up is the Photos library and the folders you add (not
+    /// Android's chosen folders); ProRAW gets a copy too; and there is no
+    /// separate permission for a photo's place, which comes with the Photos
+    /// access itself (the original goes as PhotoKit writes it, and its copy
+    /// keeps the `{GPS}` block, ``PhoneBackupRules/copyProperties(from:quality:)``).
+    /// The household and deleting halves are Android's words, and agree with
+    /// ``householdSees`` and ``deletingKeeps``.
+    public static let privacyPoint =
+        "If you turn on Phone backup, the photos and videos in your Photos app, and any folders you add, are "
+            + "copied to your Domovoi server, and nowhere else, only on your home Wi-Fi. HEIC and ProRAW photos "
+            + "also get a JPEG copy, a photo you edit goes as an \"-edited\" copy, and photos keep the place they "
+            + "were taken. Everyone in your household can see the backups. Deleting something on this phone never "
+            + "deletes it from the house."
+
     // MARK: - what to back up
 
     public static let whatToBackUp = "What to back up"
