@@ -46,6 +46,10 @@ internal object ServerFileTransfer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    /** What a person is told when no app on the phone opens a file's type
+     *  (an "Open it anyway" .sh, an unknown type): plain words, never silence. */
+    const val NO_APP_TO_OPEN = "No app on this phone can open this kind of file. Download it to keep it."
+
     /** The name a download is saved under: the entry's own name, scrubbed;
      *  a folder comes back from the server as a zip. Pure. */
     fun saveName(rel: String, isDir: Boolean): String {
@@ -93,7 +97,9 @@ internal object ServerFileTransfer {
                     try {
                         context.startActivity(intent)
                     } catch (_: ActivityNotFoundException) {
-                        report("no app on this phone opens \"$fileName\" — use Download instead")
+                        report(NO_APP_TO_OPEN)
+                    } catch (_: SecurityException) {
+                        report(NO_APP_TO_OPEN)
                     }
                 }
                 .onFailure { report(failureText("open", it)) }

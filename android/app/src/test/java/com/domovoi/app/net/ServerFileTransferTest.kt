@@ -26,6 +26,20 @@ class ServerFileTransferTest {
         assertEquals("download", ServerFileTransfer.saveName("", false))
     }
 
+    @Test fun noHandlerMessageIsPlainAndSaysDownload() {
+        assertEquals(
+            "No app on this phone can open this kind of file. Download it to keep it.",
+            ServerFileTransfer.NO_APP_TO_OPEN,
+        )
+    }
+
+    /** Every "no app opens it" report in Files uses that one sentence. */
+    @Test fun filesScreenUsesTheOneNoHandlerSentence() {
+        val src = moduleFile("src/main/java/com/domovoi/app/ui/screens/files/FilesScreen.kt").readText()
+        assertTrue("no app on this phone opens" !in src)
+        assertTrue("ServerFileTransfer.NO_APP_TO_OPEN" in src)
+    }
+
     private fun moduleFile(rel: String): File {
         val here = File(rel)
         return if (here.exists()) here else File("app", rel)
