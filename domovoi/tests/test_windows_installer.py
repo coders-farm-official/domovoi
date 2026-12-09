@@ -797,9 +797,10 @@ def test_uninstall_aborts_unless_the_helper_finished():
     Inno before it deletes the program and the Apps entry."""
     s = SCRIPT.read_text(encoding="ascii")
     body = s[s.index("procedure CurUninstallStepChanged"):]
-    # Exit (to the file removal) only at 0, after the trays are ended again.
-    assert "if Code = 0 then\n  begin\n    StopTraysBeforeRemoval;\n    Exit;\n  end;" in body
-    assert body.rstrip().endswith("Abort;\nend;")
+    # The files go (Exit) only when Done: exit 0 or 4, the trays ended again.
+    assert "if Code = 0 then\n    begin\n      StopTraysBeforeRemoval;\n      Done := True;\n    end" in body
+    assert body.count("Done := True;") == 2
+    assert body.rstrip().endswith("  if Done then\n    Exit;\n  Abort;\nend;")
 
 
 def test_uninstall_shows_its_steps_and_no_dead_advice():
@@ -907,11 +908,19 @@ def test_uninstall_keeps_the_tray_from_coming_back():
     # Removed first, then the trays ended, then the helper.
     assert main.index("RemoveTrayRuns;\n  StopTrays;") < main.index("ExecAndLogOutput(HelperExe, Params,")
     # Ended again right before each path that lets Uninstall remove the files.
-    assert "if Code = 0 then\n  begin\n    StopTraysBeforeRemoval;\n    Exit;\n  end;" in main
+    assert "if Code = 0 then\n    begin\n      StopTraysBeforeRemoval;\n      Done := True;\n    end" in main
     four = main[main.index("if Code = 4 then"):main.index("if Code = 3 then")]
-    assert four.index("StopTraysBeforeRemoval;") < four.index("Exit;")
-    # Stopped short: the sign-in start comes back, Domovoi stays installed.
-    assert main.rstrip().endswith("RestoreTrayRuns;\n  Abort;")
+    assert four.index("UninstallNotice(") < four.index("StopTraysBeforeRemoval;") < four.index("Done := True;")
+    # Stopped short, or anything raised from the helper run to the last
+    # notice: the sign-in starts come back (never on success), Domovoi
+    # stays installed. Exit only outside the try.
+    guarded = main[main.index("  Done := False;\n  try\n"): main.index("  finally\n    if not Done then\n      RestoreTrayRuns;\n  end;")]
+    assert "ExecAndLogOutput(HelperExe, Params," in guarded and "UninstallNotice('The uninstaller stopped'" in guarded
+    assert "Exit;" not in guarded and "RestoreTrayRuns;" not in guarded
+    assert main.index("RemoveTrayRuns;") < main.index("  Done := False;\n  try\n")
+    assert main.rstrip().endswith("  finally\n    if not Done then\n      RestoreTrayRuns;\n  end;\n  if Done then\n    Exit;\n  Abort;")
+    # The post-uninstall HKCU check is case-blind, like RemoveTrayRunValue's.
+    assert "(Pos('domovoitray.exe', Lowercase(Later)) > 0)" in post and "Pos('DomovoiTray.exe'" not in s
     # The tray's file retried after Uninstall's own removal, before the folder.
     assert post.index(r"Later := ExpandConstant('{app}\DomovoiTray.exe');") < post.index("DeleteFile(Later)") \
         < post.index("RemoveDir(ExpandConstant('{app}'))")
@@ -1217,7 +1226,7 @@ def test_a_silent_setup_runs_through_and_comes_back_silent():
     assert "UninstallVerySilent" not in always
     assert "if UninstallSilent then" not in notice
     step = _pascal_block(s, "procedure CurUninstallStepChanged")
-    assert "mbInformation, HelperExe, LogFile,\n      KvValue(UninstLines, 'left_byhand') = '1');" in step
+    assert "mbInformation, HelperExe, LogFile,\n          KvValue(UninstLines, 'left_byhand') = '1');" in step
     assert step.count("HelperExe, LogFile, True);") == 2 and step.count("HelperExe, LogFile, False);") == 2
     uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
     assert 'if (UninstallRunner.IsByHand(l.Step.Kind)) { o.Kv("left_byhand", "1"); break; }' in uninstall
@@ -1287,7 +1296,7 @@ def test_kept_data_brought_back_is_never_deleted():
     assert "if (imported || adopted || keepAsked) return DiskFate.Keep;" in decide and "return setupUndo ? DiskFate.Drop : DiskFate.Keep;" in decide
     # The uninstaller passes --setup-undo only for Setup's own undo.
     step = _pascal_block(s, "procedure CurUninstallStepChanged")
-    assert "if ExpandConstant('{param:setupundo|0}') = '1' then\n      Params := Params + ' --setup-undo';" in step
+    assert "if ExpandConstant('{param:setupundo|0}') = '1' then\n        Params := Params + ' --setup-undo';" in step
 
 
 def test_a_brought_back_disk_is_never_replaced_or_deleted():

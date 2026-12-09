@@ -3352,6 +3352,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
+  Done: Boolean;
   HelperExe, LogFile, Later, LeftText, StillText, Params: String;
   Kept: TArrayOfString;
 begin
@@ -3360,7 +3361,7 @@ begin
     { The tray's own settings, for the account running the uninstaller (the
       Run value Setup made goes with the [Registry] entry; a copy of the
       tray run on its own registers under HKCU instead). }
-    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DomovoiTray', Later) and (Pos('DomovoiTray.exe', Later) > 0) then
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DomovoiTray', Later) and (Pos('domovoitray.exe', Lowercase(Later)) > 0) then
       RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DomovoiTray');
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Domovoi\Tray');
     RegDeleteKeyIfEmpty(HKCU, 'Software\Domovoi');
@@ -3401,73 +3402,89 @@ begin
   RemoveTrayRuns;
   StopTrays;
   UninstallProgressForm.StatusLabel.Caption := 'Looking at what Setup changed...';
-  SetArrayLength(UninstLines, 0);
+  { Done: the files may go (exit 0 or 4). Anything short of that, an
+    exception included (a notice, Copy logs), puts the tray's sign-in
+    starts back: Domovoi stays installed for the retry. }
+  Done := False;
   try
-    if UninstallKeepData then
-      Params := 'uninstall --keep-data'
-    else
-      Params := 'uninstall';
-    { Setup's own undo of a first install: the only uninstall that may let a
-      never-imported disk go (the helper's UninstallDisk keeps it otherwise,
-      and keeps whatever Setup brought back from kept data). }
-    if ExpandConstant('{param:setupundo|0}') = '1' then
-      Params := Params + ' --setup-undo';
-    if not ExecAndLogOutput(HelperExe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code, @UninstallOutput) then
+    SetArrayLength(UninstLines, 0);
+    try
+      if UninstallKeepData then
+        Params := 'uninstall --keep-data'
+      else
+        Params := 'uninstall';
+      { Setup's own undo of a first install: the only uninstall that may let a
+        never-imported disk go (the helper's UninstallDisk keeps it otherwise,
+        and keeps whatever Setup brought back from kept data). }
+      if ExpandConstant('{param:setupundo|0}') = '1' then
+        Params := Params + ' --setup-undo';
+      if not ExecAndLogOutput(HelperExe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code, @UninstallOutput) then
+        Code := -1;
+    except
+      Log('Could not run the helper: ' + GetExceptionMessage);
       Code := -1;
-  except
-    Log('Could not run the helper: ' + GetExceptionMessage);
-    Code := -1;
+    end;
+    LogFile := KvValue(UninstLines, 'log');
+    Log('Uninstall helper exit code ' + IntToStr(Code) + '; record: ' + LogFile);
+    UninstallProgressForm.StatusLabel.Caption := 'Removing the program...';
+    Kept := KvValues(UninstLines, 'kept');
+    Later := KvValue(UninstLines, 'notice_restart');
+    LeftText := KvValue(UninstLines, 'notice_left');
+    StillText := KvValue(UninstLines, 'notice_still');
+    if Later <> '' then
+      Later := #13#10#13#10 + Later;
+    if GetArrayLength(Kept) > 0 then
+      UninstallNotice('Kept on purpose', Trim(JoinLines(Kept, '')), mbInformation, HelperExe, LogFile, False);
+    { 0: all gone now, or at the next restart by itself (owner fixes
+      2026-10-12, items 8 and 9: the profile Windows still held is deleted by
+      a one-time startup task, not left to the household). }
+    if (Code = 0) and (Later <> '') then
+      UninstallNotice('Domovoi is removed', Trim(Later), mbInformation, HelperExe, LogFile, False);
+    if Code = 0 then
+    begin
+      StopTraysBeforeRemoval;
+      Done := True;
+    end
+    else
+    begin
+      { 4: finished; what is left holds no data and grants nothing (or this was
+        the third try): say so, point at the log for removing it by hand, and
+        let Uninstall remove the program, so nothing here asks for the
+        uninstaller again. }
+      if Code = 4 then
+      begin
+        if LeftText = '' then
+          LeftText := 'A few things could not be removed. They hold none of your data and are safe to leave.';
+        UninstallNotice('Domovoi is removed', LeftText + Later + #13#10#13#10 +
+          'To remove them by hand anyway, the uninstall''s log says how: ' + LogFile, mbInformation, HelperExe, LogFile,
+          KvValue(UninstLines, 'left_byhand') = '1');
+        StopTraysBeforeRemoval;
+        Done := True;
+      end
+      else
+      begin
+        { Anything else short of "all gone": stop here, before Uninstall deletes
+          C:\Program Files\Domovoi and the Apps entry, so the uninstaller (and the
+          helper it runs) stay for the retry. }
+        if Code = 3 then
+        begin
+          if StillText = '' then
+            StillText := 'Windows was still using some of Domovoi.';
+          UninstallNotice('Domovoi is not fully removed yet', StillText + Later + #13#10#13#10 +
+            'Restart Windows, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall). It carries on where it stopped.' + #13#10#13#10 +
+            'Details: ' + LogFile, mbInformation, HelperExe, LogFile, True);
+        end
+        else
+          UninstallNotice('The uninstaller stopped', 'It stopped before removing Domovoi''s account, service or data: ' + KvValue(UninstLines, 'error') + #13#10#13#10 +
+            'Nothing of Domovoi''s data was deleted, and Domovoi stays in Installed apps. Fix what the message says, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall); it carries on where it stopped.' + #13#10#13#10 +
+            'Details: ' + LogFile, mbError, HelperExe, LogFile, True);
+      end;
+    end;
+  finally
+    if not Done then
+      RestoreTrayRuns;
   end;
-  LogFile := KvValue(UninstLines, 'log');
-  Log('Uninstall helper exit code ' + IntToStr(Code) + '; record: ' + LogFile);
-  UninstallProgressForm.StatusLabel.Caption := 'Removing the program...';
-  Kept := KvValues(UninstLines, 'kept');
-  Later := KvValue(UninstLines, 'notice_restart');
-  LeftText := KvValue(UninstLines, 'notice_left');
-  StillText := KvValue(UninstLines, 'notice_still');
-  if Later <> '' then
-    Later := #13#10#13#10 + Later;
-  if GetArrayLength(Kept) > 0 then
-    UninstallNotice('Kept on purpose', Trim(JoinLines(Kept, '')), mbInformation, HelperExe, LogFile, False);
-  { 0: all gone now, or at the next restart by itself (owner fixes
-    2026-10-12, items 8 and 9: the profile Windows still held is deleted by
-    a one-time startup task, not left to the household). }
-  if (Code = 0) and (Later <> '') then
-    UninstallNotice('Domovoi is removed', Trim(Later), mbInformation, HelperExe, LogFile, False);
-  if Code = 0 then
-  begin
-    StopTraysBeforeRemoval;
+  if Done then
     Exit;
-  end;
-  { 4: finished; what is left holds no data and grants nothing (or this was
-    the third try): say so, point at the log for removing it by hand, and
-    let Uninstall remove the program, so nothing here asks for the
-    uninstaller again. }
-  if Code = 4 then
-  begin
-    if LeftText = '' then
-      LeftText := 'A few things could not be removed. They hold none of your data and are safe to leave.';
-    UninstallNotice('Domovoi is removed', LeftText + Later + #13#10#13#10 +
-      'To remove them by hand anyway, the uninstall''s log says how: ' + LogFile, mbInformation, HelperExe, LogFile,
-      KvValue(UninstLines, 'left_byhand') = '1');
-    StopTraysBeforeRemoval;
-    Exit;
-  end;
-  { Anything else short of "all gone": stop here, before Uninstall deletes
-    C:\Program Files\Domovoi and the Apps entry, so the uninstaller (and the
-    helper it runs) stay for the retry. }
-  if Code = 3 then
-  begin
-    if StillText = '' then
-      StillText := 'Windows was still using some of Domovoi.';
-    UninstallNotice('Domovoi is not fully removed yet', StillText + Later + #13#10#13#10 +
-      'Restart Windows, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall). It carries on where it stopped.' + #13#10#13#10 +
-      'Details: ' + LogFile, mbInformation, HelperExe, LogFile, True);
-  end
-  else
-    UninstallNotice('The uninstaller stopped', 'It stopped before removing Domovoi''s account, service or data: ' + KvValue(UninstLines, 'error') + #13#10#13#10 +
-      'Nothing of Domovoi''s data was deleted, and Domovoi stays in Installed apps. Fix what the message says, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall); it carries on where it stopped.' + #13#10#13#10 +
-      'Details: ' + LogFile, mbError, HelperExe, LogFile, True);
-  RestoreTrayRuns;
   Abort;
 end;
