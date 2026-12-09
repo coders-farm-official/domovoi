@@ -4,6 +4,45 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
+## Unreleased — security fixes from the 1.5.1 review, Windows Setup follow-ups
+
+Hardening from the review of 1.5.1 (all rated Low, no known misuse):
+
+- **Dashboard errors never repeat what was sent.** The dashboard's own
+  "invalid input" (422) errors now drop the submitted value, as the core's
+  already did (a too-short new password no longer comes back), and a few
+  hand-written refusals no longer echo a value or a server path.
+- **The AI models pages are household reads.** Installed models, model
+  downloads and the model catalog now need the household key or an admin.
+- **"Someone new" asks are capped:** at most 20 can wait house-wide and 5
+  an hour from one network address; the admin list shows the oldest 100
+  and a total. A new refusal code, `too_many_waiting`.
+- **Subscribing to a podcast** checks the feed within its 6 seconds, at
+  most 3 checks at a time (a fourth answers "busy, try again").
+- **Card games:** Solitaire keeps only the last 50 moves in memory. Euchre's
+  deal fingerprint is keyed, and every table's seed is now 128 bits
+  (Games 0.1.15, Cards 0.3.1), so no player can work out the other hands.
+  Two houses playing each other need the same Games version; an older one
+  is told to update. A game by mail started before the update still
+  checks out.
+- **A shared list from a friend house** can no longer be named so that it
+  ends in the wake word.
+- **Plugin settings** refuse a number that isn't finite, and two first
+  starts at once can't create two server identities.
+
+Windows Setup:
+
+- An uninstall no longer leaves an empty `C:\Program Files\Domovoi` folder.
+- Bringing kept data back removes the emptied kept folder.
+- When brought-back data is waiting to load, Setup only offers to carry on
+  with it (a silent Setup just carries on), and an identity backup given
+  with `/identity=` is not applied over it.
+- A house the 1.5.0 Setup brought back is carried on with too.
+- A kept folder that may be a half-finished install says so and isn't
+  preselected.
+- Firewall rules an uninstall couldn't remove are removed at the next
+  restart.
+
 ## 2026-12-07 — 1.5.1
 
 Version 1.5.1: the server, the Windows Setup (1.5.1, with the Windows
