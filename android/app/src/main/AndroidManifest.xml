@@ -27,12 +27,22 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Phone backup (backup/): Android 10+ hides the place a photo was
+         taken from apps unless they hold this and read the original
+         (MediaStore.setRequireOriginal). Asked for once, when backup starts,
+         with its reason first, and optional ("Back up without places").
+         It reads only the place already written in a photo, never the
+         phone's own position; the photo goes only to the household's own
+         server (play/DATA_SAFETY.md, "Phone backup"). Files' upload reads
+         through it too. -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- The on-device assistant's model download (assistant/ModelDownloadWorker)
-         runs as a WorkManager foreground job so it survives leaving the app;
-         Android 14+ needs its service type declared and permitted. -->
+         and phone backup (backup/BackupWork.kt) run as WorkManager
+         foreground jobs so they survive leaving the app; Android 14+ needs
+         the service type declared and permitted. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -282,7 +292,8 @@
         </receiver>
 
         <!-- WorkManager's own foreground service, given the type the model
-             download runs under (merged into the library's declaration). -->
+             download and phone backup (backup/BackupWork.kt) run under
+             (merged into the library's declaration). -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

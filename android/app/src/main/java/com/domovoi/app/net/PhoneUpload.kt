@@ -158,8 +158,14 @@ internal suspend fun uploadContentUri(
             }
         }
     }
+    // A MediaStore photo as its original, with the place it was taken, when
+    // the app may read that (ACCESS_MEDIA_LOCATION, Android 10+); otherwise
+    // Android hands every app the photo without it (HEIC plan A.5).
+    val readUri = com.domovoi.app.backup.originalUri(context, uri).let { u ->
+        if (u == uri || runCatching { resolver.openInputStream(u)?.close() }.isSuccess) u else uri
+    }
     // Fail here, with the file named, rather than mid-request as a transport error.
-    resolver.openInputStream(uri)?.close() ?: throw FileNotFoundException("can't read \"$fallbackName\" on this phone")
+    resolver.openInputStream(readUri)?.close() ?: throw FileNotFoundException("can't read \"$fallbackName\" on this phone")
     val mime = resolver.getType(uri) ?: "application/octet-stream"
     val reply = uploadStream(
         api = app.api,
@@ -169,7 +175,7 @@ internal suspend fun uploadContentUri(
         mime = mime,
         length = size,
         open = {
-            resolver.openInputStream(uri) ?: throw FileNotFoundException("can't read \"$fallbackName\" on this phone")
+            resolver.openInputStream(readUri) ?: throw FileNotFoundException("can't read \"$fallbackName\" on this phone")
         },
         onPercent = onPercent,
     )

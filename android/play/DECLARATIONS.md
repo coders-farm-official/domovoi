@@ -101,7 +101,7 @@ on Google's video site); paste the link.
 - **Video:** `domovoi-fgs-demo-3-playback-download.mp4` (first half:
   playback behind the home screen and its notification).
 
-### dataSync (WorkManager's `SystemForegroundService`, used by `assistant/ModelDownloadWork.kt` and `audiobooks/BookDownloads.kt`)
+### dataSync (WorkManager's `SystemForegroundService`, used by `assistant/ModelDownloadWork.kt`, `audiobooks/BookDownloads.kt` and, from 1.6.0, `backup/BackupWork.kt`)
 
 - **Feature description:** When the user taps "download" for the on-device
   assistant's models (about 2.6 GB, once) or a phone voice (about 60 MB),
@@ -113,6 +113,15 @@ on Google's video site); paste the link.
   reach, the download pauses and finishes when it's back. Play's form for
   this type takes only the task kind ("Network processing → Other") and a
   video, so the existing entry covers it; nothing to change there.
+  **1.6.0, phone backup:** when the person sets it up (Files, or Home's
+  card), the app uploads the folders they chose (Camera, Screenshots,
+  picked folders) to the household's own Domovoi server, on Wi-Fi at home
+  only, with a progress notification that has a stop button: when they tap
+  "back up now", and every few hours if they turn on automatic backup.
+  Each run is resumable and takes at most 3 hours and only what is left of
+  the day's 6 (`ForegroundBudget`), so Android 15's limit is never hit.
+  Owner: add "upload" to the entry's description and, if Play asks for it,
+  a second video of a backup's notification.
 - **User impact if deferred or interrupted:** A 2.6 GB download takes many
   minutes; if it stopped when the user left the app, the assistant could
   not be set up without keeping the screen on for the whole download.
@@ -161,9 +170,15 @@ Draft answer (the form's exact questions are not public *(unverified)*):
 > own media. This needs broad read access to photos and videos: the Photo
 > Picker returns only items the user selects and cannot list a library to
 > browse. The app never uploads media unless the user picks "upload" to
-> their own server, and never modifies or deletes media. Without the
+> their own server, or turns on phone backup to copy the folders they
+> choose to their own server, and never modifies or deletes media. Without the
 > permission, the tabs show a "allow access" prompt and the rest of the app
 > works. Code: `data/LocalMedia.kt`, `ui/screens/files/PhoneFileSource.kt`.
+
+`ACCESS_MEDIA_LOCATION` (1.6.0, phone backup) has no declaration form
+*(unverified)*: it lets the app read the place already written in the
+person's own photos so a backup keeps it, asked once with its reason first
+and optional (DATA_SAFETY.md, "Note for 1.6.0").
 
 If Play refuses: remove `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO` and
 switch those tabs to the Photo Picker and the folder picker

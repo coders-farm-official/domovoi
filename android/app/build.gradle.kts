@@ -985,6 +985,8 @@ dependencies {
     // Away chat (away/): the Noise handshake's X25519 and ChaCha20-Poly1305
     // (AwayNoise). Its Tor is native/domovoi-tor's Arti library (above).
     implementation(libs.bouncycastle.bcprov)
+    // Phone backup: EXIF onto a HEIC photo's JPEG copy (backup/HeicConvert.kt).
+    implementation(libs.androidx.exifinterface)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

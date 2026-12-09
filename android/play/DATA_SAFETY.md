@@ -68,7 +68,7 @@ Not declared, and why:
 | Documents, letter photos and drafts handed to the home server | Only when the person taps it, and only to the user's own Domovoi server (see "the judgement call"): "ask the home server" for a PDF's text (`POST /api/chat/documents/extract`, read in a temporary folder and kept nowhere), "Use home server" for a long summary (`/api/chat/doc-jobs`, upload deleted once read, text in the server's memory only, 24 hours at most), "a letter for the home server" (`POST /api/chat/letters/read`, read in memory, never written; `assistant/PhoneLetters.kt`), and "send to home" for a draft (one file into the server's Documents → From Chat, `ui/screens/chat/ServerDrafts.kt`). Nothing goes to Coders Farm or a third party. |
 | Documents and sheets edited in the app (2026-10-27) | The app opens the server's own editor page in an in-app page: the page, its fonts and its co-editing traffic all come from the user's own Domovoi server; the household token goes to that page only after the server's identity check, and every request the page makes is checked. Edits are saved to the user's own server. Same judgement call as above: not collected, not shared. Nothing goes to a font service or any other third party. |
 | Voice recordings in room mode, the chat mic, drop-in | Sent only to the user's own Domovoi server (see "the judgement call"). |
-| Photos, videos, music, files | Read on the phone in local mode (`data/LocalMedia.kt`, `ui/screens/files/PhoneFileSource.kt`); uploaded only to the user's own server when the user picks "upload". |
+| Photos, videos, music, files | Read on the phone in local mode (`data/LocalMedia.kt`, `ui/screens/files/PhoneFileSource.kt`); uploaded only to the user's own server when the user picks "upload", or, from 1.6.0, when they turn on phone backup for the folders they choose (see "Note for 1.6.0"). |
 | Camera | QR frames decoded on the phone and dropped (`roommode/RoomScanner.kt`). A photo taken for a phone chat's question (`ui/screens/chat/PhonePhotoButtons.kt`) is held in memory, read by the model on the phone, and discarded from memory after the reply; it is never written to storage, the gallery or another app, and never sent to anyone but the user's own server, and only when the person picks "a letter for the home server" on a phone that can't read photos itself (`PhonePicturesControllerTest` checks nothing of it reaches disk). For a letter, the text read from the photo is kept in that conversation on the phone and deleted with it. |
 | Photos picked for a phone chat | Read through Android's photo picker (no permission), shrunk and read on the phone the same way, never stored, and sent only as the camera row says (a letter, to the user's own server, on a tap); the chat keeps only a "photo" mark (`StoredMessage.photo`). Google's definition counts data sent off the device: none. *(Owner: re-check the form's "Photos" row at v1; conservative reading is "not collected", processed on device only.)* |
 | Device or other IDs | The app's own random device id goes only to the user's server (`data/Prefs.kt`). No advertising ID, no Android ID use for tracking. |
@@ -298,6 +298,45 @@ differently from the others would be inconsistent.
 - [ ] On a real phone, record the flow once (Settings → Phone calendars →
       disclosure → switch → permission prompt) in case a reviewer asks for
       the prominent disclosure.
+
+## Note for 1.6.0: Phone backup
+
+**What it does.** Files (and a card on Home), **off until set up**, only on
+a paired phone that belongs to a person, never on a shared screen. The
+person picks folders (Camera and Screenshots through MediaStore, others
+through the system folder picker); the app then copies those files to the
+**household's own Domovoi server**, one way, on Wi-Fi at home only
+(`/api/phone-backup`, API_REFERENCE §3.13b; `backup/`). HEIC photos also
+get a JPEG copy made on the phone (with the photo's date, camera details
+and place), and a photo edited in place goes as an `-edited` copy. Before
+the first backup the screen says where the files go and that **everyone in
+the household can see them**. Nothing goes to Coders Farm or a third party.
+
+**Photo locations.** New permission `ACCESS_MEDIA_LOCATION` (Android 10+).
+Without it Android removes the place from the photo bytes an app reads, so
+backed-up photos would lose it. It is asked once, when backup starts, after
+the app's own explanation ("Keep where your photos were taken? ... It goes
+only to your home server, and Domovoi never uses it to find where you
+are."), with "Back up without places" as the other answer. It reads only
+the place already written in a photo, never the phone's own location. The
+same rule applies to Files' "upload" of a photo to the house.
+
+**Recommended entries.** Option A, as for every household-server path
+above: **Photos and videos: not declared** (sent only to the user's own
+server, which they run), and **Location: not declared** (a photo's place
+goes inside the photo to the same server; the app never reads the phone's
+location for this). Under Option B, Photos and videos and Approximate/
+Precise location would be declared "collected, not shared, optional, app
+functionality", with the same encryption caveat as calendars.
+
+**Owner checklist (1.6.0):**
+
+- [ ] Add phone backup to `docs/PRIVACY_POLICY.md`, "What goes to your
+      Domovoi server": the chosen folders' files, JPEG copies and edits,
+      with the place in photos when allowed.
+- [ ] Check **Sensitive app permissions** lists nothing for
+      `ACCESS_MEDIA_LOCATION` *(unverified)*.
+- [ ] The dataSync declaration (DECLARATIONS.md §3) now also covers backup.
 
 ## Security practices (shown on the listing)
 
