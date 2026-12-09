@@ -1,0 +1,9 @@
+DomovoiCalls.xcframework (libdomovoi_calls.a) 1.0.0, built by native/domovoi-calls/build-ios.sh
+Xcode: Xcode 26.4 Build version 17E192
+clang: Apple clang version 21.0.0 (clang-2100.0.123.102)
+targets: arm64-apple-ios; arm64 and x86_64 Simulator (one universal Simulator library)
+IPHONEOS_DEPLOYMENT_TARGET: 18.0
+libsodium: 79a59b7a0ace344ccf02e82e8609c88974e76a3b (libsodium 1.0.21 (ISC), the commit sodium-native 5.2.2 builds)
+opus: ddbe48383984d56acd9e1ab6a090c54ca6b735a6 (libopus 1.5.2 (BSD-3-Clause), tag v1.5.2)
+libuv: 5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b (libuv 1.51.0 (MIT), tag v1.51.0)
+libudx: 040a316f300aa47ed5223de53eea91d90d00748b (libudx (Apache-2.0), the commit udx-native 1.22.2 builds)
