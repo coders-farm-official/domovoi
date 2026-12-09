@@ -72,6 +72,9 @@ class FriendHouses(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val api = FriendHousesApi(apiClient)
+
+    /** Photos and files between friend houses (1.6.0). */
+    val shares = FriendSharesApi(apiClient)
     private val notifier = FriendHouseNotifier(ctx)
 
     private val _state = MutableStateFlow(FhGateState())
@@ -79,6 +82,7 @@ class FriendHouses(
 
     private val alerts = FriendHouseAlerts(
         api = api,
+        shareApi = shares,
         store = PrefsFhSeenStore(ctx),
         sink = notifier,
         serverUrl = { prefs.serverUrl.value },
@@ -175,6 +179,14 @@ class FriendHouses(
         if (server.isNotBlank()) notifier.withdraw(serverKey(server), house)
     }
 
+    /** These arrivals were seen on the Shares list: their notifications go
+     *  (the tick learns the rest at its next look). */
+    fun sharesSeen(ids: List<String>) {
+        val server = prefs.serverUrl.value
+        if (server.isBlank()) return
+        ids.filter { FhSharePaths.isShareId(it) }.forEach { notifier.withdraw(serverKey(server), FhNotify.shareTag(it)) }
+    }
+
     /** The background sync's tick (TimerSyncReceiver). Never throws. */
     suspend fun onBackgroundTick(): FhTick =
         alerts.backgroundTick(onLan = runCatching { Discovery.onLan(ctx) }.getOrDefault(false))
@@ -201,9 +213,11 @@ class FriendHouseNotifier(context: Context) : FhSink {
     companion object {
         const val CHANNEL_ID = "friend_houses"
         const val CHANNEL_NAME = "Friend houses"
-        const val CHANNEL_DESCRIPTION = "Messages from friend houses: $FH_DESCRIPTION"
+        const val CHANNEL_DESCRIPTION = "Messages, photos and files from friend houses: $FH_DESCRIPTION"
         const val GROUP = "friend_houses"
         const val PUBLIC_TITLE = "A message from a friend house"
+        /** A share's lock-screen version: no names, no count. */
+        const val SHARE_PUBLIC_TITLE = "Photos or files from a friend house"
         const val ACTION_OPEN = "com.domovoi.app.action.OPEN_FRIEND_HOUSES"
         private const val TAG = "FriendHouseNotifier"
 
@@ -256,7 +270,7 @@ class FriendHouseNotifier(context: Context) : FhSink {
     override fun post(serverKey: String, note: FhNote) {
         // A room shows no household message, whoever asks.
         if (HouseholdLock.roomModeActive || !canPost()) return
-        val public = base().setContentTitle(PUBLIC_TITLE).build()
+        val public = base().setContentTitle(if (note.share) SHARE_PUBLIC_TITLE else PUBLIC_TITLE).build()
         // Plain strings only: no Html, no links, no styled spans.
         val builder = base()
             .setContentTitle(note.title)
@@ -298,10 +312,15 @@ class FriendHouseNotifier(context: Context) : FhSink {
 }
 
 @Serializable
-private data class SeenRecord(val unread: Int = 0, val lastIds: Map<String, Long> = emptyMap())
+private data class SeenRecord(
+    val unread: Int = 0,
+    val lastIds: Map<String, Long> = emptyMap(),
+    val sharesTotal: Int? = null,
+    val shareIds: Set<String> = emptySet(),
+)
 
 /** [FhSeen] per server, in the app's private preferences (the app opts
- *  out of backups). House keys and numbers only: no text. */
+ *  out of backups). House keys, share ids and numbers only: no text. */
 class PrefsFhSeenStore(context: Context) : FhSeenStore {
     private val prefs = context.applicationContext.getSharedPreferences("friend_houses", Context.MODE_PRIVATE)
     private val codec = MapSerializer(String.serializer(), SeenRecord.serializer())
@@ -311,11 +330,12 @@ class PrefsFhSeenStore(context: Context) : FhSeenStore {
         runCatching { json.decodeFromString(codec, prefs.getString(KEY, null) ?: "{}") }.getOrDefault(emptyMap())
 
     override suspend fun read(serverKey: String): FhSeen? =
-        all()[serverKey]?.let { FhSeen(it.unread, it.lastIds) }
+        all()[serverKey]?.let { FhSeen(it.unread, it.lastIds, it.sharesTotal, it.shareIds) }
 
     override suspend fun write(serverKey: String, seen: FhSeen) {
         val ids = seen.lastIds.filterKeys { FhPaths.isHouseKey(it) }
-        val next = all() + (serverKey to SeenRecord(seen.unread, ids))
+        val shares = seen.shareIds.filter { FhSharePaths.isShareId(it) }.toSet()
+        val next = all() + (serverKey to SeenRecord(seen.unread, ids, seen.sharesTotal, shares))
         prefs.edit().putString(KEY, json.encodeToString(codec, next)).apply()
     }
 
