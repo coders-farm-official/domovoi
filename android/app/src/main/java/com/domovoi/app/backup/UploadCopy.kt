@@ -23,6 +23,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileInputStream
 
@@ -65,6 +72,34 @@ internal fun wantsUploadCopy(libraryId: String, head: ByteArray?): Boolean {
 internal fun uploadCopyName(saved: String, existing: Collection<String>): String? =
     copyPath(saved, existing.mapTo(HashSet()) { it.lowercase() } + saved.lowercase())
 
+/** The two names [uploadCopyName] can choose for the original saved as
+ *  [saved]: `IMG_1.jpg`, then `IMG_1.HEIC.jpg`. */
+internal fun uploadCopyCandidates(saved: String): List<String> {
+    val stem = saved.substringBeforeLast('.', saved).ifEmpty { saved }
+    return listOf("$stem.jpg", "$saved.jpg").distinct()
+}
+
+/**
+ * The casings of [names] to ask the house about in one
+ * `POST /api/files/upload-check`: its folders are case-sensitive (a Linux
+ * house), its pairing isn't. Each name as planned, all lower and all upper
+ * case, each with its extension in every casing (`jpg`, `JPG`, `Jpg`, ...).
+ */
+internal fun casingsOf(names: List<String>): List<String> {
+    fun exts(e: String): List<String> = if (e.isEmpty()) listOf("") else exts(e.drop(1)).flatMap {
+        listOf(e[0].lowercaseChar() + it, e[0].uppercaseChar() + it)
+    }
+    val out = LinkedHashSet<String>()
+    names.forEach { n ->
+        val base = n.substringBeforeLast('.', n)
+        val ext = if ('.' in n) n.substringAfterLast('.') else ""
+        listOf(base, base.lowercase(), base.uppercase()).forEach { b ->
+            if (ext.isEmpty()) out += b else exts(ext).distinct().forEach { e -> out += "$b.$e" }
+        }
+    }
+    return out.toList()
+}
+
 /** What the copy step came to, for the toast. */
 sealed interface UploadCopy {
     /** Not a HEIC, or not into Pictures. */
@@ -74,7 +109,8 @@ sealed interface UploadCopy {
     data class Sent(val name: String) : UploadCopy
 
     /** No copy, and why: a [CopyState] / [CopyOutcome.Failed] reason,
-     *  `name_too_long`, or `not_sent` with the house's [detail]. */
+     *  `no_name` (both copy names taken, or too long), or `not_sent` with
+     *  the house's [detail]. */
     data class Missing(val reason: String, val detail: String? = null) : UploadCopy
 }
 
@@ -85,7 +121,7 @@ internal fun uploadCopyText(copy: UploadCopy): String? = when (copy) {
     is UploadCopy.Missing -> when (copy.reason) {
         CopyState.NEEDS_ANDROID_9 -> "as HEIC only (a JPEG copy needs Android 9 or newer)"
         CopyState.NO_DECODER -> "as HEIC only (this phone can't convert HEIC photos)"
-        "name_too_long" -> "without a JPEG copy (its name is too long for one)"
+        "no_name" -> "without a JPEG copy (there's no free name for one beside it)"
         "not_sent" -> "but its JPEG copy didn't upload" + (copy.detail?.let { " ($it)" } ?: "")
         else -> "without a JPEG copy (this phone couldn't convert it)"
     }
@@ -166,18 +202,39 @@ internal suspend fun sendCopyBeside(
     copies.unavailable?.let { return@withContext UploadCopy.Missing(it) }
     val saved = original.path
     // The names already there with the original's stem (any case), for the
-    // fallback. A folder that can't be read: the house still never
-    // overwrites, it keeps both under a "(1)" name.
+    // fallback, named from what the house saved the photo as ("IMG_1 (1).HEIC"
+    // gets "IMG_1 (1).jpg"). A folder that can't be read: the house still
+    // never overwrites, it keeps both under a "(1)" name.
     val stem = saved.substringBeforeLast('.', saved).ifEmpty { saved }
-    val existing = try {
+    val existing = HashSet<String>()
+    try {
         api.get(filesBrowseQueryPath(libraryId, folder, deviceId, q = stem) + "&limit=$SERVER_MAX_PAGE")
-            .decode<FileBrowse>().entries.map { it.name }
+            .decode<FileBrowse>().entries.mapTo(existing) { it.name }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        emptyList()
+        // Read below by name instead.
     }
-    val name = uploadCopyName(saved, existing) ?: return@withContext UploadCopy.Missing("name_too_long")
+    // The search above sees one page of names; every casing of the two
+    // planned names is asked about directly as well, in one call.
+    try {
+        val reply = api.post(
+            "/api/files/upload-check",
+            buildJsonObject {
+                put("library_id", libraryId)
+                put("path", folder)
+                put("device_id", deviceId)
+                put("rel_paths", buildJsonArray { casingsOf(uploadCopyCandidates(saved)).forEach { add(it) } })
+            },
+        )
+        ((reply as? JsonObject)?.get("existing") as? JsonArray)
+            ?.mapNotNullTo(existing) { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // An older house, or a refusal: the browse's names stand.
+    }
+    val name = uploadCopyName(saved, existing) ?: return@withContext UploadCopy.Missing("no_name")
     temps.use { tmp ->
         val made = pictureConversionLock.withLock { copies.make(original, original = true, out = tmp) }
         if (made is CopyOutcome.Failed) return@use UploadCopy.Missing(made.reason)

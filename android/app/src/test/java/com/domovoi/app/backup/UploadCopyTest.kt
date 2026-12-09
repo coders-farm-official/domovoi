@@ -88,10 +88,7 @@ class UploadCopyTest {
             "uploaded \"IMG_1.HEIC\" to Pictures / 2024 as HEIC only (a JPEG copy needs Android 9 or newer)",
             uploadDoneText("IMG_1.HEIC", dest, ok, UploadCopy.Missing(CopyState.NEEDS_ANDROID_9)),
         )
-        assertEquals(
-            "with a JPEG copy, never a word about it otherwise",
-            null, uploadCopyText(UploadCopy.NotNeeded),
-        )
+        assertNull("not a HEIC into Pictures: nothing said about copies", uploadCopyText(UploadCopy.NotNeeded))
         assertEquals("without a JPEG copy (this phone couldn't convert it)", uploadCopyText(UploadCopy.Missing("damaged")))
         assertEquals("as HEIC only (this phone can't convert HEIC photos)", uploadCopyText(UploadCopy.Missing(CopyState.NO_DECODER)))
         assertTrue(uploadCopyText(UploadCopy.Missing("not_sent", "upload failed: disk full"))!!.contains("disk full"))
@@ -111,6 +108,13 @@ class UploadCopyTest {
 
     private val original = PhoneFile("IMG_1.HEIC", -1, null, "content://media/1", media = true)
 
+    private fun checked(vararg existing: String) = MockResponse().setBody(
+        buildJsonObject {
+            put("existing", buildJsonArray { existing.forEach { add(it) } })
+            put("refused", buildJsonObject { })
+        }.toString(),
+    )
+
     private fun browse(vararg names: String) = MockResponse().setBody(
         buildJsonObject {
             put("library_id", "core:pictures")
@@ -120,6 +124,7 @@ class UploadCopyTest {
 
     @Test fun theCopyGoesBesideTheOriginalAsAJpeg() = runBlocking {
         server.enqueue(browse("IMG_1.HEIC"))
+        server.enqueue(checked())
         server.enqueue(MockResponse().setBody("""{"saved":["IMG_1.jpg"],"skipped":[],"reindex_triggered":false}"""))
         val temps = CopyTemps(tmp.newFolder())
         val copies = FakeCopies()
@@ -128,6 +133,11 @@ class UploadCopyTest {
         assertEquals(1, copies.made)
         val look = server.takeRequest()
         assertTrue(look.path!!, look.path!!.startsWith("/api/files/browse?") && look.path!!.contains("&limit=200"))
+        val check = server.takeRequest()
+        assertEquals("/api/files/upload-check", check.path)
+        val asked = check.body.readUtf8()
+        listOf("IMG_1.jpg", "IMG_1.JPG", "img_1.jpg", "IMG_1.HEIC.jpg", "img_1.heic.JPG").forEach { assertTrue(it, "\"$it\"" in asked) }
+        assertTrue(asked, "\"library_id\":\"core:pictures\"" in asked && "\"path\":\"2024\"" in asked)
         val up = server.takeRequest()
         assertEquals("/api/files/upload", up.path)
         val text = up.body.readUtf8()
@@ -141,15 +151,18 @@ class UploadCopyTest {
 
     @Test fun aRealJpegOfThatNameMeansTheFallback() = runBlocking {
         server.enqueue(browse("IMG_1.HEIC", "IMG_1.JPG"))
+        server.enqueue(checked("IMG_1.JPG"))
         server.enqueue(MockResponse().setBody("""{"saved":["IMG_1.HEIC.jpg"],"skipped":[]}"""))
         val r = sendCopyBeside(api, "phone-123", CopyTemps(tmp.newFolder()), FakeCopies(), "core:pictures", "", original)
         assertEquals(UploadCopy.Sent("IMG_1.HEIC.jpg"), r)
+        server.takeRequest()
         server.takeRequest()
         assertTrue(server.takeRequest().body.readUtf8().contains("filename=\"IMG_1.HEIC.jpg\""))
     }
 
     @Test fun aFolderThatCantBeReadStillGetsTheCopy() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setBody("""{"saved":["IMG_1.jpg"],"skipped":[]}"""))
         val r = sendCopyBeside(api, "phone-123", CopyTemps(tmp.newFolder()), FakeCopies(), "core:pictures", "", original)
         assertEquals(UploadCopy.Sent("IMG_1.jpg"), r)
@@ -163,21 +176,72 @@ class UploadCopyTest {
 
     @Test fun aPhotoThatWontConvertSendsNoCopy() = runBlocking {
         server.enqueue(browse("IMG_1.HEIC"))
+        server.enqueue(checked())
         val copies = FakeCopies().apply { failWith = "damaged" }
         val temps = CopyTemps(tmp.newFolder())
         val r = sendCopyBeside(api, "phone-123", temps, copies, "core:pictures", "", original)
         assertEquals(UploadCopy.Missing("damaged"), r)
-        assertEquals("only the folder was read", 1, server.requestCount)
+        assertEquals("only the folder was read and the names checked", 2, server.requestCount)
         assertEquals(0, temps.count())
     }
 
     @Test fun aCopyTheHouseRefusesIsSaidNotThrown() = runBlocking {
         server.enqueue(browse("IMG_1.HEIC"))
+        server.enqueue(checked())
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"detail":"no files saved"}"""))
         val temps = CopyTemps(tmp.newFolder())
         val r = sendCopyBeside(api, "phone-123", temps, FakeCopies(), "core:pictures", "", original)
         assertTrue(r.toString(), r is UploadCopy.Missing && r.reason == "not_sent" && r.detail!!.contains("no files saved"))
         assertEquals(0, temps.count())
+    }
+
+    /** The browse's one page can miss a name; the house's own upload-check
+     *  of every casing catches it (its folders are case-sensitive, its
+     *  pairing isn't). */
+    @Test fun aNameOnlyTheUploadCheckSeesStillMeansTheFallback() = runBlocking {
+        server.enqueue(browse())
+        server.enqueue(checked("img_1.JPG"))
+        server.enqueue(MockResponse().setBody("""{"saved":["IMG_1.HEIC.jpg"],"skipped":[]}"""))
+        val r = sendCopyBeside(api, "phone-123", CopyTemps(tmp.newFolder()), FakeCopies(), "core:pictures", "", original)
+        assertEquals(UploadCopy.Sent("IMG_1.HEIC.jpg"), r)
+    }
+
+    /** The photo renamed by the house ("IMG_1 (1).HEIC") names its copy. */
+    @Test fun theCopyIsNamedFromTheNameTheHouseGaveThePhoto() = runBlocking {
+        server.enqueue(browse("IMG_1.HEIC", "IMG_1.jpg", "IMG_1 (1).HEIC"))
+        server.enqueue(checked())
+        server.enqueue(MockResponse().setBody("""{"saved":["IMG_1 (1).jpg"],"skipped":[]}"""))
+        val renamed = original.copy(path = "IMG_1 (1).HEIC")
+        val r = sendCopyBeside(api, "phone-123", CopyTemps(tmp.newFolder()), FakeCopies(), "core:pictures", "", renamed)
+        assertEquals(UploadCopy.Sent("IMG_1 (1).jpg"), r)
+        server.takeRequest()
+        val asked = server.takeRequest().body.readUtf8()
+        assertTrue(asked, "\"IMG_1 (1).jpg\"" in asked && "\"IMG_1 (1).HEIC.jpg\"" in asked)
+        assertTrue(server.takeRequest().body.readUtf8().contains("filename=\"IMG_1 (1).jpg\""))
+    }
+
+    @Test fun everyCasingOfThePlannedNamesIsAsked() {
+        assertEquals(listOf("IMG_1.jpg", "IMG_1.HEIC.jpg"), uploadCopyCandidates("IMG_1.HEIC"))
+        val c = casingsOf(listOf("IMG_1.jpg"))
+        assertEquals("3 stems × 8 extension casings, less the repeats", setOf("IMG_1", "img_1"), c.map { it.substringBeforeLast('.') }.toSet())
+        assertEquals(16, c.size)
+        listOf("IMG_1.jpg", "IMG_1.JPG", "IMG_1.Jpg", "IMG_1.jpG", "img_1.jpg", "img_1.JPG").forEach { assertTrue(it, it in c) }
+        assertEquals(c.size, c.distinct().size)
+        assertTrue("well under upload-check's 5000", casingsOf(uploadCopyCandidates("a-long-photo-name.HEIC")).size <= 48)
+    }
+
+    /** `/api/files/upload-stream` answers `saved` as ONE path string (the
+     *  iPhone read it as nothing): the parsers take that shape too. */
+    @Test fun aSavedPathStringReadsAsOneSavedFile() {
+        val stream = buildJsonObject { put("saved", "2024/IMG_1 (1).HEIC"); put("replaced", false); put("bytes", 12) }
+        assertEquals(UploadResult(saved = 1, skipped = 0, reindexTriggered = false), com.domovoi.app.net.parseUploadReply(stream))
+        assertEquals(listOf("IMG_1 (1).HEIC"), savedNames(stream))
+        val skipped = buildJsonObject { put("saved", ""); put("skipped", "already there") }
+        assertEquals(UploadResult(saved = 0, skipped = 1, reindexTriggered = false), com.domovoi.app.net.parseUploadReply(skipped))
+        assertEquals(emptyList<String>(), savedNames(skipped))
+        // The two shapes this app's doors answer today.
+        assertEquals(1, com.domovoi.app.net.parseUploadReply(buildJsonObject { put("saved", buildJsonArray { add("IMG_1 (1).HEIC") }) }).saved)
+        assertEquals(3, com.domovoi.app.net.parseUploadReply(buildJsonObject { put("saved", 3) }).saved)
     }
 
     private fun avif(): ByteArray = byteArrayOf(0, 0, 0, 0x18) + "ftypavif".toByteArray() + ByteArray(8)

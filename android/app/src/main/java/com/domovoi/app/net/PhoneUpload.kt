@@ -113,20 +113,30 @@ internal suspend fun uploadStream(
 }
 
 /**
- * Both doors' replies as one [UploadResult]: `/api/files/upload` lists the
- * saved names, `/api/music/library/upload` counts them (and lists them under
- * `files`). Skipped is a list on both.
+ * The house's upload replies as one [UploadResult], whichever shape `saved`
+ * takes: `/api/files/upload` lists the saved names, `/api/music/library/upload`
+ * counts them (and lists them under `files`), and `/api/files/upload-stream`
+ * (not used by this app today) answers ONE path string, `""` when skipped.
+ * Skipped is a list on the first two and a reason string on the third.
  */
 internal fun parseUploadReply(reply: JsonElement): UploadResult {
     val obj = reply as? JsonObject ?: JsonObject(emptyMap())
     val saved = when (val s = obj["saved"]) {
         is JsonArray -> s.size
-        is JsonPrimitive -> s.intOrNull ?: 0
+        is JsonPrimitive -> when {
+            s.isString -> if (s.content.isNotBlank()) 1 else 0
+            else -> s.intOrNull ?: 0
+        }
+        else -> 0
+    }
+    val skipped = when (val k = obj["skipped"]) {
+        is JsonArray -> k.size
+        is JsonPrimitive -> if (k.isString && k.content.isNotBlank()) 1 else 0
         else -> 0
     }
     return UploadResult(
         saved = saved,
-        skipped = (obj["skipped"] as? JsonArray)?.size ?: 0,
+        skipped = skipped,
         reindexTriggered = obj["reindex_triggered"]?.jsonPrimitive?.booleanOrNull ?: false,
     )
 }
@@ -209,14 +219,17 @@ internal suspend fun sendContentUri(
 }
 
 /**
- * The names `/api/files/upload` saved, in order: its `saved` list (each
- * name as stored, deduped: `IMG_1 (1).HEIC`). Empty for the music door,
- * which counts them, and for an older reply.
+ * The names the house saved, in order, as stored (deduped: `IMG_1 (1).HEIC`):
+ * `/api/files/upload`'s `saved` list of names, or `/api/files/upload-stream`'s
+ * one path string (its last segment; none when `""`). Empty for the music
+ * door, which counts them, and for an older reply.
  */
 internal fun savedNames(reply: JsonElement): List<String> =
-    ((reply as? JsonObject)?.get("saved") as? JsonArray)
-        ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-        ?: emptyList()
+    when (val s = (reply as? JsonObject)?.get("saved")) {
+        is JsonArray -> s.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        is JsonPrimitive -> listOfNotNull(s.takeIf { it.isString }?.content?.substringAfterLast('/')?.takeIf { it.isNotBlank() })
+        else -> emptyList()
+    }.map { it.substringAfterLast('/') }.filter { it.isNotBlank() }
 
 /**
  * Which phone uploads are running, and how far each has got: a whole percent,

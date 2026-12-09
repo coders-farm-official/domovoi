@@ -137,10 +137,8 @@ internal suspend fun uploadFiles(
         throw e
     }
     val obj = res as? JsonObject ?: JsonObject(emptyMap())
-    UploadResult(
-        saved = (obj["saved"] as? JsonArray)?.size ?: 0,
-        skipped = (obj["skipped"] as? JsonArray)?.size ?: 0,
-        reindexTriggered = obj["reindex_triggered"]?.jsonPrimitive?.booleanOrNull ?: false,
+    // `saved` read in every shape the house answers (parseUploadReply).
+    parseUploadReply(res).copy(
         firstSkipped = ((obj["skipped"] as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.contentOrNull,
     )
 }
