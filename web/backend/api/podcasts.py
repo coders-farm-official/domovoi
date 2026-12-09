@@ -116,9 +116,12 @@ def _safe_episode_path(file_path: str) -> Path:
     try:
         target.relative_to(base)
     except ValueError:
+        # The stored path is the server's own folder layout: the log has it,
+        # the answer does not (R8-MAIN151-1).
+        log.warning("refusing podcast episode file %r: not inside PODCASTS_DIR", file_path)
         raise HTTPException(
             status_code=400,
-            detail=f"refusing to serve {file_path!r}: not inside PODCASTS_DIR",
+            detail="That episode's file is not inside the Podcasts folder.",
         )
     if not target.is_file():
         raise HTTPException(status_code=404, detail="episode file missing on disk")

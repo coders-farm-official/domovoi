@@ -230,7 +230,11 @@ Credentialed cross-origin requests are allowed only from a LAN host on
 * Standard errors are FastAPI-shaped: `{"detail": "<message>"}` with an
   appropriate 4xx/5xx status.
 * Request-validation failures return `422` with FastAPI's structured
-  `{"detail": [{loc, msg, type}, ...]}` list.
+  `{"detail": [{loc, msg, type}, ...]}` list, on both processes. The value
+  that was sent (pydantic's `input`) and its `ctx` are left out, so a
+  refusal never repeats what was posted (a too-short password, a secret in
+  the wrong shape); a hand-written refusal names neither the value sent nor
+  a server folder.
 * Plugin install/lifecycle errors return `422` with a typed envelope:
   `{"detail": {"error": {"code": "<machine_code>", "message": "...", "details": {...}}}}`.
 * **The container guard's freeze.** While a tamper incident is open

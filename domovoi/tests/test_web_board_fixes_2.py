@@ -2,8 +2,8 @@
 
 * F-034: a document path that climbs out of the Documents folder
   ("..%2Fx" on /api/documents/raw) was refused with a message naming the
-  server's absolute Documents path. It names only the path that was sent;
-  the log keeps the folder.
+  server's absolute Documents path. It names neither the folder nor the
+  path that was sent (R8-MAIN151-1); the log keeps both.
 * The document editor's close logged React's "unmount a root while
   rendering": the overlay destroys its editor from an effect cleanup and
   the editor unmounted its own root right there. It is marked dead at once
@@ -37,9 +37,11 @@ def test_a_path_out_of_documents_never_names_the_folder(monkeypatch, tmp_path, c
             documents._safe_target("../x")
     assert e.value.status_code == 400
     detail = str(e.value.detail)
-    assert "'../x'" in detail and "Documents folder" in detail
+    assert "Documents folder" in detail
+    assert "../x" not in detail                           # not what was sent
     assert str(home) not in detail and "private-home" not in detail
     assert "private-home" in caplog.text                  # the log keeps it
+    assert "'../x'" in caplog.text
 
 
 def test_a_path_inside_documents_still_resolves(monkeypatch, tmp_path) -> None:

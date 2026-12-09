@@ -6842,6 +6842,16 @@ The plugin-install proxy also refuses a body over 64 MB (`413`) rather than
 buffering it, since the core — not this process — is what decides whether
 the caller may install anything.
 
+**A refusal never repeats what was sent.** On both processes a `422` for a
+body or query in the wrong shape keeps where and why (`loc`, `msg`, `type`)
+and leaves out the value itself (pydantic's `input`, and its `ctx`): a
+too-short new admin password, or a secret posted in the wrong shape, does
+not come back in the answer, and so never reaches a toast, the browser
+console or a proxy that logs bodies. The hand-written refusals say what is
+wrong in words, without the value sent or a server folder (a document path
+outside the Documents folder, a podcast file outside the Podcasts folder, an
+unknown board or microphone on a satellite card); the log keeps the detail.
+
 ## HARDENING BACKLOG — deferred in v1, on purpose
 
 These are not oversights; they're documented scope decisions. Plain
