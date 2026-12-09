@@ -31,6 +31,7 @@ import com.domovoi.app.player.SessionMedia
 import com.google.common.util.concurrent.FutureCallback
 import com.google.common.util.concurrent.Futures
 import java.util.concurrent.Executor
+import kotlinx.coroutines.launch
 
 /** What the widget's tap asks MainActivity for: the full player (DockedPlayer). */
 const val PLAYER_ROUTE = "player"
@@ -112,8 +113,15 @@ object NowPlayingWidgets {
         started = true
         appContext = context.applicationContext
         HouseholdLock.onChange { refreshSoon() }
+        // The queue cleared, the player closed, a cast started or ended:
+        // redrawn even with no media session to say so (160-0021 F2).
+        val controller = (context.applicationContext as DomovoiApplication).container.player
+        watch.launch { NowPlayingSource.loadedChanges(controller).collect { refreshSoon() } }
         refreshSoon()
     }
+
+    /** Where [start] follows the phone's player; lives as long as the app. */
+    private val watch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
     /** PlaybackService: its session now holds [player] (null: the service is
      *  going). */
@@ -314,8 +322,11 @@ object NowPlayingWidgets {
         }
         rv.setTextViewText(R.id.now_playing_title, title)
         if (small) {
-            // Small: the art and play/pause; the words only when there is no item.
-            rv.setViewVisibility(R.id.now_playing_title, if (notice != null) View.VISIBLE else View.GONE)
+            // Small: the art and play/pause. With no item, the words and a
+            // small note in the art's place, centred: drawn over the art,
+            // the words covered its placeholder (160-0021 F4).
+            rv.setViewVisibility(R.id.now_playing_art, if (notice == null) View.VISIBLE else View.GONE)
+            rv.setViewVisibility(R.id.now_playing_notice, if (notice != null) View.VISIBLE else View.GONE)
             slot(context, rv, R.id.now_playing_main, null, null, view.main)
             return rv
         }
@@ -363,13 +374,9 @@ object NowPlayingWidgets {
         WidgetControl.SkipForward -> R.drawable.now_playing_widget_forward
     }
 
-    /** The seconds a skip moves: the session's own (SessionMedia), so the
+    /** The seconds a skip moves ([NowPlayingModel.skipSeconds]), so the
      *  button says what it does. */
-    private fun secondsOf(control: WidgetControl): Int? = when (control) {
-        WidgetControl.SkipBack -> (SessionMedia.SKIP_BACK_MS / 1000).toInt()
-        WidgetControl.SkipForward -> (SessionMedia.SKIP_FORWARD_MS / 1000).toInt()
-        else -> null
-    }
+    private fun secondsOf(control: WidgetControl): Int? = NowPlayingModel.skipSeconds(control)
 
     private fun describe(context: Context, control: WidgetControl): String = when (control) {
         WidgetControl.Play -> context.getString(R.string.now_playing_play)

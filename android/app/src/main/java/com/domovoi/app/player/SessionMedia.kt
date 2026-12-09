@@ -15,18 +15,36 @@ import androidx.media3.common.Player
  *  - the media item's metadata: the title, the line under it (the artist,
  *    the book's author, the episode's show, "live radio" under a station's
  *    name), the artwork when there is some, and what kind of media it is;
- *  - the controls: a book or a podcast episode gets skip back [SKIP_BACK_MS]
- *    and forward [SKIP_FORWARD_MS] (the web player's spoken-audio skips,
- *    music_player_panel.jsx) as buttons of their own; a station is live, so
+ *  - the controls: a book or a podcast episode gets skip back and forward
+ *    as buttons of their own ([skipBackMs], [SKIP_FORWARD_MS]: a book 30 s
+ *    each way, an episode back 15 and forward 30); a station is live, so
  *    nothing that seeks is offered — no seek bar, no skips, and no previous
  *    (it would only restart the stream) unless something is queued before it.
  */
 internal object SessionMedia {
-    /** Skip back: the web's smaller spoken-audio skip. */
+    /** Skip back for a podcast episode: the web's smaller spoken-audio skip
+     *  (music_player_panel.jsx). */
     const val SKIP_BACK_MS = 15_000L
 
-    /** Skip forward: the web's larger one, as podcast players do. */
+    /** Skip back for a book: as far as forward (the owner's spec,
+     *  2026-12-04: back 30, forward 30). */
+    const val BOOK_SKIP_BACK_MS = 30_000L
+
+    /** Skip forward, for both: the web's larger one, as podcast players do. */
     const val SKIP_FORWARD_MS = 30_000L
+
+    /** How far skip back goes for [item]: [BOOK_SKIP_BACK_MS] for a book,
+     *  else [SKIP_BACK_MS]. The notification, the lock screen and the
+     *  home-screen widget all skip by this. */
+    fun skipBackMs(item: PlayItem?): Long =
+        if (item?.kind == PlayKind.Audiobook) BOOK_SKIP_BACK_MS else SKIP_BACK_MS
+
+    /** The whole seconds [button] moves for [item]: what its icon and its
+     *  spoken name say. */
+    fun skipSeconds(button: Button, item: PlayItem?): Int = when (button) {
+        Button.SkipBack -> (skipBackMs(item) / 1000).toInt()
+        Button.SkipForward -> (SKIP_FORWARD_MS / 1000).toInt()
+    }
 
     /** The session commands behind the two skip buttons (PlaybackService). */
     const val ACTION_SKIP_BACK = "com.domovoi.app.player.SKIP_BACK"
