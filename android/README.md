@@ -77,6 +77,7 @@ a 64-bit process whose class loader finds `liblitertlm_jni.so`).
 | `libandroidx.graphics.path.so`, `libdatastore_shared_counter.so` | yes | yes | yes | yes | AndroidX |
 | `libimage_processing_util_jni.so`, `libsurface_util_jni.so` (room mode's QR scanner) | yes | yes | yes | yes | CameraX 1.4.2 |
 | `libdomovoi_tor.so` (chat from away's Tor: Arti) | yes | yes | yes | yes | built from `../native/domovoi-tor/`; the build fetches the published copy and checks its SHA-256 (`domovoiTorLibs`), or takes a local build with `-Pdomovoi.tor.fromSource` |
+| `libdomovoi_calls.so` (calls from away: the direct link and Opus) | yes | yes | yes | yes | built from `../native/domovoi-calls/`; not published yet, so packaged only with `-Pdomovoi.calls.fromSource` (a local build, checked against `native/domovoi-calls/SHA256SUMS`); once published, fetched and checked like Tor's (`domovoiCallsLibs`) |
 
 **16 KB pages.** Every 64-bit library is built with 16 KB aligned LOAD
 segments and stored uncompressed at a 16 KB offset in the APK, so it maps

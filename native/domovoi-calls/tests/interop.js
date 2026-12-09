@@ -249,6 +249,25 @@ async function main () {
 
   console.log(`house: fh_direct link.js + call.js + opus.js (${opus.version()})`)
 
+  if (process.env.INTEROP_JNI) {
+    // A peer driving the Android app's JNI binding (NativeCalls): the link
+    // and the codec through it, against the house.
+    for (const step of ['punch', 'dial']) {
+      const r = await run(`jni ${step}`, { mode: 'raw', step, seconds: 3 })
+      results.push(r)
+      console.log(`peer: ${r.version}`)
+      check(r.phone && r.phone.connected && r.house.connected && r.phone.pq === 1 && r.house.pq === true, `jni/${step}: connects through NativeCalls, psk mixed in (${r.phone && r.phone.ms} ms, ${r.phone && r.phone.result_step})`)
+      check(r.phone.audio > 100 && r.phone.bad === 0 && r.house.counts.received > 100 && r.house.counts.bad === 0 && r.house.counts.decodeErrors === 0,
+        `jni/${step}: Opus both ways through nativeLinkSend/Recv and nativeOpus* (phone heard ${r.phone.audio}, house ${r.house.counts.received})`)
+    }
+    const r = await run('jni wrong psk', { mode: 'raw', step: 'punch', seconds: 1, wrongPsk: true })
+    check(r.phone && !r.phone.connected && r.phone.reason_text === 'failed', `jni: a wrong psk fails (${r.phone && r.phone.reason_text})`)
+    const s = await stunRun()
+    check(s.answer.stun === 0 && s.answer.port > 0, `jni: nativeLinkStun (${s.answer.address}:${s.answer.port}; ${s.first.own} own addresses)`)
+    console.log('all interop checks passed')
+    return
+  }
+
   // 1. The full call, punch: dc_call on the phone, CallSession at the house;
   //    one packet lost each way, recovered from the next one's FEC.
   let r = await run('call punch, psk, a packet lost each way', { mode: 'call', step: 'punch', seconds: 5, dropFromPhone: 80, dropToPhone: 80 })

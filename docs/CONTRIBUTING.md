@@ -757,6 +757,20 @@ domovoi-models release, which the owner approves first.
 [native/domovoi-tor/README.md](../native/domovoi-tor/README.md) has the
 pins and the steps.
 
+**Calls from away's native library** (`native/domovoi-calls`, 1.6.0) is
+C both apps share: the phone's side of the house helper's direct link
+(UDX, secret-stream's Noise XX with the call's psk) and libopus 1.5.2,
+built from four pinned git submodules (libsodium, libopus, libuv, libudx;
+`git submodule update --init native/domovoi-calls`). Its binaries follow
+the same release rule as Tor's (Gradle's `domovoiCallsLibs`, SwiftPM's
+`ios/Vendor/domovoi-calls`), but aren't published yet: until then the
+Android build packages it only with `-Pdomovoi.calls.fromSource` and the
+iPhone's only with `DOMOVOI_CALLS_XCFRAMEWORK`. A change to it means
+`bash native/domovoi-calls/tests/interop.sh` (the house's own helper code
+against it), both platforms rebuilt with `--install`, and a new release.
+[native/domovoi-calls/README.md](../native/domovoi-calls/README.md) has
+the pins and the steps.
+
 Printing and scanning (`domovoi/printing/`, 2026-10-21) is Domovoi's own
 IPP, PWG Raster/URF, mDNS and eSCL code, plus two permissive libraries,
 each checked from its licence files: **pypdfium2** (Apache-2.0 or

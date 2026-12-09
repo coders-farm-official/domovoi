@@ -31,7 +31,7 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None or not (REPO / ".git"
 def _pins() -> dict[str, tuple[str, str]]:
     """name -> (repository, commit), as sources.sh's DC_PINS has them."""
     text = SOURCES.read_text(encoding="utf-8")
-    block = text[text.index("DC_PINS=(") : text.index(")", text.index("DC_PINS=("))]
+    block = text[text.index("DC_PINS=(") : text.index("\n)\n", text.index("DC_PINS=("))]
     pins = {}
     for name, url, commit, _what in re.findall(r'"([^|"]+)\|([^|"]+)\|([0-9a-f]{40})\|([^"]*)"', block):
         pins[name] = (url, commit)

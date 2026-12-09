@@ -4,7 +4,13 @@
 # (domovoi/fh_direct: link.js, pq.js, probe.js, call.js, opus.js and the
 # house's opus.wasm) on loopback. tests/interop.js says what it checks.
 #
-#   bash native/domovoi-calls/tests/interop.sh [--modules-tar TAR]
+#   bash native/domovoi-calls/tests/interop.sh [--modules-tar TAR] [--peer CMD]
+#
+# --peer CMD runs the phone's side through CMD (same arguments and output as
+# dc-peer) instead of this machine's build: tests/simulator.sh and
+# tests/emulator.sh use it to run the iPhone and Android builds in the iOS
+# Simulator and on an Android emulator. INTEROP_NAT=1 (the peer reaches the
+# house through a NAT) and INTEROP_JNI=1 (the peer is JniPeer) pass through.
 #
 # The helper runs from a scratch copy of domovoi/fh_direct (never the repo
 # tree). Its node_modules come from:
@@ -25,9 +31,11 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 repo=$(cd "$here/../.." && pwd -P)
 die() { echo "interop.sh: $*" >&2; exit 1; }
 tar_file=
+peer=
 while [ $# -gt 0 ]; do
   case $1 in
     --modules-tar) tar_file=$2; shift 2 ;;
+    --peer) peer=$2; shift 2 ;;
     *) die "unknown argument $1" ;;
   esac
 done
@@ -54,6 +62,9 @@ else
 fi
 [ -f "$fh/node_modules/.libopus/opus.wasm" ] || die "no opus.wasm in the helper's node_modules"
 
-bash "$here/build-host.sh"
+if [ -z "$peer" ]; then
+  bash "$here/build-host.sh"
+  peer=$here/target/host/dc-peer
+fi
 cd "$work"
-node "$here/tests/interop.js" "$fh" "$here/target/host/dc-peer"
+node "$here/tests/interop.js" "$fh" "$peer"
