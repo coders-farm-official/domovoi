@@ -484,3 +484,39 @@ def test_the_from_name_keeps_to_the_length_limit() -> None:
         assert "(from The ffffffff" in got                                   # some of the friend stays
     got = sl.accepted_name("Camping", long_friend)
     assert got.startswith("Camping (from The f") and len(got) == core_lists.NAME_MAX
+
+
+# R8-MAIN151-4: the title passed the wake filter whole; the "(from ...)"
+# name cuts it, and the cut can end on the phrase ("hey jarviso" here, a
+# piece of "hey jarvisographer"). The stored name is filtered after the cut.
+_CUT_ON_PHRASE = ("a" * 30 + " hey jarvisographer and more words here")[:60]
+
+
+def _speaks_the_phrase(name: str) -> bool:
+    return "jarvi" in name.lower()
+
+
+async def test_a_composed_name_is_filtered_after_the_cut(house) -> None:
+    phrases = await fm.wake_phrases()
+    assert fm.safe_to_say(_CUT_ON_PHRASE, phrases, limit=10_000) == _CUT_ON_PHRASE  # passes whole
+    for friend, n in (("The Smiths", 1), ("The Smiths", 2), ("The " + "f" * 70, 1), ("The " + "f" * 70, 12)):
+        raw = sl.accepted_name(_CUT_ON_PHRASE, friend, n)
+        got = await sl._safe_name(raw, phrases)
+        assert not _speaks_the_phrase(got) and got and len(got) <= core_lists.NAME_MAX
+        assert "(from The" in got and (got.endswith(f") {n}") if n > 1 else got.endswith(")"))
+        # Settled: neither the cut nor the filter changes it again.
+        assert await sl._safe_name(got, phrases) == got
+    assert _speaks_the_phrase(sl.accepted_name(_CUT_ON_PHRASE, "The Smiths"))      # the bug's shape
+
+
+async def test_an_accepted_name_taken_here_never_ends_on_the_wake_phrase(house) -> None:
+    await _fresh_house_lists()
+    await _list(_CUT_ON_PHRASE)                                  # the first accept's name, taken
+    space_id, _ = await _offer_named(house, _CUT_ON_PHRASE)
+    made = await sl.accept(space_id.hex())
+    assert not _speaks_the_phrase(made["name"]) and "(from The Smiths)" in made["name"]
+    # And the " 2" form: the composed name is taken too.
+    space2, _ = await _offer_named(house, _CUT_ON_PHRASE)
+    made2 = await sl.accept(space2.hex())
+    assert made2["name"] == made["name"] + " 2" and not _speaks_the_phrase(made2["name"])
+    assert all(not _speaks_the_phrase(x) for x in await _names() if x != _CUT_ON_PHRASE)

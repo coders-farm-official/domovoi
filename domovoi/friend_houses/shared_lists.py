@@ -422,6 +422,24 @@ def accepted_name(title: str, friend: str, n: int = 1) -> str:
     return f"{title} (from {friend}){num}"
 
 
+async def _safe_name(name: str, phrases: list[str] | None = None) -> str:
+    """A composed list name as this house stores it, and later says it
+    ("what lists do I have" speaks names as stored): cut to the name limit
+    FIRST, then filtered, and again until neither changes it, so no cut can
+    end the name on a wake phrase the filter saw as part of a longer word
+    (R8-MAIN151-4). Empty when nothing survives."""
+    from domovoi.friend_houses import messages
+
+    phrases = phrases if phrases is not None else await messages.wake_phrases()
+    for _ in range(8):
+        cut = " ".join(str(name).split())[:core_lists.NAME_MAX].strip()
+        cleaned = " ".join(messages.safe_to_say(cut, phrases, limit=10_000).split())
+        if cleaned == cut:
+            return cleaned
+        name = cleaned
+    return ""
+
+
 async def _create_accepted(s, name: str | None, title: str, friend: str) -> core_lists.ListRow:
     """The new list for an accepted share. A name the admin chose is used
     as is (a clash is theirs to see). The friend's own name for it, when
@@ -438,9 +456,16 @@ async def _create_accepted(s, name: str | None, title: str, friend: str) -> core
         if e.code != "name_taken":
             raise
         first = e
+    from domovoi.friend_houses import messages
+
+    phrases = await messages.wake_phrases()
     for n in range(1, _SAME_NAME_TRIES + 1):
+        # The title was filtered whole; the composed name cuts it, so it is
+        # filtered again here, after the cut (R8-MAIN151-4).
+        safe = (await _safe_name(accepted_name(title, friend, n), phrases)
+                or accepted_name("A shared list", "a friend", n))
         try:
-            return await core_lists.create_list(s, accepted_name(title, friend, n))
+            return await core_lists.create_list(s, safe)
         except core_lists.ListError as e:
             if e.code != "name_taken":
                 raise
