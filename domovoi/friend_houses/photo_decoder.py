@@ -192,23 +192,29 @@ async def _ensure_image() -> str:
     from domovoi.friend_houses import image_policy
     from domovoi.friend_houses.tor_runtime import _parse_created
 
+    what = "the friend photos decoder image"
     context = context_tar()
     want = hashlib.sha256(context).hexdigest()
-    fmt = "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}"
+    fmt = ("{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}|"
+           "{{index .Config.Labels \"org.domovoi.refreshed-at\"}}")
 
-    async def inspect(ref: str) -> tuple[str, str, Any] | None:
+    async def inspect(ref: str) -> tuple[str, str, Any, str | None] | None:
         rc, out, _ = await _docker("image", "inspect", "-f", fmt, ref, timeout=15.0)
         if rc != 0 or "|" not in out:
             return None
-        image_id, sha, created = (out.strip().split("|") + ["", ""])[:3]
-        return image_id, sha, _parse_created(created)
+        image_id, sha, created, refreshed = (out.strip().split("|") + ["", "", ""])[:4]
+        return image_id, sha, _parse_created(created), (refreshed if refreshed and refreshed != "<no value>"
+                                                         else None)
 
-    current: tuple[str, str, Any] | None = None
+    current: tuple[str, str, Any, str | None] | None = None
+    previous: str | None = None
     recorded = await _recorded()
     if recorded:
         mine = await inspect(recorded)
         if mine is not None and mine[1] == want:
             current = mine
+        elif mine is not None:
+            previous = mine[3]
     if current is None:
         tagged = await inspect(IMAGE_TAG)
         if tagged is not None and tagged[1] == want and recorded in (None, tagged[0]):
@@ -217,18 +223,23 @@ async def _ensure_image() -> str:
             if recorded is None:
                 await _note(tagged[0])
             current = tagged
+    last = image_policy.refreshed_at(current[3], current[2]) if current is not None else None
     if current is not None and _IMAGE.get("sha") == want and _IMAGE.get("id") == current[0] \
-            and not image_policy.refresh_due(current[2]):
+            and not image_policy.refresh_due(last):
         return current[0]
 
-    async def run(*, refresh: bool, offline: bool) -> str:
+    async def run(*, refresh: bool, refreshed_at: str) -> str:
         with tempfile.TemporaryDirectory(prefix="fh-photos-build-") as tmp:
             iid = Path(tmp) / "iid"
-            rc, _, err = await _docker("build", *image_policy.build_flags(refresh=refresh, offline=offline),
-                                       "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={want}", "--iidfile", str(iid),
+            rc, _, err = await _docker("build", *image_policy.build_flags(refresh=refresh),
+                                       "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={want}",
+                                       *image_policy.label_args(refreshed_at), "--iidfile", str(iid),
                                        "-", timeout=BUILD_TIMEOUT_SEC, stdin=context)
             if rc != 0:
-                raise DockerFailed("building the friend photos decoder failed")
+                # Docker's own last line, as the other three images say it.
+                tail = err.strip().splitlines()[-1:] if err.strip() else []
+                raise DockerFailed("building the friend photos decoder failed"
+                                   + (": " + tail[0][:200] if tail else ""))
             try:
                 built = iid.read_text(encoding="ascii").strip()
             except OSError:
@@ -239,19 +250,16 @@ async def _ensure_image() -> str:
         return built
 
     # (domovoi/friend_houses/image_policy.py) Built when missing or its
-    # inputs changed, from Docker's cache; refreshed monthly with --pull
-    # --no-cache when the internet answer allows (it had no refresh at all
-    # before), the current image kept when that can't run.
+    # inputs changed, from Docker's cache, carrying its refreshed-at label;
+    # refreshed monthly with --pull --no-cache when the internet answer
+    # allows, the current image kept when that can't run.
     if current is not None:
         image_id = current[0]
-        if image_policy.refresh_due(current[2]):
-            log.info("refreshing the friend photos decoder image (monthly: Debian's updates)")
-            image_id = await image_policy.build("the friend photos decoder", run,
-                                                dockerfile=DOCKERFILE.read_bytes(), current=current[0],
-                                                refresh=True)
+        if image_policy.refresh_due(last):
+            image_id = await image_policy.build(what, run, current=current[0], refresh=True, last_refresh=last)
     else:
         log.info("building the friend photos decoder image")
-        image_id = await image_policy.build("the friend photos decoder", run, dockerfile=DOCKERFILE.read_bytes())
+        image_id = await image_policy.build(what, run, previous_label=previous)
     _IMAGE.update(sha=want, id=image_id)
     return image_id
 

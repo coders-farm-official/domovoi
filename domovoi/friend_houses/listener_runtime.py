@@ -146,6 +146,8 @@ class ImageInfo:
     image_id: str
     build_sha: str | None
     created: datetime | None
+    #: Its last monthly refresh (image_policy.REFRESHED_LABEL), raw.
+    refreshed: str | None = None
 
     def stale(self, *, now: datetime | None = None, want: str | None = None) -> str | None:
         """Why the image should be rebuilt, or None."""
@@ -162,29 +164,32 @@ class ImageInfo:
 async def image_info() -> ImageInfo | None:
     rc, out, _ = await _docker(
         "image", "inspect", "-f",
-        "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}",
+        "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}|"
+        "{{index .Config.Labels \"org.domovoi.refreshed-at\"}}",
         IMAGE_TAG, timeout=15.0,
     )
     if rc != 0 or "|" not in out:
         return None
-    image_id, sha, created = (out.strip().split("|") + ["", ""])[:3]
-    return ImageInfo(image_id, sha or None, _parse_created(created))
+    image_id, sha, created, refreshed = (out.strip().split("|") + ["", "", ""])[:4]
+    return ImageInfo(image_id, sha or None, _parse_created(created),
+                     refreshed if refreshed and refreshed != "<no value>" else None)
 
 
-def build_args(sha: str, *, refresh: bool = True, offline: bool = False) -> list[str]:
+def build_args(sha: str, *, refresh: bool = True, refreshed_at: str | None = None) -> list[str]:
     """The ``docker build`` arguments (the context is piped in as a tar).
     ``refresh`` (the monthly one): ``--pull --no-cache``, so apt runs again
     (as the Tor image's); otherwise Docker's cache is used
     (domovoi/friend_houses/image_policy.py)."""
     from domovoi.friend_houses import image_policy
 
-    return ["build", *image_policy.build_flags(refresh=refresh, offline=offline), "-t", IMAGE_TAG,
-            "--label", f"{BUILD_LABEL}={sha}", "-"]
+    return ["build", *image_policy.build_flags(refresh=refresh), "-t", IMAGE_TAG,
+            "--label", f"{BUILD_LABEL}={sha}", *(image_policy.label_args(refreshed_at) if refreshed_at else []),
+            "-"]
 
 
-async def build_image(*, refresh: bool = True, offline: bool = False) -> str:
+async def build_image(*, refresh: bool = True, refreshed_at: str | None = None) -> str:
     context = context_tar()
-    rc, _, err = await _docker(*build_args(build_sha(context), refresh=refresh, offline=offline),
+    rc, _, err = await _docker(*build_args(build_sha(context), refresh=refresh, refreshed_at=refreshed_at),
                                timeout=BUILD_TIMEOUT_SEC, stdin=context)
     if rc != 0:
         last = err.strip().splitlines()[-1:] if err.strip() else []
@@ -222,15 +227,20 @@ async def _adopt(image_id: str) -> None:
 async def ensure_image() -> str:
     """The image ID to run, building or rebuilding it when needed
     (domovoi/friend_houses/image_policy.py: inputs changed or none here: a
-    cached build; due for its monthly refresh: ``--pull --no-cache`` when
-    the internet answer allows, the current image kept when it can't)."""
+    cached build; due for its monthly refresh, by its refreshed-at label:
+    ``--pull --no-cache`` when the internet answer allows, the current
+    image kept when it can't)."""
     from domovoi.friend_houses import image_policy
 
+    what = "the Friend Houses listener image"
     info = await image_info()
-    reason = "it isn't built yet" if info is None else info.stale()
-    age_only = info is not None and info.build_sha == build_sha() and reason is not None
-    if reason is None or age_only:
-        assert info is not None
+    previous = None
+    if info is None:
+        reason = "it isn't built yet"
+    elif info.build_sha != build_sha():
+        reason = "the listener's code changed"
+        previous = info.refreshed
+    else:
         # Reused when it is the image this house built (recorded for
         # the container guard), never one that came under the tag another
         # way (review round 7, G1).
@@ -254,20 +264,18 @@ async def ensure_image() -> str:
             await _adopt(info.image_id)
             recorded = info.image_id
         if recorded == info.image_id:
-            if not age_only:
+            last = image_policy.refreshed_at(info.refreshed, info.created)
+            if not image_policy.refresh_due(last):
                 return info.image_id
             # Right but due for its monthly refresh: kept if that can't run.
-            log.info("refreshing the Friend Houses listener image: %s", reason)
-            image_id = await image_policy.build("the Friend Houses listener image", build_image,
-                                                dockerfile=DOCKERFILE.read_bytes(), current=info.image_id,
-                                                refresh=True)
+            image_id = await image_policy.build(what, build_image, current=info.image_id, refresh=True,
+                                                last_refresh=last)
             if image_id != info.image_id:
                 await _note_built(image_id)
             return image_id
         reason = "the image under its tag isn't the one this house built"
     log.info("building the Friend Houses listener image: %s", reason)
-    image_id = await image_policy.build("the Friend Houses listener image", build_image,
-                                        dockerfile=DOCKERFILE.read_bytes())
+    image_id = await image_policy.build(what, build_image, previous_label=previous)
     await _note_built(image_id)
     return image_id
 

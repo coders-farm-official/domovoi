@@ -474,8 +474,6 @@ const FhDirectCard = ({ fire }) => {
                   ? `UDP port ${s.port} is in use by another program. Pick another port in the connection settings.`
                   : data.helper.problem === 'not_installed'
                     ? 'Fast transfer isn’t available yet: this house doesn’t have the helper. Domovoi downloads it from its release, and tries again later if that fails.'
-                    : data.helper.problem === 'needs_download'
-                      ? 'Fast transfer needs a one-time download that this house’s internet setting doesn’t allow.'
                     : 'The fast-transfer part of Domovoi isn’t running. Domovoi keeps trying.'}
               </div>
             )}
