@@ -22,6 +22,10 @@ public protocol ChatAwayLink: AnyObject, Sendable {
     func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>?
     /// Stop this phone's running reply in `chatID` (`chat.cancel`).
     func cancel(_ chatID: Int64) async throws -> Bool
+    /// Answer the web-lookup card on the assistant row `messageID`
+    /// (`chat.lookup`, 1.6.0): `decision` is `once`, `chat` or `no`. The
+    /// RESP names the card's row; the reply's events follow, as a send's.
+    func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart
 }
 
 /// A send the house has stored: its chat (new or not), the user turn's id,
@@ -246,6 +250,8 @@ public final class AwayChatClient: ChatAwayLink {
             let page = try await resp(.history(chatID: chatID, beforeID: before, limit: AwayWire.maxLimit))
             thread = thread ?? page["thread"]
             Self.keepAiOff(of: page, in: &body)
+            // 1.6.0: the house answers a lookup card's buttons from away.
+            if body["lookup_cards"] == nil, page["lookup_cards"] as? Bool == true { body["lookup_cards"] = true }
             let messages = page["messages"] as? [Any] ?? []
             pages.insert(messages, at: 0)
             guard page["more"] as? Bool == true,
@@ -285,6 +291,16 @@ public final class AwayChatClient: ChatAwayLink {
     /// the `EVENT`s after it, as they come.
     public func callRequest(_ request: AwayRequest) async throws -> AsyncThrowingStream<AwayAnswer, Error> {
         try await noting { try await answers(request) }
+    }
+
+    public func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
+        let (body, events) = try await noting {
+            try await Self.split(try await answers(.lookup(chatID: chatID, messageID: messageID, decision: decision)))
+        }
+        let resp = try AwayWire.houseObject(body)
+        let chat = (resp["chat_id"] as? NSNumber)?.int64Value ?? chatID
+        let message = (resp["message_id"] as? NSNumber)?.int64Value ?? messageID
+        return AwaySendStart(chatID: chat, messageID: message, events: events)
     }
 
     /// Turn away chat off for this phone, from away (`away.leave`, §4.7):
@@ -361,7 +377,7 @@ enum AwayLog {
     private static let logger = Logger(subsystem: "org.codersfarm.domovoi", category: "away")
     private static let known: Set<String> = [
         "busy", "rate", "unavailable", "internal", "ai_off", "not_found", "forbidden", "bad_request",
-        "too_large", "unsupported_picture",
+        "too_large", "unsupported_picture", "already_answered",
     ]
 
     static func refused(_ code: String) {

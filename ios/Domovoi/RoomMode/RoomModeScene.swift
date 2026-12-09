@@ -20,6 +20,8 @@ final class HouseholdRoot {
     let calendars: PhoneCalendarsBridge
     /// Calls (1.6.0, C1): this iPhone rung at home while the app runs.
     let calls: CallsAppWiring
+    /// Phone backup (1.6.0): off until the person starts it.
+    let backup: PhoneBackupController
 
     init() {
         // **One vault, handed to both.** Two `TokenVault()`s would reach the
@@ -78,6 +80,7 @@ final class HouseholdRoot {
         )
         self.model = model
         self.container = container
+        backup = PhoneBackupController(model: model)
         // Whose the phone is changed (core-0133): the notifications the
         // system still shows were the previous owner's, and go with the rest
         // of the full refresh.
@@ -174,6 +177,9 @@ final class HouseholdRoot {
     /// second one would add more. Keeping it quiet is the same thing Android
     /// does (its container is the process's, and `leave` restarts it).
     func quietForRoomMode() {
+        // A room never backs up (the house would refuse it anyway: a room's
+        // calls carry no device key).
+        backup.stop()
         alerts.centre.pause()
         // Friend Houses stops and takes back its notifications: at the
         // `read` level they carry another house's words.

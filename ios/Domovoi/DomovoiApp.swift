@@ -181,7 +181,11 @@ struct DomovoiApp: App {
         // after it (`TimerAlerts.kt:97`) — is ``HouseholdRoot/init()``,
         // unchanged in order, and built the first time the household side
         // shows.
-        _scene = StateObject(wrappedValue: RoomModeScene(launch: launch, roomActive: roomActive))
+        let scene = RoomModeScene(launch: launch, roomActive: roomActive)
+        _scene = StateObject(wrappedValue: scene)
+        // Phone backup's background task, registered before launch ends as
+        // BGTaskScheduler requires. It runs only on the household side.
+        PhoneBackupBackground.register(scene: scene)
     }
 
     var body: some Scene {
@@ -261,6 +265,8 @@ struct HouseholdRootView: View {
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     root.calls.scene(active: phase == .active, background: phase == .background)
                 }
+                // Phone backup: Files' entry, Home's card and the screen.
+                .environment(root.backup)
     }
 }
 

@@ -183,6 +183,15 @@ struct RouteScreen: View {
             // `images` only), and the local shell never offers it
             // (``localTabs(phoneCanChat:sharedScreen:savedBooks:)``).
             ListsScreenView(model: model)
+        case .routines:
+            // slot: routines
+            // 1.6.0: the list, Run now and the log; editing stays on the
+            // dashboard, which the screen links to.
+            RoutinesView(model: model)
+        case .recipes:
+            // slot: recipes
+            // 1.6.0: the dashboard's page for now.
+            RecipesView(model: model)
         case .friendHouses:
             // slot: friend-houses
             // ``FriendHousesScreenView``: "Message and share lists with friends’
@@ -530,6 +539,10 @@ struct SettingsSectionScreen: View {
             // are part 3's; §6.5's four are a batch of their own, as
             // ``PhonesAndBrowsersPanel`` says and the report sizes.
             PhonesAndBrowsersPanel(model: model, askingToForget: $askingToForget)
+        case "guest-wifi":
+            // slot: guest-wifi (1.6.0)
+            // An admin sets the card on the dashboard; Home shows it.
+            AiSettingsDashboardPanel(model: model, section: section)
         case "music-mix":
             // slot: music-mix
             // Up next 1.3.0: the household's mix in words (an admin's), and

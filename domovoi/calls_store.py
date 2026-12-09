@@ -54,11 +54,14 @@ OUTCOMES = (
     "cancelled",        # the room hung up while it rang
     "not_connected",    # answered, but the phone never opened the call's audio
     "declined",         # a phone's call into a room: the room said no
+    "caller_cancelled",  # a phone's call into a room: the phone hung up while the room was asked
+    "calls_off",        # a phone's call into a room: calls (from away) were switched off while it was asked
 )
 #: What the log's ``status`` says for each outcome of a call that never opened.
 _STATUS_FOR = {
     "no_answer": "missed", "busy": "missed", "unreachable": "missed", "not_connected": "missed",
     "not_rung": "refused", "no_confirmed_phone": "refused", "cancelled": "cancelled",
+    "caller_cancelled": "cancelled", "calls_off": "cancelled",
 }
 KINDS = ("room_room", "phone_room", "room_person")
 

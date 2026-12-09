@@ -413,7 +413,7 @@ async def test_only_the_recorded_image_runs_and_a_house_without_a_record_adopts_
     async def image_info():
         return current
 
-    async def build_image():
+    async def build_image(**kw):
         built.append(1)
         return "sha256:rebuilt"
 

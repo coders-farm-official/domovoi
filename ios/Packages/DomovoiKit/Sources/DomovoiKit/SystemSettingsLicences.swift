@@ -4,7 +4,8 @@ import Foundation
 /// the About section links.
 ///
 /// A port of `ui/screens/settings/LicencesCard.kt:120-190` and
-/// `PrivacyCard.kt:27-30`, read on 2026-11-02.
+/// `PrivacyCard.kt` (`PRIVACY_POLICY_URL`, `privacyPolicyLink`), read on
+/// 2026-11-02.
 ///
 /// ### Android's list is Android's, and it must not appear here
 ///
@@ -148,12 +149,12 @@ public func systemSettingsLinksNothing(
 public let systemSettingsModelLicencesURL =
     "https://github.com/coders-farm-official/domovoi/blob/main/docs/LICENSES.md"
 
-/// `PRIVACY_POLICY_URL` (`PrivacyCard.kt:27`), verbatim.
+/// `PRIVACY_POLICY_URL` (`PrivacyCard.kt`), verbatim.
 public let systemSettingsPrivacyPolicyURL =
     "https://github.com/coders-farm-official/domovoi/blob/main/docs/PRIVACY_POLICY.md"
 
 /// The policy link to show, or **nil while it is not a published https page**
-/// (`privacyPolicyLink`, `PrivacyCard.kt:30`).
+/// (`privacyPolicyLink`, `PrivacyCard.kt`).
 ///
 /// Android's own comment says why: the owner may replace it with a Coders
 /// Farm page, and blank shows no link — "no control that cannot do what it

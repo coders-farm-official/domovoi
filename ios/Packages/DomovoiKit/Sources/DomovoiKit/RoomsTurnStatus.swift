@@ -33,6 +33,8 @@ extension RoomsStrings {
     public static let turnTimedOut = "no answer — timed out"
     public static let turnError = "no answer — something went wrong"
     public static let turnInterrupted = "no answer — interrupted"
+    /// TURN-28 (1.6.0): the room's connection closed mid-turn.
+    public static let turnDisconnected = "no answer — the room lost its connection"
     public static let turnRestarted = "no answer — Domovoi restarted"
     public static let turnSpeechOff = "no answer — speech recognition is off"
     public static let turnNoAnswer = "no answer"
@@ -40,6 +42,10 @@ extension RoomsStrings {
     /// What was said, when speech recognition never made it out
     /// (`satTurnSaid`, `SatModels.kt:194-200`). The apostrophe is U+2019.
     public static let turnUnheard = "couldn’t make out what was said"
+
+    /// An `unheard` turn cut off before speech recognition finished
+    /// (`interrupted` or `disconnected`, TURN-28, 1.6.0): not a mishearing.
+    public static let turnCutOff = "cut off before it was heard"
 
     /// `" · 3.4 s recording"`, appended to ``turnUnheard`` when the length is
     /// known.
@@ -63,6 +69,13 @@ public func roomsTurnUnheard(_ turn: RoomsTurn) -> Bool {
     turn.status == "unheard"
 }
 
+/// An `unheard` turn cut off before it was heard (TURN-28): the turn was
+/// `interrupted` or the room `disconnected` before speech recognition was
+/// done, so it is not a mishearing.
+public func roomsTurnCutOff(_ turn: RoomsTurn) -> Bool {
+    roomsTurnUnheard(turn) && (turn.noAnswerReason == "interrupted" || turn.noAnswerReason == "disconnected")
+}
+
 /// The reply line's words when a turn has no reply to show, else nil
 /// (`satTurnUnanswered`, `SatModels.kt:176-190`).
 ///
@@ -80,6 +93,7 @@ public func roomsTurnUnanswered(_ turn: RoomsTurn) -> String? {
         case "timed_out": return RoomsStrings.turnTimedOut
         case "error": return RoomsStrings.turnError
         case "interrupted": return RoomsStrings.turnInterrupted
+        case "disconnected": return RoomsStrings.turnDisconnected
         case "restarted": return RoomsStrings.turnRestarted
         case "speech_off": return RoomsStrings.turnSpeechOff
         default: return RoomsStrings.turnNoAnswer
@@ -102,7 +116,7 @@ public func roomsTurnUnanswered(_ turn: RoomsTurn) -> String? {
 /// still has a line.
 public func roomsTurnSaid(_ turn: RoomsTurn) -> String? {
     if roomsTurnUnheard(turn) {
-        return RoomsStrings.turnUnheard
+        return (roomsTurnCutOff(turn) ? RoomsStrings.turnCutOff : RoomsStrings.turnUnheard)
             + (turn.audioMs.map { RoomsStrings.turnRecording(roomsTenthsOfASecond($0)) } ?? "")
     }
     guard let said = turn.userText, !said.isEmpty else { return nil }

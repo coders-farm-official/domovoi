@@ -83,7 +83,9 @@ def _service():
 
 
 def _spawn(coro, name: str) -> asyncio.Task:
-    task = asyncio.get_running_loop().create_task(coro, name=name)
+    from domovoi.friend_houses import store
+
+    task = asyncio.get_running_loop().create_task(store.quiet_if_gone(coro), name=name)
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
     return task

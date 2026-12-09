@@ -140,6 +140,14 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     val savedBar by app.prefs.phoneBar.collectAsState()
     val openSettingsTab = LocalOpenSettingsTab.current
     val paired = !deviceToken.isNullOrBlank()
+    // Phone backup's card: a paired phone that belongs to a person.
+    val owners by app.prefs.deviceOwners.collectAsState()
+    val backupCard = com.domovoi.app.ui.screens.backup.rememberBackupCard(
+        eligible = paired && !shared && !com.domovoi.app.net.HouseholdLock.roomModeActive &&
+            owners.isNotEmpty() && app.prefs.deviceOwnerFor(serverUrl) != null,
+        server = serverUrl,
+    )
+    var backupOpen by remember { mutableStateOf(false) }
     val compact = currentWindowAdaptiveInfo().windowSizeClass.windowWidthSizeClass ==
         WindowWidthSizeClass.COMPACT
     val zone = ZoneId.systemDefault()
@@ -197,6 +205,12 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         if (paired) ServerNotice(it.prefs.serverUrl.value, UpdateNotices.read(it.api)) else null
     }
     var noticeAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // "Is my house OK?" (1.6.0, GET /api/house-check): a device read, so
+    // only a paired phone asks (web: paired or admin). An older server's 404,
+    // or any failure, is no card.
+    val houseCheck = rememberApi(paired) {
+        if (paired) runCatching { HomeApi.houseCheck(it.api) }.getOrNull() else null
+    }
     // "On this day" (1.6.0, Photos organizing): only when an admin turned on
     // "Show 'On this day' on Home" (GET /api/photos/settings, off by
     // default), and only for the household: never an unpaired phone (a
@@ -209,6 +223,10 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         if (memoriesOn) runCatching { it.api.get(memoriesPath(null)).decode<PhotoMemories>().groups }.getOrNull() else null
     }
     val memoryGroups = memories.data.orEmpty().takeIf { memoriesOn }.orEmpty()
+    // The guest Wi-Fi card (1.6.0, GuestWifiCard.kt): a paired phone that
+    // isn't a shared screen; nothing when the house has none.
+    val guestWifi = rememberGuestWifi(paired, shared)
+    val wifiCard = guestWifiShown(guestWifi.data)
 
     // When the rooms and the timers were last read (each read is a new object).
     val satsAt = remember(sats.data) { System.currentTimeMillis() }
@@ -271,6 +289,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                 health.refresh()
                 cfg.refresh()
                 fhUnread.refresh()
+                houseCheck.refresh()
             }
         }
     }
@@ -280,7 +299,8 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
         val now = System.currentTimeMillis()
         if (now - lastFocus >= HOME_FOCUS_GAP_MS) {
             lastFocus = now
-            cfg.refresh(); health.refresh(); cal.refresh(); fhUnread.refresh(); roomsDoc.refresh()
+            cfg.refresh(); health.refresh(); cal.refresh(); fhUnread.refresh(); roomsDoc.refresh(); houseCheck.refresh()
+            guestWifi.refresh()
             if (now - noticeAt > HOME_UPDATE_NOTICE_GAP_MS) {
                 noticeAt = now
                 updateNotice.refresh()
@@ -539,6 +559,10 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             onPair = { navigate(Route.Settings) },
         )
     }
+    val houseCheckShown = paired && houseCheckLine(houseCheck.data, shared) != null
+    val houseCheckSec: @Composable () -> Unit = {
+        HomeHouseCheckCard(houseCheck.data, shared) { openSettingsTab("health") }
+    }
     val attentionSec: @Composable () -> Unit = {
         HomeAttention(attention, checking = checking, compact = compact, onOpen = open)
     }
@@ -621,6 +645,11 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
             }
             if (appUpdate != null) item(key = "app-update") { AppUpdateCard(appUpdate) }
             if (whoShown) item(key = "who-is-using") { WhoIsUsingCard() }
+            backupCard?.let { text ->
+                item(key = "phone-backup") {
+                    com.domovoi.app.ui.screens.backup.PhoneBackupHomeCard(text) { backupOpen = true }
+                }
+            }
             if (keyPendingHere) {
                 item(key = "key-pending") {
                     com.domovoi.app.ui.components.DomovoiCard(androidx.compose.ui.Modifier.fillMaxWidth()) {
@@ -647,21 +676,25 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
                             Modifier.weight(1f).widthIn(min = 280.dp),
                             verticalArrangement = Arrangement.spacedBy(gap),
                         ) {
+                            if (houseCheckShown) houseCheckSec()
                             attentionSec()
                             announceSec()
                             if (memoryGroups.isNotEmpty()) memoriesSec()
+                            wifiCard?.let { HomeGuestWifiCard(it) }
                         }
                     }
                 }
             } else {
                 // The plan's order. A section with nothing to say gets no
                 // slot at all, so it leaves no gap either.
+                if (houseCheckShown) item(key = "house-check") { houseCheckSec() }
                 if (attentionShown(attention)) item(key = "attention") { attentionSec() }
                 if (timersShown(tv)) item(key = "timers") { timersSec() }
                 item(key = "rooms") { roomsSec() }
                 item(key = "announce") { announceSec() }
                 item(key = "today") { todaySec() }
                 if (memoryGroups.isNotEmpty()) item(key = "memories") { memoriesSec() }
+                wifiCard?.let { w -> item(key = "guest-wifi") { HomeGuestWifiCard(w) } }
                 if (compact) {
                     item(key = "everything") {
                         HomeEverything(
@@ -676,6 +709,7 @@ fun HomeScreen(navigate: (Route) -> Unit, counts: SidebarCounts = SidebarCounts(
     }
     // A room row's queue button: that room's queue (batch 2 §2).
     queueRoom?.let { r -> RoomQueueSheet(r) { queueRoom = null } }
+    if (backupOpen) com.domovoi.app.ui.screens.backup.PhoneBackupOverlay { backupOpen = false }
 }
 
 /** The manual read on a first run: [manual] is null when it failed. */

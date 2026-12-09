@@ -762,7 +762,7 @@ async def _yes(_request):
 def test_the_badge_appears_only_after_a_check_and_says_when():
     src = (REPO_ROOT / "web" / "static" / "plugins.jsx").read_text(encoding="utf-8")
     badge = src[src.index("const UpdateBadge"):src.index("const GitUpdatePanel")]
-    assert "u.state !== 'update_available'" in badge
+    assert "u.state === 'update_available'" in badge and "u.state === 'tag_moved'" in badge
     assert "typeof u.checked_at !== 'number'" in badge
     assert "checked {checkedAgo(u.checked_at)}" in badge
     assert "today at ${hhmm}" in src
@@ -960,3 +960,43 @@ async def test_check_all_runs_in_its_own_single_worker(monkeypatch):
     monkeypatch.setattr(gs, "_lock", None)
     await gs.run_checks([])
     assert seen == ["plugin-checks"] and executors.POOL_SIZES["plugin-checks"] == 1
+
+
+# ─── one status for "internet off" on every install path (F3) ────────────
+
+
+@pytest.mark.parametrize("link", ["https://github.com/acme/plug@v1.0.0",
+                                  "https://codeberg.org/acme/plug@v1.0.0"])
+async def test_internet_off_is_409_on_the_github_and_the_git_path(monkeypatch, link):
+    from fastapi import HTTPException
+
+    async def no_freeze(_op):
+        return None
+
+    def no_network(*a, **k):
+        raise AssertionError("nothing may be contacted")
+
+    class Req:
+        headers = {"content-type": "application/json"}
+
+        async def json(self):
+            return {"source_url": link}
+
+    monkeypatch.setattr(installer, "_require_unfrozen", no_freeze)
+    monkeypatch.setattr(installer.egress, "async_client", no_network)
+    monkeypatch.setattr(gs, "_exec", no_network)
+    with egress.override_policy("never"), pytest.raises(HTTPException) as http:
+        await installer.api_install(Req())
+    assert http.value.status_code == 409
+    assert http.value.detail["error"]["code"] == "internet_off"
+
+
+async def test_internet_off_is_409_for_a_release_zip_and_for_pip():
+    from domovoi.plugins_runtime import update_check
+
+    with egress.override_policy("never"):
+        with pytest.raises(installer.InstallError) as ei:
+            await update_check.download_release_asset("https://github.com/acme/plug@v1.2.0", "plug")
+        assert (ei.value.code, ei.value.status) == ("internet_off", 409)
+        err = installer._pip_offline_error("ERROR: No matching distribution found for requests==2.0")
+        assert err is not None and (err.code, err.status) == ("internet_off", 409)

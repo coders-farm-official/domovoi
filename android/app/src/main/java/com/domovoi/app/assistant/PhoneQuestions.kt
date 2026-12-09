@@ -27,12 +27,17 @@ enum class PhoneQuestion {
     WHICH_MODEL,
     WHO_AM_I,
 
-    // Asked on first use (PhonePermission), but HEADPHONES: Android's audio
-    // outputs name them with no permission.
+    // Asked on first use (PhonePermission), but WIFI_NAME (never read) and
+    // HEADPHONES (Android's audio outputs name them with no permission).
     CALENDAR_TODAY,
     CALENDAR_TOMORROW,
     CALENDAR_NEXT,
     WHERE_AM_I,
+
+    /** The Wi-Fi network's name, which Android shows only to apps with
+     *  precise location. The app doesn't ask for that (owner, 2026-12-07),
+     *  so the chat says plainly that it can't see the name: no card, no
+     *  permission to ask, nothing to turn on. */
     WIFI_NAME,
     HEADPHONES,
 
@@ -45,7 +50,6 @@ enum class PhoneQuestion {
         get() = when (this) {
             CALENDAR_TODAY, CALENDAR_TOMORROW, CALENDAR_NEXT -> PhonePermission.CALENDAR
             WHERE_AM_I -> PhonePermission.LOCATION
-            WIFI_NAME -> PhonePermission.PRECISE_LOCATION
             else -> null
         }
 }
@@ -75,10 +79,10 @@ data class PhoneAnswerInputs(
  * The questions a phone chat answers from the phone at once, with no model
  * (part 1's fast paths, like [ClockQuestions]): what's playing, the battery,
  * free space, Wi-Fi or mobile data, the next alarm, Do Not Disturb, the
- * timers, the phone and its Android, which model is answering; and, with the
- * owner's permission list of 2026-10-21, the phone's calendar, where am I,
- * the Wi-Fi network's name and the connected headphones, each asked for on
- * first use.
+ * timers, the phone and its Android, which model is answering, the connected
+ * headphones; and, with the owner's permission list of 2026-10-21, the
+ * phone's calendar and where am I, each asked for on first use. Asked the
+ * Wi-Fi network's name, it says plainly that it can't see it.
  *
  * Narrow like the clock's: the whole question must be one of these forms
  * (after the same fillers, lead-ins and endings), so "why does my battery
@@ -186,10 +190,6 @@ object PhoneQuestions {
     /** The reply to [q], from the phone now. */
     suspend fun answer(q: PhoneQuestion, inputs: PhoneAnswerInputs): PhoneAnswer {
         val phone = inputs.phone
-        // Off Wi-Fi there is no network name to read: no reason to ask.
-        if (q == PhoneQuestion.WIFI_NAME) phone.reader.network()?.takeIf { it.kind != NetworkKind.WIFI }?.let {
-            return PhoneAnswer.Said(say(q, inputs))
-        }
         q.permission?.let { p ->
             when (phone.permission(p)) {
                 PermissionState.GRANTED -> Unit
@@ -235,8 +235,8 @@ object PhoneQuestions {
                 val n = r.network()
                 when {
                     n != null && n.kind != NetworkKind.WIFI -> "You're not on Wi-Fi" + if (n.kind == NetworkKind.MOBILE) ": you're on mobile data." else "."
-                    else -> r.wifiName()?.let { "You're on the Wi-Fi network \"$it\"." }
-                        ?: "I can't read the Wi-Fi network's name. Android shows it only with precise location on."
+                    n != null -> "You're on Wi-Fi, but I can't see the network's name. $WIFI_NAME_WHERE"
+                    else -> "I can't see the Wi-Fi network's name. $WIFI_NAME_WHERE"
                 }
             }
             PhoneQuestion.NEXT_ALARM -> r.nextAlarm()?.let { a -> "Your next alarm is ${whenSaid(a.triggerAtMs, inputs)}." }
@@ -312,8 +312,6 @@ object PhoneQuestions {
             "in Android's settings for Domovoi." + if (serverKnown) " $HOUSEHOLD_CALENDAR" else ""
         PhonePermission.LOCATION ->
             "I can't see where the phone is without the location permission, which you can turn on in Android's settings for Domovoi."
-        PhonePermission.PRECISE_LOCATION ->
-            "I can't read the Wi-Fi network's name without precise location, which you can turn on in Android's settings for Domovoi."
         PhonePermission.CONTACTS -> "I can't look people up by name without the contacts permission; I'll open the contact picker instead."
     }
 
@@ -417,6 +415,8 @@ object PhoneQuestions {
     const val HOUSEHOLD_CALENDAR = "The household calendar is in your home server chats."
     const val HOUSE_TIMERS = "House timers are in your home server chats."
     const val HOUSE_THINGS = "Those are in your home server chats."
+    /** Where the Wi-Fi network's name is, since the chat can't see it. */
+    const val WIFI_NAME_WHERE = "Android's Wi-Fi settings show it."
     const val WEATHER_NONE = "I can't check the weather from this phone."
     const val WEATHER_LOOKUP = "This phone has no weather of its own to read. Ask me to look up the weather " +
         "in your town, and I'll ask before anything goes online."

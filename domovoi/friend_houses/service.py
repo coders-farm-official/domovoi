@@ -303,7 +303,14 @@ async def reconcile() -> None:
             await _reconcile()
         except Exception as e:  # noqa: BLE001 — reported on the status, and retried
             _STATE["status"], _STATE["detail"] = "error", str(e)[:300]
-            log.exception("Friend Houses: reconcile failed")
+            from domovoi.friend_houses.tor_runtime import DockerFailed
+
+            if isinstance(e, DockerFailed):
+                # Docker slow or busy (Testing r22: "docker kill took longer
+                # than 15 s"): one plain line; tried again by itself.
+                log.warning("Friend Houses: reconcile didn't finish (%s); trying again shortly", e)
+            else:
+                log.exception("Friend Houses: reconcile failed")
             _retry_reconcile_later()
     # Fast transfer's helper follows the same switches (Friend Houses, the
     # internet answer): it reconciles itself, never under this lock.
@@ -618,6 +625,8 @@ async def _reconcile() -> None:
         if action == "start":
             await rt.start(data=folder.data, run=folder.run)
         elif action == "restart":
+            log.info("Friend Houses: restarting its private connection (%s)",
+                     "a new address" if new_address else "an onion added or changed")
             await rt.restart()
         elif action == "reload":
             wait = RELOAD_MIN_INTERVAL_SEC - (time.monotonic() - _STATE["last_reload"])
@@ -1439,7 +1448,9 @@ def _msg_id_of(event: dict) -> str | None:
 
 
 def spawn(coro, name: str) -> None:
-    task = asyncio.get_running_loop().create_task(coro, name=name)
+    from domovoi.friend_houses import store
+
+    task = asyncio.get_running_loop().create_task(store.quiet_if_gone(coro), name=name)
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
 
@@ -1526,6 +1537,27 @@ async def _tor_watch() -> None:
         log.warning("Friend Houses: restarting the private connection failed (%s)", type(e).__name__)
 
 
+#: Notices waiting for a word are checked against their 24 hours this
+#: often (Testing r21: at the 5-minute retry pass a row outlived its cutoff
+#: by up to 5 minutes; the listener refuses the house at the cutoff itself).
+WORD_WAIT_SWEEP_SEC = 30.0
+
+
+async def _word_wait_loop() -> None:
+    from domovoi.friend_houses import goodbye
+
+    while True:
+        await asyncio.sleep(WORD_WAIT_SWEEP_SEC)
+        try:
+            await goodbye.end_waits()
+            # Notices due now: a first try that timed out on a fresh
+            # friendship goes again at +30 s and +90 s, not at the next
+            # 5-minute pass (Testing r23: 143-215 s).
+            await goodbye.deliver()
+        except Exception:  # noqa: BLE001 — next pass
+            log.exception("Friend Houses: removal notices' pass failed")
+
+
 async def _retry_loop() -> None:
     from domovoi.friend_houses import friending, messages, presence
     from domovoi.handlers import friend_houses as voice
@@ -1540,7 +1572,6 @@ async def _retry_loop() -> None:
         # Removal notices still on their way (goodbye.py), for up to a week.
         from domovoi.friend_houses import goodbye
 
-        await _after_reconcile(goodbye.end_waits)
         await _after_reconcile(goodbye.deliver)
         await _tor_watch()
         # Presence: ping friends not heard from in 10 minutes, and tell any
@@ -1590,10 +1621,13 @@ def _start_retries() -> None:
     lists_task = _RETRY.get("lists")
     if lists_task is None or lists_task.done():
         _RETRY["lists"] = loop.create_task(_shared_lists_loop(), name="friend-houses-shared-lists")
+    words = _RETRY.get("words")
+    if words is None or words.done():
+        _RETRY["words"] = loop.create_task(_word_wait_loop(), name="friend-houses-word-wait")
 
 
 def _stop_retries() -> None:
-    for key in ("task", "lists"):
+    for key in ("task", "lists", "words"):
         task = _RETRY.get(key)
         if task is not None and not task.done():
             task.cancel()

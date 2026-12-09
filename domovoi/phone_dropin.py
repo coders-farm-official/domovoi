@@ -166,7 +166,8 @@ class PhoneDropinSession:
         pairing is done by another task through the shared
         ``_begin_dropin`` path, which knows nothing about phones. Returns
         True (paired), ``"declined"`` (the room said no: at once, not at
-        the timeout) or False (no answer)."""
+        the timeout), ``"gone"`` (the caller's own socket closed: an away
+        call hung up or switched off) or False (no answer)."""
         from domovoi import dropin_common
 
         app = self.ws.app
@@ -180,7 +181,9 @@ class PhoneDropinSession:
             if getattr(self.ws, "closed", False) is True:
                 # The caller is gone (an away call hung up, or its switch
                 # went off): stop ringing the room now.
-                break
+                if ask_id is not None:
+                    dropin_common.settle_ask(app, self.target_room, ask_id, dropin_common.ASK_EXPIRED)
+                return "gone"
             if ask_id is not None:
                 now = dropin_common.ask_for(app, self.target_room)
                 if now is not None and now.get("id") == ask_id and now.get("outcome") == dropin_common.ASK_DECLINED:
@@ -260,6 +263,13 @@ class PhoneDropinSession:
                     getattr(settings, "dropin_ring_timeout_sec", 30.0)
                 )
                 answer = await self._await_accept(timeout)
+                if answer == "gone":
+                    # The caller stopped while the room was asked: its own
+                    # reason, not "no answer" (Testing).
+                    why = getattr(self.ws, "reason", None)
+                    reason = "calls_off" if why in ("calls_off", "calls_away_off") else "caller_cancelled"
+                    await self._log_unopened("cancelled", reason)
+                    return
                 if answer is not True:
                     declined = answer == "declined"
                     await self._safe_send_text(

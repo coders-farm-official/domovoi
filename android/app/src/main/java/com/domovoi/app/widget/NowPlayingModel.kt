@@ -2,6 +2,7 @@ package com.domovoi.app.widget
 
 import androidx.media3.common.MediaMetadata
 import com.domovoi.app.player.Chapter
+import com.domovoi.app.player.SessionMedia
 
 /**
  * The Now Playing home-screen widget's rules (1.6.0), as plain data the JVM
@@ -124,6 +125,18 @@ internal object NowPlayingModel {
         if (view.progress == null && chapterIn == null) return null
         val wait = listOfNotNull(TICK_MS.takeIf { view.progress != null }, chapterIn).min()
         return wait.coerceIn(MIN_TICK_MS, TICK_MS)
+    }
+
+    /**
+     * The seconds a skip button moves, for its label and its spoken name: a
+     * book's, the only kind the widget gives skips ([view]), the same as the
+     * notification's for a book (SessionMedia: back 30, forward 30). Null
+     * for a button that doesn't skip.
+     */
+    fun skipSeconds(control: WidgetControl): Int? = when (control) {
+        WidgetControl.SkipBack -> (SessionMedia.BOOK_SKIP_BACK_MS / 1000).toInt()
+        WidgetControl.SkipForward -> (SessionMedia.SKIP_FORWARD_MS / 1000).toInt()
+        else -> null
     }
 
     /** Whether [control] is offered by [view]: a press from a widget drawn

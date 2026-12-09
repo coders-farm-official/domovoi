@@ -1210,6 +1210,9 @@ func manualTopicIcon(_ topic: String) -> String {
     case "documents-and-letters": return "doc.text"
     case "people-and-privacy": return "person.2"
     case "keeping-it-running": return "wrench.and.screwdriver"
+    // 1.6.0: the dashboard's `workflow` and `chef-hat` (`manual.jsx`).
+    case "routines": return "point.3.filled.connected.trianglepath.dotted"
+    case "cooking": return "fork.knife"
     default: return "questionmark.circle"
     }
 }

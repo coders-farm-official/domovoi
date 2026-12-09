@@ -574,7 +574,12 @@ private fun ShellContent(
         LocalSettingsTabRequest provides settingsRequest,
         LocalSourceChoices provides sourceChoices,
     ) {
-        val counts = SidebarCounts(friendHouses = fhStatus?.unread?.takeIf { it > 0 })
+        // Unread messages, and (1.6.0) shares waiting for an answer or
+        // arrived unseen: both are answered on the Friend houses screen.
+        val counts = SidebarCounts(
+            friendHouses = fhStatus?.let { it.unread.coerceAtLeast(0) + (com.domovoi.app.friendhouses.fhSharesUnread(it)?.total ?: 0) }
+                ?.takeIf { it > 0 },
+        )
         val widthClass = currentWindowAdaptiveInfo().windowSizeClass.windowWidthSizeClass
 
         when (widthClass) {
@@ -586,6 +591,9 @@ private fun ShellContent(
         // status re-check when home again after the away link went quiet.
         // The workspace shows only while the server answers here: home.
         com.domovoi.app.ui.screens.settings.AwayHomeHost(atHome = true)
+        // A kids' room listen-in (1.6.0): its screen over everything while
+        // it runs, wherever the person is in the app.
+        com.domovoi.app.ui.screens.satellites.KidsListenHost()
     }
 }
 

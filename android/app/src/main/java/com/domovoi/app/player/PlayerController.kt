@@ -475,10 +475,48 @@ class PlayerController(
         }
     }
 
-    private fun ensureService() {
-        runCatching {
-            context.startService(Intent(context, PlaybackService::class.java))
+    /**
+     * The media service as the player sees it: whether it is up, and how it
+     * is brought up. A seam for the JVM tests, which have no service.
+     */
+    internal interface MediaService {
+        /** The service is up, with its session and notification ([PlaybackService.running]). */
+        val running: Boolean
+        fun start()
+        /** Nothing is loaded any more: let go of anything holding the service up. */
+        fun release()
+    }
+
+    internal var mediaService: MediaService = object : MediaService {
+        override val running: Boolean get() = PlaybackService.running
+
+        override fun start() {
+            val refused = runCatching {
+                context.startService(Intent(context, PlaybackService::class.java))
+            }.exceptionOrNull()
+            // Android refuses to start a service for an app in the background
+            // (a play from outside the app, a minute after it was left):
+            // bring it up through its media session instead.
+            if (refused is IllegalStateException) runCatching { PlaybackService.wake(context) }
         }
+
+        override fun release() {
+            runCatching { PlaybackService.letGo() }
+        }
+    }
+
+    private fun ensureService() = mediaService.start()
+
+    /**
+     * Before the phone plays: the media service, its session and its
+     * notification must be up. Not only from idle: about a minute after a
+     * pause with the app in the background Android stops the service while
+     * the player stays ready, and a play then was heard with no session, no
+     * notification and nothing that could stop it (160-0021 F1, the 1.5.0
+     * app).
+     */
+    private fun ensureServiceToPlay() {
+        if (exoPlayer.playbackState == Player.STATE_IDLE || !mediaService.running) ensureService()
     }
 
     // ---- queue ------------------------------------------------------------
@@ -645,10 +683,8 @@ class PlayerController(
         if (_target.value is PlayTarget.Room) return
         if (i in _queue.value.indices) {
             if (i != _index.value) listens?.skip()
-            if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                ensureService()
-                exoPlayer.prepare()
-            }
+            ensureServiceToPlay()
+            if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
             exoPlayer.seekTo(i, 0)
             exoPlayer.play()
         }
@@ -697,21 +733,22 @@ class PlayerController(
         _index.value = 0
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        mediaService.release()
     }
 
     // ---- transport ----------------------------------------------------------
     /**
-     * Recover from STATE_IDLE with a queue still loaded — happens when the
-     * media notification is swiped away while paused (its delete intent
-     * sends COMMAND_STOP to the player). Re-prepare and re-post the
-     * notification, then play.
+     * Play the loaded queue on this phone: the mini player's play, the
+     * player screens', the assistant's resume, and a hand-back from a room. The media
+     * service comes up first whenever it isn't up ([ensureServiceToPlay]),
+     * so the session and the notification come back with the sound. From
+     * STATE_IDLE (the notification swiped away while paused: its delete
+     * intent sends COMMAND_STOP to the player) the player is prepared again.
      */
     private fun resumeLocal() {
         if (exoPlayer.mediaItemCount == 0) return
-        if (exoPlayer.playbackState == Player.STATE_IDLE) {
-            ensureService()
-            exoPlayer.prepare()
-        }
+        ensureServiceToPlay()
+        if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
         exoPlayer.play()
     }
 

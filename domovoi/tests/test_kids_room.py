@@ -688,3 +688,15 @@ async def test_no_recording_paths(db_session):
         for banned in (r"\bopen\(", r"write_bytes", r"write_text", r"\bwave\b", r"command_captures",
                        r"wake_clips", r"voice_sample", r"soundfile", r"tempfile"):
             assert not re.search(banned, src), f"{rel}: {banned}"
+
+
+def test_unmarking_the_room_logs_its_own_end_reason():
+    from domovoi import kids_listen, kids_room
+    assert kids_listen.end_reason_for(kids_room.NOT_KIDS_ROOM) == "not_kids_room"
+    assert kids_listen.end_reason_for("not_allowed") == "not_allowed"
+    assert kids_listen.end_reason_for("shared_screen") == "not_allowed"
+
+
+def test_the_log_keeps_not_kids_room():
+    from domovoi import kids_room
+    assert "not_kids_room" in kids_room.END_REASONS

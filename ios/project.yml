@@ -211,12 +211,15 @@ targets:
         # "exit behind the phone's unlock" (RoomLockRules.kt). Without this
         # key iOS ends the app the moment Face ID is asked for. Admin on this
         # phone (1.5.0, KeychainGrantLocker) asks for Face ID too, to keep
-        # admin for the day and to go on as admin later that day.
+        # admin for the day and to go on as admin later that day. Kids' room
+        # listen-in (1.6.0, KidsListenModel) asks before every start.
         NSFaceIDUsageDescription:
           Domovoi asks for Face ID or your passcode before this phone stops
-          being a room, so only someone who can unlock it can leave room mode.
-          If you keep admin on this phone for the day, Face ID is what lets you
-          go on as admin without typing the password again.
+          being a room, so only someone who can unlock it can leave room mode,
+          and before every listen-in to a kids' room, so only you can start
+          one from this phone. If you keep admin on this phone for the day,
+          Face ID is what lets you go on as admin without typing the password
+          again.
 
         # `domovoi-room:` links, as Android's setup screen takes them
         # (AndroidManifest.xml, RoomSetupActivity's intent filter): a link
@@ -229,8 +232,9 @@ targets:
 
         NSPhotoLibraryUsageDescription:
           Domovoi shows your own photos and videos so you can play them here
-          or send one to your house. You choose what it can see, and it never
-          sends them anywhere else.
+          or send one to your house, and backs them up to your house if you
+          turn on Phone backup. You choose what it can see, and it never sends
+          them anywhere else.
 
         NSPhotoLibraryAddUsageDescription:
           Domovoi saves a photo or video from your house into your photos when
@@ -299,14 +303,24 @@ targets:
 
         # ---- background and files ------------------------------------------
         #
-        # `audio` only. Room mode stays on screen in v1 (owner answer Q9 and
-        # App Review guideline 2.5.4: a background mode is for its purpose and
-        # nothing else), and iOS cannot restart a microphone from the
-        # background anyway. Room mode adds NO background mode: it listens
-        # only while its screen is up, stops when the app leaves the
-        # foreground, and asks for a tap to resume (ROOMMODE-MAP §3).
+        # `audio`, and `processing` for phone backup (1.6.0) alone. Room mode
+        # stays on screen in v1 (owner answer Q9 and App Review guideline
+        # 2.5.4: a background mode is for its purpose and nothing else), and
+        # iOS cannot restart a microphone from the background anyway. Room
+        # mode adds NO background mode: it listens only while its screen is
+        # up, stops when the app leaves the foreground, and asks for a tap to
+        # resume (ROOMMODE-MAP §3).
+        #
+        # `processing` is the BGProcessingTask phone backup asks for once the
+        # person turns it on: the system runs it when it likes (usually on
+        # the charger), with the network, and the screen says so ("Backed up
+        # when the phone lets the app run."). Its one identifier is below.
         UIBackgroundModes:
           - audio
+          - processing
+
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.domovoi.app.phone-backup
 
         # Saved music, videos, audiobooks and files show up under
         # "On My iPhone > Domovoi" in the Files app, so a person can get at

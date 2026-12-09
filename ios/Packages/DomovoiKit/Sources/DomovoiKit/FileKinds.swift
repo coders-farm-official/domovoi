@@ -170,6 +170,14 @@ public enum FileKinds {
         in library: FileLibrary?
     ) -> FileAction {
         if entry.isDir { return .open }
+        // A file from a friend house is never read by the house: no in-app
+        // reader (`/api/documents/text` answers 409 `received_item` for it
+        // anyway). A picture is still looked at on this phone, as the
+        // dashboard opens it in a tab; anything else hands over the raw file,
+        // and a program is never decoded here at all (Testing 160, FS-1).
+        if entry.isReceived {
+            return entry.kind == "image" && !entry.isReceivedProgram ? .view : .save
+        }
         if entry.kind == "image" { return .view }
         if library?.id == FileLibrary.documents, entry.kind == "doc-text" { return .read }
         return .save
@@ -202,6 +210,10 @@ public enum FileKinds {
     /// The library gate, the folder gate and the table itself stay where they
     /// are: this adds one question to them and does not repeat any of them.
     public static func opensAnEditor(_ entry: FileEntry, in libraryID: String?) -> Bool {
+        // Never a file from a friend house: the editor's routes refuse it
+        // (409 `received_item`), and the dashboard's row offers Open, not
+        // Edit (`files.jsx` `newtab-friend`). Testing 160, FS-1.
+        guard !entry.isReceived else { return false }
         guard let editor = DocumentsKinds.editor(for: entry, in: libraryID) else { return false }
         guard editor == .text else { return true }
         return entry.kind == "doc-text"

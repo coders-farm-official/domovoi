@@ -2035,8 +2035,8 @@ airplane mode too. It needs a 64-bit phone with 8 GB of memory or more.
 - **With your permission**, asked the first time, with the reason: the
   phone's own calendar ("what's on my calendar today") and roughly where
   you are ("where am I"). Say no and it says it can't, and doesn't ask
-  again. It can't see the Wi-Fi network's name: the app doesn't ask for
-  precise location.
+  again. It can't see the Wi-Fi network's name; Android's Wi-Fi settings
+  show it.
 - **It does things on the phone:** see [Doing things from a phone
   chat](#node:phone-actions). **Photos:** see [Photos in a phone
   chat](#node:phone-pictures).
@@ -2972,6 +2972,10 @@ plugin's pages from the phone's browser.
 your own server) → **fetch & preview**. Read the trust screen: it names
 the host and the commit. **A plugin runs with full access to your
 server**, so install only from publishers you trust.
+
+A repo on your own server needs an https certificate the house trusts. A
+home Gitea or NAS with a self-signed certificate can't be used yet: give it
+a certificate from a public authority, or install the plugin from its zip.
 
 Updates are checked only when you press **Check for updates** on a plugin,
 or **Check all**: nothing is checked by itself. An "update" badge says when

@@ -54,8 +54,12 @@ async def house(tmp_path, monkeypatch, db_session):
         keys = fid.load()
         return fs.Hello(keys.address_statement(ONION, int(time.time())), b"\x01" * 8)
 
+    def spawn(coro, name):
+        calls.append(name)
+        coro.close()
+
     fake = SimpleNamespace(
-        reconcile_within=reconcile_within, reconcile=reconcile,
+        reconcile_within=reconcile_within, reconcile=reconcile, spawn=spawn,
         schedule_deliveries=lambda: calls.append("deliver"),
         pairing_onion=lambda: PAIRING, my_hello=my_hello, socks_path=lambda: tmp_path / "socks",
     )
@@ -545,3 +549,52 @@ async def test_a_closed_friend_file_leaves_a_notice_until_dismissed_or_replaced(
     assert await fr.notice() is not None
     await main.admin_friend_houses_dismiss_notice()
     assert (await main.admin_friend_houses_status())["notice"] is None
+
+
+# ─── Testing r21, F-9: one friend request, one pairing, one code ─────────
+
+
+async def test_r21_delivery_passes_never_overlap_and_one_asked_meanwhile_runs_after(monkeypatch) -> None:
+    """The import's pass and the retry pass both asked the same friend file
+    at once; both pairings completed at the other house, which kept the
+    first code while this house kept the last: the codes differed."""
+    import asyncio
+
+    live = {"now": 0, "max": 0, "runs": 0}
+    gate = asyncio.Event()
+
+    async def once():
+        live["now"] += 1
+        live["max"] = max(live["max"], live["now"])
+        live["runs"] += 1
+        await gate.wait()
+        live["now"] -= 1
+
+    monkeypatch.setattr(fr, "_deliver_pending_once", once)
+    monkeypatch.setattr(fr, "_DELIVERING", {"lock": None, "again": False})
+    first = asyncio.create_task(fr.deliver_pending())
+    await asyncio.sleep(0.02)
+    await fr.deliver_pending()       # the retry pass, mid-run: noted, not run alongside
+    await fr.deliver_pending()
+    gate.set()
+    await first
+    assert live["max"] == 1 and live["runs"] == 2
+
+
+def test_r21_the_listener_finishes_one_pairing_per_friend_file(tmp_path) -> None:
+    """A second run on the same friend file can't start while one runs, nor
+    after one finished (another code would be computed at the asking house)."""
+    from domovoi.friend_houses import listener as fl
+
+    keys = fid.create(tmp_path / "k.json")
+    state = fl.State(tmp_path, keys, pq_ok=True)
+    invite = b"\x07" * 16
+    state.invite_open = lambda i: True        # an open friend file
+    state.pairing_allowed = lambda i: True
+    assert state.start_try(invite)
+    assert not state.start_try(invite)        # one at a time
+    state.end_try(invite, counts=False)
+    assert state.start_try(invite)
+    state._answered.add(invite)                # that run finished
+    state.end_try(invite, counts=False)
+    assert not state.start_try(invite)

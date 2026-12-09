@@ -118,7 +118,7 @@ final class SystemSettingsLicencesTests: XCTestCase {
         )
     }
 
-    // MARK: - the privacy policy link (PrivacyCard.kt:30)
+    // MARK: - the privacy policy link (PrivacyCard.kt, privacyPolicyLink)
 
     /// https only, and nothing at all when it is not a published page — "no
     /// control that cannot do what it says", in Android's own words.
@@ -136,7 +136,7 @@ final class SystemSettingsLicencesTests: XCTestCase {
     // MARK: - the privacy points
 
     /// Android's sentence promises an app-wide backup opt-out that iOS does
-    /// not have (`PrivacyCard.kt:45`), so the claim is split. Shipping the
+    /// not have (`privacyPoints`' storage sentence), so the claim is split. Shipping the
     /// Android wording would be a false privacy claim, and this one is read
     /// on a store listing too.
     func testTheBackupSentenceIsNotAndroidsAndSeparatesTheTwoCases() {
@@ -166,7 +166,7 @@ final class SystemSettingsLicencesTests: XCTestCase {
     /// claim about a feature the app does not have is the same fault as a
     /// control that cannot act.
     func testNoPointClaimsAFeatureThisAppDoesNotHave() {
-        XCTAssertEqual(5, SystemSettingsPrivacy.points.count)
+        XCTAssertEqual(6, SystemSettingsPrivacy.points.count)
         let text = SystemSettingsPrivacy.points.joined(separator: "\n").lowercased()
         for absent in ["microphone", "phone chats", "photo of a letter"] {
             XCTAssertFalse(text.contains(absent), "this app has no \(absent)")
@@ -175,7 +175,7 @@ final class SystemSettingsLicencesTests: XCTestCase {
 
     /// Room mode is here now (I7), so Android's sentence about it is back,
     /// word for word and in Android's place: after storage, before the
-    /// problem reports (`PrivacyCard.kt:44-70`, `assistant == false`).
+    /// problem reports (`privacyPoints`, `assistant == false`).
     func testRoomModesSentenceIsAndroidsAndInItsPlace() {
         XCTAssertEqual(
             "Room mode, which you turn on yourself, listens for its wake word all the time and says what it sends "
@@ -185,15 +185,14 @@ final class SystemSettingsLicencesTests: XCTestCase {
         XCTAssertEqual(
             [SystemSettingsPrivacy.storage, SystemSettingsPrivacy.roomMode,
              SystemSettingsPrivacy.problemReports, SystemSettingsPrivacy.phoneCalendars,
-             SystemSettingsPrivacy.noAnalytics],
+             SystemSettingsPrivacy.phoneBackup, SystemSettingsPrivacy.noAnalytics],
             SystemSettingsPrivacy.points
         )
     }
 
-    /// Phone calendars (1.3.0): Android's sentence word for word, after the
-    /// problem reports and before the no-analytics line
-    /// (`PrivacyCard.kt:69-76`). Fails if the card leaves it out or words it
-    /// differently from the Android card it keeps in step with.
+    /// Phone calendars (1.3.0): Android's sentence as it read then, after the
+    /// problem reports (`PRIVACY_CALENDAR_POINT`). Fails if the card leaves
+    /// it out or words it differently.
     func testThePhoneCalendarsSentenceIsAndroidsAndInItsPlace() {
         XCTAssertEqual(
             "If you turn on Phone calendars, the calendars you tick are copied to your Domovoi server, and nowhere "
@@ -203,6 +202,30 @@ final class SystemSettingsLicencesTests: XCTestCase {
         )
         let at = SystemSettingsPrivacy.points.firstIndex(of: SystemSettingsPrivacy.phoneCalendars)
         XCTAssertEqual(3, at)
+    }
+
+    /// Phone backup (1.6.0): Android's `PRIVACY_BACKUP_POINT` in the
+    /// iPhone's terms, after the calendars and before the no-analytics line.
+    /// What is backed up (the Photos library and added folders), to the
+    /// house only and at home only; the JPEG and edit copies; that the
+    /// whole household sees it; and that deleting on the phone never deletes
+    /// from the house, as the backup screen itself says.
+    func testThePhoneBackupSentenceSaysWhatWhoAndThatItNeverDeletes() {
+        let p = SystemSettingsPrivacy.phoneBackup
+        XCTAssertEqual(PhoneBackupStrings.privacyPoint, p)
+        XCTAssertTrue(p.hasPrefix("If you turn on Phone backup"), p)
+        XCTAssertTrue(p.contains("the photos and videos in your Photos app, and any folders you add"), p)
+        XCTAssertTrue(p.contains("Domovoi server, and nowhere else") && p.contains("home Wi-Fi"), p)
+        XCTAssertTrue(p.contains("HEIC and ProRAW photos also get a JPEG copy"), p)
+        XCTAssertTrue(p.contains("\"-edited\" copy") && p.contains("keep the place they were taken"), p)
+        // Android's two closing sentences, word for word.
+        XCTAssertTrue(p.contains("Everyone in your household can see the backups."), p)
+        XCTAssertTrue(p.hasSuffix("Deleting something on this phone never deletes it from the house."), p)
+        // The backup screen's own sentences agree.
+        XCTAssertTrue(PhoneBackupStrings.householdSees.hasPrefix("Everyone in your household can see"))
+        XCTAssertTrue(PhoneBackupStrings.deletingKeeps.contains("never removes it from the house"))
+        XCTAssertEqual(4, SystemSettingsPrivacy.points.firstIndex(of: p))
+        XCTAssertEqual(SystemSettingsPrivacy.noAnalytics, SystemSettingsPrivacy.points.last)
     }
 
     /// The no-analytics sentence is kept true by ``Licences/never`` — the iOS

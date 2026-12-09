@@ -176,6 +176,25 @@ public enum PhoneMediaStrings {
     /// `DeviceUpload.kt:207`.
     public static let indexingTail = " · indexing…"
 
+    /// What went into Pictures beside a photo (``PhoneUploadCompanions``):
+    /// its JPEG copy and its edit, and either of them that didn't go. Empty
+    /// when there was nothing to send beside it, which is most photos.
+    /// **Ahead of Android**: its Files upload still sends a photo as it is,
+    /// and its side of HEIC-ON-PHONE §2 should take these words.
+    public static func besideTail(_ result: PhoneUploadCompanions.Result) -> String {
+        var sent: [String] = []
+        if case .sent = result.copy { sent.append("a JPEG copy") }
+        if case .sent = result.edit { sent.append("your edit") }
+        var out = sent.isEmpty ? "" : " · with " + sent.joined(separator: " and ")
+        switch result.copy {
+        case .notMade: out += " · this phone couldn't make a JPEG copy"
+        case .failed: out += " · the JPEG copy wasn't sent"
+        case .none, .sent: break
+        }
+        if result.edit == .failed || result.edit == .notMade { out += " · your edit wasn't sent" }
+        return out
+    }
+
     /// The name the Music door is called in a toast (`DeviceUpload.kt:69`).
     public static let musicDestination = "Music"
 

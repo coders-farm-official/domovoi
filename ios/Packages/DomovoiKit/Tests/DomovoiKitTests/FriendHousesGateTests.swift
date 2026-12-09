@@ -371,7 +371,8 @@ final class FriendHousesGateTests: XCTestCase {
                 return nil
             }.first
         )
-        XCTAssertEqual([.calendar, .lists, .friendHouses], tools, "Tools, after Lists (a shared screen has no News or Files)")
+        XCTAssertEqual([.calendar, .lists, .friendHouses, .routines, .recipes], tools,
+                       "Tools, after Lists (a shared screen has no News or Files)")
         XCTAssertEqual(2, model.badge(for: .friendHouses))
         XCTAssertNil(model.badge(for: .lists))
 
@@ -455,7 +456,7 @@ final class FriendHousesGateTests: XCTestCase {
             if case .group(let group, let routes) = entry, group.id == "tools" { return routes }
             return nil
         }.first
-        XCTAssertEqual([.news, .calendar, .lists, .friendHouses, .files], tools)
+        XCTAssertEqual([.news, .calendar, .lists, .friendHouses, .routines, .recipes, .files], tools)
     }
 
     func testABarSavedWithItKeepsTheTabOnlyWhileOn() {

@@ -30,7 +30,7 @@ Tor in Rust, MIT OR Apache-2.0, and the crates its `Cargo.lock` pins) by
 (`ios-arm64`) and a universal one for the Simulator
 (`ios-arm64_x86_64-simulator`), each with `domovoi_tor.h` as the module
 `DomovoiTorFFI`. It is not in git. Zipped reproducibly, it is the
-`DomovoiTor.xcframework.zip` asset of the `domovoi-tor-arti-0.49.0` release
+`DomovoiTor.xcframework.zip` asset of the `domovoi-tor-arti-0.49.0-pq1` release
 of github.com/coders-farm-official/domovoi-models; `Package.swift` here is
 `.binaryTarget(url:checksum:)` for it, so SwiftPM downloads it and refuses
 any other bytes. `SHA256SUMS` holds the zip's hash (the package's

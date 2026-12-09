@@ -290,11 +290,13 @@ def test_the_app_sbom_lists_away_chat_s_tor_and_every_crate_inside_it(tmp_path):
 def test_the_tor_release_the_sbom_names_is_the_one_both_apps_fetch():
     info = (REPO / sbom.TOR / "BUILD-INFO.txt").read_text(encoding="utf-8")
     arti = re.search(r"^arti-client: (\S+)", info, re.M).group(1)
-    release = f"domovoi-tor-arti-{arti}"
     gradle = (REPO / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
-    assert f'val domovoiTorRelease = "{release}"' in gradle
+    release = re.search(r'^\s*val domovoiTorRelease = "([^"]+)"', gradle, re.M).group(1)
+    # arti-client's version, plus a "-pqN"-style suffix for a same-Arti rebuild.
+    assert re.fullmatch(rf"domovoi-tor-arti-{re.escape(arti)}(-[a-z0-9]+)?", release), release
     swift = (REPO / "ios" / "Vendor" / "domovoi-tor" / "Package.swift").read_text(encoding="utf-8")
     assert f"/releases/download/{release}\"" in swift
+    assert sbom.tor_component(REPO)["externalReferences"][0]["url"].endswith(f"/{release}")
 
 
 def test_the_published_tor_libraries_were_built_from_the_arti_the_crate_pins():

@@ -4,24 +4,25 @@ import SwiftUI
 /// Settings → About & updates: **Privacy** — what this app keeps, and where it
 /// goes.
 ///
-/// A port of `PrivacyCard` (`android/.../ui/screens/settings/PrivacyCard.kt:78-92`),
-/// read on 2026-11-02. The sentences are ``SystemSettingsPrivacy/points``, and
+/// A port of `PrivacyCard` (`android/.../ui/screens/settings/PrivacyCard.kt`),
+/// first read on 2026-11-02. The sentences are ``SystemSettingsPrivacy/points``, and
 /// each one carries its own justification there: a privacy claim is a claim
 /// about the code, so the place it is written is the place that says what backs
 /// it.
 ///
-/// **Three sentences, not Android's five**, and one of them is rewritten. iOS
-/// has no app-wide backup opt-out and no API to keep `UserDefaults` out of a
-/// backup, so Android's storage sentence would be false here; and this app has
-/// no room mode and opens no microphone, so the two sentences about those are
-/// gone rather than reworded. All three changes are in
-/// `design-notes/ios/overnight/systemsettings/IOS-ONLY-STRINGS.md`, and the
-/// backup wording is the one question in this item that the owner has to answer —
-/// it is also read on a store listing.
+/// **Android's `assistant: false` points, one rewritten and one in the
+/// iPhone's terms.** iOS has no app-wide backup opt-out and no API to keep
+/// `UserDefaults` out of a backup, so Android's storage sentence would be
+/// false here (``SystemSettingsPrivacy/storage``); and phone backup copies
+/// the Photos library and added folders, with no separate permission for a
+/// photo's place (``SystemSettingsPrivacy/phoneBackup``). The storage change
+/// is in `design-notes/ios/overnight/systemsettings/IOS-ONLY-STRINGS.md`, and
+/// its wording is a question for the owner — it is also read on a store
+/// listing.
 ///
 /// ### What is not, and why there is no control for it
 ///
-/// **"no browser found to open the privacy policy"** (`PrivacyCard.kt:88`).
+/// **"no browser found to open the privacy policy"** (`PrivacyCard`'s toast).
 /// There is always a browser on an iPhone. The link itself is drawn only while
 /// it is a published `https` page (``systemSettingsPrivacyPolicyLink(_:)``,
 /// Android's own `privacyPolicyLink` rule) — a blank or `http` address shows

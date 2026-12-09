@@ -85,6 +85,10 @@ public final class DropInCallModel {
     /// The room this call is with, for the sentence under the controls.
     public private(set) var room = ""
 
+    /// The room's name from Settings, for the one refusal that names it
+    /// (`kids_room`, 1.6.0).
+    public private(set) var roomName: String?
+
     private let client: DomovoiClient
     private let transport: any DropInSocketTransport
     private let audio: any DropInAudio
@@ -148,9 +152,10 @@ public final class DropInCallModel {
     /// launches the system prompt before it calls `start`
     /// (`PhoneDropinCall.kt:82-88`), so the two steps are the same two in the
     /// same order; only the asking is a `await` here rather than a callback.
-    public func start(room: String) async {
+    public func start(room: String, roomName: String? = nil) async {
         guard !state.isBusy else { return }
         self.room = room
+        self.roomName = roomName
         state = .connecting
         muted = false
         elapsedSec = 0
@@ -302,7 +307,7 @@ public final class DropInCallModel {
             state = .ended(reason: frame.reason ?? "ended")
         case "error":
             tearDown()
-            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused"))
+            state = .failed(note: DropInStrings.refusal(frame.code ?? "refused", room: roomName ?? DropInStrings.spoken(room)))
         default:
             // A frame this app does not know is not a failure. The server may
             // grow one, and a call that ended on an unread word would be the
@@ -378,6 +383,7 @@ public final class DropInCallModel {
         tearDown()
         state = .idle
         room = ""
+        roomName = nil
         elapsedSec = 0
     }
 

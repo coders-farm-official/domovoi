@@ -124,9 +124,17 @@ struct FhTabsScreen: View {
             // cannot grow. The inbox, friends and lists are short.
             VStack(alignment: .leading, spacing: 12) {
                 FhHeader(status: fh?.status)
+                if let fh, let notice = fh.status?.notice {
+                    FhNoticeNote(notice: notice) { Task { await fh.dismissNotice() } }
+                }
                 if let fh {
-                    // The admin tab only while this phone holds admin.
-                    let tabs = fhTabsFor(model.admin.state, sharedScreen: model.visibility.sharedScreen)
+                    // The admin tab only while this phone holds admin; Shares
+                    // only on a server that has them.
+                    let tabs = fhTabsFor(
+                        model.admin.state,
+                        sharedScreen: model.visibility.sharedScreen,
+                        shares: fh.status?.sharesUnread != nil
+                    )
                     FhTabBar(fh: fh, tabs: tabs)
                     FhTabContent(model: model, fh: fh, shown: tabs.contains(fh.tab) ? fh.tab : .messages)
                 } else {
@@ -210,8 +218,9 @@ struct FhTabBar: View {
                     FhTabChip(
                         tab: tab,
                         selected: (tabs.contains(fh.tab) ? fh.tab : .messages) == tab,
-                        unread: tab == .messages ? (fh.status?.unread ?? 0) : 0
-                    ) { fh.tab = tab }
+                        unread: tab == .messages ? (fh.status?.unread ?? 0)
+                            : tab == .shares ? fh.gate.sharesWaiting(fh.server) : 0
+                    ) { fh.select(tab) }
                 }
             }
         }
@@ -265,6 +274,8 @@ struct FhTabContent: View {
             FhSharedListsList(fh: fh) { shared in
                 if fh.openInLists(shared) { model.navigate(.lists) }
             }
+        case .shares:
+            FhSharesList(shares: fh.shares, onToast: { model.showToast($0) }) { model.navigate(.photos) }
         case .connections:
             FhConnectionsTab(model: model, onChanged: { Task { await fh.readAll() } })
         }

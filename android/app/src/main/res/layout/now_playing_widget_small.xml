@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Now Playing widget, small (widget/NowPlayingWidgets.kt): the art and
-     play/pause. The words show only when there is no item ("Nothing
-     playing", room mode). -->
+     play/pause. With no item ("Nothing playing", room mode) the art gives way
+     to a small note above the words, both centred, so neither covers the
+     other (160-0021 F4). -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@android:id/background"
     android:layout_width="match_parent"
@@ -18,18 +19,36 @@
         android:scaleType="centerCrop"
         android:src="@drawable/now_playing_widget_art" />
 
-    <TextView
-        android:id="@+id/now_playing_title"
+    <LinearLayout
+        android:id="@+id/now_playing_notice"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_margin="6dp"
-        android:ellipsize="end"
-        android:maxLines="2"
-        android:text="@string/now_playing_nothing"
-        android:textColor="@color/now_playing_widget_fg"
-        android:textSize="12sp"
-        android:visibility="gone" />
+        android:layout_height="match_parent"
+        android:background="@drawable/now_playing_widget_art_bg"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="4dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/now_playing_notice_icon"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            android:src="@drawable/now_playing_widget_art" />
+
+        <TextView
+            android:id="@+id/now_playing_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:text="@string/now_playing_nothing"
+            android:textColor="@color/now_playing_widget_fg"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <ImageView
         android:id="@+id/now_playing_main"

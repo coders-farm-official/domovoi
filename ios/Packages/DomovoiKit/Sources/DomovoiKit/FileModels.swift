@@ -203,6 +203,17 @@ public struct FileEntry: PagedRow, Equatable, Identifiable {
     /// ([[no-misleading-controls]]). Recorded in the Android defect list.
     public let lockedBy: String?
 
+    /// 1.6.0: the friend house this file came from (the received mark:
+    /// "Make my own copy" instead of "Send to a friend"), or nil. Another
+    /// house's name, shown as written.
+    public let fromFriend: String?
+    /// Its program flag's line ("A program: …"), or nil.
+    public let flagText: String?
+    /// The flag itself (`files.py`'s browse entry, `received_files.public`):
+    /// `program`, `locked`, `nested`, `old_office`, or nil for none. A
+    /// `program` asks "Open it anyway?" before it is opened.
+    public let flag: String?
+
     public var id: String { rel }
 
     public init(
@@ -212,7 +223,10 @@ public struct FileEntry: PagedRow, Equatable, Identifiable {
         size: Int64? = nil,
         mtime: Double? = nil,
         kind: String = "other",
-        lockedBy: String? = nil
+        lockedBy: String? = nil,
+        fromFriend: String? = nil,
+        flagText: String? = nil,
+        flag: String? = nil
     ) {
         self.name = name
         self.rel = rel
@@ -221,12 +235,18 @@ public struct FileEntry: PagedRow, Equatable, Identifiable {
         self.mtime = mtime
         self.kind = kind
         self.lockedBy = lockedBy
+        self.fromFriend = fromFriend
+        self.flagText = flagText
+        self.flag = flag
     }
 
     private enum CodingKeys: String, CodingKey {
         case name, rel, size, mtime, kind
         case isDir = "is_dir"
         case lockedBy = "locked_by"
+        case fromFriend = "from_friend"
+        case flagText = "flag_text"
+        case flag
     }
 
     public init(from decoder: any Decoder) throws {
@@ -238,6 +258,28 @@ public struct FileEntry: PagedRow, Equatable, Identifiable {
         mtime = try values.decodeIfPresent(Double.self, forKey: .mtime)
         kind = try values.decodeIfPresent(String.self, forKey: .kind) ?? "other"
         lockedBy = try values.decodeIfPresent(String.self, forKey: .lockedBy)
+        fromFriend = (try? values.decodeIfPresent(String.self, forKey: .fromFriend))
+            .flatMap { $0 }.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        flagText = (try? values.decodeIfPresent(String.self, forKey: .flagText)).flatMap { $0 }
+        flag = (try? values.decodeIfPresent(String.self, forKey: .flag)).flatMap { $0 }
+            .flatMap { $0.isEmpty || $0 == "none" ? nil : $0 }
+    }
+
+    /// A file received from a friend house (the received mark). The house
+    /// never reads it: no editor, no in-app reader, no print. Its tap hands
+    /// over the raw file (`/api/files/download`), as the dashboard's "Open".
+    public var isReceived: Bool { fromFriend != nil && !isDir }
+
+    /// A received file the server flags as a program: "Open it anyway?"
+    /// first, every time.
+    public var isReceivedProgram: Bool { isReceived && flag == "program" }
+
+    /// The received badge (1.6.0): "From The Smiths", and the program flag's
+    /// line after it, or nil for a file of this house's own.
+    public var receivedLine: String? {
+        guard let fromFriend else { return nil }
+        guard let flag = flagText, !flag.isEmpty else { return FileStrings.fromFriend(fromFriend) }
+        return "\(FileStrings.fromFriend(fromFriend)) · \(flag)"
     }
 
     /// The name a list shows: a formatted document without its extension.

@@ -728,6 +728,12 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         "SATELLITE_ADOPTION_ADVERTISE_URL": advertised_core_url(),
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # The connectivity probe's product default is a public address
+        # (1.1.1.1:443); as soon as a run flips the internet answer off
+        # "never" the core would open real TCP connects to it. The discard
+        # port keeps a throwaway's probe on loopback ("offline"); a card that
+        # needs the online state passes --env CONNECTIVITY_PROBE_TARGET=...
+        "CONNECTIVITY_PROBE_TARGET": "127.0.0.1:9",
         # Machine-wide container names stay off (the core would otherwise
         # stop the real `domovoi-searxng` at boot under "never"):
         # _plugin_guard.CORE_FIXED_CONTAINERS, --allow-fixed-containers.
@@ -1532,7 +1538,7 @@ def _zero_embedding(dim: int = SEED_EMBED_DIM) -> bytes:
 
 def seed_room_token(room: str) -> str:
     """The RAW pairing token the seeded satellite was 'paired' with (64 hex,
-    the shape a Pi stores). `ft.py room --room <room> --token <this>`
+    the shape a Pi stores). `ft.py room --room <room> --token seeded`
     connects as that satellite, which flips it online."""
     return hashlib.sha256(f"ft-seed:{room}".encode()).hexdigest()
 
@@ -1611,11 +1617,11 @@ async def seed_offline_room(conn, args) -> dict:
     migration V073 keys an existing device), plus one voice note and two
     media_plays so the drawer's Notes / Recently-played tabs are non-empty.
     Offline because nothing holds its WS open; `ft.py room --room <room>
-    --token <printed token>` brings it online."""
+    --token seeded` brings it online (the token itself is never printed)."""
     room = args.room
     if await conn.fetchval("SELECT 1 FROM mpd_rooms WHERE room_id = $1", room):
         return {"recipe": "offline-room", "skipped": f"room {room!r} already in mpd_rooms", "room": room,
-                "pairing_token": seed_room_token(room)}
+                "pairing_token": f"seeded (not printed): ft.py room --room {room} --token seeded"}
     raw_token = seed_room_token(room)
     token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
     container = f"{MPD_PREFIX}{room}"
@@ -1665,7 +1671,7 @@ async def seed_offline_room(conn, args) -> dict:
         "'https://example.invalid/clip/ft-seeded-clip', 240, now() - interval '23 hours')", room)
     return {"recipe": "offline-room", "room": room, "control_port": ctrl, "http_port": http,
             "container_name": container, "sat_type": args.sat_type, "room_name": args.label, "mac": args.mac,
-            "pairing_token": raw_token, "voice_notes": 1, "media_plays": 2}
+            "pairing_token": f"seeded (not printed): ft.py room --room {room} --token seeded", "voice_notes": 1, "media_plays": 2}
 
 
 async def seed_files_block(conn, args) -> dict:
@@ -2017,7 +2023,8 @@ def cmd_room(args) -> None:
         events_path = None
     say(f"room {args.room!r}: hello-first session on {ws_base}/v1/stream/{args.room} for {args.seconds:.0f}s"
         + (f"; frames -> {events_path}" if events_path else ""))
-    seen = asyncio.run(_room_session(args.room, ws_base, args.seconds, args.token, args.half_duplex,
+    token = seed_room_token(args.room) if args.token == "seeded" else args.token
+    seen = asyncio.run(_room_session(args.room, ws_base, args.seconds, token, args.half_duplex,
                                      args.sat_type, events_path))
     kinds = [f.get("type") for f in seen["frames"]]
     say(f"room {args.room!r} done: ready={'yes' if seen['ready'] else 'NO'} frames={len(kinds)} "
@@ -2092,7 +2099,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "Recipes: person (2 sessions + 5 conversation_log turns for the seeded person in --room) | "
                            "voice-profile (one voice_profiles row) | denylist (one voice_denylist row) | "
                            "offline-room (rooms + mpd_rooms + satellite_pairings + satellites for --room, plus a "
-                           "voice note and two media_plays; prints the raw pairing token) | files-block (needs "
+                           "voice note and two media_plays; connect it with `room --token seeded`) | files-block (needs "
                            "--device-id/--device-name) | preferences (people.preferences JSON) | all (every "
                            "recipe that needs no per-run input, plus files-block when --device-id is given) | "
                            "library (12 library_tracks rows + real mp3s under <home>/Music) | timer (one timers "
@@ -2130,7 +2137,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "rejected, core down). Run it in the background before a play-to-room check."))
     p.add_argument("--room", default="ft-bench", help="room id to connect as (default ft-bench)")
     p.add_argument("--seconds", type=float, default=120.0, help="how long to hold the session (default 120)")
-    p.add_argument("--token", help="pairing token to present in hello (64 hex; `seed offline-room` prints one)")
+    p.add_argument("--token", help="pairing token to present in hello (64 hex), or `seeded` for the token `seed offline-room` / `seed android` paired the room with")
     p.add_argument("--half-duplex", action="store_true", help="hello with supports_full_duplex=false")
     p.add_argument("--sat-type", default="voice", choices=["voice", "video"])
     p.add_argument("--url", help="WS base to dial instead of the current run's core (e.g. vt.py's ws://127.0.0.1:6392)")

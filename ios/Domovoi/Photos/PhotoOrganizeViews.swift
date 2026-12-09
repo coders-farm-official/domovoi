@@ -412,6 +412,10 @@ struct PhotoAlbumPageView: View {
     private func content(_ page: PhotoAlbumPageModel) -> some View {
         if let album = page.album {
             PhotoHeading(album.name, sub: PhotosOrganizeRules.albumWho(album))
+            // Photos from friend houses (1.6.0): where they come from, or
+            // who they go to. Another house's names, as written.
+            if let follows = album.follows { PhotoMuted(PhotosOrganizeRules.followsLine(follows)) }
+            if !album.sharedWith.isEmpty { PhotoMuted(PhotosOrganizeRules.sharedWithLine(album.sharedWith)) }
             if album.canEdit {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { editControls(album) }
@@ -725,6 +729,7 @@ struct PhotoOrganizeSection: View {
             }
         }
         if let liked = details.likedByLine { PhotoMuted(liked) }
+        PhotoFriendSection(details: details, model: model)
         let albums = details.albums
         if !albums.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
@@ -769,6 +774,124 @@ struct PhotoOrganizeSection: View {
         }
         if details.offersSimilar, let id = details.details?.id {
             PhotoActionButton(label: "more like this", systemImage: "square.grid.2x2") { photos.openSimilar(id) }
+        }
+    }
+}
+
+// MARK: - photos from friend houses (1.6.0)
+
+/// A received photo's mark ("From The Smiths") and the deliberate "Make my
+/// own copy" (only where the server says `can_copy`); on a photo of this
+/// house's own, "Send to a friend", only where the server says this phone
+/// may share. Never "Send to a friend" on a received photo.
+struct PhotoFriendSection: View {
+    let details: PhotoDetailsModel
+    let model: ShellModel
+
+    @State private var copying = false
+    @State private var sending: FhPhotoSendModel?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Always something on screen, so the read below runs (an empty
+            // view's `.task` may never start).
+            Color.clear.frame(height: 0)
+            if let received = details.received {
+                PhotoMuted(PhotosOrganizeRules.fromFriend(received.friendName))
+                    .accessibilityIdentifier("photos.received")
+                if received.canCopy {
+                    PhotoActionButton(label: PhotosOrganizeRules.ownCopyLabel, systemImage: "doc.on.doc",
+                                      disabled: details.busy) { copying = true }
+                    PhotoMuted(PhotosOrganizeRules.ownCopyExplain)
+                }
+            } else if details.offersSend, let available = details.sendTo, let id = details.details?.id {
+                PhotoActionButton(label: PhotosOrganizeRules.sendToFriend, systemImage: "paperplane") {
+                    sending = FhPhotoSendModel(
+                        itemIds: [id], available: available,
+                        api: FriendHousesApi(client: model.container.client),
+                        server: model.container.store.serverURL
+                    )
+                }
+            }
+        }
+        .task(id: details.details?.id) { await details.loadSharing() }
+        .alert(Text(verbatim: PhotosOrganizeRules.ownCopyTitle), isPresented: $copying) {
+            Button(PhotosOrganizeRules.ownCopyLabel) {
+                Task { @MainActor in model.showToast(await details.makeOwnCopy()) }
+            }
+            Button("cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: PhotosOrganizeRules.ownCopyExplain)
+        }
+        .sheet(item: Binding(get: { sending.map(PhotoSendBox.init) }, set: { if $0 == nil { sending = nil } })) { box in
+            PhotoSendSheet(send: box.model) { said in
+                sending = nil
+                if let said { model.showToast(said) }
+            }
+        }
+    }
+}
+
+/// The sheet's item: one send at a time.
+struct PhotoSendBox: Identifiable {
+    let model: FhPhotoSendModel
+    var id: ObjectIdentifier { ObjectIdentifier(model) }
+}
+
+/// "Send to a friend": the friend, the size, and what the server says will
+/// leave the house; then Send.
+struct PhotoSendSheet: View {
+    @Bindable var send: FhPhotoSendModel
+    let onDone: (String?) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if send.friends.isEmpty {
+                    Text(verbatim: PhotosOrganizeRules.noFriendReady)
+                } else {
+                    Picker(selection: $send.friendId) {
+                        ForEach(send.friends) { f in Text(verbatim: f.name).tag(f.id) }
+                    } label: {
+                        Text(verbatim: PhotosOrganizeRules.friendHouse)
+                    }
+                    if let note = send.friend?.connectNote {
+                        PhotoMuted("\(note) The photos wait until it can connect.")
+                    }
+                }
+                Toggle(isOn: $send.smaller) { Text(verbatim: PhotosOrganizeRules.makeSmaller) }
+                if let p = send.preview {
+                    Section {
+                        Text(verbatim: PhotosOrganizeRules.sendCount(p.count, bytes: send.estimate))
+                        if let line = p.whatLeaves { PhotoMuted(line) }
+                        ForEach(Array(p.leftOut.enumerated()), id: \.offset) { _, line in PhotoMuted(line) }
+                        if let line = p.childrenLine { PhotoMuted(line) }
+                        if let line = p.repass { PhotoMuted(line) }
+                        if let notice = p.notice {
+                            Toggle(isOn: $send.noticeTicked) { Text(verbatim: notice).font(.footnote) }
+                        } else if let line = p.responsible {
+                            PhotoMuted(line)
+                        }
+                    }
+                }
+                if let problem = send.problem { PhotoMuted(problem) }
+            }
+            .navigationTitle(Text(verbatim: PhotosOrganizeRules.sendToFriend))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("cancel") { onDone(nil) }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(PhotosOrganizeRules.send) {
+                        Task { @MainActor in
+                            if let said = await send.send() { onDone(said) }
+                        }
+                    }
+                    .disabled(!send.canSend)
+                }
+            }
+            .task(id: "\(send.friendId)|\(send.smaller)") { await send.refresh() }
         }
     }
 }

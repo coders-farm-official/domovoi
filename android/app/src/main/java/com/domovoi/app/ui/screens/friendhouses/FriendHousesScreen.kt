@@ -64,7 +64,16 @@ import com.domovoi.app.friendhouses.FH_MESSAGE_MAX
 import com.domovoi.app.friendhouses.FhConversation
 import com.domovoi.app.friendhouses.FhMessage
 import com.domovoi.app.friendhouses.FhSharedList
+import com.domovoi.app.friendhouses.FH_NOTICE_UNFRIENDED
+import com.domovoi.app.friendhouses.FhNotice
+import com.domovoi.app.friendhouses.FhShare
+import com.domovoi.app.friendhouses.FhSharePaths
+import com.domovoi.app.friendhouses.FhShares
+import com.domovoi.app.friendhouses.fhConversationShares
 import com.domovoi.app.friendhouses.FhStatus
+import com.domovoi.app.friendhouses.fhNotice
+import com.domovoi.app.friendhouses.fhSharesUnread
+import com.domovoi.app.friendhouses.fhUnfriendedKey
 import com.domovoi.app.friendhouses.fhLength
 import com.domovoi.app.friendhouses.fhProblem
 import com.domovoi.app.friendhouses.fhSendable
@@ -111,27 +120,37 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
     var tab by rememberSaveable { mutableStateOf(FhTab.Messages) }
     // The admin tab is there only while this phone holds admin.
     val admin by app.admin.state.collectAsState()
-    val tabs = fhTabsFor(admin, com.domovoi.app.net.LocalSharedScreen.current)
+    val tabs = fhTabsFor(admin, com.domovoi.app.net.LocalSharedScreen.current, shares = status?.let(::fhSharesUnread) != null)
     if (tab !in tabs) tab = FhTab.Messages
     var open by rememberSaveable(server) { mutableStateOf<String?>(null) }
     var inbox by remember(server) { mutableStateOf<FhRead<List<FhConversation>>?>(null) }
     var shared by remember(server) { mutableStateOf<FhRead<List<FhSharedList>>?>(null) }
+    var sharesRead by remember(server) { mutableStateOf<FhRead<FhShares>?>(null) }
+    // Photos and files (1.6.0): a tab only where the server has shares
+    // (its status counts them); an older server shows none.
+    val sharesUnread = status?.let(::fhSharesUnread)
+    val hasShares = sharesUnread != null
     var tick by remember { mutableStateOf(0) }
 
     // The inbox, read at once and every 15 s while the screen is on screen
     // (nothing pushes it); the shared lists with it.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(server, tick, lifecycle) {
+    LaunchedEffect(server, tick, lifecycle, hasShares) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 inbox = fhRead("load messages") { app.friendHouses.api.inbox().newestFirst() }
                 shared = fhRead("load shared lists") { app.friendHouses.api.sharedLists() }
+                if (hasShares) sharesRead = fhRead("load shares") { app.friendHouses.shares.list() }
                 app.friendHouses.refresh()
                 delay(INBOX_POLL_MS)
             }
         }
     }
     val reload: () -> Unit = { tick++ }
+    // A friend house removed this one (the "unfriended" notice): read the
+    // lists again, so that friend is gone from them at once.
+    val unfriended = status?.let(::fhNotice)?.let(::fhUnfriendedKey)
+    LaunchedEffect(unfriended) { if (unfriended != null) reload() }
 
     val inboxList = (inbox as? FhRead.Ok)?.value.orEmpty()
     val conv = fhOpenConversation(open, inboxList)
@@ -141,15 +160,17 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
         if (conv == null) {
             PageHeader(FhWords.TITLE, FH_DESCRIPTION)
             status?.let { StatusLine(it) }
+            status?.let(::fhNotice)?.let { NoticeLine(it) }
             status?.let { ThisWeek(it) }
             Spacer(Modifier.height(12.dp))
-            Tabs(tabs, tab, unread = status?.unread ?: 0) { tab = it }
+            Tabs(tabs, tab, unread = status?.unread ?: 0, sharesUnread = sharesUnread?.total ?: 0) { tab = it }
             Spacer(Modifier.height(12.dp))
             Box(Modifier.weight(1f)) {
                 when (tab) {
                     FhTab.Messages -> InboxTab(inbox) { open = it }
                     FhTab.Shared -> SharedTab(shared, server, navigate, onChanged = reload)
-                    FhTab.Connections -> FriendsAndConnectionsTab(onChanged = reload)
+                    FhTab.Shares -> SharesTab(sharesRead, onChanged = reload)
+                    FhTab.Connections -> FriendsAndConnectionsTab(onChanged = reload, reloadKey = unfriended)
                 }
             }
         } else {
@@ -157,6 +178,7 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
                 conv = conv,
                 onBack = { open = null },
                 onChanged = reload,
+                hasShares = hasShares,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -169,6 +191,9 @@ fun FriendHousesScreen(navigate: (Route) -> Unit) {
 enum class FhTab(val label: String) {
     Messages("messages"),
     Shared("shared lists"),
+
+    /** Photos and files (1.6.0), only where the server has them. */
+    Shares("photos & files"),
 
     /** Only while this phone holds admin (FriendHousesAdminZone.kt). */
     Connections("friends & connections"),
@@ -207,13 +232,13 @@ internal fun FhPlain(
 
 /** A muted line of words (notes). */
 @Composable
-private fun Note(text: String, modifier: Modifier = Modifier) {
+internal fun Note(text: String, modifier: Modifier = Modifier) {
     FhPlain(text, modifier, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
 }
 
 /** A problem a read or a send ran into, as the server or [fhProblem] said it. */
 @Composable
-private fun Problem(text: String) {
+internal fun Problem(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StatusDot(Tone.Warn)
         FhPlain(text, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg)
@@ -235,6 +260,26 @@ private fun StatusLine(status: FhStatus) {
     }
 }
 
+/** The page's notice (status.notice), as the server wrote it: a friend
+ *  file closed after failed tries, or a friend house that removed this
+ *  one ("The Smiths removed you as a friend."). Dismissing it is an
+ *  admin's, on the dashboard, so the phone only shows it. */
+@Composable
+internal fun NoticeLine(notice: FhNotice) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StatusDot(if (notice.kind == FH_NOTICE_UNFRIENDED) Tone.Warn else Tone.Idle)
+        FhPlain(
+            notice.text + (fhRelTime(notice.at).takeIf { notice.at != null && it != "—" }?.let { " · $it" } ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = Domovoi.colors.fgMuted,
+        )
+    }
+}
+
 /** The week's trust changes (new friend houses, lists shared with one):
  *  said aloud too, but quiet hours hold that back, so they stay written
  *  here. Nothing when there are none. Names and titles are another
@@ -251,7 +296,7 @@ internal fun ThisWeek(status: FhStatus) {
 }
 
 @Composable
-private fun Tabs(tabs: List<FhTab>, tab: FhTab, unread: Int, onTab: (FhTab) -> Unit) {
+private fun Tabs(tabs: List<FhTab>, tab: FhTab, unread: Int, sharesUnread: Int, onTab: (FhTab) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -275,9 +320,12 @@ private fun Tabs(tabs: List<FhTab>, tab: FhTab, unread: Int, onTab: (FhTab) -> U
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(t.label, style = MaterialTheme.typography.labelLarge, color = if (on) Domovoi.colors.fg else Domovoi.colors.fgMuted)
-                if (t == FhTab.Messages && unread > 0) {
-                    Text("$unread", style = MaterialTheme.typography.labelMedium, color = Domovoi.colors.fgSubtle)
+                val n = when (t) {
+                    FhTab.Messages -> unread
+                    FhTab.Shares -> sharesUnread
+                    else -> 0
                 }
+                if (n > 0) Text("$n", style = MaterialTheme.typography.labelMedium, color = Domovoi.colors.fgSubtle)
             }
         }
     }
@@ -337,6 +385,8 @@ private fun ConversationView(
     conv: FhConversation,
     onBack: () -> Unit,
     onChanged: () -> Unit,
+    /** The server has photos and files between houses (1.6.0). */
+    hasShares: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val app = LocalApp.current
@@ -375,19 +425,36 @@ private fun ConversationView(
         }
     }
 
+    // Photos and files with this friend (the web's FhShareOffersFor): what
+    // waits for an answer, is still moving, or arrived unseen, as cards
+    // under the messages. Read with the messages.
+    val friendId = conv.friendId
+    var shareCards by remember(conv.house) { mutableStateOf<List<FhShare>>(emptyList()) }
+    var sharesTick by remember(conv.house) { mutableStateOf(0) }
+    suspend fun readShares() {
+        val id = friendId?.takeIf { hasShares && FhSharePaths.isFriendId(it) } ?: return
+        (fhRead("load shares") { app.friendHouses.shares.listFor(id) } as? FhRead.Ok)?.let {
+            shareCards = fhConversationShares(it.value.shares, id)
+        }
+    }
+    LaunchedEffect(conv.house, sharesTick) { if (sharesTick > 0) readShares() }
+
     // Opening it reads it and marks it read; then every 10 s while it is
     // on screen, marking read again when something new came in.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(conv.house) {
         latest(first = true)
         markRead()
+        readShares()
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 delay(CONVERSATION_POLL_MS)
                 latest(first = false)
+                readShares()
             }
         }
     }
+    MarksSharesSeen(shareCards)
     // The newest at the bottom, in view whenever a newer one arrives.
     val newest = thread.messages.lastOrNull()?.id
     LaunchedEffect(newest) {
@@ -395,7 +462,6 @@ private fun ConversationView(
     }
 
     val name = conv.name?.takeIf { it.isNotBlank() } ?: "this house"
-    val friendId = conv.friendId
     val former = friendId == null
 
     Column(modifier.fillMaxWidth()) {
@@ -429,6 +495,9 @@ private fun ConversationView(
                 item(key = "none") { Note(FhWords.NO_MESSAGES) }
             }
             items(thread.messages, key = { it.id }) { m -> MessageBubble(m) }
+            items(shareCards, key = { "share-${it.id}" }) { sh ->
+                ShareCard(sh, onChanged = { sharesTick++; onChanged() })
+            }
         }
         if (!thread.loaded) LoadingState()
         if (friendId != null) {
@@ -576,7 +645,7 @@ private fun SharedTab(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun SectionLabel(text: String) {
     Text(text, style = MaterialTheme.typography.labelLarge, color = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 8.dp))
 }
 

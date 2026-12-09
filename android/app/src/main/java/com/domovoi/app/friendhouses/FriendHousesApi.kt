@@ -67,6 +67,14 @@ data class FhStatus(
      *  ([fhChanges]): one malformed row must never fail the status read,
      *  which would hide the whole feature. */
     val changes: JsonElement? = null,
+    /** 1.6.0: `{offers, arrived, total}`, the shares that want someone
+     *  here ([fhSharesUnread]); absent on an older server. Raw, like
+     *  [changes]: a value this build can't read never fails the status. */
+    @SerialName("shares_unread") val sharesUnread: JsonElement? = null,
+    /** The page's notice, `{kind, text, at}` or null ([fhNotice]): a friend
+     *  file closed after failed tries, a friend house that removed this one
+     *  (`unfriended`). Raw, likewise. */
+    val notice: JsonElement? = null,
 )
 
 /** One of the week's trust changes: `kind` is `friend` (a new friend
@@ -213,7 +221,9 @@ object FhPaths {
     const val CONVERSATIONS = "$STATUS/conversations"
     const val MESSAGES = "$STATUS/messages"
     const val SHARED_LISTS = "$STATUS/shared-lists"
-    /** The inbox's unread count alone (Home's row); 404 before 1.4.1. */
+    /** The inbox's unread count alone (Home's row); 404 before 1.4.1.
+     *  Its 1.6.0 `shares` is status.shares_unread's total, which the
+     *  alerts read with the status they ask for anyway ([fhSharesUnread]). */
     const val UNREAD = "$STATUS/unread"
 
     /** A conversation's page size (the dashboard's FH_PAGE). */

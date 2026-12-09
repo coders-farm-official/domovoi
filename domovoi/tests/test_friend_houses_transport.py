@@ -56,7 +56,11 @@ def test_an_onion_appearing_is_a_restart_never_a_reload() -> None:
     assert tc.plan_change(off, invites) == "start"
     assert tc.plan_change(invites, friends) == "restart"  # first friend: S1 finding 1
     assert tc.plan_change(friends, friends) == "reload"   # client list changed
-    assert tc.plan_change(friends, tc.Wanted(True, True, False)) == "restart"
+    # The pairing onion is open on purpose: a friend file made, used or
+    # withdrawn is a reload, never a restart (Testing r23).
+    assert tc.plan_change(friends, tc.Wanted(True, True, False)) == "reload"
+    assert tc.plan_change(tc.Wanted(True, True, False), friends) == "reload"
+    assert tc.plan_change(friends, invites) == "restart"  # the main onion goes
     assert tc.plan_change(friends, off) == "stop"
 
 
@@ -361,3 +365,83 @@ async def test_a_stretch_of_nothing_but_tor_timeouts_restarts_tor_and_an_offline
         fc.tor_failed("timed out", now=t0)
     await service._tor_watch()
     assert restarts == [1]
+
+
+
+# ─── Testing r22: Docker busy or slow, said plainly ──────────────────────
+
+
+async def test_a_listener_removal_already_in_progress_is_waited_for_not_reported(monkeypatch) -> None:
+    from domovoi.friend_houses import listener_runtime as lrt
+
+    calls: list = []
+
+    async def docker(*args, timeout=60.0, stdin=None):
+        calls.append(args[0])
+        if args[0] == "rm":
+            return 1, "", "Error response from daemon: removal of container x is already in progress"
+        return (0, "abc", "") if calls.count("inspect") < 3 else (1, "", "No such object")
+
+    monkeypatch.setattr(lrt, "_docker", docker)
+    monkeypatch.setattr(lrt, "container", lambda: "domovoi-fh-listener-x")
+    await lrt.remove()                     # no DockerFailed
+    assert calls[0] == "rm" and calls.count("inspect") == 3
+
+
+async def test_a_slow_docker_during_a_reconcile_is_one_plain_warning(monkeypatch, caplog) -> None:
+    import logging
+
+    from domovoi.friend_houses import service
+    from domovoi.friend_houses.tor_runtime import DockerFailed
+
+    async def slow():
+        raise DockerFailed("docker kill took longer than 15 s")
+
+    retried: list = []
+    monkeypatch.setattr(service, "_reconcile", slow)
+    monkeypatch.setattr(service, "_retry_reconcile_later", lambda: retried.append(1))
+    monkeypatch.setattr("domovoi.friend_houses.direct_service.schedule_reconcile", lambda: None)
+    caplog.set_level(logging.INFO)
+    await service.reconcile()
+    assert retried == [1]
+    assert "took longer than 15 s" in caplog.text and "Traceback" not in caplog.text
+    assert not any(r.exc_info for r in caplog.records)
+
+
+
+# ─── Testing r23: the listener's CAPS memory follows the friendship ──────
+
+
+def test_a_house_whose_entry_changed_has_its_next_caps_reported(tmp_path, monkeypatch) -> None:
+    """A CAPS identical to the last one reported for a house is reported
+    only within the hourly budget; that memory used to outlive the
+    friendship, so a re-friended house's first CAPS never reached core
+    (while its PING was answered). An entry change starts it afresh."""
+    import json as _json
+    import time as _time
+
+    from domovoi.friend_houses import plugin_wire as pw
+
+    keys = fid.create(tmp_path / "k.json")
+    them = fid.create(tmp_path / "t.json")
+    state = fl.State(tmp_path, keys, pq_ok=False)
+    path = tmp_path / fl.FRIENDS_FILE
+
+    def write(entry):
+        path.write_text(_json.dumps({them.session_key.hex(): entry}), encoding="utf-8")
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))   # a new mtime
+        state.peers()
+
+    monkeypatch.setattr(pw, "CAPS_PER_HOUR", 2)
+    write({"house": them.house_key.hex(), "pending": False})
+    caps = pw.Caps(4, ("core_unfriend",))
+    assert state.caps_reportable(them.house_key, caps)
+    assert state.caps_reportable(them.house_key, caps) and state.caps_reportable(them.house_key, caps)
+    assert not state.caps_reportable(them.house_key, caps)      # a true repeat, over budget
+    # Removed, asked again, friends again: each change starts afresh.
+    path.write_text("{}", encoding="utf-8")
+    os.utime(path, ns=(_time.time_ns(), _time.time_ns() + 2_000_000))
+    state.peers()
+    write({"house": them.house_key.hex(), "pending": False})
+    assert state.caps_reportable(them.house_key, caps)

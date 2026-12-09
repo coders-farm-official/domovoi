@@ -217,6 +217,11 @@ fun SatellitesScreen(embedded: Boolean = false) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     JoinRequestsCard()
                 }
+                // Kids' room listen-in (1.6.0): the rooms this phone may
+                // listen to, and the listen log for adults.
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    KidsListenCard()
+                }
                 val err = satsState.error
                 when {
                     satsState.loading && sats.isEmpty() ->

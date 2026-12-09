@@ -32,7 +32,7 @@ import struct
 import sys
 import tarfile
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 log = logging.getLogger("domovoi.friend_houses.shares")
 
@@ -189,45 +189,79 @@ async def _ensure_image() -> str:
 
     from domovoi.friend_houses.tor_runtime import DockerFailed, _docker
 
+    from domovoi.friend_houses import image_policy
+    from domovoi.friend_houses.tor_runtime import _parse_created
+
+    what = "the friend photos decoder image"
     context = context_tar()
     want = hashlib.sha256(context).hexdigest()
-    if _IMAGE.get("sha") == want and _IMAGE.get("id"):
-        return _IMAGE["id"]
+    fmt = ("{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}|"
+           "{{index .Config.Labels \"org.domovoi.refreshed-at\"}}")
+
+    async def inspect(ref: str) -> tuple[str, str, Any, str | None] | None:
+        rc, out, _ = await _docker("image", "inspect", "-f", fmt, ref, timeout=15.0)
+        if rc != 0 or "|" not in out:
+            return None
+        image_id, sha, created, refreshed = (out.strip().split("|") + ["", "", ""])[:4]
+        return image_id, sha, _parse_created(created), (refreshed if refreshed and refreshed != "<no value>"
+                                                         else None)
+
+    current: tuple[str, str, Any, str | None] | None = None
+    previous: str | None = None
     recorded = await _recorded()
     if recorded:
-        rc, out, _ = await _docker("image", "inspect", "-f", "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL
-                                   + "\"}}", recorded, timeout=15.0)
-        if rc == 0 and "|" in out and out.strip().split("|")[1] == want:
-            _IMAGE.update(sha=want, id=out.strip().split("|")[0])
-            return _IMAGE["id"]
-    rc, out, _ = await _docker("image", "inspect", "-f", "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}",
-                               IMAGE_TAG, timeout=15.0)
-    if rc == 0 and "|" in out and out.strip().split("|")[1] == want:
-        image_id = out.strip().split("|")[0]
-        if recorded in (None, image_id):
+        mine = await inspect(recorded)
+        if mine is not None and mine[1] == want:
+            current = mine
+        elif mine is not None:
+            previous = mine[3]
+    if current is None:
+        tagged = await inspect(IMAGE_TAG)
+        if tagged is not None and tagged[1] == want and recorded in (None, tagged[0]):
             # Reused only when it is the image this house built (as the
             # helper's): none on record yet is recorded now.
             if recorded is None:
-                await _note(image_id)
-            _IMAGE.update(sha=want, id=image_id)
-            return image_id
-    log.info("building the friend photos decoder image")
-    with tempfile.TemporaryDirectory(prefix="fh-photos-build-") as tmp:
-        iid = Path(tmp) / "iid"
-        rc, _, err = await _docker("build", "--pull", "--no-cache", "-t", IMAGE_TAG, "--label",
-                                   f"{BUILD_LABEL}={want}", "--iidfile", str(iid), "-",
-                                   timeout=BUILD_TIMEOUT_SEC, stdin=context)
-        if rc != 0:
-            raise DockerFailed("building the friend photos decoder failed")
-        try:
-            built = iid.read_text(encoding="ascii").strip()
-        except OSError:
-            built = ""
-    if not built:
-        raise DockerFailed("the friend photos decoder was built but can't be found")
-    _IMAGE.update(sha=want, id=built)
-    await _note(_IMAGE["id"])
-    return _IMAGE["id"]
+                await _note(tagged[0])
+            current = tagged
+    last = image_policy.refreshed_at(current[3], current[2]) if current is not None else None
+    if current is not None and _IMAGE.get("sha") == want and _IMAGE.get("id") == current[0] \
+            and not image_policy.refresh_due(last):
+        return current[0]
+
+    async def run(*, refresh: bool, refreshed_at: str) -> str:
+        with tempfile.TemporaryDirectory(prefix="fh-photos-build-") as tmp:
+            iid = Path(tmp) / "iid"
+            rc, _, err = await _docker("build", *image_policy.build_flags(refresh=refresh),
+                                       "-t", IMAGE_TAG, "--label", f"{BUILD_LABEL}={want}",
+                                       *image_policy.label_args(refreshed_at), "--iidfile", str(iid),
+                                       "-", timeout=BUILD_TIMEOUT_SEC, stdin=context)
+            if rc != 0:
+                # Docker's own last line, as the other three images say it.
+                tail = err.strip().splitlines()[-1:] if err.strip() else []
+                raise DockerFailed("building the friend photos decoder failed"
+                                   + (": " + tail[0][:200] if tail else ""))
+            try:
+                built = iid.read_text(encoding="ascii").strip()
+            except OSError:
+                built = ""
+        if not built:
+            raise DockerFailed("the friend photos decoder was built but can't be found")
+        await _note(built)
+        return built
+
+    # (domovoi/friend_houses/image_policy.py) Built when missing or its
+    # inputs changed, from Docker's cache, carrying its refreshed-at label;
+    # refreshed monthly with --pull --no-cache when the internet answer
+    # allows, the current image kept when that can't run.
+    if current is not None:
+        image_id = current[0]
+        if image_policy.refresh_due(last):
+            image_id = await image_policy.build(what, run, current=current[0], refresh=True, last_refresh=last)
+    else:
+        log.info("building the friend photos decoder image")
+        image_id = await image_policy.build(what, run, previous_label=previous)
+    _IMAGE.update(sha=want, id=image_id)
+    return image_id
 
 
 async def decode(data: bytes) -> tuple[int, int, int, bytes]:

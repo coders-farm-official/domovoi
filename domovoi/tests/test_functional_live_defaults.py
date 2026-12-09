@@ -137,3 +137,23 @@ def test_vt_core_env_sets_every_guarded_key():
     for k in _safety.LIVE_DEFAULT_KEYS:
         assert f'"{k}"' in block, k
     assert '_safety.require_sandboxed(env, "the core")' in block
+
+
+def test_ft_core_probe_stays_on_loopback(tmp_path, monkeypatch):
+    monkeypatch.delenv("CONNECTIVITY_PROBE_TARGET", raising=False)
+    import ft
+
+    monkeypatch.setattr(ft, "seed_run_voices", lambda dom: dom / "piper_voices")
+    env = ft.core_env(tmp_path, _args(), {})
+    assert env["CONNECTIVITY_PROBE_TARGET"] == "127.0.0.1:9"
+    env = ft.core_env(tmp_path, _args(), {"CONNECTIVITY_PROBE_TARGET": "127.0.0.1:7349"})
+    assert env["CONNECTIVITY_PROBE_TARGET"] == "127.0.0.1:7349"
+
+
+def test_seed_never_prints_the_raw_pairing_token():
+    """Seed results are printed to the console; the room's pairing token must
+    not be in them (`ft.py room --token seeded` derives it instead)."""
+    src = (FT_DIR / "ft.py").read_text(encoding="utf-8")
+    assert '"pairing_token": raw_token' not in src
+    assert '"pairing_token": seed_room_token(' not in src
+    assert 'args.token == "seeded"' in src

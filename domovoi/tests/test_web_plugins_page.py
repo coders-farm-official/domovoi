@@ -54,6 +54,18 @@ def _controls(**over) -> dict:
             "props": {"p": {**ROW, **over}}, "fnProps": ["onUpgradeZip", "onUpgradeUrl"]}
 
 
+def _git_panel(u: dict) -> dict:
+    return {"file": PLUGINS, "component": "PluginUpdatePanel", "preload": [COMPONENTS],
+            "props": {"p": {**ROW, "install_source": "git"},
+                      "u": {"slug": "sleep", "origin": "git", "repo": "git.example.lan/alex/sleep",
+                            "installed": "0.4.0", "checked_at": 1765270000, **u}},
+            "fnProps": ["onUpdate", "onCheck", "onUpgradeUrl", "onCheckSource"]}
+
+
+TAG_MOVED = ("The tag v0.4.0 now points to a different commit than the one installed. "
+             "Someone changed the repo after you installed.")
+
+
 def _confirm_error(e: dict) -> dict:
     return {"file": PLUGINS, "preload": [COMPONENTS], "rawPreload": [DATA], "props": {"e": e},
             "component": "((p) => React.createElement(ConfirmError, { err: confirmErrorView(p.e) }))"}
@@ -111,6 +123,8 @@ SCENARIOS = {
     "row_worker_note": _row(False, slug="radio", worker_notes=[
         {"worker": "track_fingerprinter",
          "note": "paused for 1 h: 3 tracks in a row failed, the last because the audio libraries are missing"}]),
+    "git_up_to_date": _git_panel({"state": "up_to_date"}),
+    "git_tag_moved": _git_panel({"state": "tag_moved", "tag_moved": TAG_MOVED}),
     "controls_zip": _controls(),
     "controls_github": _controls(install_source="github"),
     "controls_bundled": _controls(slug="radio", bundled=True, install_source="bundled"),
@@ -367,3 +381,15 @@ def test_the_confirm_modal_shows_the_conflict_too(rendered) -> None:
     assert "and 3 more" in many and "pkg5" not in many, many
     assert _texts(rendered["confirm_error_conflict_empty"]) == [
         "install would change the version of already-installed distribution(s)"]
+
+
+# ─── a plugin from a git link (1.6.0) ─────────────────────────────────────
+
+
+def test_a_moved_tag_is_its_own_state_not_up_to_date(rendered) -> None:
+    moved = " | ".join(_texts(rendered["git_tag_moved"]))
+    assert "The tag moved since you installed it" in moved, moved
+    assert "up to date" not in moved, moved
+    assert TAG_MOVED in moved, moved
+    fine = " | ".join(_texts(rendered["git_up_to_date"]))
+    assert "up to date" in fine and "tag moved" not in fine.lower(), fine

@@ -254,6 +254,28 @@ final class PhoneUploadRulesTests: XCTestCase {
         )
     }
 
+    func testTheStreamedDoorsOneSavedPathDecodesAsOneAndIsKept() throws {
+        // `/api/files/upload-stream` (`StreamUploadResponse`): `saved` is the
+        // ONE path the file landed at, `skipped` a reason or null.
+        let saved = Data("""
+        {"saved": "Phone/IMG_1 (1).HEIC", "skipped": null, "replaced": false, "bytes": 12, "reindex_triggered": true}
+        """.utf8)
+        let skipped = Data("""
+        {"saved": "", "skipped": "a folder of that name is already there", "replaced": false, "bytes": 0}
+        """.utf8)
+        let decoder = JSONDecoder()
+        let reply = try decoder.decode(PhoneUploadReply.self, from: saved)
+        XCTAssertEqual(reply, PhoneUploadReply(saved: 1, skipped: 0, reindexTriggered: true, savedPath: "Phone/IMG_1 (1).HEIC"))
+        XCTAssertEqual(
+            phoneUploadDoneText("IMG_1.HEIC", .library(id: "core:pictures", label: "Pictures", path: "Phone"), reply),
+            "uploaded \"IMG_1.HEIC\" to Pictures / Phone · indexing…",
+            "a file the house saved never reads as nothing uploaded"
+        )
+        let none = try decoder.decode(PhoneUploadReply.self, from: skipped)
+        XCTAssertEqual(none, PhoneUploadReply(saved: 0, skipped: 1))
+        XCTAssertNil(none.savedPath)
+    }
+
     func testAnAnswerWithNothingInItReadsAsNothingUploaded() throws {
         let reply = try JSONDecoder().decode(PhoneUploadReply.self, from: Data("{}".utf8))
         XCTAssertEqual(reply, PhoneUploadReply(saved: 0))

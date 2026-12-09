@@ -200,7 +200,28 @@ public enum FileStrings {
     public static func items(_ count: Int) -> String { count == 1 ? "item" : "items" }
 
     public static func moveFailed(_ why: String) -> String { "move failed: \(why)" }
+
+    // MARK: files from friend houses (1.6.0), the dashboard's words
+
+    public static func fromFriend(_ name: String) -> String { "From \(name)" }
+    public static let ownCopy = "Make my own copy"
+    public static let ownCopyTitle = "Make my own copy?"
+    public static let ownCopyCancel = "cancel"
+    public static let ownCopyExplain = "Make my own copy. It becomes yours, so you can send it like your own files."
+    public static func ownCopyDone(_ name: String) -> String { "Your own copy: \(name)" }
+    public static func ownCopyFailed(_ why: String) -> String { "couldn’t make your own copy: \(why)" }
     public static func importFailed(_ why: String) -> String { "import failed: \(why)" }
+
+    /// Before a received program is opened (Testing 160, FS-1): asked every
+    /// time, then the raw file is handed over.
+    public static let openAnywayTitle = "Open it anyway?"
+    public static let openAnyway = "Open anyway"
+    public static let openAnywayCancel = "cancel"
+    /// Android's words (`FhShareWords.openAnywayBody`).
+    public static func openAnywayExplain(name: String, friend: String?) -> String {
+        let from = friend.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? "a friend house"
+        return "“\(name)” came from \(from), and it looks like a program. Only open it if you expected it."
+    }
     public static func importing(_ name: String, into library: String) -> String {
         "importing \"\(name)\" → \(library)…"
     }

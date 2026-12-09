@@ -99,9 +99,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
+import com.domovoi.app.friendhouses.FhShareWords
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.domovoi.app.LocalToast
 import com.domovoi.app.data.LocalMedia
 import com.domovoi.app.data.PhoneFolders
@@ -287,6 +291,9 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
     var imageEntry by remember { mutableStateOf<FileEntry?>(null) }
     var confirmDelete by remember { mutableStateOf<FileEntry?>(null) }
     var moveEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var ownCopyEntry by remember { mutableStateOf<FileEntry?>(null) }
+    // A received file the house flags as a program: asked about first.
+    var openAnywayEntry by remember { mutableStateOf<FileEntry?>(null) }
     var importEntry by remember { mutableStateOf<FileEntry?>(null) }
     var sendHomeEntry by remember { mutableStateOf<FileEntry?>(null) }
     var confirmForget by remember { mutableStateOf<FileLibrary?>(null) }
@@ -318,6 +325,13 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
     // where its own chat can run.
     val caps = LocalCapabilities.current
     val sharedScreen = LocalSharedScreen.current
+    // Phone backup (1.6.0): this phone's folders to the house, from here and
+    // from Home's card. Offered on the house's Files, on a paired phone that
+    // isn't a shared screen; the screen says why when the house won't.
+    val pairedToken by app.prefs.deviceToken.collectAsState()
+    val offersBackup = !source.onPhone && !uploadMode && !sharedScreen && !pairedToken.isNullOrBlank() &&
+        !com.domovoi.app.net.HouseholdLock.roomModeActive
+    var backupOpen by remember { mutableStateOf(false) }
     // Deleting on the server: admin on this phone (AdminDeletes.kt).
     val adminState by app.admin.state.collectAsState()
     val serverDeletes = !source.onPhone && deletesAdminHeld(adminState, sharedScreen)
@@ -379,6 +393,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                     // Why one was skipped, in the server's words: "Documents
                     // shows documents, spreadsheets and PDFs. Upload this in Other…"
                     r.firstSkipped?.let { parts.append(" · ").append(it) }
+                    r.copyNote?.let { parts.append(" · ").append(it) }
                     toast(parts.toString())
                     pager.reload()
                 }
@@ -402,6 +417,17 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
         }
     }
 
+    // Its raw file, in the app that views it (the house's editors refuse a
+    // file from a friend house).
+    fun openRaw(e: FileEntry) {
+        val id = selectedId ?: return
+        if (source.viewsImagesInApp && e.kind == "image") {
+            imageEntry = e
+        } else if (!source.openFile(ctx, id, e, toast)) {
+            toast("no app on this phone opens \"${e.name}\"")
+        }
+    }
+
     fun onEntryPrimary(e: FileEntry) {
         if (e.isDir) {
             filter = ""
@@ -409,6 +435,12 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
             return
         }
         val id = selectedId ?: return
+        // From a friend house: never the editors. A program is asked about
+        // first ("Open it anyway?"), then opens like any received file.
+        if (!source.onPhone && isReceived(e)) {
+            if (asksBeforeOpening(e)) openAnywayEntry = e else openRaw(e)
+            return
+        }
         // In-app editing libraries (the server's Documents, every phone
         // folder): text/markdown in the text editor, .xlsx/.csv in the sheet
         // editor; everything else opens with the system viewer.
@@ -556,6 +588,9 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                         OutlinedButton(onClick = { folderPicker.launch(null) }) { Text("add folder") }
                     }
                 } else {
+                    if (offersBackup) {
+                        OutlinedButton(onClick = { backupOpen = true }) { Text("phone backup") }
+                    }
                     if (canScanHere) {
                         OutlinedButton(onClick = { scanning = true }) { Text("scan") }
                     }
@@ -784,6 +819,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                                         selectedId == DOCUMENTS_LIBRARY_ID && opensInDocEditor(e.name),
                                     downloadOnly = !source.onPhone && selectedId == OTHER_LIBRARY_ID,
                                     opensByDownload = !source.onPhone && selectedId != DOCUMENTS_LIBRARY_ID,
+                                    received = !source.onPhone && isReceived(e),
                                 ),
                                 onOpen = { onEntryPrimary(e) },
                                 onImport = if (isRemovable && !blocked) ({ importEntry = e }) else null,
@@ -794,9 +830,11 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                                 // The web moves things by drag and drop; a phone
                                 // gets a destination picker instead (FilesMoveSheet).
                                 onMove = if (canWrite) ({ moveEntry = e }) else null,
+                                onOwnCopy = if (offersOwnCopy(e, source.onPhone, canWrite)) ({ ownCopyEntry = e }) else null,
                                 onDelete = if (editable && (source.onPhone || serverDeletes)) ({ confirmDelete = e }) else null,
                                 // Other only downloads: no printing from it.
-                                print = if (selectedId == OTHER_LIBRARY_ID) PrintOffer.None
+                                // A file from a friend house is never printed here (the web's rule).
+                                print = if (selectedId == OTHER_LIBRARY_ID || isReceived(e)) PrintOffer.None
                                 else printOffer(e.name, e.isDir, printers),
                                 onPrint = { printEntry = e },
                             )
@@ -858,6 +896,45 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                 onClose = { imageEntry = null },
             )
         }
+    }
+
+    openAnywayEntry?.let { e ->
+        ConfirmDialog(
+            title = FhShareWords.OPEN_ANYWAY_TITLE,
+            body = FhShareWords.openAnywayBody(displayName(e.name), e.fromFriend),
+            confirmLabel = FhShareWords.OPEN_ANYWAY,
+            onConfirm = {
+                openAnywayEntry = null
+                openRaw(e)
+            },
+            onDismiss = { openAnywayEntry = null },
+        )
+    }
+
+    ownCopyEntry?.let { e ->
+        // A file from a friend house (1.6.0): a deliberate copy beside it,
+        // with no received mark, so it can be sent like the person's own.
+        ConfirmDialog(
+            title = "${FhShareWords.OWN_COPY}?",
+            body = FhShareWords.FILE_OWN_COPY,
+            confirmLabel = FhShareWords.OWN_COPY,
+            onConfirm = {
+                ownCopyEntry = null
+                val lib = selectedId ?: return@ConfirmDialog
+                scope.launch {
+                    try {
+                        app.friendHouses.shares.ownFileCopy(lib, e.rel, app.prefs.deviceId)
+                        toast(FhShareWords.FILE_OWN_COPY_DONE)
+                        pager.reload()
+                    } catch (x: kotlinx.coroutines.CancellationException) {
+                        throw x
+                    } catch (x: Exception) {
+                        toast(failureText("Making your own copy", x))
+                    }
+                }
+            },
+            onDismiss = { ownCopyEntry = null },
+        )
     }
 
     confirmDelete?.let { e ->
@@ -997,6 +1074,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
         )
     }
     readingScan?.let { s -> ScanReadSheet(scan = s, onDismiss = { readingScan = null }) }
+    if (backupOpen) com.domovoi.app.ui.screens.backup.PhoneBackupOverlay { backupOpen = false }
 }
 
 @Composable
@@ -1046,11 +1124,13 @@ private fun LibrarySelector(
                     text = {
                         Column {
                             Text(lib.label, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                lib.kind + (if (!lib.editable) " · read-only" else ""),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Domovoi.colors.fgFaint,
-                            )
+                            libraryNote(lib)?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Domovoi.colors.fgFaint,
+                                )
+                            }
                         }
                     },
                     onClick = {
@@ -1120,6 +1200,8 @@ private fun FileRow(
     onSendHome: (() -> Unit)?,
     onMove: (() -> Unit)?,
     onDelete: (() -> Unit)?,
+    /** "Make my own copy" of a file from a friend house (1.6.0). */
+    onOwnCopy: (() -> Unit)? = null,
     /** Set in "your device" mode: [onSendHome] is the Upload item, in this state. */
     upload: UploadButtonState? = null,
     /** The server's Print for this file: a menu item, a "save as PDF first" line, or nothing. */
@@ -1173,6 +1255,27 @@ private fun FileRow(
                     Spacer(Modifier.height(2.dp))
                     Pill("editing in $it", Tone.Warn)
                 }
+                // Received from a friend house: "From <friend>" and its flag.
+                // Another house's words for nothing here: the name is this
+                // house's for the friend, the flag the server's line.
+                receivedBadge(entry)?.let {
+                    val flag = receivedFlag(entry)
+                    Spacer(Modifier.height(2.dp))
+                    Pill(it, Tone.Idle, modifier = Modifier.semantics {
+                        contentDescription = listOfNotNull(it, flag, FhShareWords.FILE_RECEIVED_TIP).joinToString(". ")
+                    })
+                    // The flag's line in full, in bold, wrapping (a pill is
+                    // one line and cut it off).
+                    flag?.let { f ->
+                        Text(
+                            f,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Domovoi.colors.fg,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
             }
             // An upload in flight shows its progress in the row (a status,
             // not a button); starting one is in the menu.
@@ -1210,6 +1313,7 @@ private fun FileRow(
                     }
                     onImport?.let { item("Import into a library", Icons.Filled.ContentCopy, onClick = it) }
                     onMove?.let { item("Move", Icons.AutoMirrored.Filled.DriveFileMove, onClick = it) }
+                    onOwnCopy?.let { item(FhShareWords.OWN_COPY, Icons.Filled.ContentCopy, onClick = it) }
                     when (print) {
                         PrintOffer.Print -> item("Print", Icons.Outlined.Print, onClick = onPrint)
                         is PrintOffer.PdfFirst -> Text(
@@ -1307,6 +1411,7 @@ private fun entryIcon(entry: FileEntry): ImageVector = if (isFormattedDocument(e
 
 /** Whether a file row offers "Ask about this document": a file of a kind
  *  Chat reads, and a chat in its own place can run ([phoneChats] for a
- *  phone file, [serverChats] for one in the household's Documents). */
+ *  phone file, [serverChats] for one in the household's Documents). Never
+ *  a file from a friend house: the house doesn't read it. */
 internal fun askable(e: FileEntry, phoneChats: Boolean, serverChats: Boolean): Boolean =
-    !e.isDir && DocExtract.kindFor(e.name) != null && (phoneChats || serverChats)
+    !e.isDir && !isReceived(e) && DocExtract.kindFor(e.name) != null && (phoneChats || serverChats)

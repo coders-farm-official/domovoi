@@ -24,15 +24,31 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Android 14+: the person may allow only the photos and videos they
+         select. Declared so that choice lasts (without it Android grants a
+         selection only until the app leaves the screen); then the app sees
+         just those. Phone backup backs up only the selected ones and says
+         so, with "change selection" (backup/BackupSources.kt, MediaAccess). -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Phone backup (backup/): Android 10+ hides the place a photo was
+         taken from apps unless they hold this and read the original
+         (MediaStore.setRequireOriginal). Asked for once, when backup starts,
+         with its reason first, and optional ("Back up without places").
+         It reads only the place already written in a photo, never the
+         phone's own position; the photo goes only to the household's own
+         server (play/DATA_SAFETY.md, "Phone backup"). Files' upload reads
+         through it too. -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- The on-device assistant's model download (assistant/ModelDownloadWorker)
-         runs as a WorkManager foreground job so it survives leaving the app;
-         Android 14+ needs its service type declared and permitted. -->
+         and phone backup (backup/BackupWork.kt) run as WorkManager
+         foreground jobs so they survive leaving the app; Android 14+ needs
+         the service type declared and permitted. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -81,12 +97,14 @@
          one-line reason, all optional (refused: the chat says it can't and
          never asks again): approximate location for "where am I" (the
          last fix Android has; never in the background, never sent
-         anywhere), precise location only for the Wi-Fi network's name, contacts for calling or texting someone by
+         anywhere), contacts for calling or texting someone by
          name (the contact picker works without it), the phone's own
          calendar to read it. Never SMS, the call log, notifications,
-         usage stats or accessibility. -->
+         usage stats or accessibility. Approximate location only: the app
+         never asks for precise location, so the chat can't read the
+         Wi-Fi network's name (ManifestPermissionsTest checks the merged
+         manifest). -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- A phone chat's timers and alarms go to the Clock app
@@ -237,6 +255,16 @@
             android:name=".roommode.RoomService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <!-- A kids' room listen-in from this phone (dropin/KidsListenService.kt,
+             1.6.0): the parent's talk-back (microphone) and the room's sound
+             on the speaker (mediaPlayback), with its ongoing "listening"
+             notification. Started only from the Listen in screen after the
+             phone's unlock; never restarts itself. The permissions are room
+             mode's, above. -->
+        <service
+            android:name=".dropin.KidsListenService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
         <!-- After a reboot a room that was listening posts "tap to resume":
              Android starts no microphone service from the boot broadcast. -->
         <receiver
@@ -272,7 +300,8 @@
         </receiver>
 
         <!-- WorkManager's own foreground service, given the type the model
-             download runs under (merged into the library's declaration). -->
+             download and phone backup (backup/BackupWork.kt) run under
+             (merged into the library's declaration). -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

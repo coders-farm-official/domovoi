@@ -35,6 +35,8 @@ public let navKeys: [Route: String] = [
     .calendar: "calendar",
     .lists: "lists",
     .friendHouses: "friend-houses",
+    .routines: "routines",
+    .recipes: "recipes",
     .files: "files",
     .home: "home",
     .people: "people",
@@ -107,6 +109,9 @@ public let defaultNav = NavDefaults(
         // Beside Lists: household communication, one inbox for the house,
         // and its shared lists open in Lists (Android 394473e2).
         .friendHouses: "tools",
+        // 1.6.0, the dashboard's Tools: Routines and Recipes before Files.
+        .routines: "tools",
+        .recipes: "tools",
         .files: "tools",
     ]
 )

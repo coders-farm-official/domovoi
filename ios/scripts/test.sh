@@ -87,6 +87,8 @@ if [ "$app" -eq 1 ]; then
 	if [ -n "${DOMOVOI_DERIVED_DATA:-}" ]; then
 		args="$args -derivedDataPath $DOMOVOI_DERIVED_DATA"
 	fi
+	# Public release assets: no keychain lookup, so no dialog (build-sim.sh).
+	args="$args -packageAuthorizationProvider netrc"
 
 	status=0
 	say "test.sh: xcodebuild test on $destination"

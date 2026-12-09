@@ -2341,6 +2341,7 @@ const KIDS_WHY_NOT = {
 };
 const KIDS_END = {
   ended: 'ended', time_limit: 'ended at 30 minutes', not_allowed: 'stopped: no longer allowed',
+  not_kids_room: 'stopped: no longer a kids’ room',
   room_ended: 'the room hung up', did_not_start: 'didn’t connect', failed: 'failed',
 };
 const KIDS_REFUSED = {
