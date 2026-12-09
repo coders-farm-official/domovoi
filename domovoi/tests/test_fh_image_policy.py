@@ -153,7 +153,7 @@ async def test_without_a_label_or_image_the_record_or_now_is_carried(monkeypatch
     _patch(monkeypatch, _docker({}, {}, calls, built_id="sha256:second"))
     await drt.ensure_image()
     stamp = image_policy.parse_time(_label(_builds(calls)[0]))
-    assert stamp is not None and abs((stamp - NOW).total_seconds()) < 120
+    assert stamp is not None and abs((stamp - datetime.now(timezone.utc)).total_seconds()) < 120
 
 
 async def test_the_refresh_is_due_by_its_label_not_created(monkeypatch, helper, _state, caplog):
@@ -165,7 +165,7 @@ async def test_the_refresh_is_due_by_its_label_not_created(monkeypatch, helper, 
     (build,) = _builds(calls)
     assert "--pull" in build and "--no-cache" in build
     stamp = image_policy.parse_time(_label(build))
-    assert abs((stamp - NOW).total_seconds()) < 120
+    assert abs((stamp - datetime.now(timezone.utc)).total_seconds()) < 120
     assert "refreshing the fast-transfer helper image: it is 40 days old" in caplog.text
     assert json.loads(_state.read_text())[drt.WHAT]["refreshed_at"] == _label(build)
 
