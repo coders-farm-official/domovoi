@@ -186,9 +186,9 @@ lands.
   or when the download fails, the current image is kept and the log says
   so (before, a failed refresh left Friend Houses without Tor, the listener
   or the helper). The photo decoder gets the monthly refresh too (it had
-  none). Under "never" with no helper image, fast transfer says "Fast
-  transfer needs a one-time download that this house's internet setting
-  doesn't allow."
+  none). The refresh's date is the image's own `org.domovoi.refreshed-at`
+  label, carried over by a cached build; a failed refresh waits 6 hours,
+  remembered across restarts in `image-refresh.json` in the config folder.
 * Plugins from a git link (no migration): `install_source` gains `git`, with
   `source_ref` = `<link>@<branch or tag>#<commit>`. The core runs the
   house's own `git` (2.37 or newer, found at a fixed system path:

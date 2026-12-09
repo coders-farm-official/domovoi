@@ -186,6 +186,8 @@ class ImageInfo:
     image_id: str
     build_sha: str | None
     created: datetime | None
+    #: Its last monthly refresh (image_policy.REFRESHED_LABEL), raw.
+    refreshed: str | None = None
 
     def stale(self, *, want: str, now: datetime | None = None) -> str | None:
         if self.build_sha != want:
@@ -202,16 +204,19 @@ async def image_info(ref: str = IMAGE_TAG) -> ImageInfo | None:
     """The image under ``ref``: the tag, or an image ID."""
     rc, out, _ = await _docker(
         "image", "inspect", "-f",
-        "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}",
+        "{{.Id}}|{{index .Config.Labels \"" + BUILD_LABEL + "\"}}|{{.Created}}|"
+        "{{index .Config.Labels \"org.domovoi.refreshed-at\"}}",
         ref, timeout=15.0,
     )
     if rc != 0 or "|" not in out:
         return None
-    image_id, sha, created = (out.strip().split("|") + ["", ""])[:3]
-    return ImageInfo(image_id, sha or None, _parse_created(created))
+    image_id, sha, created, refreshed = (out.strip().split("|") + ["", "", ""])[:4]
+    return ImageInfo(image_id, sha or None, _parse_created(created),
+                     refreshed if refreshed and refreshed != "<no value>" else None)
 
 
-def build_args(sha: str, iidfile: str | None = None, *, refresh: bool = True, offline: bool = False) -> list[str]:
+def build_args(sha: str, iidfile: str | None = None, *, refresh: bool = True,
+               refreshed_at: str | None = None) -> list[str]:
     """``--iidfile``: Docker writes the exact ID it built there, so the core
     records its own image even when another build moves the tag meanwhile.
     ``refresh`` (the monthly one): ``--pull --no-cache`` so apt runs again;
@@ -219,8 +224,9 @@ def build_args(sha: str, iidfile: str | None = None, *, refresh: bool = True, of
     from domovoi.friend_houses import image_policy
 
     extra = ["--iidfile", iidfile] if iidfile else []
-    return ["build", *image_policy.build_flags(refresh=refresh, offline=offline), "-t", IMAGE_TAG,
-            "--label", f"{BUILD_LABEL}={sha}", *extra, "-"]
+    return ["build", *image_policy.build_flags(refresh=refresh), "-t", IMAGE_TAG,
+            "--label", f"{BUILD_LABEL}={sha}", *(image_policy.label_args(refreshed_at) if refreshed_at else []),
+            *extra, "-"]
 
 
 async def _note(image_id: str) -> None:
@@ -258,15 +264,15 @@ async def ensure_image() -> str:
         return await _ensure_image()
 
 
-WHAT = "the fast-transfer helper"
+WHAT = "the fast-transfer helper image"
 
 
 async def _ensure_image() -> str:
     """(domovoi/friend_houses/image_policy.py) Built when it isn't here or
     its inputs (Dockerfile, sources, the pinned modules tar) changed, from
-    Docker's cache; refreshed monthly with ``--pull --no-cache`` when the
-    internet answer allows, the current image kept when that can't run. A
-    restart never rebuilds by itself."""
+    Docker's cache, carrying its refreshed-at label; refreshed monthly with
+    ``--pull --no-cache`` when the internet answer allows, the current
+    image kept when that can't run. A restart never rebuilds by itself."""
     from domovoi.friend_houses import image_policy
 
     context = context_tar()
@@ -277,10 +283,13 @@ async def _ensure_image() -> str:
         raise DockerFailed("the record of the fast-transfer helper image can't be read, so nothing "
                            "was started; it is tried again later") from None
     current: ImageInfo | None = None
+    previous: str | None = None
     if recorded:
         mine = await image_info(recorded)
         if mine is not None and mine.build_sha == want:
             current = mine  # this house's own build, by its ID, whatever the tag says now
+        elif mine is not None:
+            previous = mine.refreshed
         reason = "the helper's code changed" if mine is not None else "this house's image is gone"
     else:
         info = await image_info()
@@ -290,10 +299,10 @@ async def _ensure_image() -> str:
             current = info
         reason = "it isn't built yet" if info is None else "the helper's code changed"
 
-    async def run(*, refresh: bool, offline: bool) -> str:
+    async def run(*, refresh: bool, refreshed_at: str) -> str:
         with tempfile.TemporaryDirectory(prefix="fh-direct-build-") as tmp:
             iid = Path(tmp) / "iid"
-            rc, _, err = await _docker(*build_args(want, str(iid), refresh=refresh, offline=offline),
+            rc, _, err = await _docker(*build_args(want, str(iid), refresh=refresh, refreshed_at=refreshed_at),
                                        timeout=BUILD_TIMEOUT_SEC, stdin=context)
             if rc != 0:
                 last = err.strip().splitlines()[-1:] if err.strip() else []
@@ -310,14 +319,12 @@ async def _ensure_image() -> str:
         return built.image_id
 
     if current is not None:
-        if not image_policy.refresh_due(current.created):
+        last = image_policy.refreshed_at(current.refreshed, current.created)
+        if not image_policy.refresh_due(last):
             return current.image_id
-        log.info("refreshing the fast-transfer helper image (monthly: Debian's updates)")
-        return await image_policy.build(WHAT, run, dockerfile=DOCKERFILE.read_bytes(), current=current.image_id,
-                                        refresh=True, sentence=image_policy.NEEDS_DOWNLOAD)
+        return await image_policy.build(WHAT, run, current=current.image_id, refresh=True, last_refresh=last)
     log.info("building the fast-transfer helper image: %s", reason)
-    return await image_policy.build(WHAT, run, dockerfile=DOCKERFILE.read_bytes(),
-                                    sentence=image_policy.NEEDS_DOWNLOAD)
+    return await image_policy.build(WHAT, run, previous_label=previous)
 
 
 def run_args(*, image_id: str, outbox: Path, inbox: Path, port: int) -> list[str]:
