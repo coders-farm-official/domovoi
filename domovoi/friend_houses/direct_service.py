@@ -479,9 +479,17 @@ def helper_died() -> None:
     _STATE["helper"] = None
     _STATE["map_users"] = 0
     _STATE["problem"] = "helper_down"
+    _retry_later("the helper stopped by itself")
+
+
+def _retry_later(why: str) -> None:
+    """Reconcile again after the next backoff wait: a helper that died, or
+    one that couldn't be built or started (Testing F-7: two houses building
+    the image at once, one start failed and was never tried again). A quick
+    failure loop waits longer each time, up to the last wait, for good."""
     wait = RESTART_BACKOFF_SEC[min(_RESTARTS["n"], len(RESTART_BACKOFF_SEC) - 1)]
     _RESTARTS["n"] += 1
-    log.warning("fast transfer: the helper stopped by itself; starting it again in %d s", int(wait))
+    log.warning("fast transfer: %s; trying again in %d s", why, int(wait))
     task = _RESTARTS.get("task")
     if task is not None and not task.done():
         return
@@ -659,6 +667,7 @@ async def _start_helper(port: int) -> "HelperProc | None":
             log.warning("fast transfer: the helper couldn't start (%s)", type(e).__name__)
             _STATE["problem"] = "helper_down"
             await h.stop()
+            _retry_later("the helper couldn't start")
             return None
     return None
 
@@ -694,10 +703,12 @@ def _pick_stun(house: dr.Settings) -> list[dict[str, Any]]:
     return [{"name": h, "port": p} for h, p in servers[:2]]
 
 
-async def probe(house: dr.Settings, *, map_router: bool) -> dict[str, Any]:
+async def probe(house: dr.Settings, *, map_router: bool, quick: bool = False) -> dict[str, Any]:
     """The helper's NAT report (WITH addresses: in memory only). With
     ``map_router``, the router mapping is added and counted as in use until
-    :func:`release_mapping`."""
+    :func:`release_mapping`. ``quick`` (a call from away): a short STUN wait
+    and the router as the helper last found it; its NAT label isn't kept
+    for the page or STATUS (a short wait can't tell "no answer" well)."""
     h = helper()
     if h is None:
         raise HelperDown()
@@ -705,7 +716,8 @@ async def probe(house: dr.Settings, *, map_router: bool) -> dict[str, Any]:
     if mapping:
         _STATE["map_users"] += 1
     try:
-        report = await h.call("probe-nat", timeout=60.0, stun=_pick_stun(house), router=house.upnp, map=mapping)
+        report = await h.call("probe-nat", timeout=60.0, stun=_pick_stun(house), router=house.upnp, map=mapping,
+                              quick=quick)
     except BaseException:
         if mapping:
             await release_mapping()
@@ -714,6 +726,9 @@ async def probe(house: dr.Settings, *, map_router: bool) -> dict[str, Any]:
         if mapping:
             await release_mapping()
         raise HelperDown()
+    report["_mapped"] = mapping
+    if quick:
+        return report
     _STATE["last_probe"] = {
         "router": str(report.get("router") or "none"),
         "mapping_ok": report.get("mapping_ok"),

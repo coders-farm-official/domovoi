@@ -16,10 +16,14 @@ const net = require('node:net')
 const DESCRIPTION = 'Domovoi fast transfer'
 const LEASE_SEC = 3600
 const TIMEOUT_MS = 10000
+// natpmpc with no NAT-PMP gateway retries for over a minute; a gateway
+// that speaks it answers in milliseconds, so 3 s is plenty (it was the
+// 10 s of a call's 18 s setup on a router without it).
+const NATPMP_DETECT_MS = 3000
 
-function defaultRun (cmd, args) {
+function defaultRun (cmd, args, timeoutMs = TIMEOUT_MS) {
   return new Promise(resolve => {
-    execFile(cmd, args, { timeout: TIMEOUT_MS, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
       (err, stdout) => resolve({ ok: !err, out: String(stdout || '') }))
   })
 }
@@ -70,7 +74,7 @@ class Router {
       this.lan = s.lan
       return this.report()
     }
-    const p = parseNatpmp((await this.run('natpmpc', [])).out)
+    const p = parseNatpmp((await this.run('natpmpc', [], NATPMP_DETECT_MS)).out)
     if (p.found) {
       this.kind = 'natpmp'
       this.external = p.external
@@ -120,4 +124,5 @@ class Router {
   }
 }
 
-module.exports = { Router, parseStatus, parseNatpmp, parseNatpmpMap, DESCRIPTION, LEASE_SEC }
+module.exports = {
+  NATPMP_DETECT_MS, Router, parseStatus, parseNatpmp, parseNatpmpMap, DESCRIPTION, LEASE_SEC }

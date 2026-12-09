@@ -63,8 +63,11 @@ OUT_BUFFER_MAX = PCM_BYTES * 50
 #: Whole frames waiting for the helper (500 ms); the oldest go when full,
 #: so a slow helper never holds up the room's audio.
 OUT_QUEUE_FRAMES = 25
-#: When both ends start the step, after the RESP.
-GO_DELAY_MS = 1500
+#: When both ends start the step, after the RESP. The punch keeps probing
+#: for 10 s, so the ends needn't start together: the house's early probes
+#: just wait for the phone's to open its NAT. (Was 1.5 s; Testing's "18 s"
+#: was the NAT probe, see QUICK_STUN_MS in fh_direct/src/main.js.)
+GO_DELAY_MS = 250
 #: One step: up to a 10 s window plus the stream (as fast transfer).
 STEP_SEC = 30.0
 #: How often a live call looks at the switches.
@@ -415,7 +418,7 @@ async def run(app: Any, *, conn: int, req: int, device_id: str, body: dict[str, 
         house = await ds.load_settings()
         try:
             prep = await _guard(m, h.call("prepare", attempt=aid))
-            report = await _guard(m, ds.probe(house, map_router=True))
+            report = await _guard(m, ds.probe(house, map_router=True, quick=True))
         except ds.HelperDown:
             fail("helper_down")
             await err("helper_down")

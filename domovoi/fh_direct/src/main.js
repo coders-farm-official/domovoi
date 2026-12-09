@@ -28,6 +28,14 @@ const DEFAULT_PORT = 6372
 const OUTBOX = '/var/lib/fh-direct/out'
 const INBOX = '/var/lib/fh-direct/in'
 const ATTEMPT_TTL_MS = 5 * 60 * 1000
+// A call's NAT probe (quick): each STUN server gets this long, not the full
+// STUN_WAIT_MS (an answer comes in well under a second; the long wait is
+// for a Test's honest "no answer" label), and the router's kind and public
+// address are reused for ROUTER_REUSE_MS. Testing found 18-19 s per call:
+// upnpc's search, then natpmpc retrying to its 10 s limit, then STUN, one
+// after the other.
+const QUICK_STUN_MS = 2500
+const ROUTER_REUSE_MS = 10 * 60 * 1000
 // While a call is live, a share is paced to this (Mbit/s), so the call's
 // ~50 kbit/s each way always has room (CALLS.md 4.6).
 const CALL_SHARE_MBIT = 4
@@ -99,8 +107,17 @@ class Helper {
     report.mapping_ok = null
     report.external = null
     report.external_port = null
-    if (o.router) {
-      const r = await this.router.detect()
+    // The router and STUN at the same time: neither needs the other.
+    const routerPart = (async () => {
+      if (!o.router) return
+      const now = Date.now()
+      let r
+      if (o.quick && this._routerSeen && now - this._routerSeen.at < ROUTER_REUSE_MS) {
+        r = this._routerSeen.report
+      } else {
+        r = await this.router.detect()
+        this._routerSeen = { at: now, report: r }
+      }
       report.router = r.router
       report.external = r.external
       if (o.map && r.router !== 'none') {
@@ -109,18 +126,21 @@ class Helper {
         report.external_port = m.externalPort
         this.log(m.ok ? 'router mapping added' : 'the router refused a mapping')
       }
-    }
+    })()
     report.stun = []
     const answers = []
     const stats = { sent: 0 }
-    // Both servers at once, each with its own full wait (link.js lookup).
-    // Per server: whether a request went out and how long it waited, so a
-    // label says which it came from: "no answer within N ms" or "no lookup
-    // sent" (core keeps only name and ok).
+    // Both servers at once, each with its own full wait (link.js lookup),
+    // or QUICK_STUN_MS for a call. Per server: whether a request went out
+    // and how long it waited, so a label says which it came from: "no
+    // answer within N ms" or "no lookup sent" (core keeps only name and ok).
     const servers = o.stun.slice(0, 2)
     const infos = servers.map(() => ({ sent: false, ms: 0 }))
-    const got = await Promise.all(servers.map((s, i) =>
-      this.bound ? this.ep.lookup(s, { stats, info: infos[i] }) : null))
+    const wait = o.quick ? { waitMs: QUICK_STUN_MS } : {}
+    const [got] = await Promise.all([
+      Promise.all(servers.map((s, i) => this.bound ? this.ep.lookup(s, { stats, info: infos[i], ...wait }) : null)),
+      routerPart
+    ])
     servers.forEach((s, i) => {
       const a = got[i]
       report.stun.push({ name: s.name, ok: !!a, sent: infos[i].sent, ms: infos[i].ms })

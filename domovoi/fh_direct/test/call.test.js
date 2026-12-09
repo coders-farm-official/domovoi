@@ -604,3 +604,37 @@ test('real Opus: a lossy call plays no all-zero frame once the decoder has state
     a.codec.delete(); b.codec.delete()
     a.end('ended'); b.end('ended')
   })
+
+// Testing: call.media's answer took 18-19 s, almost all of it the NAT probe.
+test('a call\'s quick probe reuses the router it last found; natpmpc gets 3 s, not 10', async () => {
+  const { Router, NATPMP_DETECT_MS } = require('../src/upnp')
+  const asked = []
+  const r = new Router({ run: async (cmd, args, timeoutMs) => { asked.push([cmd, timeoutMs]); return { ok: false, out: '' } } })
+  await r.detect()
+  assert.deepEqual(asked, [['upnpc', undefined], ['natpmpc', NATPMP_DETECT_MS]])
+  assert.equal(NATPMP_DETECT_MS, 3000)
+
+  let detects = 0
+  const router = {
+    detect: async () => { detects += 1; return { router: 'none', external: null } },
+    map: async () => ({ ok: false }),
+    unmap: async () => ({ ok: true })
+  }
+  const out = []
+  const h = new Helper({ port: 0, write: o => out.push(o), log: () => {}, router, loopbackOk: true,
+    localAddresses: () => ({ lan: [], ipv6: [] }) })
+  h.start()
+  try {
+    const probe = async (quick) => {
+      await h.handle(JSON.stringify({ id: 9, op: 'probe-nat', stun: [], router: true, map: true, quick }))
+      return out.at(-1)
+    }
+    assert.equal((await probe(true)).ev, 'nat-report')
+    await probe(true)
+    assert.equal(detects, 1) // the second call's probe reused it
+    await probe(false)
+    assert.equal(detects, 2) // a Test's probe always looks again
+  } finally {
+    await h.shutdown()
+  }
+})

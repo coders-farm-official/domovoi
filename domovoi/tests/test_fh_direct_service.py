@@ -607,6 +607,40 @@ async def test_a_helper_that_dies_by_itself_is_started_again_with_backoff(monkey
         await task
 
 
+async def test_a_helper_that_fails_to_start_is_tried_again_with_backoff(monkeypatch) -> None:
+    """Testing F-7: two houses turned fast transfer on at once; one helper
+    start failed (DockerFailed) and was never tried again (down 5+ min)."""
+    import asyncio
+
+    from domovoi.friend_houses.tor_runtime import DockerFailed
+
+    monkeypatch.setattr(ds, "_STATE", dict(ds._STATE, helper=None, problem=None, map_users=0))
+    monkeypatch.setattr(ds, "_RESTARTS", {"n": 0, "task": None})
+    monkeypatch.setattr(ds, "RESTART_BACKOFF_SEC", (0.0, 0.05, 0.1))
+    reconciled: list = []
+    monkeypatch.setattr(ds, "schedule_reconcile", lambda: reconciled.append(1))
+    starts: list = []
+
+    async def failing_start(self) -> None:
+        starts.append(1)
+        raise DockerFailed("build failed")
+
+    async def stop(self) -> None:
+        return None
+
+    monkeypatch.setattr(ds.HelperProc, "start", failing_start)
+    monkeypatch.setattr(ds.HelperProc, "stop", stop)
+    assert await ds._start_helper(6372) is None
+    assert ds._STATE["problem"] == "helper_down" and starts == [1]
+    await asyncio.sleep(0.02)
+    assert reconciled == [1]  # a reconcile comes again, which starts it again
+    assert await ds._start_helper(6372) is None
+    assert ds._RESTARTS["n"] == 2  # and waits longer the next time
+    task = ds._RESTARTS["task"]
+    if task is not None:
+        await task
+
+
 async def test_a_stale_helper_down_isnt_trusted_and_waiting_shares_ask_again(house, monkeypatch) -> None:
     """Testing r17 step 4: a friend's "helper down" from 12 minutes before
     kept a share waiting until a Test was started from the other side."""

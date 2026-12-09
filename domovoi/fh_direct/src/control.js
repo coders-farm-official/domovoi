@@ -78,6 +78,9 @@ function parse (line, opts = {}) {
     case 'probe-nat':
       out.stun = stunList(o.stun || [])
       out.router = o.router === true
+      // A call's probe (1.6.0): a short STUN wait and the router as last
+      // found (QUICK in main.js); a Test's or a share's: the full one.
+      out.quick = o.quick === true
       out.map = o.map === true
       break
     case 'prepare':
