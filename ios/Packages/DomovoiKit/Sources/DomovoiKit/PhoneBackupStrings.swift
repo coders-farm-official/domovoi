@@ -71,7 +71,13 @@ public enum PhoneBackupStrings {
         return parts.isEmpty ? "Nothing new to back up." : parts.joined(separator: ", ") + "."
     }
 
-    /// PhotoKit doesn't say how big a photo is until it is read.
+    /// PhotoKit doesn't say how big a photo is until it is read. Checked
+    /// again (2026-12-08): `PHAssetResource.dataSize` is the first public
+    /// byte count, and it is iOS 27 and later (and may be nil even there),
+    /// which this app's iOS 26 SDK can't build against; a resource's
+    /// `requestData` stream gives a size only by reading every byte (for an
+    /// iCloud library, downloading it), and `pixelWidth`/`pixelHeight` say
+    /// nothing of bytes. So the wording stays until the SDK is 27.
     public static let photoSizeUnknown =
         "The size of photos and videos is worked out as each one is read, so the total shows as the backup goes."
 
