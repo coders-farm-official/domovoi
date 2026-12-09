@@ -697,6 +697,19 @@ static partial class Tests
             Eq(exe, LocalCopy.Ensure(exe, @"C:\Program Files\Domovoi\DomovoiTray.exe", local), "Setup's copy installed: nothing to register");
             True(!File.Exists(reg), "and the private copy goes");
         });
+        Run("startup: Setup's copy started at sign-in after the uninstaller removed its value quits (2026-12-09 VM test)", delegate
+        {
+            const string folder = @"C:\Program Files\Domovoi";
+            True(Startup.SetupCopyOrphaned(installed, null, true, folder), "no machine value, Setup's folder, sign-in start: quit");
+            True(Startup.SetupCopyOrphaned(@"c:\program files\domovoi\DomovoiTray.exe", null, true, folder + "\\"), "any case, a trailing backslash");
+            True(!Startup.SetupCopyOrphaned(installed, installed, true, folder), "the machine value is there: runs");
+            True(!Startup.SetupCopyOrphaned(installed, null, false, folder), "started by hand: runs");
+            True(!Startup.SetupCopyOrphaned(copy, null, true, folder), "a copy run on its own registers itself, as before");
+            True(!Startup.SetupCopyOrphaned(@"C:\Program Files\Domovoi\sub\DomovoiTray.exe", null, true, folder), "not Setup's folder itself");
+            True(!Startup.SetupCopyOrphaned(@"C:\Program Files\Domovoi2\DomovoiTray.exe", null, true, folder), "not a folder that only starts the same");
+            True(!Startup.SetupCopyOrphaned(null, null, true, folder) && !Startup.SetupCopyOrphaned(installed, null, true, null), "nothing to compare");
+            True(Startup.SetupFolder.EndsWith(@"\Domovoi", StringComparison.Ordinal), "Setup's folder");
+        });
         Run("startup: the Run command's exe", delegate
         {
             Eq(installed, Startup.ExeOf("\"" + installed + "\" --autostart"), "quoted");

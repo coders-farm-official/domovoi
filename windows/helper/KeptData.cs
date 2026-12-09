@@ -2,12 +2,14 @@
 // owner decision 2026-11-22: keep the house identity across a reinstall).
 //
 //   kept-data              read-only: the best C:\ProgramData\Domovoi-kept-<time>
-//                          that holds a distro disk (kept_dir=, kept_gb=, and
-//                          kept_household=yes|no: known to hold a house, or
-//                          maybe a half-finished install), for Setup's "use
-//                          the kept data" choice; carry_on=yes and no folder
-//                          when data brought back earlier still waits in the
-//                          distro folder (Setup carries on with that instead)
+//                          that holds a distro disk (kept_dir=, kept_size=,
+//                          kept_when=, and kept_household=yes|no: known to
+//                          hold a house, or maybe a half-finished install),
+//                          for Setup's "use the kept data" choice; carry_on=yes
+//                          and no folder when data brought back earlier still
+//                          waits in the distro folder (Setup carries on with
+//                          that instead), with a kept_left= line for each kept
+//                          folder it leaves as it is
 //   adopt-kept --dir DIR   move that disk back into C:\ProgramData\Domovoi\distro
 //                          (after the account step made the folder), its access
 //                          rules reset to the folder's, so DomovoiHost imports
@@ -101,15 +103,26 @@ namespace Domovoi.Windows.Helper
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            // A set-aside house, then a house, then a maybe (KeptName.Order), each newest first.
-            var ranked = new List<KeyValuePair<string, int>>();
+            // A set-aside house, then a house, then a maybe (KeptName.Order),
+            // each newest first by its disk's last write, not the folder's name.
+            var ranked = new List<KeptFolder>();
             foreach (string d in found)
             {
                 int rank = KeptName.Rank(ReadNote(d));
                 ranks[d] = rank;
-                ranked.Add(new KeyValuePair<string, int>(d, rank));
+                ranked.Add(new KeptFolder(d, rank, Written(d)));
             }
             return KeptName.Order(ranked);
+        }
+
+        // When a kept folder's disk was last written (UTC): the house's last
+        // use before its uninstall. DateTime.MinValue if it can't be read
+        // (the folder then goes last in its rank).
+        static DateTime Written(string dir)
+        {
+            try { return File.GetLastWriteTimeUtc(Path.Combine(dir, DiskName)); }
+            catch (IOException) { return DateTime.MinValue; }
+            catch (UnauthorizedAccessException) { return DateTime.MinValue; }
         }
 
         // kept.json of a kept folder (admin-only, checked above), or null.
@@ -144,12 +157,20 @@ namespace Domovoi.Windows.Helper
             // 2026-12-08 security review, note 3).
             bool waiting = Steps.KeptWaiting(RecordOrNull());
             o.Kv("carry_on", waiting ? "yes" : "no");
+            // Each kept folder Setup leaves as it is while it carries on, for
+            // its log (adopt-kept, which says so, doesn't run then: 2026-12-09
+            // VM test).
+            if (waiting)
+                foreach (string other in all) o.Kv("kept_left", other);
             if (waiting || all.Count == 0) return;
             string d = all[0];
-            long bytes = new FileInfo(Path.Combine(d, DiskName)).Length;
+            FileInfo disk = new FileInfo(Path.Combine(d, DiskName));
             o.Kv("kept_dir", d);
-            o.Kv("kept_gb", (bytes / (1024.0 * 1024 * 1024)).ToString("0.0", CultureInfo.InvariantCulture));
-            o.Kv("kept_when", KeptName.When(Path.GetFileName(d)) ?? "");
+            o.Kv("kept_size", KeptName.SizeText(disk.Length));
+            // When its disk was last written (what ranks it), the name's time
+            // if that can't be read.
+            DateTime written = Written(d);
+            o.Kv("kept_when", written > DateTime.MinValue ? KeptName.WhenText(written.ToLocalTime()) : (KeptName.When(Path.GetFileName(d)) ?? ""));
             // A known house, or maybe a half-finished install (kept.json
             // household:false): Setup words and preselects them differently.
             o.Kv("kept_household", KeptName.HouseholdRank(ranks[d]) ? "yes" : "no");
