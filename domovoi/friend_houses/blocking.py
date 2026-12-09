@@ -89,6 +89,10 @@ async def block(friend_id: str, *, keep_messages: bool = True, new_address: bool
             await s.execute(text(
                 "UPDATE friend_houses_friends SET announce_needed = TRUE WHERE state = 'active'"))
     await plugin_mail.after_close(pairs)
+    from domovoi.friend_houses import direct_service
+
+    direct_service.forget_friend(friend_id)  # an unblock and re-friend starts clean
+    messages.forget_house(friend.house_key)
     deleted = 0 if keep_messages else await messages.delete_conversation(friend.house_key)
     log.warning("Friend Houses: a friend house was blocked%s",
                 "; moving this house to a new address" if new_address else "")

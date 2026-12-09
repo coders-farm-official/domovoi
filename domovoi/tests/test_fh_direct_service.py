@@ -663,3 +663,98 @@ async def test_a_stale_helper_down_isnt_trusted_and_waiting_shares_ask_again(hou
     await ds.refresh_waiting(["fthem"])
     await ds.refresh_waiting(["fthem"])          # at most every few minutes
     assert asked == ["fthem"]
+
+
+# ─── Testing r24: a re-friend starts with clean fast-transfer state ──────
+
+
+async def _answer_caps(house, monkeypatch) -> None:
+    """Run on_peer_caps's answer task to its end."""
+    spawned: list = []
+    monkeypatch.setattr(ds, "_spawn", lambda coro, name: spawned.append(coro))
+    ds.on_peer_caps(house.them.house_key, 3)
+    while spawned:
+        await spawned.pop(0)
+
+
+async def test_r24_a_first_caps_is_answered_before_its_row_says_protocol_3(house, monkeypatch) -> None:
+    """The CAPS is stored by another task: answered at once, the friend's
+    row still said no protocol, so send_status quietly did nothing, and the
+    friend was marked answered for ten minutes (a share waited 13+ min)."""
+    await _turn_on()
+    async with ds._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = NULL WHERE id = 'fthem'"))
+    monkeypatch.setattr(ds, "_CAPS_ANSWERED", {})
+    monkeypatch.setattr(ds, "_STATUS_SENT", {})
+    ds._STATE["house_on"] = True
+    FakeSignal.sent = []
+    await _answer_caps(house, monkeypatch)
+    assert len(_sent(dw.Type.STATUS)) == 1
+    assert "fthem" in ds._CAPS_ANSWERED  # keyed on the friendship, set once it went
+
+
+async def test_r24_an_answer_that_couldnt_go_isnt_remembered(house, monkeypatch) -> None:
+    from domovoi.friend_houses import connect as fc
+
+    await _turn_on()
+    monkeypatch.setattr(ds, "_CAPS_ANSWERED", {})
+    monkeypatch.setattr(ds, "_STATUS_SENT", {})
+    monkeypatch.setattr(ds, "_STATUS_RETRY", {})
+    monkeypatch.setattr(ds, "STATUS_RETRY_SEC", ())
+    ds._STATE["house_on"] = True
+
+    class Down(FakeSignal):
+        async def open(self):
+            raise fc.Unreachable("not yet")
+
+    monkeypatch.setattr(ds, "_Signal", Down)
+    await _answer_caps(house, monkeypatch)
+    assert ds._CAPS_ANSWERED == {}  # the friend's next CAPS is answered again
+    monkeypatch.setattr(ds, "_Signal", FakeSignal)
+    FakeSignal.sent = []
+    await _answer_caps(house, monkeypatch)
+    assert len(_sent(dw.Type.STATUS)) == 1
+
+
+async def test_r24_ending_a_friendship_forgets_its_fast_transfer_memory(house, monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(ds, "_CAPS_ANSWERED", {"fthem": 1.0, "fother": 2.0})
+    monkeypatch.setattr(ds, "_STATUS_SENT", {"fthem": (b"x", 1.0)})
+    monkeypatch.setattr(ds, "_REFRESHED", {"fthem": 1.0})
+    waiting = asyncio.get_running_loop().create_task(asyncio.sleep(60))
+    monkeypatch.setattr(ds, "_STATUS_RETRY", {"fthem": waiting})
+    monkeypatch.setattr(ds, "_CAPS_RETRY", {})
+    ds.forget_friend("fthem")
+    assert ds._CAPS_ANSWERED == {"fother": 2.0}
+    assert ds._STATUS_SENT == {} and ds._REFRESHED == {} and ds._STATUS_RETRY == {}
+    await asyncio.sleep(0)
+    assert waiting.cancelled()
+
+
+async def test_r24_a_caps_that_couldnt_go_is_tried_again(house, monkeypatch, caplog) -> None:
+    from domovoi.friend_houses import connect as fc
+
+    await _turn_on()
+    monkeypatch.setattr(ds, "CAPS_RETRY_SEC", (0.0, 0.0))
+    monkeypatch.setattr(ds, "_CAPS_RETRY", {})
+    spawned: list = []
+    monkeypatch.setattr(ds, "_spawn", lambda coro, name: spawned.append(coro))
+    tries = {"n": 0}
+
+    class Flaky(FakeSignal):
+        async def open(self):
+            tries["n"] += 1
+            if tries["n"] <= 2:
+                raise fc.Unreachable("not yet")
+
+    monkeypatch.setattr(ds, "_Signal", Flaky)
+    await ds.say_caps(await ds.friend(friend_id="fthem"))
+    while spawned:
+        await spawned.pop(0)
+    assert tries["n"] == 3  # +30 s, +90 s
+    tries["n"] = -100
+    await ds.say_caps(await ds.friend(friend_id="fthem"))
+    while spawned:
+        await spawned.pop(0)
+    assert tries["n"] == -100 + 1 + len(ds.CAPS_RETRY_SEC)  # never forever

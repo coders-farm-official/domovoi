@@ -682,3 +682,40 @@ async def test_whats_queued_for_a_removed_house_never_goes(house, monkeypatch) -
         await store.delete_friend(s, "fthem")
     row = (await fm.conversation(house.them.house_key))[-1]
     assert row["state"] == "failed" and "removed" in row["last_error"]
+
+
+@requires_db
+async def test_r24_a_failed_delivery_goes_again_at_30_then_90_seconds(house, monkeypatch) -> None:
+    """The first chat to a house that had just accepted waited for the
+    5-minute pass (151-313 s): its onion took a few minutes to be reachable.
+    Now two quick tries come first, counted from the last time the house
+    was reached; then the pass."""
+    import asyncio
+
+    tries = {"n": 0}
+
+    async def slow_onion(*a, **k):
+        tries["n"] += 1
+        raise fc.Unreachable("onion descriptor not found")
+
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(secs, *a, **k):
+        waits.append(secs)
+        await real_sleep(0)
+
+    monkeypatch.setattr(fc, "open_session", slow_onion)
+    monkeypatch.setattr(fm, "QUICK_RETRY_SEC", (30.0, 90.0))
+    monkeypatch.setattr(fm.asyncio, "sleep", sleep)
+    await fm.send("fthem", "Hello, new friend")
+    await house.drain()
+    assert tries["n"] == 3 and waits == [30.0, 90.0]  # then only the 5-minute pass
+    await fm.flush(house.them.house_key)
+    await house.drain()
+    assert tries["n"] == 4 and waits == [30.0, 90.0]
+    # A new friendship with the house starts with the quick tries again.
+    fm.forget_house(house.them.house_key)
+    await fm.flush(house.them.house_key)
+    await house.drain()
+    assert waits == [30.0, 90.0, 30.0, 90.0]

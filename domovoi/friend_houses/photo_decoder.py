@@ -208,13 +208,14 @@ async def _ensure_image() -> str:
 
     current: tuple[str, str, Any, str | None] | None = None
     previous: str | None = None
+    previous_created = None
     recorded = await _recorded()
     if recorded:
         mine = await inspect(recorded)
         if mine is not None and mine[1] == want:
             current = mine
         elif mine is not None:
-            previous = mine[3]
+            previous, previous_created = mine[3], mine[2]
     if current is None:
         tagged = await inspect(IMAGE_TAG)
         if tagged is not None and tagged[1] == want and recorded in (None, tagged[0]):
@@ -259,7 +260,7 @@ async def _ensure_image() -> str:
             image_id = await image_policy.build(what, run, current=current[0], refresh=True, last_refresh=last)
     else:
         log.info("building the friend photos decoder image")
-        image_id = await image_policy.build(what, run, previous_label=previous)
+        image_id = await image_policy.build(what, run, previous_label=previous, previous_created=previous_created)
     _IMAGE.update(sha=want, id=image_id)
     return image_id
 

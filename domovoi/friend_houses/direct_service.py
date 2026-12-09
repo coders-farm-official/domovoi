@@ -923,21 +923,25 @@ def _status_retry(friend_id: str, n: int) -> None:
         pass
 
 
-async def send_status(friend_id: str, *, force: bool = False, _retry: int = 0) -> None:
+async def send_status(friend_id: str, *, force: bool = False, _retry: int = 0,
+                      peer_proto: int = 0) -> bool:
     """Tell one friend this house's STATUS (no addresses), when their
     Domovoi speaks fast transfer, at most once a minute unless it changed.
-    One that can't go is tried again with backoff (:data:`STATUS_RETRY_SEC`)."""
+    One that can't go is tried again with backoff (:data:`STATUS_RETRY_SEC`).
+    ``peer_proto``: what the friend's CAPS just said, when this answers one
+    (its row may not say it yet: the CAPS is stored by another task).
+    True when the friend has this STATUS (sent now, or already)."""
     try:
         f = await friend(friend_id=friend_id)
-        if f is None or (f.peer_proto or 0) < 3:
-            return
+        if f is None or max(f.peer_proto or 0, peer_proto) < 3:
+            return False
         house = await load_settings()
         body = dw.status(my_status(house, f))
         last = _STATUS_SENT.get(friend_id)
         now = time.monotonic()
         wait = STATUS_EVERY_SEC if force else STATUS_REFRESH_SEC
         if last is not None and last[0] == body and now - last[1] < wait:
-            return
+            return True
         sig = _Signal(f)
         try:
             await sig.open()
@@ -949,9 +953,11 @@ async def send_status(friend_id: str, *, force: bool = False, _retry: int = 0) -
         if _retry:
             # Measurable retries (Testing r20); no addresses, only the name.
             log.info("fast transfer: status to %s sent after %d tries", f.name, _retry + 1)
+        return True
     except Exception as e:  # noqa: BLE001 — STATUS is soft state: tried again with backoff
         log.info("fast transfer: a friend's status couldn't be sent (%s); trying again later", type(e).__name__)
         _status_retry(friend_id, _retry)
+        return False
 
 
 #: A friend's "helper down" older than this isn't trusted (Testing r17: a
@@ -985,7 +991,7 @@ async def refresh_waiting(friend_ids: list[str]) -> None:
         if f.id not in friend_ids or now - _REFRESHED.get(f.id, -1e9) < REFRESH_EVERY_SEC:
             continue
         _REFRESHED[f.id] = now
-        _CAPS_ANSWERED.pop(f.house_key, None)
+        _CAPS_ANSWERED.pop(f.id, None)
         await say_caps(f)
 
 
@@ -1006,7 +1012,7 @@ async def announce_on(friend_ids: list[str] | None) -> int:
     for f in await friends():
         if friend_ids is not None and f.id not in friend_ids:
             continue
-        _CAPS_ANSWERED.pop(f.house_key, None)  # their answer is answered at once too
+        _CAPS_ANSWERED.pop(f.id, None)  # their answer is answered at once too
         if (f.peer_proto or 0) >= 3:
             await send_status(f.id, force=True)
         else:
@@ -1021,44 +1027,100 @@ async def broadcast_status() -> None:
             await send_status(f.id, force=True)
 
 
-async def say_caps(f: FriendInfo) -> None:
+#: A CAPS that couldn't go is tried again after these waits (Testing r24:
+#: right after a re-friend the friend's onion wasn't reachable yet, the one
+#: CAPS failed "Unreachable", and nothing asked again for minutes).
+CAPS_RETRY_SEC: tuple[float, ...] = (30.0, 90.0)
+_CAPS_RETRY: dict[str, asyncio.Task] = {}
+
+
+async def say_caps(f: FriendInfo, *, _retry: int = 0) -> None:
     """A CAPS alone (protocol 3), so a friend learns this house speaks fast
-    transfer; it answers with its own when its fast transfer is on."""
+    transfer; it answers with its own when its fast transfer is on. One
+    that can't go is tried again (:data:`CAPS_RETRY_SEC`)."""
     sig = _Signal(f)
     try:
         await sig.open()
         await sig.sess.ping(timeout=45.0)
     except Exception as e:  # noqa: BLE001
-        log.info("fast transfer: a friend couldn't be told (%s)", type(e).__name__)
+        log.info("fast transfer: a friend couldn't be told (%s)%s", type(e).__name__,
+                 "; trying again shortly" if _retry < len(CAPS_RETRY_SEC) else "")
+        _caps_retry(f, _retry)
     finally:
         await sig.close()
 
 
-_CAPS_ANSWERED: dict[bytes, float] = {}
+def _caps_retry(f: FriendInfo, n: int) -> None:
+    if n >= len(CAPS_RETRY_SEC):
+        return
+    old = _CAPS_RETRY.get(f.id)
+    if old is not None and not old.done() and old is not asyncio.current_task():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(CAPS_RETRY_SEC[n])
+        if _CAPS_RETRY.get(f.id) is asyncio.current_task():
+            _CAPS_RETRY.pop(f.id, None)
+        fresh = await friend(friend_id=f.id)
+        if fresh is not None and (await load_settings()).enabled:
+            await say_caps(fresh, _retry=n + 1)
+
+    try:
+        _CAPS_RETRY[f.id] = _spawn(later(), "fh-direct-caps-retry")
+    except RuntimeError:
+        pass
+
+
+#: friend id -> when this house's STATUS last went to it in answer to its
+#: CAPS. Keyed on the friendship (a friend id is new for every friendship),
+#: and set only once the STATUS went (Testing r24: keyed on the house and
+#: set before the answer was tried, a re-friend within ten minutes, or a
+#: first CAPS whose row didn't say protocol 3 yet, left the friend with no
+#: STATUS for 13+ minutes and a share "Waiting for a direct connection").
+_CAPS_ANSWERED: dict[str, float] = {}
+CAPS_ANSWER_EVERY_SEC = 600.0
+_CAPS_ANSWERING: set[str] = set()
 
 
 def on_peer_caps(house: bytes, proto: int) -> None:
     """A friend's CAPS said protocol 3 or later: if fast transfer is on
     here, answer with this house's CAPS and STATUS (at most every ten
-    minutes per friend), so each learns what the other speaks."""
+    minutes per friendship), so each learns what the other speaks."""
     if proto < 3 or not _STATE.get("house_on"):
         return  # fast transfer off here (as last read): nothing to say
-    if time.monotonic() - _CAPS_ANSWERED.get(house, -1e9) < 600:
-        return
-    _CAPS_ANSWERED[house] = time.monotonic()
 
     async def _answer() -> None:
         house_settings = await load_settings()
         if not house_settings.enabled:
             return
         f = await friend(house=house)
-        if f is not None:
-            await send_status(f.id, force=True)
+        if (f is None or f.id in _CAPS_ANSWERING
+                or time.monotonic() - _CAPS_ANSWERED.get(f.id, -1e9) < CAPS_ANSWER_EVERY_SEC):
+            return
+        _CAPS_ANSWERING.add(f.id)  # a burst of CAPS sends one answer
+        try:
+            if await send_status(f.id, force=True, peer_proto=proto):
+                _CAPS_ANSWERED[f.id] = time.monotonic()
+        finally:
+            _CAPS_ANSWERING.discard(f.id)
 
     try:
         _spawn(_answer(), "fh-direct-caps")
     except RuntimeError:
         pass
+
+
+def forget_friend(friend_id: str) -> None:
+    """A friendship ended: what this house remembered about telling that
+    friend goes with it (a new friendship with the same house starts clean,
+    Testing r24), and a STATUS retry still waiting for it is dropped."""
+    _CAPS_ANSWERED.pop(friend_id, None)
+    _STATUS_SENT.pop(friend_id, None)
+    _REFRESHED.pop(friend_id, None)
+    for retries in (_STATUS_RETRY, _CAPS_RETRY):
+        task = retries.pop(friend_id, None)
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
 
 
 # ─── a live attempt ───────────────────────────────────────────────────────

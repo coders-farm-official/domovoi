@@ -52,6 +52,10 @@ house drops any notice still queued for it (store.insert_friend). Retries
 back off (:data:`RETRY_AFTER_SEC`) and stop after :data:`MAX_ATTEMPTS`; a
 notice that went out once without its ack counts as applied when the house
 then refuses this one at the handshake (it already dropped this house).
+Tries that can't get through end the notice early: 3 in a row after it
+went out once, 3 in a row refused at the handshake (the house removed this
+one too; a try that then finds it unreachable counts as refused, since it
+withdrew this house's key), else 6 in a row unreachable.
 
 **On arrival** (:func:`on_event`): checked like every envelope (the
 session's authenticated house, the signature under its own context); a
@@ -99,8 +103,15 @@ UNREACHABLE_MAX = 6
 #: pointless (Testing r23: two houses that removed each other kept their
 #: notices for days; only "Unreachable" counted).
 REFUSED_MAX = 3
+#: last_error for a try that couldn't reach a house which refused this one
+#: at the handshake before: it ended the friendship too, and then withdrew
+#: this house's key, so its onion can't be reached any more. Counted
+#: toward :data:`REFUSED_MAX`, not :data:`UNREACHABLE_MAX` (Testing r24: two
+#: houses removed each other; once A gave up and withdrew B's key, B's
+#: tries turned "Unreachable" and ran 6 tries, ~38 minutes).
+REFUSED_THEN_UNREACHABLE = "Unreachable (refused before)"
 #: last_error words the give-up streak counts.
-_NO_WAY = ("Unreachable", "Refused")
+_NO_WAY = ("Unreachable", "Refused", REFUSED_THEN_UNREACHABLE)
 #: The receiver's reconcile after applying a notice waits this long, so the
 #: ack leaves first.
 APPLY_AFTER_SEC = 3.0
@@ -249,11 +260,11 @@ async def _pending(house_key: bytes | None = None) -> list[dict[str, Any]]:
     async with _db() as s:
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen, msg_id, envelope, "
-            "sent_once, attempts, CASE WHEN last_error IN ('Unreachable', 'Refused') THEN attempts ELSE 0 END "
+            "sent_once, attempts, last_error, CASE WHEN last_error = ANY(:no_way) THEN attempts ELSE 0 END "
             "AS unreachable "
             "FROM friend_houses_goodbyes WHERE word_known AND "
             "(CAST(:h AS bytea) IS NULL AND next_at <= now() OR house_key = :h)"),
-            {"h": house_key})).mappings().all()
+            {"h": house_key, "no_way": list(_NO_WAY)})).mappings().all()
     return [dict(r) for r in rows]
 
 
@@ -415,14 +426,17 @@ async def _deliver(fs: Any, house_key: bytes | None) -> int:
                                 {"h": row["house_key"]})
                 sent += 1
             else:
+                if err == "Unreachable" and row.get("last_error") in ("Refused", REFUSED_THEN_UNREACHABLE):
+                    err = REFUSED_THEN_UNREACHABLE
+                refused = err in ("Refused", REFUSED_THEN_UNREACHABLE)
                 unreachable = err in _NO_WAY
                 streak = int(row.get("unreachable") or 0) + 1 if unreachable else 0
                 limit = (UNREACHABLE_AFTER_SENT if row.get("sent_once")
-                         else REFUSED_MAX if err == "Refused" else UNREACHABLE_MAX)
+                         else REFUSED_MAX if refused else UNREACHABLE_MAX)
                 if unreachable and streak >= limit:
                     await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"),
                                     {"h": row["house_key"]})
-                    why = ("it no longer knows this house (it ended the friendship too)" if err == "Refused"
+                    why = ("it no longer knows this house (it ended the friendship too)" if refused
                            else "it couldn't be reached")
                     log.info("Friend Houses: a removal notice was given up: %s, %d tries in a row%s", why, streak,
                              " after it went out once (most likely applied)" if row.get("sent_once") else "")

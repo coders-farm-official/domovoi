@@ -283,20 +283,6 @@ def schedule_reconcile() -> None:
     task.add_done_callback(_PENDING.discard)
 
 
-async def reconcile_within(timeout: float = 60.0) -> bool:
-    """Reconcile, but give the caller (an admin's request) back control
-    after ``timeout`` seconds while it carries on in the background (the
-    first start builds the Tor image). True when it finished in time."""
-    task = asyncio.get_running_loop().create_task(reconcile(), name="friend-houses-reconcile")
-    _PENDING.add(task)
-    task.add_done_callback(_PENDING.discard)
-    try:
-        await asyncio.wait_for(asyncio.shield(task), timeout)
-        return True
-    except asyncio.TimeoutError:
-        return False
-
-
 async def reconcile() -> None:
     async with _LOCK:
         try:
@@ -333,6 +319,44 @@ def _retry_reconcile_later() -> None:
     except RuntimeError:
         return
     _STATE["retry_handle"] = loop.call_later(RECONCILE_RETRY_SEC, schedule_reconcile)
+
+
+def _reload_later(wait: float) -> None:
+    """A reload put off by the spacing: one reconcile when the spacing is
+    up. One at a time: changes made meanwhile ride it."""
+    handle = _STATE.get("reload_handle")
+    if handle is not None and not handle.cancelled() and handle.when() > _loop_time():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _STATE["reload_handle"] = loop.call_later(max(0.0, wait) + 0.05, schedule_reconcile)
+
+
+def _loop_time() -> float:
+    try:
+        return asyncio.get_running_loop().time()
+    except RuntimeError:
+        return 0.0
+
+
+async def apply_soon() -> None:
+    """A pairing change an admin just made (a friend file made or
+    withdrawn, a file imported, a request accepted or taken back), and
+    nothing more to wait for: the listener's files are rewritten now, so
+    it takes or refuses from its next connection, and Tor follows in a
+    background reconcile (a reload, spaced and batched). The admin's
+    request never waits on Tor (Testing r24: an accept took ~60 s, a
+    withdraw 25-52 s). What needs Tor done shows only once it is: a new
+    friend file's pairing address comes with :func:`pairing_onion`, which
+    stays empty until the reload made it (the page says it's being set up)."""
+    if sys.platform != "win32" and tor_wanted():
+        try:
+            await write_listener_files()
+        except Exception:  # noqa: BLE001 — the reconcile below writes them again
+            log.exception("Friend Houses: rewriting the listener's files failed")
+    schedule_reconcile()
 
 
 @dataclass(frozen=True)
@@ -524,6 +548,7 @@ async def _reconcile() -> None:
             _folder().forget_onion("hs-pairing")  # the next friend file gets a new address
             _folder().set_applied(None)
         _STATE["applied_digest"] = None
+        _STATE["reload_owed"] = False
         _STATE.update(applied=w, onion=None, pairing=None, was_on=False,
                       status="off" if not enabled else "stopped",
                       detail=None if not enabled else _why_stopped(policy, len(peers)))
@@ -599,8 +624,6 @@ async def _reconcile() -> None:
         _away_down()
         _retry_reconcile_later()
         return
-    if enabled:
-        _STATE.update(status="starting", detail=None)
     if action == "start" and before is None and had_torrc and await rt.state() == "running":
         # The core restarted and left Tor running (shutdown keeps it up).
         # "docker start" on a running container applies nothing, so it is
@@ -610,12 +633,36 @@ async def _reconcile() -> None:
         # which recreates the container.
         if await rt.image_current():
             action = "none" if folder.applied_digest() == digest else "restart"
-    elif action == "reload" and digest == _STATE.get("applied_digest"):
+    elif (action == "reload" and digest == _STATE.get("applied_digest")
+          and not _STATE.get("reload_owed")):
         # Nothing Tor reads changed: no SIGHUP for a reconcile that only
-        # re-said the same thing (review R7-AWAY-5).
+        # re-said the same thing (review R7-AWAY-5). Unless a reload was
+        # put off: the pairing onion's keys may have gone since (a file
+        # withdrawn, then a new one made), which the digest doesn't see.
         action = "none"
     if w.away_onion and _AWAY["state"] != "ready":
         _AWAY["state"] = "starting"
+    if action == "reload":
+        wait = RELOAD_MIN_INTERVAL_SEC - (time.monotonic() - _STATE["last_reload"])
+        if wait > 0:
+            # Reloads are spaced (S1: each one briefly makes the onions
+            # unreachable). The files above are written, the listener
+            # already says the new thing; Tor's reload follows in the
+            # background, and every change until then rides it (Testing
+            # r24: an accept waited ~60 s here). Nothing counts as applied
+            # meanwhile: a new pairing address isn't handed out until the
+            # reload made it.
+            _STATE["reload_owed"] = True
+            # Requests and accepts tried meanwhile may need a key Tor
+            # doesn't have yet (an accept's way to the asking house): they
+            # go again right after the reload.
+            _STATE["deliver_after_reload"] = True
+            if not w.pairing_onion:
+                _STATE["pairing"] = None
+            _reload_later(wait)
+            return
+    if enabled:
+        _STATE.update(status="starting", detail=None)
     # Nothing counts as applied until the action below has worked: a
     # failure (even one Tor half took) never lets a later reconcile with
     # this same config skip the reload it needs.
@@ -625,15 +672,15 @@ async def _reconcile() -> None:
         if action == "start":
             await rt.start(data=folder.data, run=folder.run)
         elif action == "restart":
-            log.info("Friend Houses: restarting its private connection (%s)",
-                     "a new address" if new_address else "an onion added or changed")
+            log.info("Friend Houses: restarting its private connection (%s)", _restart_why(before, w, new_address))
             await rt.restart()
         elif action == "reload":
-            wait = RELOAD_MIN_INTERVAL_SEC - (time.monotonic() - _STATE["last_reload"])
-            if wait > 0:
-                await asyncio.sleep(wait)  # batch: later changes ride this reload
             await rt.reload()
             _STATE["last_reload"] = time.monotonic()
+    if action != "none":
+        _STATE["reload_owed"] = False  # a start or restart reads everything too
+        if _STATE.pop("deliver_after_reload", False) and fh_wanted:
+            schedule_deliveries()
     _STATE["applied"] = w
     _STATE["applied_digest"] = digest
     folder.set_applied(digest)
@@ -662,6 +709,22 @@ async def _reconcile() -> None:
 
         # "I'm back": friends flush their outboxes to this house now.
         spawn(_after_reconcile_then(messages.say_im_back), "friend-houses-im-back")
+
+
+def _restart_why(before: tc.Wanted | None, w: tc.Wanted, new_address: bool) -> str:
+    """The info line's reason for a restart (Testing r24 asked why a
+    house's first friend restarts Tor rather than reloading it)."""
+    if new_address:
+        return "a new address"
+    if before is not None and before.main_onion != w.main_onion:
+        return ("the house's own address is added with its first friend's key; it never goes in by reload, "
+                "which would leave it briefly open to anyone" if w.main_onion
+                else "the house's own address is taken away with its last friend")
+    if before is not None and before.away_onion != w.away_onion:
+        return "the address for away chat is added or taken away"
+    if before is not None and before.disguise != w.disguise:
+        return "the bridge settings changed"
+    return "an onion added or changed"
 
 
 async def move_to_new_address() -> bool:
@@ -1447,12 +1510,13 @@ def _msg_id_of(event: dict) -> str | None:
         return None
 
 
-def spawn(coro, name: str) -> None:
+def spawn(coro, name: str) -> asyncio.Task:
     from domovoi.friend_houses import store
 
     task = asyncio.get_running_loop().create_task(store.quiet_if_gone(coro), name=name)
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
+    return task
 
 
 # At most this many listener events are handled at once. Each opens its own

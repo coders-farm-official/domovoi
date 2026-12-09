@@ -1032,3 +1032,51 @@ async def test_r23_the_seven_day_expiry_is_logged_and_withdraws_the_key(house, m
     await goodbye.deliver()
     assert await _goodbyes() == [] and reconciled == [1]
     assert "never delivered in seven days" in caplog.text
+
+
+# ─── Testing r24 ─────────────────────────────────────────────────────────
+
+
+async def test_r24_unreachable_after_a_refusal_counts_toward_the_refusal_limit(house, monkeypatch,  # noqa: F811
+                                                                                caplog) -> None:
+    """Two houses removed each other: B's tries were refused twice, then A
+    gave up and withdrew B's key, so B's third try found A unreachable. It
+    ends at the third try (it ran 6 tries, ~38 minutes)."""
+    import logging
+
+    tries = {"n": 0}
+
+    async def refused_then_gone(*a, **k):
+        tries["n"] += 1
+        if tries["n"] <= 2:
+            raise fs.ClosedBeforeAnswer("the stream closed before message 2")
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    async def reconcile(*a, **k):
+        pass
+
+    monkeypatch.setattr(fc, "open_session", refused_then_gone)
+    real = fm._service()
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
+        reconcile=reconcile, my_hello=real.my_hello, socks_path=real.socks_path))
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses")
+    await _a_notice(house)
+    for n in range(1, goodbye.REFUSED_MAX + 1):
+        async with fm._db() as s:
+            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+        await goodbye.deliver()
+        assert (await _goodbyes() == []) == (n == goodbye.REFUSED_MAX), n
+    assert "it no longer knows this house (it ended the friendship too), 3 tries in a row" in caplog.text
+
+
+async def test_r24_unreachable_without_a_refusal_keeps_the_longer_limit(house, monkeypatch) -> None:  # noqa: F811
+    async def gone(*a, **k):
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    monkeypatch.setattr(fc, "open_session", gone)
+    await _a_notice(house)
+    for _ in range(goodbye.REFUSED_MAX):
+        async with fm._db() as s:
+            await s.execute(text("UPDATE friend_houses_goodbyes SET next_at = now()"))
+        await goodbye.deliver()
+    assert await _goodbyes() != []  # still trying: 6 unreachable tries before it ends

@@ -141,6 +141,7 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setitem(svc._STATE, "applied", None)
     monkeypatch.setitem(svc._STATE, "applied_digest", None)
     monkeypatch.setitem(svc._STATE, "last_reload", 0.0)
+    monkeypatch.setitem(svc._STATE, "reload_owed", False)
     # "Came online" is read from was_on: a test that ran earlier in this
     # worker (any order under xdist) must not leave the house already on.
     monkeypatch.setitem(svc._STATE, "was_on", False)
@@ -531,3 +532,111 @@ async def test_no_firewall_rules_no_tor(house, monkeypatch) -> None:
     monkeypatch.setenv("DOMOVOI_MANAGE_FH_FIREWALL", "0")  # the administrator's own firewall
     await svc.reconcile()
     assert "start" in house.docker.calls
+
+
+# ─── Testing r24: pairing changes never wait on Tor ──────────────────────
+
+
+def _spaced(monkeypatch) -> None:
+    """Reloads 60 s apart, and one just happened."""
+    import time as _time
+
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 60.0)
+    svc._STATE["last_reload"] = _time.monotonic()
+
+
+def _cancel_reload_timer() -> None:
+    handle = svc._STATE.pop("reload_handle", None)
+    if handle is not None:
+        handle.cancel()
+
+
+@linux_only
+async def test_r24_a_reload_inside_the_spacing_is_put_off_not_waited_for(house, monkeypatch) -> None:
+    """An accept waited ~60 s: the reconcile slept out the reload spacing
+    under its lock. Now it returns at once; the listener's files are
+    already written, and the reload follows when the spacing is up."""
+    import time as _time
+
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert house.docker.calls == ["start"]
+    _spaced(monkeypatch)
+    house.friends.append(_friend(2))
+    house.invites["ab" * 16] = 4_000_000_000.0
+    try:
+        started = _time.monotonic()
+        await svc.reconcile()
+        assert _time.monotonic() - started < 5
+        assert house.docker.calls == ["start"]  # no reload yet
+        friends = json.loads((house.root / "friend-houses" / "listener" / "friends.json").read_text())
+        assert len(friends) == 2  # but the listener knows the new friend already
+        assert svc.pairing_onion() is None  # the new file's address isn't handed out yet
+        assert svc._STATE["reload_owed"]
+        assert svc._STATE.get("reload_handle") is not None
+        svc._STATE["last_reload"] = 0.0  # the spacing is up: the timer's reconcile
+        await svc.reconcile()
+        assert house.docker.calls == ["start", "reload"]
+        assert svc.pairing_onion() == bytes([1]) * 32
+        assert not svc._STATE["reload_owed"]
+        # An accept tried before the reload goes again right after it.
+        assert "friend-houses-deliver" in house.spawned
+    finally:
+        _cancel_reload_timer()
+
+
+@linux_only
+async def test_r24_a_file_withdrawn_then_a_new_one_still_gets_its_reload(house, monkeypatch) -> None:
+    """Both inside the spacing: Tor's config ends where it began, but the
+    pairing keys were forgotten, so the owed reload still runs and the new
+    file gets a new address."""
+    house.enable()
+    house.friends.append(_friend(1))
+    house.invites["ab" * 16] = 4_000_000_000.0
+    await svc.reconcile()
+    assert svc.pairing_onion() is not None
+    _spaced(monkeypatch)
+    try:
+        house.invites.clear()
+        await svc.reconcile()
+        assert svc.pairing_onion() is None  # withdrawn: not handed out again
+        house.invites["cd" * 16] = 4_000_000_000.0
+        await svc.reconcile()
+        assert house.docker.calls == ["start"]
+        svc._STATE["last_reload"] = 0.0
+        await svc.reconcile()
+        assert house.docker.calls == ["start", "reload"]
+    finally:
+        _cancel_reload_timer()
+
+
+@linux_only
+async def test_r24_apply_soon_writes_the_listener_files_and_leaves_tor_to_the_background(house,
+                                                                                        monkeypatch) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    order: list[str] = []
+
+    async def write(**kw):
+        order.append("files")
+
+    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "schedule_reconcile", lambda: order.append("reconcile"))
+    await svc.apply_soon()
+    assert order == ["files", "reconcile"]
+
+
+@linux_only
+async def test_r24_the_first_friend_restart_says_why(house, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.service")
+    house.enable()
+    house.invites["ab" * 16] = 4_000_000_000.0
+    await svc.reconcile()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    assert house.docker.calls == ["start", "restart"]
+    assert "never goes in by reload" in caplog.text
