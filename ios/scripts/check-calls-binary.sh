@@ -2,10 +2,11 @@
 # check-calls-binary.sh — the app's calls library is the one SHA256SUMS names.
 #
 # Calls from away's native library (native/domovoi-calls) comes in as
-# Vendor/domovoi-calls's binary target. Once its release is published
-# (Package.swift's `published`), SwiftPM downloads the release zip and checks
-# it against Package.swift's checksum. Before that the package is an empty
-# stand-in and nothing is linked. With DOMOVOI_CALLS_XCFRAMEWORK the package
+# Vendor/domovoi-calls's binary target. Its release is published
+# (Package.swift's `published` is true), so SwiftPM downloads the release zip
+# and checks it against Package.swift's checksum. While a new version isn't
+# published yet (`published` false) the package is an empty stand-in and
+# nothing is linked. With DOMOVOI_CALLS_XCFRAMEWORK the package
 # takes a local build by path and checks nothing, which is fine for a
 # developer's Debug build and never for a release. As check-tor-binary.sh
 # does for the Tor library.
@@ -18,7 +19,7 @@
 #      into BUILT_PRODUCTS_DIR), when there is one, must hash to the line for
 #      that slice in Vendor/domovoi-calls/SHA256SUMS. That also catches a
 #      local build Xcode kept from an earlier package resolution after the
-#      variable went away. Once the release is published there must be one.
+#      variable went away. While `published` is true there must be one.
 #
 # Release: any of these failing fails the build. Debug: a warning, so a local
 # build still works while it is being made.

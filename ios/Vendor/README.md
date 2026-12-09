@@ -64,17 +64,18 @@ libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0 and libudx, each at an exact
 commit, all permissive) by `native/domovoi-calls/build-ios.sh`: a static
 library for the iPhone (`ios-arm64`) and a universal one for the Simulator
 (`ios-arm64_x86_64-simulator`), each with `domovoi_calls.h` as the module
-`DomovoiCallsFFI`. It is not in git. It will be the
+`DomovoiCallsFFI`. It is not in git. It is the
 `DomovoiCalls.xcframework.zip` asset of the `domovoi-calls-1.0.0` release of
-github.com/coders-farm-official/domovoi-models, **not published yet**:
-`Package.swift`'s `published` is false, so the package is an empty stand-in
-module (`Unpublished/`) and `canImport(DomovoiCallsFFI)` is false. Once
-published (`published = true`), `Package.swift` is
-`.binaryTarget(url:checksum:)` and SwiftPM refuses any other bytes.
+github.com/coders-farm-official/domovoi-models, which is published:
+`Package.swift`'s `published` is true, so it is
+`.binaryTarget(url:checksum:)`, SwiftPM refuses any other bytes, and
+`canImport(DomovoiCallsFFI)` is true. (While a new version isn't published
+yet, `published` is false and the package is an empty stand-in module,
+`Unpublished/`, with `canImport(DomovoiCallsFFI)` false.)
 `SHA256SUMS` holds the zip's hash (the package's `checksum`) and every
 file's in it, `BUILD-INFO.txt` says what built it.
 
-Until then, or offline, build against a local build:
+Offline, or to test a new build, build against a local one:
 
 ```bash
 bash native/domovoi-calls/build-ios.sh

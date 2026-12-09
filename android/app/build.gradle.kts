@@ -614,9 +614,11 @@ tasks.withType<Test>().configureEach {
  * a build on this machine (F-Droid's way), and each must have the SHA-256
  * android/native/domovoi-calls/SHA256SUMS records for it, or the build stops.
  *
- * Until its release is published (domovoiCallsRelease is null) a build
- * without either property packages no library at all: NativeCalls.available
- * is then false and away calling stays hidden, as before.
+ * A normal build fetches the published release (domovoiCallsRelease,
+ * domovoi-calls-1.0.0), so every build carries the library. Were
+ * domovoiCallsRelease null (a new version not yet published), a build
+ * without either property would package none: NativeCalls.available is then
+ * false and away calling stays hidden.
  *
  *   -Pdomovoi.calls.url=<base>          fetch <base>/libdomovoi_calls-<abi>.so
  *                                       (a mirror, or a local copy of the
@@ -635,7 +637,7 @@ abstract class DomovoiCallsLibsTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val sums: RegularFileProperty
 
-    /** Where the release's files are (no trailing slash); unset until published. */
+    /** Where the release's files are (no trailing slash); unset when no release is named. */
     @get:Input
     @get:Optional
     abstract val baseUrl: Property<String>
@@ -693,7 +695,7 @@ abstract class DomovoiCallsLibsTask : DefaultTask() {
         val base = baseUrl.orNull
         if (source == null && base == null) {
             logger.lifecycle(
-                "domovoi-calls: its release isn't published yet, so this build carries no libdomovoi_calls.so " +
+                "domovoi-calls: no release is named (domovoiCallsRelease is null), so this build carries no libdomovoi_calls.so " +
                     "(away calling stays hidden); -Pdomovoi.calls.fromSource packages a local build",
             )
             return
@@ -748,9 +750,10 @@ abstract class DomovoiCallsLibsTask : DefaultTask() {
 }
 
 /** The release of coders-farm-official/domovoi-models that holds the calls
- *  library (native/domovoi-calls/README.md, "Releases"): null until it is
- *  published, then "domovoi-calls-<version>" (the one its SHA256SUMS records). */
-val domovoiCallsRelease: String? = null
+ *  library (native/domovoi-calls/README.md, "Releases"):
+ *  "domovoi-calls-<version>", the one its SHA256SUMS records (null only
+ *  while a new version isn't published yet). */
+val domovoiCallsRelease: String? = "domovoi-calls-1.0.0"
 val domovoiCallsUrl: String? = ((findProperty("domovoi.calls.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: domovoiCallsRelease?.let { "https://github.com/coders-farm-official/domovoi-models/releases/download/$it" })?.trimEnd('/')
 val domovoiCallsSource: File? = (findProperty("domovoi.calls.fromSource") as String?)?.trim()?.let { p ->
