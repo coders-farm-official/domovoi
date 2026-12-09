@@ -749,7 +749,9 @@ async def test_the_core_removes_planted_bytecode_before_the_import(tmp_path, mon
         pass   # the import is what this is about
     try:
         assert sys.modules[f"domovoi_plugin_{slug}.core"].WHO == "source"
-        assert not (pyc.exists() and pyc.read_bytes().find(b"planted") >= 0)
+        # The marker is not "planted": a recompiled .pyc carries its path,
+        # and tmp_path holds the test's name ("..._removes_planted_0").
+        assert not (pyc.exists() and b"zq9-injected" in pyc.read_bytes())
     finally:
         await loader_mod.LOADER.unload_plugin(slug)
         loader_mod.LOADER.load_failures.pop(slug, None)
