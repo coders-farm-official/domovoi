@@ -94,7 +94,12 @@ def test_the_household_and_an_admin_still_read_them(house, path, who) -> None:
 
 @pytest.mark.parametrize("path", HOUSEHOLD)
 def test_the_household_reads_wear_the_device_read_gate(path) -> None:
-    route = next(r for r in app.routes if getattr(r, "path", None) == path and "GET" in r.methods)
+    # FastAPI 0.139 (CI's pin) keeps an included router as one entry in
+    # app.routes: walk the effective routes (domovoi/tests/route_walk.py).
+    from domovoi.tests.route_walk import iter_route_contexts
+
+    route = next(r for r in iter_route_contexts(app.routes)
+                 if getattr(r, "path", None) == path and "GET" in (getattr(r, "methods", None) or ()))
     calls = {d.call for d in route.dependant.dependencies}
     assert admin_auth.require_device_read in calls
 
