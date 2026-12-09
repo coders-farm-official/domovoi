@@ -475,6 +475,48 @@ public final class PhotoDetailsModel {
         }
     }
 
+    // MARK: photos from friend houses (1.6.0)
+
+    /// Who it came from, when a friend house sent it (`received`), else nil.
+    public private(set) var received: PhotoReceived?
+    /// The friends it may go to, when this phone may share at all
+    /// (`/shares/available`), else nil: no "Send to a friend".
+    public private(set) var sendTo: FhSharesAvailable?
+
+    /// Read whether it was received, and whether this phone may send it on.
+    /// A video, or a file the catalogue hasn't got, has neither.
+    public func loadSharing() async {
+        guard let id = details?.id, !item.video else { return }
+        let client = client
+        received = try? await PhotosOrganizeApi(client: client).itemReceived(itemID: id)
+        guard received == nil else {
+            sendTo = nil
+            return
+        }
+        let available = await FriendHousesApi(client: client).sharesAvailable()
+        sendTo = available.canShare ? available : nil
+    }
+
+    /// "Make my own copy", only where the server said this phone may
+    /// (`can_copy`). What it did, in words.
+    public func makeOwnCopy() async -> String {
+        guard let id = details?.id, received?.canCopy == true, !busy else { return "" }
+        busy = true
+        defer { busy = false }
+        do throws(DomovoiError) {
+            try await PhotosOrganizeApi(client: client).makeOwnCopy(itemID: id)
+            return PhotosOrganizeRules.ownCopyDone
+        } catch {
+            return fhShareProblem("Making your own copy", error)
+        }
+    }
+
+    /// "Send to a friend": a photo of this house's own (never a received
+    /// one), where the server says this phone may share.
+    public var offersSend: Bool {
+        details?.id != nil && !item.video && received == nil && sendTo?.canShare == true
+    }
+
     /// The albums it is in, read again (after an add).
     public func albumsChanged() {
         guard let id = details?.id else { return }
