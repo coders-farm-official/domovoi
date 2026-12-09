@@ -200,6 +200,26 @@ class AwaySession(
         return job
     }
 
+    /**
+     * A connection of its own, never the chat's (calls' ring-only link,
+     * 1.6.0 C2b: its first request must be the ring-only `call.listen`).
+     * The caller holds [acquire] while it lives, so Tor keeps running, and
+     * closes it itself; a hard stop ends it with Tor. Throws [AwayDropped]
+     * when the house can't be reached.
+     */
+    suspend fun openSeparate(): AwayConnection {
+        if (!inUse) throw AwayDropped(null)
+        val e = enrolment() ?: throw AwayDropped("revoked")
+        stopping?.join()
+        return try {
+            opener(transport.open(e), e)
+        } catch (x: kotlinx.coroutines.CancellationException) {
+            throw x
+        } catch (x: Throwable) {
+            throw AwayDropped(null)
+        }
+    }
+
     /** The open connection, or a new one (Tor first, if it isn't running).
      *  Throws [AwayDropped] (with the line set) when the house can't be
      *  reached or refuses this phone. */

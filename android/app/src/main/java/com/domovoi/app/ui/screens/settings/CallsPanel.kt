@@ -152,6 +152,29 @@ internal fun CallsPanel() {
                 }
             }
         }
+        // "Ring this phone when I'm away" (C2b): only where away calling can
+        // work at all (the house says so, and this app carries the audio).
+        if (!shared && !token.isNullOrBlank() && calls.awayCallingShown) {
+            item {
+                PanelCard(CallsText.RING_AWAY, CallsText.RING_AWAY_SUB) {
+                    val away by calls.ringWhenAway.collectAsState()
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 44.dp).toggleable(value = away, enabled = !busy, role = Role.Switch) { want ->
+                            busy = true
+                            scope.launch {
+                                line = calls.setRingWhenAway(want)
+                                busy = false
+                            }
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Switch(checked = away, onCheckedChange = null, enabled = !busy)
+                        Text(if (away) "on" else "off", style = MaterialTheme.typography.labelLarge,
+                            color = Domovoi.colors.fg, modifier = Modifier.padding(start = 10.dp))
+                    }
+                }
+            }
+        }
         if (!shared && !token.isNullOrBlank()) {
             item {
                 PanelCard("When rooms can ring you", "Your choices at the house, for all your phones.") {

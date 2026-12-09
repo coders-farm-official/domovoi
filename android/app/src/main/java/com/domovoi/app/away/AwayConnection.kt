@@ -109,7 +109,13 @@ class AwayConnection private constructor(
 
     val isOpen: Boolean get() = _closed.value == null
 
-    private class Pending(val channel: Channel<HouseReply>) {
+    private class Pending(
+        val channel: Channel<HouseReply>,
+        /** Calls (1.6.0): a `call.listen` or `call.media` stays open after
+         *  its RESP, until its last EVENT ([lastEvents]). */
+        val staysOpen: Boolean = false,
+        val lastEvents: Set<String> = CHAT_LAST_EVENTS,
+    ) {
         val respParts = ByteArrayOutputStream()
         @Volatile var refused = false
         @Volatile var done = false
@@ -184,12 +190,12 @@ class AwayConnection private constructor(
                 val body = AwayWire.parseObject(p.respParts.toByteArray()) ?: return end(null)
                 p.respParts.reset()
                 p.channel.trySend(HouseReply.Resp(body))
-                if (!streams(body)) finish(msg.req, p)
+                if (!p.staysOpen && !streams(body)) finish(msg.req, p)
             }
             AwayWire.EVENT -> {
                 val ev = HouseReply.Event(AwayWire.parseObject(msg.body) ?: return end(null))
                 p.channel.trySend(ev)
-                if (ev.type == "done" || ev.type == "error") finish(msg.req, p)
+                if (ev.type in p.lastEvents) finish(msg.req, p)
             }
             AwayWire.ERR -> {
                 val o = AwayWire.parseObject(msg.body)
@@ -263,7 +269,10 @@ class AwayConnection private constructor(
         if (json.size > AwayWire.MAX_REQ) throw TooLarge()
         open.acquire()
         val req = nextReq.getAndIncrement().let { if (it > 0xFFFF_FFFFL) 1L.also { nextReq.set(2) } else it }
-        val p = Pending(Channel(Channel.UNLIMITED))
+        val op = (request["op"] as? JsonPrimitive)?.contentOrNull
+        val callEnds = CALL_LAST_EVENTS[op]
+        val p = if (callEnds != null) Pending(Channel(Channel.UNLIMITED), staysOpen = true, lastEvents = callEnds)
+        else Pending(Channel(Channel.UNLIMITED))
         requests[req] = p
         if (!isOpen) {
             p.channel.trySend(HouseReply.Closed(_closed.value?.code))
@@ -318,6 +327,17 @@ class AwayConnection private constructor(
     }
 
     companion object {
+        /** A chat request's last EVENTs. */
+        private val CHAT_LAST_EVENTS = setOf("done", "error")
+
+        /** Calls from away (1.6.0, docs/API_REFERENCE.md "Calls from away"):
+         *  the requests that stay open after their RESP, and the EVENT that
+         *  ends each (an ERR or the connection's end does too). */
+        internal val CALL_LAST_EVENTS = mapOf(
+            "call.listen" to setOf("listen_ended"),
+            "call.media" to setOf("ended"),
+        )
+
         /** Handshake deadline: Tor's first connection to an onion can be slow. */
         const val HANDSHAKE_TIMEOUT_MS = 90_000L
 

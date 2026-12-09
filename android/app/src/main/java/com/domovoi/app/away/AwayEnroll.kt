@@ -76,13 +76,20 @@ enum class AwayKeyCheck {
 }
 
 /** A status read and its key check ([code]: why, when not [AwayKeyCheck.OURS]). */
-data class AwayStatusCheck(val status: AwayHouseStatus?, val keys: AwayKeyCheck, val code: String?)
+data class AwayStatusCheck(
+    val status: AwayHouseStatus?,
+    val keys: AwayKeyCheck,
+    val code: String?,
+    /** The signed status document's `calls` (1.6.0: 1 while the house can
+     *  carry calls from away), only once it verified; null otherwise. */
+    val houseCalls: Int? = null,
+)
 
 /** What the at-home check did. */
 sealed interface HomeCheck {
     /** Nothing to do: the house holds this phone's own keys, or it isn't
      *  enrolled there (the existing re-check path handles that). */
-    data class Fine(val status: AwayHouseStatus) : HomeCheck
+    data class Fine(val status: AwayHouseStatus, val houseCalls: Int? = null) : HomeCheck
 
     /** Couldn't be checked now: ask again later. [code] for the log. */
     data class NotChecked(val code: String) : HomeCheck
@@ -325,7 +332,7 @@ object AwayEnroll {
             doc.deviceId != trust.deviceId -> "device_id"
             doc.onion != kept.onion || doc.port != kept.port || doc.houseNoisePub != kept.houseNoisePub || doc.proto != kept.proto ->
                 "house_details_changed"
-            else -> return AwayStatusCheck(st, AwayKeyCheck.OURS, null)
+            else -> return AwayStatusCheck(st, AwayKeyCheck.OURS, null, houseCalls = doc.calls)
         }
         return AwayStatusCheck(st, AwayKeyCheck.NOT_OURS, code)
     }
@@ -347,7 +354,7 @@ object AwayEnroll {
     ): HomeCheck {
         val c = checkStatus(http, book.awayEnrolmentFor(server), trust)
         return when (c.keys) {
-            AwayKeyCheck.OURS -> HomeCheck.Fine(c.status!!)
+            AwayKeyCheck.OURS -> HomeCheck.Fine(c.status!!, c.houseCalls)
             AwayKeyCheck.NOT_CHECKED -> {
                 val st = c.status
                 if (st != null && (c.code == "not_enrolled" || c.code == "nothing_kept")) {

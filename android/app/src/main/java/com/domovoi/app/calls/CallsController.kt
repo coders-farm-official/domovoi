@@ -49,6 +49,8 @@ class CallsController(
     private val prefs: Prefs,
     private val identity: IdentityGate,
     val audio: DropinCallClient,
+    /** Away chat's link (C2b's ring-only connection rides its Tor). */
+    private val awaySession: () -> com.domovoi.app.away.AwaySession,
 ) {
     private val calls = CallsApi(api)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -110,6 +112,8 @@ class CallsController(
     fun refreshSetting() {
         val key = norm(serverKey())
         _ringAtHome.value = settings.getBoolean(KEY_RING_HOME + key, false)
+        // Off whenever away calling can't show (an older house, this build).
+        _ringWhenAway.value = settings.getBoolean(KEY_RING_AWAY + key, false) && awayCallingShown
         settings.getString(KEY_HALTED + key, null)?.let { _status.value = it }
     }
 
@@ -148,7 +152,7 @@ class CallsController(
             .putBoolean(KEY_REGISTERED + norm(server), false).remove(KEY_HALTED + norm(server)).apply()
         _ringAtHome.value = false
         stopLine()
-        CallRingService.stop(context)
+        if (!mayRunService()) CallRingService.stop(context)
         runCatching { calls.dropRingKey(server) }.onFailure { Log.i(TAG, "dropping the ring key: ${it.javaClass.simpleName}") }
         prefs.rememberRingKey(server, null)
         _status.value = null
@@ -188,14 +192,112 @@ class CallsController(
         return pinned.takeIf { it == verdict.fingerprint }
     }
 
+    // ── Calls from away (C2/C2b): gated ─────────────────────────────────
+
+    private val _ringWhenAway = MutableStateFlow(false)
+    /** "Ring this phone when I'm away" (Android only, opt-in, C2b). */
+    val ringWhenAway: StateFlow<Boolean> = _ringWhenAway
+
+    /** What the house's signed away status last said about calls (`calls`),
+     *  read at home by the away chat check. */
+    fun noteHouseCalls(server: String, calls: Int?) {
+        val key = KEY_HOUSE_CALLS + norm(server)
+        if (calls == null) settings.edit().remove(key).apply() else settings.edit().putInt(key, calls).apply()
+    }
+
+    private fun houseCalls(server: String): Int? =
+        settings.getInt(KEY_HOUSE_CALLS + norm(server), -1).takeIf { it >= 0 }
+
+    /**
+     * Whether away calling may show at all: the house's status says
+     * `"calls": 1` and this app can carry the audio ([DirectCallMedia]: not
+     * in this build). `call.listen`'s `"audio": true` is checked again on
+     * every listen ([AwayCallGate]).
+     */
+    val awayCallingShown: Boolean
+        get() = DirectCallMedia.available && houseCalls(serverKey()) == 1 && prefs.holdsAway(norm(serverKey()))
+
+    /** Turn "Ring this phone when I'm away" on or off. Only offered while
+     *  [awayCallingShown]; refused otherwise. */
+    suspend fun setRingWhenAway(on: Boolean): String? = withContext(Dispatchers.IO) {
+        if (on && !awayCallingShown) return@withContext AwayCallText.REASONS.getValue("helper_down")
+        settings.edit().putBoolean(KEY_RING_AWAY + norm(serverKey()), on).apply()
+        _ringWhenAway.value = on
+        if (on) ensureRunning() else stopAwayLink()
+        null
+    }
+
+    @Volatile private var awayLink: AwayRingLink? = null
+    @Volatile private var awayJob: Job? = null
+
+    /** The ring-only link, while the home line isn't listening (a newer
+     *  listen of this phone ends the older, so they never both hold one). */
+    fun startAwayLink() {
+        if (awayJob?.isActive == true || !_ringWhenAway.value || !awayCallingShown) return
+        val server = serverKey()
+        val link = AwayRingLink(
+            open = {
+                if (_listening.value) throw java.io.IOException("the line at home is listening")
+                val session = awaySession()
+                session.acquire()
+                val conn = try {
+                    session.openSeparate()
+                } catch (e: Exception) {
+                    session.release()
+                    throw e
+                }
+                object : CallLink by AwayConnectionLink(conn) {
+                    override fun close() {
+                        conn.close()
+                        session.release()
+                    }
+                }
+            },
+            keep = { AwayCallGate.shown(it, houseCalls(server), DirectCallMedia.available) },
+            onEvent = { ev ->
+                when (ev) {
+                    is AwayCallEvent.Rang -> if (!busy()) {
+                        _incoming.value = ev.ring
+                        notifier.ring(ev.ring)
+                    }
+                    is AwayCallEvent.Cancelled -> {
+                        notifier.cancelRing(ev.callId)
+                        if (_incoming.value?.callId == ev.callId) _incoming.value = null
+                    }
+                    else -> Unit
+                }
+            },
+            inCall = ::inCall,
+        )
+        awayLink = link
+        awayJob = scope.launch {
+            val line = link.run()
+            if (line.isNotEmpty()) _status.value = line
+        }
+    }
+
+    fun stopAwayLink() {
+        awayLink?.stop()
+        awayLink = null
+        awayJob = null
+    }
+
+    private fun inCall(): Boolean = audio.state.value.let {
+        it is DropinCallClient.CallState.Connecting || it is DropinCallClient.CallState.Live
+    }
+
     // ── The service and the line ─────────────────────────────────────────
 
     /** Start the service when the setting is on and it may run (an app
      *  start, a return to the app, a boot). */
     fun ensureRunning() {
         refreshSetting()
-        if (mayListen()) CallRingService.start(context) else CallRingService.stop(context)
+        if (mayRunService()) CallRingService.start(context) else CallRingService.stop(context)
     }
+
+    /** The service runs for the line at home, the ring-only link away, or both. */
+    private fun mayRunService(): Boolean =
+        (mayListen() || (_ringWhenAway.value && awayCallingShown)) && prefs.isPaired() && !HouseholdLock.roomModeActive
 
     private fun mayListen(): Boolean =
         _ringAtHome.value && prefs.isPaired() && serverKey().isNotBlank() && !HouseholdLock.roomModeActive &&
@@ -205,6 +307,7 @@ class CallsController(
     fun roomModeChanged() {
         if (HouseholdLock.roomModeActive) {
             stopLine()
+            stopAwayLink()
             CallRingService.stop(context)
             _status.value = CallsText.ROOM_MODE
         }
@@ -240,7 +343,7 @@ class CallsController(
                     HouseholdLock.roomModeActive -> CallsText.ROOM_MODE
                     else -> settings.getString(KEY_HALTED + norm(serverKey()), null)
                 }
-                CallRingService.stop(context)
+                if (!mayRunService()) CallRingService.stop(context)
                 return
             }
             val server = serverKey()
@@ -272,7 +375,7 @@ class CallsController(
                     // Not listening, so no notification says it is.
                     val wait = next.retryAfterMs ?: run {
                         settings.edit().putString(KEY_HALTED + norm(server), next.line).apply()
-                        CallRingService.stop(context)
+                        if (!mayRunService()) CallRingService.stop(context)
                         return
                     }
                     delay(wait)
@@ -415,6 +518,8 @@ class CallsController(
         private const val KEY_RING_HOME = "ring_home|"
         private const val KEY_REGISTERED = "registered|"
         private const val KEY_HALTED = "halted|"
+        private const val KEY_RING_AWAY = "ring_away|"
+        private const val KEY_HOUSE_CALLS = "house_calls|"
 
         /** The core's port: the house's own convention (6370). */
         const val CORE_PORT = 6370

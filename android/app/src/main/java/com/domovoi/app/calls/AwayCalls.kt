@@ -1,0 +1,207 @@
+package com.domovoi.app.calls
+
+import com.domovoi.app.away.AwayConnection
+import com.domovoi.app.away.AwayText
+import com.domovoi.app.away.HouseReply
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+
+/** Where the call requests go: an away connection ([AwayConnectionLink]),
+ *  or a fake in the tests. */
+interface CallLink {
+    suspend fun call(request: JsonObject): ReceiveChannel<HouseReply>
+    val isOpen: Boolean
+    fun close()
+}
+
+class AwayConnectionLink(private val conn: AwayConnection) : CallLink {
+    override suspend fun call(request: JsonObject): ReceiveChannel<HouseReply> = conn.call(request)
+    override val isOpen: Boolean get() = conn.isOpen
+    override fun close() = conn.close()
+}
+
+/** A one-answer call request's outcome. */
+sealed interface CallReply {
+    data class Ok(val body: JsonObject) : CallReply
+
+    /** `ERR` with the house's own [detail] (shown as written). */
+    data class Refused(val code: String, val detail: String, val retryAfter: Long?) : CallReply {
+        val line: String get() = AwayCallText.forErr(code, detail)
+    }
+
+    /** The connection closed first ([byeCode]: the house's BYE, or null). */
+    data class Dropped(val byeCode: String?) : CallReply
+}
+
+/** How an open `call.listen` or `call.media` ended. */
+sealed interface StreamEnd {
+    /** Its last EVENT (`listen_ended` / `ended`), with the reason. */
+    data class Ended(val reason: String?) : StreamEnd
+    data class Refused(val code: String, val detail: String, val retryAfter: Long?) : StreamEnd {
+        val line: String get() = AwayCallText.forErr(code, detail)
+    }
+    data class Dropped(val byeCode: String?) : StreamEnd
+}
+
+/**
+ * The call requests on an away link (docs/API_REFERENCE.md "Calls from
+ * away"). Every refusal keeps the house's `detail` to show as written.
+ */
+class AwayCallClient(private val link: suspend () -> CallLink) {
+    suspend fun single(request: JsonObject): CallReply {
+        val replies = link().call(request)
+        for (r in replies) {
+            when (r) {
+                is HouseReply.Resp -> return CallReply.Ok(r.body)
+                is HouseReply.Err -> return CallReply.Refused(r.code, r.detail, r.retryAfter)
+                is HouseReply.Closed -> return CallReply.Dropped(r.code)
+                is HouseReply.Event -> Unit
+            }
+        }
+        return CallReply.Dropped(null)
+    }
+
+    suspend fun answer(callId: String) = single(AwayCallWire.answer(callId))
+    suspend fun decline(callId: String, busy: Boolean = false) = single(AwayCallWire.decline(callId, busy))
+    suspend fun hangup(callId: String) = single(AwayCallWire.hangup(callId))
+
+    /** `call.listen`: [onAnswer] with its RESP, then each ring / cancel to
+     *  [onEvent] until the request ends. */
+    suspend fun listen(ringOnly: Boolean, onAnswer: (ListenAnswer) -> Boolean, onEvent: (AwayCallEvent) -> Unit): StreamEnd =
+        stream(AwayCallWire.listen(ringOnly), { onAnswer(ListenAnswer.of(it)) }, onEvent)
+
+    /** `call.media`: [onAnswer] with the house's half (false: it doesn't
+     *  fit, and the request is let go), then the call's events. */
+    suspend fun media(request: JsonObject, onAnswer: (MediaAnswer?) -> Boolean, onEvent: (AwayCallEvent) -> Unit): StreamEnd =
+        stream(request, { onAnswer(MediaAnswer.of(it)) }, onEvent)
+
+    private suspend fun stream(request: JsonObject, onResp: (JsonObject) -> Boolean, onEvent: (AwayCallEvent) -> Unit): StreamEnd {
+        val replies = link().call(request)
+        for (r in replies) {
+            when (r) {
+                is HouseReply.Resp -> if (!onResp(r.body)) return StreamEnd.Ended("refused_by_phone")
+                is HouseReply.Event -> {
+                    val ev = AwayCallEvent.of(r.body) ?: continue
+                    when (ev) {
+                        is AwayCallEvent.ListenEnded -> return StreamEnd.Ended(ev.reason)
+                        is AwayCallEvent.Ended -> {
+                            onEvent(ev)
+                            return StreamEnd.Ended(ev.reason)
+                        }
+                        else -> onEvent(ev)
+                    }
+                }
+                is HouseReply.Err -> return StreamEnd.Refused(r.code, r.detail, r.retryAfter)
+                is HouseReply.Closed -> return StreamEnd.Dropped(r.code)
+            }
+        }
+        return StreamEnd.Dropped(null)
+    }
+}
+
+/**
+ * Android's "Ring this phone when I'm away" (1.6.0 C2b, opt-in): a link of
+ * its own whose FIRST request is `{"op": "call.listen", "ring_only": true}`.
+ * The house lets such a link do nothing but the call requests (`call.start`
+ * and every chat request are `ERR not_allowed`) and closes it after 24 hours
+ * with `BYE max_age`, never during a call; the phone then makes a fresh
+ * handshake at once. The phone never closes it during a call either: a stop
+ * asked for then waits for the call to end.
+ */
+class AwayRingLink(
+    private val open: suspend () -> CallLink,
+    /** The listen's answer: false stops the link (the house can't carry the
+     *  audio, or the app can't: [AwayCallGate]). */
+    private val keep: (ListenAnswer) -> Boolean,
+    private val onEvent: (AwayCallEvent) -> Unit,
+    private val inCall: () -> Boolean,
+    private val sleep: suspend (Long) -> Unit = { delay(it) },
+) {
+    @Volatile private var stopWanted = false
+    @Volatile private var current: CallLink? = null
+
+    /** What to do after a ring-only listen ended. */
+    sealed interface Next {
+        data class Reconnect(val afterMs: Long) : Next
+        data class Stop(val line: String) : Next
+    }
+
+    /** Stop the link: now, or once the call on it is over. */
+    fun stop() {
+        stopWanted = true
+        if (!inCall()) current?.close()
+    }
+
+    /** Runs until stopped (or refused for good); returns the line to show. */
+    suspend fun run(): String = coroutineScope {
+        val watcher = launch {
+            // A stop asked for during a call goes once the call is over.
+            while (isActive) {
+                delay(1_000)
+                if (stopWanted && !inCall()) current?.close()
+            }
+        }
+        var attempt = 0
+        try {
+            while (!stopWanted) {
+                val link = try {
+                    open()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    sleep(backoff(attempt++))
+                    continue
+                }
+                current = link
+                var refusedByPhone = false
+                val end = AwayCallClient { link }.listen(ringOnly = true, onAnswer = { answer ->
+                    keep(answer).also { if (!it) refusedByPhone = true }
+                }, onEvent = onEvent)
+                current = null
+                runCatching { link.close() }
+                if (stopWanted) break
+                if (refusedByPhone) return@coroutineScope AwayCallText.REASONS.getValue("helper_down")
+                when (val next = after(end, attempt)) {
+                    is Next.Stop -> return@coroutineScope next.line
+                    is Next.Reconnect -> {
+                        attempt = if (next.afterMs == 0L) 0 else attempt + 1
+                        if (next.afterMs > 0) sleep(next.afterMs)
+                    }
+                }
+            }
+            ""
+        } finally {
+            watcher.cancel()
+            current?.let { runCatching { it.close() } }
+            current = null
+        }
+    }
+
+    companion object {
+        private val BACKOFF_MS = longArrayOf(5_000, 15_000, 30_000, 60_000, 120_000, 300_000)
+
+        fun backoff(attempt: Int): Long = BACKOFF_MS[attempt.coerceIn(0, BACKOFF_MS.size - 1)]
+
+        /** After a ring-only listen ended. */
+        fun after(end: StreamEnd, attempt: Int): Next = when (end) {
+            // The house's 24 hours are up: a fresh handshake, at once.
+            is StreamEnd.Dropped -> when (end.byeCode) {
+                "max_age" -> Next.Reconnect(0)
+                "revoked", "away_off" -> Next.Stop(AwayText.forBye(end.byeCode))
+                else -> Next.Reconnect(backoff(attempt))
+            }
+            // Another listen of this phone took over (its line at home, say):
+            // not a fight; look again later.
+            is StreamEnd.Ended -> Next.Reconnect(if (end.reason == "replaced") 300_000 else backoff(attempt))
+            is StreamEnd.Refused -> when (end.code) {
+                "rate", "unavailable", "busy" ->
+                    Next.Reconnect(end.retryAfter?.let { (it * 1000).coerceIn(5_000, 3_600_000) } ?: backoff(maxOf(attempt, 2)))
+                else -> Next.Stop(end.line)
+            }
+        }
+    }
+}

@@ -256,6 +256,10 @@ object CallsText {
     const val RING_AT_HOME_SUB =
         "Rooms can ring you on this phone while it's on the home network: \"Domovoi, call Mom.\" " +
             "While it's on, a notification stays to say the phone is listening for calls."
+    const val RING_AWAY = "Ring this phone when I'm away"
+    const val RING_AWAY_SUB =
+        "Keeps a second, call-only connection to the house over away chat's private link, so a room can ring " +
+            "you anywhere. It uses more battery. The house renews it every 24 hours, never during a call."
     const val LISTENING = "Rooms can ring this phone."
     const val CONNECTING = "Connecting to the house…"
     const val NOT_HOME = "Waiting for the home network."

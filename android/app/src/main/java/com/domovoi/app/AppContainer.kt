@@ -203,6 +203,7 @@ class AppContainer(context: Context) {
     val calls = com.domovoi.app.calls.CallsController(
         context.applicationContext, api, prefs, identity,
         com.domovoi.app.dropin.DropinCallClient(context.applicationContext, api, prefs),
+        awaySession = { away },
     )
 
     /** The home-server chat a help notification's tap asked for (thread

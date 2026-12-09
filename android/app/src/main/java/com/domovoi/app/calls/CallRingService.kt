@@ -47,6 +47,9 @@ class CallRingService : Service() {
             return START_NOT_STICKY
         }
         calls.startLine()
+        // "Ring this phone when I'm away" (C2b): only while away calling can
+        // show at all (not in this build: DirectCallMedia).
+        calls.startAwayLink()
         if (scope == null) {
             val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
             scope = s
@@ -68,7 +71,7 @@ class CallRingService : Service() {
     }
 
     private fun goForeground(line: String, inCall: Boolean): Boolean {
-        val n = CallNotifier.listening(this, line)
+        val n = CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value)
         val special = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
@@ -93,13 +96,14 @@ class CallRingService : Service() {
 
     private fun update(line: String) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
-        runCatching { nm.notify(CallNotifier.LISTENING_ID, CallNotifier.listening(this, line)) }
+        runCatching { nm.notify(CallNotifier.LISTENING_ID, CallNotifier.listening(this, line, away = (application as DomovoiApplication).container.calls.ringWhenAway.value)) }
     }
 
     override fun onDestroy() {
         scope?.cancel()
         scope = null
         (application as DomovoiApplication).container.calls.stopLine()
+        (application as DomovoiApplication).container.calls.stopAwayLink()
         super.onDestroy()
     }
 

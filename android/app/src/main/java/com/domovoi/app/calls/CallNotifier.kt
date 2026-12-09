@@ -126,11 +126,11 @@ class CallNotifier(private val context: Context) {
             return ch.importance != NotificationManager.IMPORTANCE_NONE
         }
 
-        fun listening(context: Context, line: String): Notification {
+        fun listening(context: Context, line: String, away: Boolean = false): Notification {
             createChannels(context)
             return NotificationCompat.Builder(context, CHANNEL_LISTENING)
                 .setSmallIcon(R.drawable.ic_stat_call)
-                .setContentTitle("Domovoi can ring this phone at home")
+                .setContentTitle(if (away) "Domovoi can ring this phone" else "Domovoi can ring this phone at home")
                 .setContentText(line)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
