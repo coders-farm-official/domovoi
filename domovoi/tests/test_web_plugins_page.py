@@ -219,7 +219,7 @@ def test_a_zip_or_github_plugin_offers_both_upgrades(rendered) -> None:
     for case in ("controls_zip", "controls_github"):
         texts = _texts(rendered[case])
         assert "upgrade from zip" in texts, (case, texts)
-        assert "upgrade from GitHub" in texts, (case, texts)
+        assert "upgrade from a link" in texts, (case, texts)
 
 
 def test_a_bundled_plugin_offers_no_upgrade_and_says_why(rendered) -> None:

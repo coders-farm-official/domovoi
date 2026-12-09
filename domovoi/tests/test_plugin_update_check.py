@@ -319,18 +319,44 @@ def test_route_tiers():
     found = {}
     for rc in iter_route_contexts(core_app.routes):
         path = getattr(rc, "path", None)
-        if path in ("/v1/plugins/updates", "/v1/plugins/updates/check"):
+        if path in ("/v1/plugins/updates", "/v1/plugins/updates/check",
+                    "/v1/plugins/{slug}/check-source", "/v1/plugins/sources/check-all"):
             for m in getattr(rc, "methods", None) or ():
                 deps = set(_dependency_calls(getattr(rc, "dependant", None)))
                 found[(m, path)] = require_admin in deps
     assert found == {("GET", "/v1/plugins/updates"): False,
-                     ("POST", "/v1/plugins/updates/check"): True}
+                     ("POST", "/v1/plugins/updates/check"): True,
+                     # 1.6.0: plugins from a git link, on click only.
+                     ("POST", "/v1/plugins/{slug}/check-source"): True,
+                     ("POST", "/v1/plugins/sources/check-all"): True}
 
 
 def test_web_check_now_is_an_allowlisted_proxy():
     from domovoi.tests.test_route_auth_matrix import ALLOWLIST
 
-    assert "require_admin" in ALLOWLIST[("web", "POST", "/api/plugins/updates/check")]
+    for path in ("/api/plugins/updates/check", "/api/plugins/sources/check-all",
+                 "/api/plugins/{slug}/check-source"):
+        assert "require_admin" in ALLOWLIST[("web", "POST", path)]
+
+
+@pytest.mark.parametrize("path", ["/api/plugins/updates/check", "/api/plugins/sources/check-all",
+                                  "/api/plugins/demo/check-source", "/api/plugins/install"])
+def test_web_check_routes_need_the_csrf_header(path):
+    """The web's write backstop: a POST without X-Requested-With is
+    refused before it reaches the proxy (same as plugin install)."""
+    from web.backend.main import app as web_app
+
+    client = TestClient(web_app)
+    r = client.post(path, json={})
+    assert r.status_code == 403
+    assert "X-Requested-With" in r.json()["detail"]
+
+
+def test_core_check_routes_refuse_a_non_admin(monkeypatch):
+    client = _client(monkeypatch, [], admin=False)
+    for path in ("/v1/plugins/demo/check-source", "/v1/plugins/sources/check-all"):
+        # 501 before an admin exists (require_admin fails closed), else 401/403.
+        assert client.post(path, json={}).status_code in (401, 403, 501)
 
 
 def test_check_now_route(monkeypatch, gh):

@@ -12,6 +12,22 @@ lands.
 
 ### In short
 
+* **Plugins from any git host, and update checks only when you ask:** a
+  plugin installs from a link to a public git repo on GitHub, GitLab,
+  Codeberg or your own server (`https://<host>/<owner>/<repo>[@tag]`),
+  through the same staging checks and trust screen as before. The trust
+  screen names the host ("From GitLab"; a warning for a host Domovoi
+  doesn't know; its own wording for a repo on your home network) and the
+  commit that was fetched. Plugin updates are now checked ONLY when an
+  admin presses **Check for updates** on a plugin or **Check all**: the
+  daily check of GitHub plugins is gone, so the house contacts nothing
+  about plugins until someone asks, and an "update" badge says when it was
+  checked ("checked today at 14:05"). For a git link the check reads the
+  repo's tags (`git ls-remote`, no code downloaded), decides by commit, and
+  says so plainly when a tag was moved after you installed. With the
+  internet answered **No**, a repo on your home network still installs and
+  is still checked. Private repos aren't supported yet: "This repo needs a
+  login; Domovoi can install only from public repos for now."
 * **One full name, one person:** adding or renaming someone (on People, by
   "my name is", from a phone or a face) refuses a full name someone already
   has, whatever its capitals: "There's already someone called Joe. Add a last
@@ -161,6 +177,18 @@ lands.
 
 ### Operator notes
 
+* Plugins from a git link (no migration): `install_source` gains `git`, with
+  `source_ref` = `<link>@<branch or tag>#<commit>`. The core runs the
+  house's own `git` (2.37 or newer, found at a fixed system path:
+  `/usr/bin/git` on the Linux install, which provision.sh already
+  installs) for these links only; a house without it says "git isn't
+  installed on this house." Work folders live under the system temp folder
+  in `domovoi-git/` and are removed after each run (anything older than an
+  hour is swept). New admin routes `POST /v1/plugins/{slug}/check-source`
+  and `POST /v1/plugins/sources/check-all` (web: `/api/plugins/...`). The
+  plugin update worker (`plugin_update_check`) and its setting
+  `PLUGIN_UPDATE_CHECK_TICK_SEC` are removed; the `/v1/plugins/updates`
+  answer loses `interval_sec`.
 * Calls from away (no migration): seven `call.*` requests on the away chat
   link, a new `BYE max_age` code for the ring-only link, settings
   `CALLS_AWAY_ENABLED` (on, now also a dashboard switch) and

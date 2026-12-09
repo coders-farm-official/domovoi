@@ -333,8 +333,10 @@ in a folder that doesn't exist is refused with a message saying so.
 ### 2.7 Install via the dashboard
 
 Open the dashboard (`http://<your-server>:6369`) → **Plugins** → install, and
-either upload the zip or paste a GitHub URL
-(`https://github.com/<owner>/<repo>[@ref]`). Installation is two-phase:
+either upload the zip or paste a link to a public git repo
+(`https://<host>/<owner>/<repo>[@branch or tag]`: GitHub, GitLab, Codeberg,
+or your own server; see [Installing from any git host](#installing-from-any-git-host-160)).
+Installation is two-phase:
 
 1. **Stage & preview** — the core validates everything (zip safety caps,
    manifest, layout, migration SQL lint, web-import hygiene, an *inert* pip
@@ -3423,10 +3425,52 @@ The runtime forces most of this, but know the shapes:
   endpoint refuses a bundled plugin (`422 bundled_plugin`), and no install,
   upgrade or uninstall moves or deletes files under `plugins/`.
 
+#### Installing from any git host (1.6.0)
+
+A link that isn't `https://github.com/...` is fetched with the house's own
+`git` (GitHub links keep the archive download, release zips and repository
+pins below). What the house needs and does:
+
+* **A public repo over https.** No user name or password in the link (it
+  is refused, never stored), no login: "This repo needs a login; Domovoi
+  can install only from public repos for now." `http://`, `ssh://`,
+  `git://` and `file://` are refused. Your own server is fine, with a
+  certificate the house trusts.
+* **A branch or a tag of that repo.** `@v1.2.0` or `@main`; no ref means
+  the default branch. Pull-request heads and bare commit ids are refused.
+  Names use letters, digits and `. _ / + -`.
+* **The manifest at the repo root** (or inside one top folder), as for a
+  zip: the house fetches that one commit (`git fetch --depth 1`), packs
+  its tree with `git archive` and hands the zip to the same staging. Links
+  in the tree (symlinks) are refused. Your `.gitattributes`
+  `export-ignore` / `export-subst` / `ident` / `eol` are ignored: the
+  plugin is the commit's tree as stored.
+* **Size:** the same limits as a zip upload (100 MB fetched, 500 MB
+  unpacked), checked while git runs and from the objects' sizes before
+  anything is unpacked; a fetch that takes longer than two minutes is
+  stopped.
+
+The trust screen shows the host ("From GitLab"; for a host Domovoi doesn't
+know, "Domovoi doesn't know this host. Install only from people you trust:
+the plugin's code runs on your house."; for a repo on the home network,
+"This repo is on your home network (git.example.lan). Install only code
+you trust: it runs on your house.") and the commit it fetched.
+
+**Versioning by tags.** **Check for updates** reads your repo's tags
+(`git ls-remote --tags`, nothing downloaded) and offers the highest
+`vX.Y.Z` (or `X.Y.Z`) above the installed version. Tag every release with
+the manifest's version; tags that aren't versions are ignored, and
+pre-release tags (`-rc.1`) are offered only to a household on a
+pre-release. The answer is decided by commit: **never move a published
+tag**. A household that installed `v1.2.0` sees "The tag v1.2.0 now points
+to a different commit than the one installed. Someone changed the repo
+after you installed." if you do. Release notes aren't read from git hosts.
+
 #### Publishing so updates are found (1.5.0)
 
 The Plugins page tells a household when a plugin it installed from GitHub
-has a newer release, and offers **Update to X.Y.Z**. To be found:
+has a newer release, after an admin presses **Check for updates** (or
+**Check all**), and offers **Update to X.Y.Z**. To be found:
 
 * **Tag every version `vX.Y.Z`**, the manifest's `version` with a `v`
   (plain `X.Y.Z` is read too). Tags with build metadata (`+…`) are
@@ -3449,14 +3493,14 @@ has a newer release, and offers **Update to X.Y.Z**. To be found:
   page says so, so `domovoi-plugin.toml` should be at the repo root at the
   tag either way.
 * **Zip installs:** set `[plugin] homepage = "https://github.com/<owner>/<repo>"`
-  and the page offers **check GitHub for updates** for a zip-installed
-  copy (checked only when asked). Updating from there switches the
-  plugin to the GitHub source.
+  and the page offers **Check for updates** for a zip-installed copy.
+  Updating from there switches the plugin to the GitHub source.
 
-The core checks once a day per plugin (and on **check for updates**),
-only `api.github.com`, honouring `ETag` and GitHub's rate-limit headers,
-and never under `INTERNET_ACCESS=never`. Bundled and dev-mode plugins are
-not checked. Nothing updates by itself.
+The core checks only when an admin presses **Check for updates** or
+**Check all** (owner decision 2026-12-09: no daily check, nothing at
+boot), only `api.github.com`, honouring `ETag` and GitHub's rate-limit
+headers, and never under `INTERNET_ACCESS=never`. Bundled and dev-mode
+plugins are not checked. Nothing updates by itself.
 
 ### 6.8 Trust and permissions honesty
 
