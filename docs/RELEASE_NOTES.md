@@ -296,8 +296,9 @@ known misuse:
   the commit last installed. It says "nothing was changed" only when that
   is true. LINUX_HOST.md's by-hand pulls now check signatures or point to
   **Update Domovoi**.
-- **A 422 never repeats the value that was sent,** and switching the AI
-  model checks who is asking before anything else.
+- **A 422 from the core never repeats the value that was sent** (the
+  dashboard's own 422s still did in 1.5.1), and switching the AI model
+  checks who is asking before anything else.
 
 ### Plugins and the SDK
 
