@@ -168,8 +168,11 @@ async def _truncate() -> None:
 @pytest.fixture
 async def clean():
     await _truncate()
+    # Every test client asks from the same address (R8-MAIN151-3).
+    cr.NEW_PERSON_SOURCE_LIMITER.reset()
     yield
     await _truncate()
+    cr.NEW_PERSON_SOURCE_LIMITER.reset()
 
 
 async def _people(*names: str) -> dict[str, int]:
@@ -904,6 +907,83 @@ async def test_self_add_on_adds_at_once(_db, clean) -> None:
         assert r.status_code == 201, r.text
         assert r.json()["claim_key"] and r.json()["collected"] is True
         assert r.json()["device"]["owner_person_name"] == "Robin"
+
+
+async def _new_phones(token: str, n: int) -> list[Any]:
+    """``n`` fresh keyed devices, nobody's (callers close them)."""
+    phones = []
+    for i in range(n):
+        c = _dev(token, f"phone-{i}")
+        await c.__aenter__()
+        await _reg(c, f"phone-{i}")
+        phones.append(c)
+    return phones
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_someone_new_asks_are_capped_house_wide(_db, clean, monkeypatch) -> None:
+    """R8-MAIN151-3: fresh device ids each pass the per-device limit, so
+    the waiting "Someone new" asks are capped for the whole house."""
+    assert cr.NEW_PERSON_PENDING_MAX == 20
+    monkeypatch.setattr(cr, "NEW_PERSON_PENDING_MAX", 2)
+    admin, token = await _house()
+    phones = await _new_phones(token, 3)
+    try:
+        for i in (0, 1):
+            assert (await _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}")).status_code == 201
+        r = await _ask(phones[2], "phone-2", kind="new_person", name="Robin 2")
+        assert r.status_code == 429, r.text
+        assert r.json()["code"] == "too_many_waiting" and "too many people are already waiting" in r.json()["detail"]
+        # Asking again for the same name is still that ask, not a new one.
+        assert (await _ask(phones[0], "phone-0", kind="new_person", name="Robin 0")).status_code == 200
+        # An admin's answer makes room.
+        rid = (await _sql("SELECT id FROM claim_requests WHERE asker_device_id = 'phone-0'")).scalar()
+        async with web_client(headers={**RW, **bearer(admin)}) as adm:
+            assert (await adm.post(f"/api/claim-requests/{rid}/answer", json={"answer": "no"})).status_code == 200
+        assert (await _ask(phones[2], "phone-2", kind="new_person", name="Robin 2")).status_code == 201
+        assert (await _sql("SELECT COUNT(*) FROM claim_requests WHERE status = 'pending'")).scalar() == 2
+    finally:
+        await _close(*phones)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_someone_new_asks_are_limited_per_address(_db, clean, monkeypatch) -> None:
+    """R8-MAIN151-3: one address can't ask under one fresh device id after
+    another; the limit counts asks made, not refused ones."""
+    from domovoi.admin_auth import SlidingWindowLimiter
+
+    assert (cr.NEW_PERSON_PER_SOURCE_MAX, cr.NEW_PERSON_SOURCE_WINDOW_SEC) == (5, 3600)
+    monkeypatch.setattr(cr, "NEW_PERSON_SOURCE_LIMITER", SlidingWindowLimiter(2, 3600))
+    _, token = await _house()
+    phones = await _new_phones(token, 3)
+    try:
+        for i in (0, 1):
+            assert (await _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}")).status_code == 201
+        r = await _ask(phones[2], "phone-2", kind="new_person", name="Robin 2")
+        assert r.status_code == 429, r.text
+        assert r.json()["code"] == "too_many_requests" and "network address" in r.json()["detail"]
+        assert (await _sql("SELECT COUNT(*) FROM claim_requests")).scalar() == 2
+    finally:
+        await _close(*phones)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_admin_list_is_capped_and_says_how_many_wait(_db, clean, monkeypatch) -> None:
+    monkeypatch.setattr(cr, "ADMIN_LIST_MAX", 2)
+    admin, token = await _house()
+    phones = await _new_phones(token, 3)
+    try:
+        for i in range(3):
+            assert (await _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}")).status_code == 201
+        async with web_client(headers={**RW, **bearer(admin)}) as adm:
+            body = (await adm.get("/api/admin/claim-requests")).json()
+        assert [r["proposed_name"] for r in body["requests"]] == ["Robin 0", "Robin 1"]  # oldest first
+        assert body["total"] == 3
+    finally:
+        await _close(*phones)
 
 
 # ─── Moving an old id's chats ────────────────────────────────────────────

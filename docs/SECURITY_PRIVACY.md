@@ -2728,7 +2728,14 @@ admin; the first answer wins (one conditional update), a "no" blocks the
 pair for an hour, a request lives 5 minutes (a "Someone new" one, which
 only an admin answers, until an admin answers or the asker cancels, at
 most 7 days, and its yes is collected within as long) and an approved one is
-collected within 10. The asker's first read after the yes links it and
+collected within 10. Because a "Someone new" ask waits so long, and a script
+holding the household token can register fresh device ids that each pass
+the per-device limit, those asks are also capped (R8-MAIN151-3): at most
+**20 wait house-wide** (one more is `429 too_many_waiting`, "too many people
+are already waiting for an admin to add them", until an admin answers some
+or they run out) and at most **5 an hour from one network address** (`429
+too_many_requests`), whatever device ids it uses. The admin's list shows
+the oldest 100 waiting asks with a `total`. The asker's first read after the yes links it and
 mints its claim key through the claim route's own write, returned once,
 to the asker alone (anyone else reading the request gets 404). Every
 route is device tier, so a LAN stranger sees nothing; the realtime events
