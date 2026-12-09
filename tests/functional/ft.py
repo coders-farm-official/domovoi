@@ -728,6 +728,12 @@ def core_env(home: Path, args, overrides: dict[str, str] | None = None) -> dict:
         "SATELLITE_ADOPTION_ADVERTISE_URL": advertised_core_url(),
         "CHAT_MODE_ENABLED": "false",
         "SEARXNG_URL": DEAD_URL,
+        # The connectivity probe's product default is a public address
+        # (1.1.1.1:443); as soon as a run flips the internet answer off
+        # "never" the core would open real TCP connects to it. The discard
+        # port keeps a throwaway's probe on loopback ("offline"); a card that
+        # needs the online state passes --env CONNECTIVITY_PROBE_TARGET=...
+        "CONNECTIVITY_PROBE_TARGET": "127.0.0.1:9",
         # Machine-wide container names stay off (the core would otherwise
         # stop the real `domovoi-searxng` at boot under "never"):
         # _plugin_guard.CORE_FIXED_CONTAINERS, --allow-fixed-containers.
