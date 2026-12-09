@@ -18076,7 +18076,7 @@
           "documents"
         ],
         "summary": "Download Zip",
-        "description": "Zip the requested files and return the archive (multi-select\ndownload). Built in memory with an explicit Content-Length; every\npath is containment-checked; missing ones are skipped.",
+        "description": "Zip the requested files and return the archive (multi-select\ndownload). Written to a temporary file, never held whole in memory\n(OPS-5), then sent from it with an explicit Content-Length; the file\nis deleted once sent (or if anything fails first). Every path is\ncontainment-checked; missing ones are skipped.",
         "operationId": "download_zip_api_documents_download_zip_post",
         "requestBody": {
           "content": {

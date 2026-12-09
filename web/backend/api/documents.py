@@ -85,6 +85,7 @@ rather than assumed:
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import csv
 import io
@@ -92,6 +93,7 @@ import logging
 import mimetypes
 import os
 import re
+import tempfile
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -108,7 +110,8 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 
 from domovoi import executors, richdoc
@@ -849,12 +852,32 @@ async def delete_documents(req: DeleteRequest) -> DeleteResult:
 
 
 # ─── Bulk download (zip) ────────────────────────────────────────────
+#: The zip is sent from its temporary file this much at a time.
+_ZIP_SEND_CHUNK = 1024 * 1024
+
+
+def _send_file_chunks(f: Any) -> Any:
+    """The open temporary zip from the start, a chunk at a time, closed
+    (and so deleted) when done or when the caller goes away. A sync
+    generator: Starlette runs it in a worker thread."""
+    try:
+        f.seek(0)
+        while chunk := f.read(_ZIP_SEND_CHUNK):
+            yield chunk
+    finally:
+        f.close()
+
+
 @router.post("/download-zip", dependencies=ADMIN)
 async def download_zip(req: ZipRequest) -> Response:
     """Zip the requested files and return the archive (multi-select
-    download). Built in memory with an explicit Content-Length; every
-    path is containment-checked; missing ones are skipped."""
-    buf = io.BytesIO()
+    download). Written to a temporary file, never held whole in memory
+    (OPS-5), then sent from it with an explicit Content-Length; the file
+    is deleted once sent (or if anything fails first). Every path is
+    containment-checked; missing ones are skipped."""
+    # Deleted on close by the OS (unlinked at once on POSIX, O_TEMPORARY on
+    # Windows), so even a crash mid-request leaves nothing behind.
+    tmp = tempfile.TemporaryFile(prefix="domovoi-zip-", suffix=".zip")
     added = 0
     used: set[str] = set()
 
@@ -870,46 +893,55 @@ async def download_zip(req: ZipRequest) -> Response:
         used.add(out.lower())
         return out
 
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for rp in req.rel_paths:
-            try:
-                target = _readable_target(rp)
-            except HTTPException:
-                continue
-            if target.exists() and target.is_file():
-                word = None
-                if (
-                    target.suffix.lower() in _FORMATTED_EXTS
-                    and target.stat().st_size <= _DOC_MAX_BYTES
-                ):
-                    # A formatted document is a Word file to anyone who
-                    # opens the zip, as with the single Download. One that
-                    # can't be converted goes in as it is rather than
-                    # failing the whole zip.
-                    try:
-                        word = await _word_copy(
-                            richdoc.document_body(
-                                target.read_bytes().decode("utf-8", errors="replace")
-                            ),
-                            target.stem,
-                        )
-                    except HTTPException:
-                        word = None
-                if word is not None:
-                    z.writestr(_arcname(f"{target.stem}.docx"), word)
-                else:
-                    z.write(target, arcname=_arcname(target.name))
-                added += 1
-    if not added:
-        raise HTTPException(status_code=404, detail="none of the requested files exist")
-    data = buf.getvalue()
-    return Response(
-        content=data,
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for rp in req.rel_paths:
+                try:
+                    target = _readable_target(rp)
+                except HTTPException:
+                    continue
+                if target.exists() and target.is_file():
+                    word = None
+                    if (
+                        target.suffix.lower() in _FORMATTED_EXTS
+                        and target.stat().st_size <= _DOC_MAX_BYTES
+                    ):
+                        # A formatted document is a Word file to anyone who
+                        # opens the zip, as with the single Download. One that
+                        # can't be converted goes in as it is rather than
+                        # failing the whole zip.
+                        try:
+                            word = await _word_copy(
+                                richdoc.document_body(
+                                    target.read_bytes().decode("utf-8", errors="replace")
+                                ),
+                                target.stem,
+                            )
+                        except HTTPException:
+                            word = None
+                    if word is not None:
+                        z.writestr(_arcname(f"{target.stem}.docx"), word)
+                    else:
+                        # Read and deflated a block at a time into the file,
+                        # off the event loop.
+                        await asyncio.to_thread(z.write, target, _arcname(target.name))
+                    added += 1
+        if not added:
+            raise HTTPException(status_code=404, detail="none of the requested files exist")
+        size = tmp.seek(0, os.SEEK_END)
+    except BaseException:
+        tmp.close()
+        raise
+    return StreamingResponse(
+        _send_file_chunks(tmp),
         media_type="application/zip",
         headers={
             "Content-Disposition": 'attachment; filename="documents.zip"',
-            "Content-Length": str(len(data)),
+            "Content-Length": str(size),
         },
+        # Closed (deleted) here too if the body was never sent; closing
+        # twice is harmless.
+        background=BackgroundTask(tmp.close),
     )
 
 
