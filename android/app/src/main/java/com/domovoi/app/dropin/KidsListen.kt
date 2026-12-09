@@ -479,7 +479,8 @@ object KidsListenLog {
         "room_ended" -> "the room ended it"
         "did_not_start" -> "didn't start"
         "failed" -> "failed"
-        else -> code.replace('_', ' ')
+        // An end this phone doesn't know yet: never the raw code (as the iPhone).
+        else -> "ended"
     }
 
     /** "Dec 7, 9:12 PM", the phone's own way. */

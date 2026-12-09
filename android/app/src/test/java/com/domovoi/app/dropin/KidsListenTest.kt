@@ -59,6 +59,13 @@ class KidsListenTest {
         assertEquals("The house didn't renew listening in.", KidsListenWords.renewRefused("brand_new"))
     }
 
+    @Test fun anUnknownEndReasonReadsEndedNeverTheCode() {
+        assertEquals("ended", KidsListenLog.endReason("brand_new_reason"))
+        assertEquals("ended", KidsListenLog.endReason("ended"))
+        assertNull(KidsListenLog.endReason(null))
+        assertEquals("didn't start", KidsListenLog.endReason("did_not_start"))
+    }
+
     @Test fun aRoomUnmarkedMidListenSaysSoInTheLog() {
         assertEquals("stopped: no longer a kids' room", KidsListenLog.endReason("not_kids_room"))
         val (entries, _) = KidsListenLog.parse(json("""{"entries":[
