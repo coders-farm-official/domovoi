@@ -45,11 +45,13 @@ from domovoi.handlers import register_handler, unregister_handler, HANDLERS
 from domovoi.handlers.base import Handler
 from domovoi.plugin_http import mount_plugin_routers, set_plugin_enabled
 from domovoi.plugins_runtime import registry as reg
+from domovoi.plugins_runtime import tree_hash
 from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG, FieldSpec
 from domovoi.plugins_runtime.contracts import ContractError, run_contract_checks
 from domovoi.plugins_runtime.manifest import (
     ManifestError,
     PluginManifest,
+    load_layout_problems,
     parse_manifest,
     validate_plugin_dir,
 )
@@ -469,11 +471,18 @@ class PluginLoader:
         foreign_corpus: list[tuple[str, str]] | None = None,
         foreign_web_routes: list[tuple[str, str]] | None = None,
         update_registry_status: bool = True,
+        tree_checked: bool = False,
     ) -> LoadedPlugin:
         """Import + register + contract-check one plugin (install step 13,
         enable, boot). Raises on failure AFTER tearing its registrations
         back down; the caller decides registry status handling (default:
-        write ``ok``/``load_error`` to the plugins row)."""
+        write ``ok``/``load_error`` to the plugins row).
+
+        Before anything is imported, the folder passes
+        :meth:`install_tree_problem` (the layout rules and, for an
+        installed plugin, the install-time tree hash), unless the caller
+        ran it already (``tree_checked``: boot checks before the migration
+        catch-up)."""
         if not bootstrap.dlls_registered:
             raise RuntimeError(
                 "PluginLoader.load_plugin called before "
@@ -494,6 +503,14 @@ class PluginLoader:
             await self.unload_plugin(slug)
 
         install_dir = install_dir.resolve()
+        if not tree_checked:
+            problem = await self.install_tree_problem(slug, install_dir, manifest)
+            if problem:
+                self.load_failures[slug] = problem
+                await self._record_status(
+                    slug, "load_error", problem, update=update_registry_status
+                )
+                raise ContractError(slug, [problem])
         dir_str = str(install_dir)
         if dir_str not in sys.path:
             sys.path.insert(0, dir_str)
@@ -819,6 +836,10 @@ class PluginLoader:
                 slug, manifest.version, ran_version,
             )
             return UninstallCleanup(error="it never ran", skipped=True)
+        problem = await self.install_tree_problem(slug, install_dir, manifest)
+        if problem:
+            log.warning("plugin %s uninstall cleanup skipped: %s", slug, problem)
+            return UninstallCleanup(error=f"its files were not loaded: {problem}")
 
         try:
             sdk = build_sdk(
@@ -1046,6 +1067,14 @@ class PluginLoader:
                 manifest = parse_manifest(
                     (install_dir / "domovoi-plugin.toml").read_text(encoding="utf-8")
                 )
+                # The folder is checked before its migrations run, not
+                # only before its code is imported (PLG-5).
+                problem = await self.install_tree_problem(slug, install_dir, manifest)
+                if problem:
+                    log.error("plugin %s not loaded: %s", slug, problem)
+                    self.load_failures[slug] = problem
+                    await self._record_status(slug, "load_error", problem, update=True)
+                    continue
                 # Migration catch-up (a newer version may have been copied
                 # in while disabled; checksum drift refuses the load).
                 runner = PluginMigrationRunner(
@@ -1053,7 +1082,8 @@ class PluginLoader:
                 )
                 await runner.apply_all()
                 await self.load_plugin(
-                    slug=slug, install_dir=install_dir, manifest=manifest
+                    slug=slug, install_dir=install_dir, manifest=manifest,
+                    tree_checked=True,
                 )
             except Exception as e:  # noqa: BLE001 — per-plugin isolation
                 log.error("plugin %s failed to load: %s", slug, e)
@@ -1311,6 +1341,24 @@ class PluginLoader:
         PLUGIN_CONFIG.unregister(slug)
         for key in [k for k, (owner, _) in CONTEXT_PROVIDERS.items() if owner == slug]:
             del CONTEXT_PROVIDERS[key]
+
+    @staticmethod
+    async def install_tree_problem(
+        slug: str, install_dir: Path, manifest: PluginManifest
+    ) -> str | None:
+        """Why ``install_dir`` must not be loaded, or None (PLG-5): a
+        top-level module file or a manifest path leading outside the folder
+        (every plugin), or files changed since the confirm (an installed
+        plugin: :mod:`domovoi.plugins_runtime.tree_hash`). One read of the
+        folder per load, in a worker thread."""
+
+        def check() -> str | None:
+            problems = load_layout_problems(install_dir, manifest)
+            if problems:
+                return "; ".join(problems)
+            return tree_hash.verify(slug, manifest.version, install_dir)
+
+        return await asyncio.to_thread(check)
 
     async def _record_status(
         self, slug: str, status: str, last_error: str | None, *, update: bool

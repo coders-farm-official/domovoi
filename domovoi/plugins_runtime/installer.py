@@ -43,6 +43,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from domovoi import egress, executors, net_safety
 from domovoi.auth import require_admin
 from domovoi.plugins_runtime import registry as reg
+from domovoi.plugins_runtime import tree_hash
 from domovoi.plugins_runtime.contracts import ContractError, friend_houses_open_routes
 from domovoi.plugins_runtime import loader as _loader
 from domovoi.plugins_runtime.loader import (
@@ -184,6 +185,59 @@ async def _confirming(staged_id: str):
 
 def staging_root() -> Path:
     return Path.home() / ".domovoi" / "plugins" / ".staging"
+
+
+#: How long a staged install waits for its confirm (PLG-5). The trust
+#: screen is read in minutes; a day covers an admin who comes back to it.
+#: After that the staging folder is removed and the confirm answers
+#: ``staged_id_unknown``.
+STAGING_TTL_SEC = 24 * 3600
+
+
+def _staging_age(stage_dir: Path, now: float) -> float:
+    """Seconds since ``stage_dir`` was staged: the ``created_at`` its
+    metadata file records, else the folder's own modification time (a
+    staging still extracting, or one a crash left half-written)."""
+    try:
+        meta = json.loads((stage_dir / ".domovoi-staging.json").read_text(encoding="utf-8"))
+        created = float(meta["created_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            created = stage_dir.stat().st_mtime
+        except OSError:
+            return 0.0
+    return now - created
+
+
+def sweep_stale_staging(*, now: float | None = None) -> list[str]:
+    """Remove staged installs older than :data:`STAGING_TTL_SEC` that
+    no confirm is using: their folders under :func:`staging_root` and
+    their in-memory entries. Runs at core start and before every new
+    staging. A staging that is being confirmed is never touched, nor a
+    fresh one (an upload extracting right now has a new folder). Returns
+    the staged ids removed."""
+    now = time.time() if now is None else now
+    removed: list[str] = []
+    for staged_id, staged in list(_STAGED.items()):
+        if staged_id in _CONFIRMING:
+            continue
+        if now - staged.created_at > STAGING_TTL_SEC:
+            _drop_staged(staged)
+            removed.append(staged_id)
+    root = staging_root()
+    if not root.is_dir():
+        return removed
+    for child in root.iterdir():
+        if child.name in _CONFIRMING or child.is_symlink() or not child.is_dir():
+            continue
+        if _staging_age(child, now) <= STAGING_TTL_SEC:
+            continue
+        _STAGED.pop(child.name, None)
+        shutil.rmtree(child, ignore_errors=True)
+        removed.append(child.name)
+    if removed:
+        log.info("removed %d staged plugin install(s) never confirmed", len(removed))
+    return removed
 
 
 def previous_root() -> Path:
@@ -809,6 +863,8 @@ class StagedInstall:
     upgrade_of: str | None = None    # slug when this staging is an upgrade
     # An upgrade's _upgrade_owned_dists: what its pip install may move.
     owned_dists: frozenset[str] = frozenset()
+    # time.time() at staging: STAGING_TTL_SEC counts from here.
+    created_at: float = field(default_factory=time.time)
 
 
 _STAGED: dict[str, StagedInstall] = {}
@@ -894,6 +950,10 @@ async def stage_zip(
     prefix = _zip_root_prefix(zf)                 # step 3
     check_parsed_file_sizes(zf, prefix)           # A7-04, before any write
 
+    try:
+        sweep_stale_staging()                     # PLG-5: never-confirmed stagings
+    except OSError as e:  # pragma: no cover — best effort
+        log.warning("could not sweep old plugin stagings: %s", e)
     staged_id = secrets.token_hex(16)             # 128-bit random (step 8)
     stage_dir = staging_root() / staged_id
     stage_dir.mkdir(parents=True, exist_ok=False)
@@ -1327,6 +1387,9 @@ async def _confirm_install_locked(
     staged = _STAGED.get(staged_id)
     if staged is None:
         raise InstallError("staged_id_unknown", "unknown or expired staged_id")
+    if time.time() - staged.created_at > STAGING_TTL_SEC:
+        _drop_staged(staged)
+        raise InstallError("staged_id_unknown", "unknown or expired staged_id")
     manifest = staged.manifest
     slug = manifest.slug
 
@@ -1377,6 +1440,12 @@ async def _confirm_install_locked(
             )
         shutil.move(str(staged.root), str(dest))
         moved_to = dest
+        # The tree as installed, checked at every load (PLG-5). Keyed by
+        # version: an upgrade that rolls back still finds the old one's.
+        tree_hash.record(
+            dest.parent, slug, manifest.version,
+            await executors.run("plugins", tree_hash.installed_tree_hash, dest),
+        )
         # Migrations must now run from the moved dir on any later catch-up.
         runner = PluginMigrationRunner(slug, dest / manifest.migrations_dir)
 
@@ -1854,6 +1923,8 @@ async def _uninstall_after_cleanup(
                 else "outside the installed-plugins directory",
             )
         await reg.delete_plugin(slug)
+    if not row.bundled:
+        tree_hash.forget(installed_root(), slug)   # its install-time hash (PLG-5)
 
     await _best_effort_resync()
     out: dict[str, Any] = {
@@ -1932,6 +2003,10 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
     staged = _STAGED.get(staged_id)
     if staged is None:
         raise InstallError("staged_id_unknown", "unknown or expired staged_id")
+    if time.time() - staged.created_at > STAGING_TTL_SEC:
+        # Before anything is torn down (PLG-5 staging expiry).
+        _drop_staged(staged)
+        raise InstallError("staged_id_unknown", "unknown or expired staged_id")
     slug = staged.upgrade_of
     if not slug:
         raise InstallError("bad_request", "staged id is not an upgrade")
@@ -1983,6 +2058,7 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
             staged_id, load=not stage_for_restart, enabled=old_row.enabled
         )
         shutil.rmtree(prev_dir, ignore_errors=True)
+        tree_hash.keep_only(installed_root(), slug, manifest.version)
         if stage_for_restart:
             LOADER.stage_restart(
                 slug, from_version=old_row.version, to_version=manifest.version

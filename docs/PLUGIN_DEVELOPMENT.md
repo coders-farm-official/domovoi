@@ -1207,11 +1207,24 @@ screen never appears for a server nobody confirmed.
 `migrations_dir` (default `"migrations"`) and `sounds_dir` (default
 `"sounds"`).
 
+Every path a manifest names (`[requirements] lockfile`, these two
+folders, and `[satellite]` `pip_lockfile`, `files_dir` and
+`post_install`) is a relative path inside the plugin: an absolute path, a
+drive, a URL or a `..` segment is refused when the manifest is parsed,
+and a path that leads out of the plugin folder through a symlink is
+refused at install and at every load.
+
 ### Directory-level validation (runs with the manifest everywhere)
 
 * The **only** top-level Python package allowed is `domovoi_plugin_<slug>/`,
   and it must contain `__init__.py` and `core.py` (plus `web.py` if
   declared).
+* **No module file at the top level**: no `.py`, `.pyw`, `.pyc`, `.pyd` or
+  `.so` beside the manifest. The plugin folder goes first on the import
+  path of both processes, so a top-level `json.py` would replace the
+  standard library's `json` for the whole server. Such a plugin is refused
+  at install and, if one is already installed, not loaded. Files in
+  subfolders (`tests/conftest.py`) are fine.
 * Migration filenames must match `V###__name.sql` and form a **gapless**
   sequence from `V001`.
 * The declared lockfile must exist with hashes (see above).
@@ -1221,6 +1234,28 @@ screen never appears for a server nobody confirmed.
   with its module, hold only `.py` files (no symlinks), stay within 200
   files and 2 MB, and import only what the container has (core 1.5.0, see
   `[isolated]`).
+
+### After the install: the folder is checked at every load
+
+* **A staged install waits a day.** A plugin staged for the trust screen
+  and never confirmed is removed after 24 hours (at the next staging or the
+  next core start); confirming it then answers `staged_id_unknown`, and
+  the upload starts over.
+* **An installed plugin's folder must not change.** When the admin
+  confirms, the core records a hash of the plugin's folder under
+  `installed/<slug>` (every file's name and contents, symlinks by target;
+  `__pycache__` folders are left out). Every load (core start, enable,
+  the uninstall hook's cleanup-only load) hashes the folder again before
+  its migrations run or its code is imported, and a folder that changed is
+  not loaded: the card shows the load error "its files changed since it
+  was installed". Reinstalling or upgrading records a new hash. So never
+  write into your own plugin folder at run time: keep state in
+  `sdk.data_dir` or your schema. A plugin installed before the hash was
+  kept is recorded as it is at its first load.
+* Bundled plugins (the checkout's `plugins/`) and dev registrations
+  (`domovoi plugin dev`) are not hashed: their files are git's and yours,
+  and change with every pull and edit. The layout rules above still apply
+  to them at every load.
 
 ---
 

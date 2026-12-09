@@ -62,7 +62,11 @@ from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from domovoi.plugins_runtime.accent import manifest_accent
-from domovoi.plugins_runtime.manifest import NAV_GROUPS, nav_icon_problem
+from domovoi.plugins_runtime.manifest import (
+    NAV_GROUPS,
+    nav_icon_problem,
+    top_level_module_errors,
+)
 from web.backend.db import session_scope
 from web.backend.static_cache import STATIC_CACHE_CONTROL
 
@@ -560,6 +564,12 @@ class PluginHost:
             return  # router gate handles enable/disable; re-import is unsafe
         install_dir = row["install_dir"]
         try:
+            # The core refuses to load such a folder too (PLG-5); this
+            # process checks for itself before the folder goes first on
+            # its own sys.path.
+            shadowing = top_level_module_errors(Path(install_dir))
+            if shadowing:
+                raise RuntimeError("; ".join(shadowing))
             if install_dir not in sys.path:
                 sys.path.insert(0, install_dir)
             module = importlib.import_module(entry_web)
