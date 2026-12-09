@@ -55,3 +55,35 @@ Xcode kept after the variable went; File > Packages > Reset Package Caches
 clears it). A Debug build only warns. `ios/scripts/release.sh` refuses the
 variable before it archives. Its licence notice is
 `ios/licences/notices/domovoi-tor/THIRD-PARTY-LICENSES.txt`.
+
+## domovoi-calls (calls from away's native library)
+
+Not a third-party package: `DomovoiCalls.xcframework` is built from the
+repository's own `native/domovoi-calls` (the direct link and the call codec:
+libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0 and libudx, each at an exact
+commit, all permissive) by `native/domovoi-calls/build-ios.sh`: a static
+library for the iPhone (`ios-arm64`) and a universal one for the Simulator
+(`ios-arm64_x86_64-simulator`), each with `domovoi_calls.h` as the module
+`DomovoiCallsFFI`. It is not in git. It will be the
+`DomovoiCalls.xcframework.zip` asset of the `domovoi-calls-1.0.0` release of
+github.com/coders-farm-official/domovoi-models, **not published yet**:
+`Package.swift`'s `published` is false, so the package is an empty stand-in
+module (`Unpublished/`) and `canImport(DomovoiCallsFFI)` is false. Once
+published (`published = true`), `Package.swift` is
+`.binaryTarget(url:checksum:)` and SwiftPM refuses any other bytes.
+`SHA256SUMS` holds the zip's hash (the package's `checksum`) and every
+file's in it, `BUILD-INFO.txt` says what built it.
+
+Until then, or offline, build against a local build:
+
+```bash
+bash native/domovoi-calls/build-ios.sh
+export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip
+ios/scripts/build-sim.sh
+```
+
+(relative to `ios/Vendor/domovoi-calls`; SwiftPM doesn't check a local
+file's checksum, build-ios.sh holds it to SHA256SUMS). Its licence notice is
+`native/domovoi-calls/THIRD-PARTY-LICENSES.txt`, which goes to
+`ios/licences/notices/domovoi-calls/` with its `LicenceRule` when the app
+links the library.

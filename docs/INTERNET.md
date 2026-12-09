@@ -429,8 +429,11 @@ your router, it would tell Domovoi the internet is up when it isn't.
 - Synced lyrics from LRCLIB. Lyrics in `.lrc` files and in the songs' own
   tags still show, and so do the ones LRCLIB sent before.
 - Downloading models, voices and wake-word training data; installing
-  plugins from GitHub (a plugin zip whose Python packages are already
-  installed still installs).
+  plugins from GitHub or another internet git host (a plugin zip whose
+  Python packages are already installed still installs, and so does a
+  plugin from a git repo on your home network: the server decides from
+  the link's host before git runs, without looking the name up, and pins
+  git to the home-network address it checked).
 - Updates: **Check for updates** and **Update Domovoi** are greyed, and
   on Linux the update unit refuses (touching nothing) an update that
   would download: new Python dependencies, a new music player image, or a
@@ -640,7 +643,9 @@ allowed, they send short text:
   station's audio to Shazam to name the song.
 
 And only if you choose them: downloads an admin starts (models, plugins,
-updates, the satellite cache). Under **Yes**, the server also looks for a
+updates, the satellite cache), and plugin update checks, which run only
+when an admin presses **Check for updates** or **Check all** (since
+1.6.0; before, GitHub plugins were checked once a day). Under **Yes**, the server also looks for a
 new Domovoi release once a day, without installing it (an admin can turn
 that off). One download stays current by itself: the
 Android app for phones, which the installer puts on the server with its
@@ -731,7 +736,8 @@ the download on to their own storage hosts, listed in the same row; under
 | `media.githubusercontent.com` | core | The two face models (OpenCV Zoo's YuNet and SFace, about 39 MB, each pinned to one commit and its SHA-256), once, only after an admin turns on **Recognize faces** (off by default) | asked (the admin's switch; then fetched by itself, retried every 10 minutes until it succeeds) | asked | refused: faces stay unavailable |
 | `github.com` · `objects.githubusercontent.com` · `release-assets.githubusercontent.com` | core, the update unit | **Update Domovoi** (`git fetch` of the project); the update check (`git fetch`, and a new release's signed `DomovoiSetup.manifest.json`); the Android app for phones; the Windows satellite Setup; the Linux satellite's pinned Python (python-build-standalone); the wake-word models (openWakeWord's release, Domovoi's wake-word models repository); voice ID's speaker model (Domovoi's models repository, else sherpa-onnx's `speaker-recongition-models` release; once, when it isn't on the server); the fast lane's model (sherpa-onnx); the XVF3800 host tool for satellite cards | asked; the newer Android app an update names, voice ID's speaker model, and the daily look for a new release (Settings → System → About & updates → **Check for updates by itself**) are fetched by themselves | asked; voice ID's speaker model is fetched by itself | refused |
 | `api.github.com` · `codeload.github.com` | core | Installing a plugin from GitHub | asked | asked | refused |
-| `api.github.com` | core (once a day), dashboard (**check for updates**) | Plugin update checks: the releases (or tags) of each plugin installed from GitHub, and of a zip-installed plugin whose homepage is a GitHub repo when an admin asks; no credentials, `ETag` reused, GitHub's rate limits honoured. Updating is the GitHub install above, when an admin confirms it | on | on | off: nothing is asked, the page says it can't check |
+| `api.github.com` | core, only when an admin presses **Check for updates** or **Check all** on the Plugins page (never by itself, never at boot) | Plugin update checks: the releases (or tags) of each plugin installed from GitHub, and of a zip-installed plugin whose homepage is a GitHub repo; no credentials, `ETag` reused, GitHub's rate limits honoured. Updating is the GitHub install above, when an admin confirms it | asked | asked | refused: nothing is asked, the page says it can't check |
+| The host of a plugin's git link: any https host an admin types (`gitlab.com`, `codeberg.org`, a self-hosted server) | core (the house's own `git`) | Installing or upgrading a plugin from a git link (`git fetch` of one branch or tag), and **Check for updates** / **Check all** for it (`git ls-remote --tags`, no code). https only, no credentials, no redirects, the address checked before git runs and pinned for it. A repo on the home network is not the internet | asked | asked | refused, unless the host is on the home network (decided from the link without a DNS lookup) |
 | `api.github.com` · `github.com` · `objects.githubusercontent.com` · `release-assets.githubusercontent.com` | core | **Update to X.Y.Z** on the Plugins page: the release's `<slug>-X.Y.Z.zip` and `SHA256SUMS` (the download address on `github.com` redirects to GitHub's storage hosts; no other hop is followed). Without both files, the tag's source from `codeload.github.com` as above | asked | asked | refused |
 | `api.github.com` · `raw.githubusercontent.com` | dashboard | Fonts: the font catalogue, and the files of a font you add (Documents) | asked | asked | refused |
 | `pypi.org` · `files.pythonhosted.org` · `download.pytorch.org` | core, the update unit | A plugin's Python packages; the update's dependency sync (PyTorch's index only when a rollback goes back before 1.3.0, whose voice ID needed torch); the satellites' wheels for **Refresh caches** | asked | asked | refused |

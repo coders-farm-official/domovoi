@@ -100,6 +100,25 @@ const ConfirmError = ({ err }) => (
  * requirements AND the resolved transitive tree with each dist's
  * origin, handlers + bands, publisher/license, and (github installs)
  * the source URL verbatim. */
+/* Where the code comes from (1.6.0): GitHub, GitLab and Codeberg get a
+ * plain line; a repo on the home network and an unknown host get the
+ * server's own sentence in a warning box. The sentence is the server's
+ * (git_source.py), shown as text. */
+const SourceHostNote = ({ source }) => {
+  if (!source || !source.label) return null;
+  if (source.label_kind === 'known') {
+    return <div className="meta plugin-source-host">{String(source.label)}</div>;
+  }
+  return (
+    <div className="plugin-source-host" style={{ border: '1px solid var(--warn)', background: 'var(--err-soft)',
+                  borderRadius: 'var(--r-sm)', padding: '8px 12px', fontSize: 12, lineHeight: 1.5,
+                  display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+      <Icon name={source.label_kind === 'lan' ? 'home' : 'alert-triangle'} size={14}/>
+      <span>{String(source.label)}</span>
+    </div>
+  );
+};
+
 const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = null, onDone, onCancel, fire }) => {
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState(null);
@@ -179,6 +198,8 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
             install plugins from publishers you trust.
           </div>
 
+          <SourceHostNote source={p.source}/>
+
           {installed && changesFromInstalled(installed, p).length > 0 && (
             <div className="plugin-update-changes" style={{ border: '1px solid var(--warn)', background: 'var(--err-soft)',
                           borderRadius: 'var(--r-sm)', padding: '10px 12px', fontSize: 12, lineHeight: 1.5 }}>
@@ -195,6 +216,10 @@ const TrustConfirmModal = ({ stagedId, preview, sourceLabel, verb, installed = n
             <div className="label">publisher</div><div>{p.publisher || '—'}</div>
             <div className="label">license</div><div>{p.license || '—'}</div>
             {sourceLabel && (<><div className="label">source</div><div className="mono" style={{ wordBreak: 'break-all' }}>{sourceLabel}</div></>)}
+            {p.source && p.source.commit && (<><div className="label">commit</div>
+              <div className="mono plugin-source-commit" title={String(p.source.commit)}>
+                {String(p.source.commit_short || p.source.commit)}{p.source.ref ? ` · ${String(p.source.ref)}` : ''}
+              </div></>)}
             <div className="label">description</div><div>{p.description || '—'}</div>
           </div>
 
@@ -614,7 +639,7 @@ const useInstallFlow = (fire, refresh, dismissToast, plugins = []) => {
     const path = slug ? `/api/plugins/${slug}/upgrade` : '/api/plugins/install';
     try {
       fire('downloading + validating…', { key: STAGE_TOAST });
-      const res = await apiPost(path, { github_url: url, ...extra });
+      const res = await apiPost(path, { source_url: url, ...extra });
       dismissToast(STAGE_TOAST);
       const dl = res.download;
       const how = !dl ? ''
@@ -739,7 +764,11 @@ const PluginRestartCard = ({ version, pending, fire, onSettled }) => {
   );
 };
 
-/* ---- Upgrade from a zip or GitHub ------------------------------ */
+/* With the internet answer "never", a link still works for a repo on the
+ * home network (the server decides, before git runs). */
+const LAN_ONLY_TEXT = 'internet access is off: only a repo on your home network can be used';
+
+/* ---- Upgrade from a zip or a link ------------------------------ */
 /* For plugins installed that way. A bundled plugin lives in the Domovoi
  * checkout and updates with it — the core refuses a zip or GitHub upgrade
  * of one, which would move its folder out of the checkout — and a
@@ -760,39 +789,107 @@ const PluginUpgradeControls = ({ p, onUpgradeZip, onUpgradeUrl, internetOff = fa
   return (
     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
       <Button icon="arrow-up-circle" onClick={() => onUpgradeZip(p.slug)}>upgrade from zip</Button>
-      <input placeholder="https://github.com/org/repo[@ref]" value={ghUrl}
+      <input placeholder="https://host/owner/repo[@tag]" value={ghUrl}
              onChange={(e) => setGhUrl(e.target.value)}
-             disabled={internetOff} title={internetOff ? NEEDS_INTERNET_TEXT : undefined}
+             title={internetOff ? LAN_ONLY_TEXT : undefined}
              style={{ font: 'inherit', fontSize: 12, height: 28, padding: '0 10px', width: 280,
                       borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
                       background: 'var(--card)', color: 'var(--fg)' }}/>
-      <Button icon="github" disabled={internetOff || !ghUrl.trim()}
-              title={internetOff ? NEEDS_INTERNET_TEXT : undefined}
+      <Button icon="git-branch" disabled={!ghUrl.trim()}
+              title={internetOff ? LAN_ONLY_TEXT : undefined}
               onClick={() => { onUpgradeUrl(p.slug, ghUrl.trim()); setGhUrl(''); }}>
-        upgrade from GitHub
+        upgrade from a link
       </Button>
-      {internetOff && <NeedsInternetNote compact/>}
+      {internetOff && <span className="meta">{LAN_ONLY_TEXT}</span>}
     </div>
   );
 };
 
 /* ---- Update checks (GET /api/plugins/updates) ------------------ */
-/* The core asks each GitHub-installed plugin's repo for a newer vX.Y.Z
- * once a day (api.github.com only, never with the internet off). A zip
- * install whose homepage is a GitHub repo is checked only when asked.
- * "Update to X.Y.Z" is the ordinary GitHub upgrade at that tag: the same
+/* Every plugin update check runs ONLY when someone clicks (owner decision
+ * 2026-12-09): "Check for updates" on a plugin, or "Check all". Nothing is
+ * asked by itself, so an answer, the "update" badge included, exists only
+ * after a click and says when that click was ("checked today at 14:05").
+ * A GitHub install asks api.github.com (never with the internet off); a
+ * zip install whose homepage is a GitHub repo, the same, by its own button.
+ * "Update to X.Y.Z" is the ordinary upgrade at that tag: the same
  * download, checks and trust screen, nothing installs by itself.
  * Release notes are plain text from the server, rendered as a text node
  * (never as HTML). A repo that can't be read is never called up to date. */
-const checkedAgo = (sec) => (typeof sec === 'number' ? relTime(new Date(sec * 1000)) : null);
-
-const UpdateBadge = ({ u }) => {
-  if (!u || u.state !== 'update_available') return null;
-  return <Pill tone="warn">update {u.latest}</Pill>;
+const checkedAgo = (sec) => {
+  if (typeof sec !== 'number') return null;
+  const t = new Date(sec * 1000);
+  const hhmm = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const today = new Date();
+  const yesterday = new Date(today.getTime() - 86400000);
+  if (t.toDateString() === today.toDateString()) return `today at ${hhmm}`;
+  if (t.toDateString() === yesterday.toDateString()) return `yesterday at ${hhmm}`;
+  return `${t.toLocaleDateString([], { day: 'numeric', month: 'short' })} at ${hhmm}`;
 };
 
-const PluginUpdatePanel = ({ p, u, onUpdate, onCheck, checking = false, internetOff = false }) => {
+const UpdateBadge = ({ u }) => {
+  if (!u || u.state !== 'update_available' || typeof u.checked_at !== 'number') return null;
+  return <Pill tone="warn">update {u.latest} · checked {checkedAgo(u.checked_at)}</Pill>;
+};
+
+/* A plugin installed from a git link (1.6.0): checked ONLY when someone
+ * clicks (git ls-remote on the server, no code downloaded). The answer is
+ * decided by commit; a tag that was moved on the repo is said plainly.
+ * "Update to" is the normal upgrade from that tag: the same fetch, checks
+ * and trust screen. Tag names and reasons are the server's, shown as text. */
+const GitUpdatePanel = ({ p, u, onUpgradeUrl, onCheckSource, checking = false }) => {
+  const ago = checkedAgo(u.checked_at);
+  const checkBtn = (
+    <Button icon="refresh-cw" disabled={checking} onClick={() => onCheckSource(p.slug)}>
+      {checking ? 'checking…' : 'Check for updates'}
+    </Button>
+  );
+  const line = (text, tone) => (
+    <span className="meta plugin-update-state" style={tone ? { color: `var(--${tone}-ink)` } : undefined}>{text}</span>
+  );
+  let state = null;
+  if (u.state === 'update_available') {
+    state = (
+      <>
+        <Pill tone="warn">Update available: {String(u.latest)}</Pill>
+        <Button variant="primary" icon="arrow-up-circle" onClick={() => onUpgradeUrl(p.slug, u.source_url)}>
+          Update to {String(u.latest)}
+        </Button>
+        {line(`${String(u.repo || '')} · ${String(u.tag || '')}${ago ? ` · checked ${ago}` : ''} · you confirm on the trust screen`)}
+      </>
+    );
+  } else if (u.state === 'up_to_date' || u.state === 'tag_moved') {
+    state = line(`up to date · ${String(u.repo || '')}${ago ? ` · checked ${ago}` : ''}`);
+  } else if (u.state === 'internet_off') {
+    state = line(`can't check: ${String(u.reason || NEEDS_INTERNET_TEXT)}`);
+  } else if (u.state === 'unreachable') {
+    state = line(`can't check for updates: ${String(u.reason || 'the repo didn\'t answer')}`, 'warn');
+  } else if (u.state === 'not_checked' && u.reason) {
+    state = line(`not checked: ${String(u.reason)}`);
+  } else {
+    state = line(`not checked for updates · ${String(u.repo || '')}`);
+  }
+  return (
+    <div className="plugin-update plugin-git-update" style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: 640 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        {checkBtn}
+        {state}
+      </div>
+      {u.tag_moved && (
+        <div className="meta plugin-tag-moved" style={{ color: 'var(--warn-ink)' }}>
+          <Icon name="alert-triangle" size={13}/> {String(u.tag_moved)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const PluginUpdatePanel = ({ p, u, onUpdate, onCheck, checking = false, internetOff = false,
+                             onUpgradeUrl, onCheckSource }) => {
   if (!u || p.status === 'uninstalled' || p.bundled || p.install_source === 'dev') return null;
+  if (u.origin === 'git') {
+    return <GitUpdatePanel p={p} u={u} onUpgradeUrl={onUpgradeUrl} onCheckSource={onCheckSource} checking={checking}/>;
+  }
   const ago = checkedAgo(u.checked_at);
   const line = (text, tone) => (
     <div className="meta plugin-update-state" style={tone ? { color: `var(--${tone}-ink)` } : undefined}>{text}</div>
@@ -825,34 +922,34 @@ const PluginUpdatePanel = ({ p, u, onUpdate, onCheck, checking = false, internet
       </div>
     );
   }
-  if (u.state === 'up_to_date') return line(`up to date · ${u.repo}${ago ? ` · checked ${ago}` : ''}`);
+  const at = ago ? ` · checked ${ago}` : '';
+  let state;
+  if (u.state === 'up_to_date') state = line(`up to date · ${u.repo}${at}`);
   // Calm on purpose: a private repo is normal (the check sends no
   // credentials), and nothing is offered that can't work.
-  if (u.state === 'unreachable') return line(`can't check for updates (private or unreachable) · ${u.repo}`);
+  else if (u.state === 'unreachable') state = line(`can't check for updates (private or unreachable) · ${u.repo}${at}`);
   // M6: the address now answers for another repository; nothing is offered.
-  if (u.state === 'repo_changed') return line(`the repository moved or changed owner · ${u.repo} · no update is offered: reinstall from its new address if you trust it`, 'warn');
-  if (u.state === 'rate_limited') return line("can't check for updates right now (GitHub's limit) · it tries again later", 'warn');
-  if (u.state === 'internet_off') return line(`can't check for updates · ${NEEDS_INTERNET_TEXT}`);
-  // not_checked: a GitHub install waits for the daily check; a zip install
-  // with a GitHub homepage is checked only when someone asks.
-  if (u.origin === 'homepage') {
-    return (
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Button icon="github" disabled={internetOff || checking}
-                title={internetOff ? NEEDS_INTERNET_TEXT : undefined}
-                onClick={() => onCheck(p.slug)}>
-          {checking ? 'checking…' : 'check GitHub for updates'}
-        </Button>
-        <span className="meta mono">{u.repo}</span>
-      </div>
-    );
-  }
-  return line(`not checked for updates yet · ${u.repo}`);
+  else if (u.state === 'repo_changed') state = line(`the repository moved or changed owner · ${u.repo} · no update is offered: reinstall from its new address if you trust it`, 'warn');
+  else if (u.state === 'rate_limited') state = line("can't check for updates right now (GitHub's limit) · try again later", 'warn');
+  else if (u.state === 'internet_off') state = line(`can't check for updates · ${NEEDS_INTERNET_TEXT}`);
+  else state = line(`not checked for updates · ${u.repo}`);
+  // Every answer here came from a click; the button asks again.
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <Button icon="refresh-cw" disabled={internetOff || checking}
+              title={internetOff ? NEEDS_INTERNET_TEXT : 'asks GitHub now'}
+              onClick={() => onCheck(p.slug)}>
+        {checking ? 'checking…' : 'Check for updates'}
+      </Button>
+      {state}
+    </div>
+  );
 };
 
 /* ---- One installed-plugin row --------------------------------- */
 const PluginRow = ({ p, restartPending, onEnable, onDisable, onUninstall, onUpgradeZip, onUpgradeUrl, internetOff = false,
-                     focused = false, update = null, onCheckUpdate, onUpdateRelease, checking = false }) => {
+                     focused = false, update = null, onCheckUpdate, onUpdateRelease, checking = false,
+                     onCheckSource }) => {
   // `focused`: the address named this plugin (#plugins/<slug>, the plugin
   // frame's "manage" link): its row opens and scrolls into view.
   const [open, setOpen] = React.useState(focused);
@@ -979,7 +1076,8 @@ const PluginRow = ({ p, restartPending, onEnable, onDisable, onUninstall, onUpgr
             </div>
           )}
           <PluginUpdatePanel p={p} u={update} onUpdate={onUpdateRelease} onCheck={onCheckUpdate}
-                             checking={checking} internetOff={internetOff}/>
+                             checking={checking} internetOff={internetOff}
+                             onUpgradeUrl={onUpgradeUrl} onCheckSource={onCheckSource}/>
           <PluginUpgradeControls p={p} onUpgradeZip={onUpgradeZip} onUpgradeUrl={onUpgradeUrl}
                                  internetOff={internetOff}/>
         </div>
@@ -1004,7 +1102,9 @@ const PluginsPage = () => {
   const { data: updData, refresh: refreshUpdates } = useApiObject(
     '/api/plugins/updates', { eventTypes: ['plugins.changed'], quiet: true });
   const updates = (updData && updData.plugins) || {};
-  const hasAutoChecked = Object.values(updates).some((u) => u && u.origin === 'github');
+  // Plugins Check all covers: GitHub installs and git links. A zip with a
+  // GitHub homepage only by its own button.
+  const hasCheckable = Object.values(updates).some((u) => u && (u.origin === 'github' || u.origin === 'git'));
   const [checking, setChecking] = React.useState(null);  // null | '*' | slug
   // Returns the re-reads, so the restart card can wait for them (onSettled).
   const refresh = () => Promise.all([refreshList(), refreshVersion(), refreshUpdates()]);
@@ -1042,12 +1142,26 @@ const PluginsPage = () => {
     }
     catch (e) { reportMutationFailure(fire, 'enable', e); }
   };
-  // "check now" (admin, gated by the core): every GitHub install, or one plugin.
+  // "Check for updates" on one GitHub-sourced plugin (admin, gated by the core).
   const onCheckUpdates = async (slug = null) => {
     setChecking(slug || '*');
     try {
       const res = await apiPost('/api/plugins/updates/check', slug ? { slug } : {});
       const found = Object.values((res && res.plugins) || {}).filter((u) => u.state === 'update_available');
+      fire(found.length ? `${found.length} update${found.length === 1 ? '' : 's'} available` : 'checked for updates');
+      refreshUpdates();
+    }
+    catch (e) { reportMutationFailure(fire, 'update check', e); }
+    finally { setChecking(null); }
+  };
+  // "Check for updates" / "Check all" for plugins from a git link (admin,
+  // gated by the core). Never automatic; nothing upgrades by itself.
+  const onCheckSources = async (slug = null) => {
+    setChecking(slug || 'git*');
+    try {
+      const res = await apiPost(slug ? `/api/plugins/${slug}/check-source` : '/api/plugins/sources/check-all', {});
+      const found = Object.values((res && res.plugins) || {})
+        .filter((u) => u.state === 'update_available');
       fire(found.length ? `${found.length} update${found.length === 1 ? '' : 's'} available` : 'checked for updates');
       refreshUpdates();
     }
@@ -1076,33 +1190,33 @@ const PluginsPage = () => {
 
       <PluginRestartCard version={version} pending={waiting} fire={fire} onSettled={refresh}/>
 
-      <Card title="install from GitHub"
-            sub="public repos only — the repo (or release tag) must contain a domovoi-plugin.toml at its root">
+      <Card title="install from a link"
+            sub="a public git repo on GitHub, GitLab, Codeberg or your own server (https) — the repo (or tag) must contain a domovoi-plugin.toml at its root">
         <div style={{ padding: '12px 16px', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <input placeholder="https://github.com/org/repo[@ref]" value={ghUrl}
+          <input placeholder="https://host/owner/repo[@tag]" value={ghUrl}
                  onChange={(e) => setGhUrl(e.target.value)}
-                 disabled={internetOff} title={internetOff ? NEEDS_INTERNET_TEXT : undefined}
-                 onKeyDown={(e) => { if (e.key === 'Enter' && ghUrl.trim() && !internetOff) { flow.stageGithub(ghUrl.trim(), null); setGhUrl(''); } }}
+                 title={internetOff ? LAN_ONLY_TEXT : undefined}
+                 onKeyDown={(e) => { if (e.key === 'Enter' && ghUrl.trim()) { flow.stageGithub(ghUrl.trim(), null); setGhUrl(''); } }}
                  style={{ flex: '1 1 300px', maxWidth: 480, font: 'inherit', fontSize: 13, height: 30,
                           padding: '0 10px', borderRadius: 'var(--r-sm)', border: '1px solid var(--border)',
                           background: 'var(--card)', color: 'var(--fg)' }}/>
-          <Button variant="primary" icon="github" disabled={internetOff || !ghUrl.trim()}
-                  title={internetOff ? NEEDS_INTERNET_TEXT : undefined}
+          <Button variant="primary" icon="git-branch" disabled={!ghUrl.trim()}
+                  title={internetOff ? LAN_ONLY_TEXT : undefined}
                   onClick={() => { flow.stageGithub(ghUrl.trim(), null); setGhUrl(''); }}>
             fetch & preview
           </Button>
           {internetOff
-            ? <NeedsInternetNote compact/>
+            ? <span className="meta">{LAN_ONLY_TEXT}</span>
             : <span className="meta">nothing runs until you confirm the trust screen</span>}
         </div>
       </Card>
 
       <Card title="installed" sub={`${plugins.length} plugin${plugins.length === 1 ? '' : 's'} registered`}
-            action={hasAutoChecked && (
-              <Button icon="refresh-cw" disabled={internetOff || checking !== null}
-                      title={internetOff ? NEEDS_INTERNET_TEXT : 'ask GitHub now (it also checks once a day)'}
-                      onClick={() => onCheckUpdates(null)}>
-                {checking === '*' ? 'checking…' : 'check for updates'}
+            action={hasCheckable && (
+              <Button icon="refresh-cw" disabled={checking !== null}
+                      title="asks each plugin's repo now, one at a time; nothing is checked by itself"
+                      onClick={() => onCheckSources(null)}>
+                {checking === 'git*' ? 'checking…' : 'Check all'}
               </Button>
             )}>
         {plugins.length === 0 ? (
@@ -1120,6 +1234,7 @@ const PluginsPage = () => {
                          internetOff={internetOff}
                          update={updates[p.slug] || null}
                          onCheckUpdate={onCheckUpdates}
+                         onCheckSource={onCheckSources}
                          onUpdateRelease={(slug, url) => flow.stageGithub(url, slug, { release_asset: true })}
                          checking={checking === p.slug}/>
             ))}

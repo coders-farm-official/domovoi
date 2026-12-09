@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import ipaddress
 import secrets
 import shutil
 import sys
@@ -883,3 +884,95 @@ async def test_a_failed_upgrade_names_the_migrations_it_kept() -> None:
         await confirm_upgrade(staged3.staged_id)
     assert exc.value.code == "migration_failed"
     assert "migrations_kept" not in exc.value.details
+
+
+# ─── a plugin from any git host (1.6.0) ─────────────────────────────────────
+
+GIT_URL = "https://git.example.lan/alex/compliments"
+
+
+class _JsonRequest:
+    headers = {"content-type": "application/json"}
+
+    def __init__(self, body: dict) -> None:
+        self._body = body
+
+    async def json(self) -> dict:
+        return self._body
+
+
+def _git_repo_of_fixture(tmp_path: Path, monkeypatch, *, version: str = "1.0.0") -> tuple[Path, Path]:
+    from domovoi import net_safety
+    from domovoi.tests import git_fixture as gf
+
+    files = {}
+    for f in sorted(FIXTURE.rglob("*")):
+        if f.is_dir() or "__pycache__" in f.parts:
+            continue
+        files[f.relative_to(FIXTURE).as_posix()] = f.read_bytes()
+    work = gf.make_work(tmp_path / "git-work", files)
+    gf.tag(work, f"v{version}", annotated=True)
+    bare = gf.bare_clone(work, tmp_path / "git-bare.git")
+    gf.serve_locally(monkeypatch, GIT_URL, bare)
+    monkeypatch.setattr(net_safety, "resolve_host",
+                        lambda host: [ipaddress.ip_address("192.168.1.20")])
+
+    async def no_freeze(_op):
+        return None
+    monkeypatch.setattr(installer, "_require_unfrozen", no_freeze)
+    return work, bare
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git isn't installed here")
+async def test_install_from_a_git_link_goes_through_staging_and_the_trust_screen(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from domovoi import egress
+    from domovoi.plugins_runtime import git_source
+    from domovoi.tests import git_fixture as gf
+
+    if git_source.find_git() is None:
+        pytest.skip("git isn't at a fixed system path here")
+    work, _bare = _git_repo_of_fixture(tmp_path, monkeypatch)
+    commit = gf.head(work)
+    with egress.override_policy("never"):  # a repo on the home network
+        res = await installer.api_install(_JsonRequest({"source_url": f"{GIT_URL}@v1.0.0"}))
+    preview = res["preview"]
+    assert preview["trust_statement"] == installer.TRUST_STATEMENT
+    assert preview["slug"] == SLUG and preview["version"] == "1.0.0"
+    src = preview["source"]
+    assert (src["kind"], src["host"], src["ref"], src["ref_kind"]) == (
+        "git", "git.example.lan", "v1.0.0", "tag")
+    assert src["commit"] == commit and src["commit_short"] == commit[:12]
+    assert src["label_kind"] == "lan"
+    assert src["label"].startswith("This repo is on your home network (git.example.lan).")
+    staged = installer._STAGED[res["staged_id"]]
+    assert staged.install_source == "git"
+    assert staged.source_ref == f"{GIT_URL}@v1.0.0#{commit}"
+
+    out = await installer.api_confirm(res["staged_id"])
+    assert out.get("loaded") is not False
+    row = await reg.get_plugin(SLUG)
+    assert row is not None and row.install_source == "git"
+    assert git_source.parse_source_ref(row.source_ref)[1] == commit
+    assert not (Path(row.install_dir) / ".git").exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git isn't installed here")
+async def test_an_internet_git_link_is_refused_under_never_before_git_runs(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    from domovoi import egress
+    from domovoi.plugins_runtime import git_source
+
+    def no_git(*a, **k):
+        raise AssertionError("git must not run")
+    monkeypatch.setattr(git_source, "_exec", no_git)
+
+    async def no_freeze(_op):
+        return None
+    monkeypatch.setattr(installer, "_require_unfrozen", no_freeze)
+    with egress.override_policy("never"), pytest.raises(HTTPException) as http:
+        await installer.api_install(_JsonRequest({"source_url": "https://codeberg.org/alex/plug"}))
+    assert http.value.status_code == 409
+    assert http.value.detail["error"]["code"] == "internet_off"

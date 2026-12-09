@@ -2968,9 +2968,14 @@ work in the background. They add nothing to the phone apps; use a
 plugin's pages from the phone's browser.
 
 **How to** *(admin)*: [Plugins](#plugins) → **Install from zip**, or
-**install from GitHub** → **fetch & preview**. Read the trust screen.
-**A plugin runs with full access to your server**, so install only from
-publishers you trust.
+**install from a link** (a public git repo on GitHub, GitLab, Codeberg or
+your own server) → **fetch & preview**. Read the trust screen: it names
+the host and the commit. **A plugin runs with full access to your
+server**, so install only from publishers you trust.
+
+Updates are checked only when you press **Check for updates** on a plugin,
+or **Check all**: nothing is checked by itself. An "update" badge says when
+it was checked; **Update to** goes through the trust screen again.
 
 [live slot: plugins]
 

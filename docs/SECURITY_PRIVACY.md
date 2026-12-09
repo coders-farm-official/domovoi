@@ -2270,6 +2270,60 @@ the household token the browser stores.
 What the install flow *does* do (verified in
 `domovoi/plugins_runtime/installer.py`):
 
+- **Plugins from any git host (1.6.0)** go through one wrapper,
+  `domovoi/plugins_runtime/git_source.py`, for the install, the upgrade and
+  **Check for updates** (`git ls-remote`) alike:
+  - *The link* is rebuilt from its parts (https, the lower-case ASCII host,
+    punycode for a non-ASCII name, port, path) and only that reaches git. A
+    user name or password, control characters, spaces, backslashes, `%`
+    encodings, a query or fragment, and anything starting with `-` are
+    refused; the ref must be a branch or a tag of that repository, from an
+    allow-list of characters (no pull-request heads, no bare commit ids).
+  - *The egress decision comes before git runs*, by the one address rule
+    (`net_safety.is_public_address`): with the internet answered **No**, a
+    host that isn't on this network as written is refused with no DNS
+    lookup; otherwise the name is resolved once, every address home-network
+    is the home network, every address public is the internet (refused
+    under **No**), and a mix is refused. git is pinned to that address
+    (`http.curloptResolve`), with redirects, packfile URIs and bundle URIs
+    off, so it connects nowhere else; a git older than 2.37 (which would
+    ignore the pin) is refused.
+  - *git runs hardened*: by absolute path, with an environment built from
+    nothing (no proxy variables, no user or system config, an empty HOME,
+    no prompt, no askpass, no credential helper, no LFS), `-c` options for
+    https only, certificate checks on, `fsckObjects` on, `protectHFS` /
+    `protectNTFS` on, no submodules, an empty hooks folder, no maintenance,
+    `--git-dir` naming its temp repo on every call and `--` before every
+    link and ref. Nothing is checked out: `git archive` packs the fetched
+    commit into a zip for the ordinary staging, which refuses links and
+    bad names; our own `info/attributes` cancels the repo's
+    `export-ignore`, `export-subst`, `ident`, `eol` and filters. Object
+    sizes are read from their headers before anything is unpacked; the
+    work folder is measured while git runs; time caps kill the whole
+    process tree; git's own messages (which carry the remote's words) are
+    never shown or logged: the page gets fixed sentences.
+  - *The trust screen* names the host: "From GitHub", "From GitLab", "From
+    Codeberg"; for any other host "Domovoi doesn't know this host. Install
+    only from people you trust: the plugin's code runs on your house."; for
+    a repo on the home network "This repo is on your home network (<host>).
+    Install only code you trust: it runs on your house." It shows the
+    fetched commit beside what was staged: the staged content is what is
+    hashed and trusted, the commit says where it came from.
+  - *Updates are decided by commit*: the repo's newest version tag (an
+    annotated tag by the commit it points to) against the commit
+    installed, and a tag that now names another commit is said plainly.
+  - *Accepted on purpose*: an admin can point the house at any https
+    service on the home network (an admin already decides what code runs
+    on the house; git speaks only its own protocol there, and a service
+    that isn't a git repo reads "couldn't fetch that link"). The house's
+    own git is exposed to the repos it fetches from (we require 2.37 or
+    newer and keep git's risky features off, but a fault in git itself is
+    the house's exposure). And an update comes from whoever controls that
+    address today: a lapsed domain or a taken-over host can serve a new
+    version. Until signed tags exist nothing ties an update to the source
+    you installed from; "the tag moved" covers only the same tag. Private
+    repos and stored credentials are not supported yet.
+
 - **Two-step install.** Staging (zip validation with symlink/path-traversal
   rejection, manifest parse, an **inert pip dry-run** that resolves the full
   transitive dependency set without installing anything) is separated from
@@ -2300,11 +2354,13 @@ What the install flow *does* do (verified in
   plugin if one is missing from it: a marker set by hand, or applied by a
   call rather than a decorator, is a load error, never a route the screen
   did not show.
-- **Update checks never install anything.** For a plugin installed from
-  GitHub the core asks `api.github.com` once a day (and when an admin
-  presses **check for updates**) for the repo's newest `vX.Y.Z` release;
-  a zip install is asked about only when its manifest's homepage is a
-  GitHub repo and an admin asks. No token or credential is sent, no other
+- **Update checks run only when an admin asks, and never install
+  anything** (owner decision 2026-12-09: no daily check, nothing at boot;
+  the house contacts nothing about plugins until someone presses **Check
+  for updates** or **Check all**, and each answer says when it was made).
+  For a plugin installed from GitHub the core asks `api.github.com` for
+  the repo's newest `vX.Y.Z` release; a zip install is asked about only
+  when its manifest's homepage is a GitHub repo. No token or credential is sent, no other
   host is contacted (a redirect elsewhere is refused), nothing is asked
   with the internet answered **No**, and a private or unreachable repo
   reads "can't check for updates", never "up to date". **Update to
