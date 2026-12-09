@@ -431,7 +431,7 @@ class SolitaireSession:
         v["you"] = player_id
         v["player"] = {k: self.player.get(k) for k in ("id", "name", "color", "icon")}
         v["log"] = self.engine.log[-8:]
-        v["log_n"] = len(self.engine.log)
+        v["log_n"] = self.engine.log_n
         return v
 
 
