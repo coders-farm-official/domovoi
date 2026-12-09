@@ -566,8 +566,9 @@ _PIP_NOT_FOUND_MARKERS = (
 
 def _pip_offline_error(stderr: str) -> InstallError | None:
     """Under ``INTERNET_ACCESS=never``, a pip failure because a dependency
-    isn't installed yet → a readable ``internet_off`` InstallError (the
-    same 422 envelope as every other install refusal). None otherwise."""
+    isn't installed yet → a readable ``internet_off`` InstallError (409,
+    like every other internet-off refusal, the git path's included). None
+    otherwise."""
     if not egress.internet_turned_off():
         return None
     low = (stderr or "").lower()
@@ -583,6 +584,7 @@ def _pip_offline_error(stderr: str) -> InstallError | None:
         f"this plugin needs the internet to download its Python packages"
         f"{what}, and {egress.TURNED_OFF_REASON}",
         {"pip": (stderr or "")[-2000:], "missing": missing},
+        status=409,
     )
 
 
@@ -1214,7 +1216,7 @@ def github_network_error(e: BaseException) -> InstallError:
     dropped connection) as the installer's usual refusal, never a bare
     500. The egress gate's own refusal stays ``internet_off``."""
     if isinstance(e, egress.InternetTurnedOffConnectError):
-        return InstallError("internet_off", egress.TURNED_OFF_REASON)
+        return InstallError("internet_off", egress.TURNED_OFF_REASON, status=409)
     log.info("plugin install: GitHub unreachable (%s)", type(e).__name__)
     return InstallError("github_unreachable", GITHUB_UNREACHABLE_SENTENCE)
 
@@ -1223,8 +1225,8 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
     """Resolve + download a repo archive with a streaming size cap.
     Returns (zip bytes, 'url@ref').
 
-    Under ``INTERNET_ACCESS=never``: ``InstallError("internet_off")`` (the
-    usual 422 envelope) before any request. The client also carries the
+    Under ``INTERNET_ACCESS=never``: ``InstallError("internet_off")`` (409,
+    the installer's envelope) before any request. The client also carries the
     egress hook, so no redirect hop can leave the house either."""
     m = _GITHUB_URL_RE.match(github_url.strip())
     if not m:
@@ -1233,7 +1235,7 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
             "expected https://github.com/<owner>/<repo>[@ref]",
         )
     if egress.internet_turned_off():
-        raise InstallError("internet_off", egress.TURNED_OFF_REASON)
+        raise InstallError("internet_off", egress.TURNED_OFF_REASON, status=409)
     owner, repo, ref = m.group(1), m.group(2), m.group(3)
     if (
         not owner.strip(".")

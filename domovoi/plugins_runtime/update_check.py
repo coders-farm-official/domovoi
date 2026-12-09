@@ -845,7 +845,7 @@ async def download_release_asset(github_url: str, slug: str) -> tuple[bytes, str
     if version is None:
         raise NoReleaseAsset("the tag isn't a vX.Y.Z version")
     if egress.internet_turned_off():
-        raise InstallError("internet_off", egress.TURNED_OFF_REASON)
+        raise InstallError("internet_off", egress.TURNED_OFF_REASON, status=409)
     zip_name = asset_name(slug, version)
     headers = {"User-Agent": USER_AGENT}
     kwargs: dict[str, Any] = {
