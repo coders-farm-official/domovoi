@@ -54,8 +54,12 @@ async def house(tmp_path, monkeypatch, db_session):
         keys = fid.load()
         return fs.Hello(keys.address_statement(ONION, int(time.time())), b"\x01" * 8)
 
+    def spawn(coro, name):
+        calls.append(name)
+        coro.close()
+
     fake = SimpleNamespace(
-        reconcile_within=reconcile_within, reconcile=reconcile,
+        reconcile_within=reconcile_within, reconcile=reconcile, spawn=spawn,
         schedule_deliveries=lambda: calls.append("deliver"),
         pairing_onion=lambda: PAIRING, my_hello=my_hello, socks_path=lambda: tmp_path / "socks",
     )

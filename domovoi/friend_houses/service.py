@@ -303,7 +303,14 @@ async def reconcile() -> None:
             await _reconcile()
         except Exception as e:  # noqa: BLE001 — reported on the status, and retried
             _STATE["status"], _STATE["detail"] = "error", str(e)[:300]
-            log.exception("Friend Houses: reconcile failed")
+            from domovoi.friend_houses.tor_runtime import DockerFailed
+
+            if isinstance(e, DockerFailed):
+                # Docker slow or busy (Testing r22: "docker kill took longer
+                # than 15 s"): one plain line; tried again by itself.
+                log.warning("Friend Houses: reconcile didn't finish (%s); trying again shortly", e)
+            else:
+                log.exception("Friend Houses: reconcile failed")
             _retry_reconcile_later()
     # Fast transfer's helper follows the same switches (Friend Houses, the
     # internet answer): it reconciles itself, never under this lock.

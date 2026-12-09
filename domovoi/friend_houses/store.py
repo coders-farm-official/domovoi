@@ -211,6 +211,12 @@ async def use_invite(s: AsyncSession, invite_id: str) -> bool:
     return bool(res.rowcount)
 
 
+async def invite_open(s: AsyncSession, invite_id: str) -> bool:
+    """Whether the invite is still open (not used, cancelled or expired)."""
+    return (await s.execute(text(f"SELECT 1 FROM friend_houses_invites WHERE id = :i AND {_OPEN}"),
+                            {"i": invite_id})).first() is not None
+
+
 async def cancel_invite(s: AsyncSession, invite_id: str) -> bool:
     res = await s.execute(text(
         f"UPDATE friend_houses_invites SET cancelled_at = now() WHERE id = :i AND {_OPEN}"),

@@ -858,6 +858,13 @@ async def _note_connected(house: bytes, epoch: bytes) -> None:
         log.exception("Friend Houses: noting a friend's epoch failed")
 
 
+#: A friend's CAPS is answered with this house's own when that last went out
+#: longer ago than this (Testing r22: a house that removed this one before
+#: it had this house's word sent its CAPS, and this house, having heard it
+#: before, never answered; the notice waited for a word that never came).
+CAPS_ANSWER_SEC = 600
+
+
 def on_caps_event(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes) -> None:
     _spawn_small(on_caps(house, proto, slugs, epoch), "friend-houses-plugin-caps")
 
@@ -891,8 +898,10 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
         await s.execute(text(
             "UPDATE friend_houses_friends SET peer_proto = :p, peer_caps = :c, peer_caps_at = now(), "
             "peer_caps_epoch = :e, probe_closes = 0, first_close_at = NULL, "
-            "caps_needed = caps_needed OR :learned WHERE id = :i"),
-            {"p": int(proto), "c": list(slugs), "e": epoch, "learned": learned, "i": friend["id"]})
+            "caps_needed = caps_needed OR :learned OR caps_sent_at IS NULL "
+            "OR caps_sent_at < now() - make_interval(secs => :again) WHERE id = :i"),
+            {"p": int(proto), "c": list(slugs), "e": epoch, "learned": learned, "i": friend["id"],
+             "again": CAPS_ANSWER_SEC})
         await lock_pairs(s, "friend_id = :i", {"i": friend["id"]})  # level 2, in order
         await s.execute(text(
             "UPDATE friend_houses_plugin_pairs SET na_hold_until = NULL, na_first_at = NULL, "

@@ -361,3 +361,44 @@ async def test_a_stretch_of_nothing_but_tor_timeouts_restarts_tor_and_an_offline
         fc.tor_failed("timed out", now=t0)
     await service._tor_watch()
     assert restarts == [1]
+
+
+
+# ─── Testing r22: Docker busy or slow, said plainly ──────────────────────
+
+
+async def test_a_listener_removal_already_in_progress_is_waited_for_not_reported(monkeypatch) -> None:
+    from domovoi.friend_houses import listener_runtime as lrt
+
+    calls: list = []
+
+    async def docker(*args, timeout=60.0, stdin=None):
+        calls.append(args[0])
+        if args[0] == "rm":
+            return 1, "", "Error response from daemon: removal of container x is already in progress"
+        return (0, "abc", "") if calls.count("inspect") < 3 else (1, "", "No such object")
+
+    monkeypatch.setattr(lrt, "_docker", docker)
+    monkeypatch.setattr(lrt, "container", lambda: "domovoi-fh-listener-x")
+    await lrt.remove()                     # no DockerFailed
+    assert calls[0] == "rm" and calls.count("inspect") == 3
+
+
+async def test_a_slow_docker_during_a_reconcile_is_one_plain_warning(monkeypatch, caplog) -> None:
+    import logging
+
+    from domovoi.friend_houses import service
+    from domovoi.friend_houses.tor_runtime import DockerFailed
+
+    async def slow():
+        raise DockerFailed("docker kill took longer than 15 s")
+
+    retried: list = []
+    monkeypatch.setattr(service, "_reconcile", slow)
+    monkeypatch.setattr(service, "_retry_reconcile_later", lambda: retried.append(1))
+    monkeypatch.setattr("domovoi.friend_houses.direct_service.schedule_reconcile", lambda: None)
+    caplog.set_level(logging.INFO)
+    await service.reconcile()
+    assert retried == [1]
+    assert "took longer than 15 s" in caplog.text and "Traceback" not in caplog.text
+    assert not any(r.exc_info for r in caplog.records)

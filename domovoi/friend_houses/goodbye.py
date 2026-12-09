@@ -87,6 +87,13 @@ NOTICE_TEXT = "{name} removed you as a friend."
 #: seven days still bound it.
 RETRY_AFTER_SEC: tuple[int, ...] = (300, 600, 1200, 2400, 4800, 9600, 21600)
 MAX_ATTEMPTS = 40
+#: Tries in a row that couldn't reach the house before the notice is given
+#: up: after it went out once (its ack lost; the house most likely applied
+#: it and no longer lets this one in), and when it never went (the house
+#: removed this one too, or stays away). Testing r22: such a row retried
+#: for days.
+UNREACHABLE_AFTER_SENT = 3
+UNREACHABLE_MAX = 6
 #: The receiver's reconcile after applying a notice waits this long, so the
 #: ack leaves first.
 APPLY_AFTER_SEC = 3.0
@@ -199,6 +206,13 @@ async def queue(friend_id: str) -> bool | None:
         if not word and peer[2] is not None:
             return False  # its CAPS came without the word: an older house, nothing sent, no error
         pq = await hybrid.friend_pq(s, row.house_key)
+        if not word and pq is not None and (pq.pinned or pq.statement_version >= fid.STATEMENT_V2):
+            # No CAPS from it yet, but it speaks the hybrid handshake (a v2
+            # statement): every released Domovoi that does reads this notice
+            # (1.6.0). Sent now, not left waiting for a CAPS that may never
+            # come (Testing r22: removed in a friendship's first seconds,
+            # the notice waited and the other house kept the friendship).
+            word = True
         epoch, seq = await messages._next_seq(s)
         env = notice_envelope(keys, to=row.house_key, epoch=epoch, seq=seq,
                               tag=tag_for(row, keys.house_key))
@@ -230,7 +244,8 @@ async def _pending(house_key: bytes | None = None) -> list[dict[str, Any]]:
                              "OR attempts >= :m"), {"m": MAX_ATTEMPTS})
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen, msg_id, envelope, "
-            "sent_once, attempts FROM friend_houses_goodbyes WHERE word_known AND "
+            "sent_once, attempts, CASE WHEN last_error = 'Unreachable' THEN attempts ELSE 0 END AS unreachable "
+            "FROM friend_houses_goodbyes WHERE word_known AND "
             "(CAST(:h AS bytea) IS NULL AND next_at <= now() OR house_key = :h)"),
             {"h": house_key})).mappings().all()
     return [dict(r) for r in rows]
@@ -362,11 +377,22 @@ async def deliver(house_key: bytes | None = None) -> int:
                                 {"h": row["house_key"]})
                 sent += 1
             else:
+                unreachable = err == "Unreachable"
+                streak = int(row.get("unreachable") or 0) + 1 if unreachable else 0
+                limit = UNREACHABLE_AFTER_SENT if row.get("sent_once") else UNREACHABLE_MAX
+                if unreachable and streak >= limit:
+                    await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"),
+                                    {"h": row["house_key"]})
+                    log.info("Friend Houses: a removal notice was given up: the house couldn't be reached "
+                             "%d times in a row%s", streak,
+                             " after it went out once (most likely applied)" if row.get("sent_once") else "")
+                    continue
                 wait = RETRY_AFTER_SEC[min(int(row["attempts"]), len(RETRY_AFTER_SEC) - 1)]
                 await s.execute(text(
                     "UPDATE friend_houses_goodbyes SET attempts = attempts + 1, last_error = :e, "
                     "next_at = now() + make_interval(secs => :w) WHERE house_key = :h"),
-                    {"e": (err or "")[:200], "w": wait, "h": row["house_key"]})
+                    {"e": ("Unreachable" if unreachable else (err or ""))[:200], "w": wait,
+                     "h": row["house_key"]})
     if sent:
         log.info("Friend Houses: %d removal notice(s) delivered", sent)
     return sent
