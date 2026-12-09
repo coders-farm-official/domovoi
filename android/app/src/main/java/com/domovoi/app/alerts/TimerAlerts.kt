@@ -66,7 +66,7 @@ class TimerAlerts(
         alarm = AndroidSyncAlarm(ctx),
         hasServer = { prefs.serverUrl.value.isNotBlank() },
         canPost = { notifier.canPost() },
-        onLan = { Discovery.onLan(ctx) },
+        onLan = { Discovery.onLanSettled(ctx) },
         mirrorTimes = { store.mirror().alarms.map { it.trigger_at_ms } },
         wall = System::currentTimeMillis,
         elapsed = SystemClock::elapsedRealtime,
