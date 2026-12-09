@@ -930,7 +930,8 @@ final class FilesModelTests: XCTestCase {
         model.move(track, into: documents, at: "")
         await settleUntil({ model.toast != nil }, "the failure")
 
-        XCTAssertTrue(model.toast?.hasPrefix("move failed: 403") == true, "got \(model.toast ?? "nothing")")
+        // The house's own sentence, never "403: {…}" (Testing 160, FS-1).
+        XCTAssertEqual("move failed: nope", model.toast)
         XCTAssertNil(model.busy)
     }
 

@@ -123,7 +123,7 @@ struct RoomsDropInRow: View {
         .disabled(!canDropIn)
         .sheet(isPresented: $showing, onDismiss: hangUp) {
             if let call {
-                DropInCallSheet(call: call, room: room.roomID) {
+                DropInCallSheet(call: call, room: room.roomID, roomName: model.displayName(room.roomID)) {
                     showing = false
                 }
             }

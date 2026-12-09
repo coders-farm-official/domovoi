@@ -43,6 +43,14 @@ public enum DropInStrings {
         room.replacingOccurrences(of: "_", with: " ")
     }
 
+    /// The call sheet's title: the room's name from Settings ("Bench
+    /// Room"), never its id ("bench") when a name is known (Testing 160,
+    /// K-1); the id read as words otherwise.
+    public static func title(room: String, name: String?) -> String {
+        if let name = KidsListenStrings.cleanName(name), name != room { return name }
+        return spoken(room)
+    }
+
     /// **iOS only.** The server's ring mode (`dropin_accept_mode='ring'`)
     /// sends `dropin_ringing` first and opens no audio in either direction
     /// until somebody in the room says yes on their own satellite

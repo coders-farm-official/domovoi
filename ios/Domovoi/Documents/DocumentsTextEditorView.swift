@@ -200,7 +200,9 @@ struct DocumentsTextEditorView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if retry {
                 HomeLink(FileStrings.retry) { editor?.read() }
-            } else if files.offersSave(entry) {
+            } else if files.offersSave(entry) || entry.isReceived {
+                // A file from a friend house the editor refused (409
+                // `received_item`): its raw file instead (Testing 160, FS-1).
                 // `source.rawLabel` under Android's own Unpreviewable state
                 // (`DocumentsEditor.kt:336`), offered only where it works.
                 HomeLink(FileStrings.verbSave) {

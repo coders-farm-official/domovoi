@@ -88,8 +88,12 @@ public enum KidsListenStrings {
 
     /// `listen_renew_refused`.
     public static func renewRefused(_ code: String) -> String {
-        "Not renewed. " + refusal(code)
+        let said = refusal(code)
+        return said == couldNotStart ? couldNotRenew : "Not renewed. " + said
     }
+
+    /// A renew refused with a code this phone doesn't know (Testing 160, K-4).
+    public static let couldNotRenew = "The house didn't renew listening in."
 
     // MARK: - the banner
 
@@ -115,13 +119,19 @@ public enum KidsListenStrings {
         case "log_unavailable", "unavailable": return "Try again in a moment."
         case "admin_signed_out":
             return "Your admin sign-in on this phone has ended. Sign in as admin again to listen in here."
-        default:
-            // `unauthorized`, `setup_required`, `target_offline`,
-            // `target_no_aec`, `target_busy`, `initiator_busy`, `disabled`:
-            // "as for drop-in".
+        case "unauthorized", "setup_required", "target_offline", "target_no_aec", "target_busy",
+             "initiator_busy", "disabled":
+            // "As for drop-in".
             return DropInStrings.refusal(code)
+        default:
+            // A code this phone doesn't know yet: a plain sentence, never
+            // the code itself (Testing 160, K-4).
+            return couldNotStart
         }
     }
+
+    /// A refusal whose code this phone doesn't know (Testing 160, K-4).
+    public static let couldNotStart = "The house couldn't start listening in."
 
     // MARK: - the room-mode phone (the kids' room)
 
@@ -198,10 +208,13 @@ public enum KidsListenStrings {
         case "ended": return "ended"
         case "time_limit": return "stopped after 30 minutes"
         case "not_allowed": return "stopped: no longer allowed"
+        // The room was unmarked mid-listen (server ade7e1997, Testing 160).
+        case "not_kids_room": return "stopped: no longer a kids' room"
         case "room_ended": return "the room ended it"
         case "did_not_start": return "didn't start"
         case "failed": return "failed"
-        default: return code
+        // An end this phone doesn't know yet: never the raw code (K-4).
+        default: return "ended"
         }
     }
 }
