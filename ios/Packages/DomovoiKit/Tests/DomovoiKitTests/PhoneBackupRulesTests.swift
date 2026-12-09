@@ -165,8 +165,14 @@ final class PhoneBackupRulesTests: XCTestCase {
     // MARK: - what gets a copy (T2)
 
     static func heicHead(_ brand: String = "heic") -> Data {
+        // Appended piece by piece: one long `+` chain of arrays timed out the
+        // type checker on CI's runner.
         var d = Data([0, 0, 0, 0x18])
-        d.append(contentsOf: Array("ftyp".utf8) + Array(brand.utf8) + [0, 0, 0, 0] + Array("mif1".utf8) + Array(brand.utf8))
+        d.append(contentsOf: Array("ftyp".utf8))
+        d.append(contentsOf: Array(brand.utf8))
+        d.append(contentsOf: [UInt8](repeating: 0, count: 4))
+        d.append(contentsOf: Array("mif1".utf8))
+        d.append(contentsOf: Array(brand.utf8))
         d.append(Data(repeating: 0, count: 40))
         return d
     }
@@ -179,9 +185,16 @@ final class PhoneBackupRulesTests: XCTestCase {
                 : [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
         }
         var b: [UInt8] = little ? [0x49, 0x49, 0x2A, 0] : [0x4D, 0x4D, 0, 0x2A]
-        b += u32(8) + u16(2)
-        b += u16(256) + u16(4) + u32(1) + u32(4000)
-        b += u16(50706) + u16(1) + u32(4) + [1, 6, 0, 0]
+        b += u32(8)
+        b += u16(2)
+        b += u16(256)
+        b += u16(4)
+        b += u32(1)
+        b += u32(4000)
+        b += u16(50706)
+        b += u16(1)
+        b += u32(4)
+        b += [UInt8]([1, 6, 0, 0])
         b += u32(0)
         return Data(b)
     }

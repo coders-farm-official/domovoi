@@ -327,9 +327,14 @@ public func fhChangeLine(_ change: FhChange, nowMs: Int64) -> String? {
 /// (absent, not a list, empty, or only kinds this build doesn't know).
 public func fhChangeLines(_ changes: [FhChange]?, nowMs: Int64) -> [String]? {
     guard let changes else { return nil }
-    let ordered = changes.enumerated()
-        .map { (index: $0.offset, at: fhIsoSeconds($0.element.at) ?? -1, change: $0.element) }
-        .sorted { $0.at != $1.at ? $0.at > $1.at : $0.index < $1.index }
+    typealias Row = (index: Int, at: Int64, change: FhChange)
+    let rows: [Row] = changes.enumerated().map { (pair: EnumeratedSequence<[FhChange]>.Element) -> Row in
+        (index: pair.offset, at: fhIsoSeconds(pair.element.at) ?? -1, change: pair.element)
+    }
+    let ordered: [Row] = rows.sorted { (a: Row, b: Row) -> Bool in
+        if a.at != b.at { return a.at > b.at }
+        return a.index < b.index
+    }
     let lines = ordered.compactMap { fhChangeLine($0.change, nowMs: nowMs) }.prefix(fhChangesShown)
     return lines.isEmpty ? nil : Array(lines)
 }
