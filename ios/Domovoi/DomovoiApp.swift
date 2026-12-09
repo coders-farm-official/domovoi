@@ -199,6 +199,7 @@ struct DomovoiApp: App {
 /// reasons here.
 struct HouseholdRootView: View {
     let root: HouseholdRoot
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         AppShellView(model: root.model)
@@ -249,6 +250,13 @@ struct HouseholdRootView: View {
                 // Settings → Phone calendars reads the bridge from here
                 // (``PhoneCalendarsBridge``, 1.3.0).
                 .environment(root.calendars)
+                // Calls (1.6.0): the call on the app's own screen, Settings'
+                // card, and the ringing line kept while the app runs.
+                .environment(root.calls.model)
+                .safeAreaInset(edge: .bottom, spacing: 0) { CallsCallCard(calls: root.calls.model) }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    root.calls.scene(active: phase == .active, background: phase == .background)
+                }
     }
 }
 

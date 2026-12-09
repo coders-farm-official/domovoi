@@ -57,6 +57,11 @@ public enum DeviceKeyRoutes {
         "/api/away",
         // Claim approval (1.5.0): an approver's answer is proven by its key.
         "/api/claim-requests",
+        // Calls (1.6.0): the ring key and the person's own choices are proven
+        // by the device key, and so are the core's call sockets (the ringing
+        // line and a call's audio; ``DomovoiClient/webSocketUpgrade(_:)``).
+        "/api/calls",
+        "/v1/calls",
     ]
 
     /// The person-scoped reads claim approval proves by the device key:

@@ -304,10 +304,19 @@ public final class DomovoiClient: Sendable {
     /// gate: not in room mode, only the active server itself (its exact
     /// scheme, host and port: never the drop-in socket's other port), only a
     /// key route, and the key THAT server issued. Nil: none goes.
-    func deviceKeyCandidate(for url: ServerURL, path: String) -> String? {
+    ///
+    /// One exception (calls, 1.6.0): an upgrade the app built to the call
+    /// sockets (`/v1/calls/…`), which the core serves on its own port and
+    /// refuses without the device key, may carry it to the active server's
+    /// HOST on another port — the token's own rule for an upgrade
+    /// (``TokenScope/admits(_:_:wsUpgrade:)``), narrowed to those paths.
+    func deviceKeyCandidate(for url: ServerURL, path: String, wsUpgrade: Bool = false) -> String? {
         if lock.roomModeActive { return nil }
         let raw = book.activeServer()
-        guard let base = TokenScope.baseOf(raw), TokenScope.sameServer(base, url) else { return nil }
+        let callSocket = wsUpgrade && (path == "/v1/calls" || path.hasPrefix("/v1/calls/"))
+        guard let base = TokenScope.baseOf(raw),
+              TokenScope.sameServer(base, url) || (callSocket && TokenScope.sameHost(base, url))
+        else { return nil }
         guard DeviceKeyRoutes.carries(path) else { return nil }
         // A claim ask's own calls present the INACTIVE key it was handed
         // (``presenting(pendingKey:under:_:)``), in place of the active one,
@@ -1047,7 +1056,7 @@ public final class DomovoiClient: Sendable {
             // The state socket's device key (1.5.0): with the token, or for an
             // unpaired phone once the server has proved itself; decided at
             // every connect, like the token.
-            guard let key = deviceKeyCandidate(for: parsed, path: target.path) else { return nil }
+            guard let key = deviceKeyCandidate(for: parsed, path: target.path, wsUpgrade: true) else { return nil }
             switch outcome {
             case .send: return key
             case .bare:
