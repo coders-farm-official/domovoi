@@ -137,8 +137,12 @@ def plan_change(before: Wanted | None, after: Wanted) -> str:
         return "stop" if before is not None and before.run else "none"
     if before is None or not before.run:
         return "start"
-    if (before.main_onion != after.main_onion or before.pairing_onion != after.pairing_onion
-            or before.away_onion != after.away_onion):
+    # The main and away onions coming or going are a restart (an onion with
+    # no authorized clients is open, S1). The pairing onion is open on
+    # purpose, so it comes and goes by reload (Testing r23: every friend
+    # file made, used or withdrawn restarted Tor, and the house's onion was
+    # unreachable for a while after).
+    if before.main_onion != after.main_onion or before.away_onion != after.away_onion:
         return "restart"
     if before.disguise != after.disguise:
         return "restart"

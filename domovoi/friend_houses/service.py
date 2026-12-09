@@ -625,6 +625,8 @@ async def _reconcile() -> None:
         if action == "start":
             await rt.start(data=folder.data, run=folder.run)
         elif action == "restart":
+            log.info("Friend Houses: restarting its private connection (%s)",
+                     "a new address" if new_address else "an onion added or changed")
             await rt.restart()
         elif action == "reload":
             wait = RELOAD_MIN_INTERVAL_SEC - (time.monotonic() - _STATE["last_reload"])
@@ -1538,7 +1540,7 @@ async def _tor_watch() -> None:
 #: Notices waiting for a word are checked against their 24 hours this
 #: often (Testing r21: at the 5-minute retry pass a row outlived its cutoff
 #: by up to 5 minutes; the listener refuses the house at the cutoff itself).
-WORD_WAIT_SWEEP_SEC = 60.0
+WORD_WAIT_SWEEP_SEC = 30.0
 
 
 async def _word_wait_loop() -> None:
@@ -1548,8 +1550,12 @@ async def _word_wait_loop() -> None:
         await asyncio.sleep(WORD_WAIT_SWEEP_SEC)
         try:
             await goodbye.end_waits()
-        except Exception:  # noqa: BLE001 — next minute
-            log.exception("Friend Houses: ending waits for a word failed")
+            # Notices due now: a first try that timed out on a fresh
+            # friendship goes again at +30 s and +90 s, not at the next
+            # 5-minute pass (Testing r23: 143-215 s).
+            await goodbye.deliver()
+        except Exception:  # noqa: BLE001 — next pass
+            log.exception("Friend Houses: removal notices' pass failed")
 
 
 async def _retry_loop() -> None:

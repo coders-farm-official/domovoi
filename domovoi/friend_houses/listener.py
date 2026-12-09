@@ -328,7 +328,25 @@ class State:
         return cache.value
 
     def peers(self) -> dict[bytes, Peer]:
-        return self._reload(FRIENDS_FILE, self._friends, _read_friends)
+        before = self._friends.value
+        now = self._reload(FRIENDS_FILE, self._friends, _read_friends)
+        if now is not before:
+            self._forget_changed_caps(before or {}, now)
+        return now
+
+    def _forget_changed_caps(self, before: dict[bytes, Peer], now: dict[bytes, Peer]) -> None:
+        """A house whose entry changed (removed, asked again, friends again,
+        leaving) starts a new CAPS record: its first CAPS in the new state is
+        always reported (Testing r23: the last CAPS of an ended friendship,
+        remembered per house, kept a re-friended house's first CAPS from
+        core while the PING was still answered, so the sender counted it
+        delivered)."""
+        old = {p.friend.house_key: p for p in before.values()}
+        new = {p.friend.house_key: p for p in now.values()}
+        for house in set(old) | set(new):
+            if old.get(house) != new.get(house):
+                self._caps_reported.pop(house, None)
+                self._caps_times.pop(house, None)
 
     def friends(self) -> dict[bytes, fs.Friend]:
         """Current friends only (not pending, not leaving)."""

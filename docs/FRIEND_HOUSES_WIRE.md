@@ -227,8 +227,17 @@ this house's last went out more than 10 minutes before, so a house waiting
 for a word gets it. A notice that can't reach the house is given up after
 3 unreachable tries in a row once it went out (its ack lost: the house
 most likely applied it and no longer lets this one in), or after 6 when it
-never went (the two houses removed each other, or the house stays away),
-logged once.
+never went (the house stays away), or after 3 tries in a row refused at
+the handshake (its listener no longer knows this house: it removed this
+one too), logged once. A first try that fails goes again after 30 s and
+90 s, then every 5 minutes doubling to 6 hours. A notice past its seven
+days is dropped with one log line. Every row that goes takes its Tor key
+with it (a reconcile).
+
+The listener remembers each house's last reported `CAPS` (a repeat is
+reported within 12 an hour); that memory is forgotten whenever the house's
+entry in `friends.json` changes (removed, asked again, friends again,
+leaving), so a new friendship's first `CAPS` always reaches the core.
 
 A friend request from a house that is a current friend here, on a friend
 file still open here and with another code than the friendship's, is a
