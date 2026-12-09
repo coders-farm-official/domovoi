@@ -52,6 +52,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.backup.ApiBackupHouse
@@ -66,9 +68,10 @@ import com.domovoi.app.backup.FolderKind
 import com.domovoi.app.backup.PhoneBackupJobs
 import com.domovoi.app.backup.RefusalKind
 import com.domovoi.app.backup.copyUnavailable
+import com.domovoi.app.backup.MediaAccess
 import com.domovoi.app.backup.hasMediaLocation
-import com.domovoi.app.backup.hasMediaRead
 import com.domovoi.app.backup.heifDecoderPresent
+import com.domovoi.app.backup.mediaAccess
 import com.domovoi.app.backup.mediaLocationMatters
 import com.domovoi.app.backup.mediaReadPermissions
 import com.domovoi.app.backup.pendingOf
@@ -91,7 +94,9 @@ import java.io.IOException
  * it says why (the house's own words for no_owner and shared_screen).
  * Before the first backup it shows where files go (Pictures, and Videos
  * for videos), that the household sees them, the house's and the phone's
- * space, what there is to back up, and the limit used and left. There is
+ * space, what there is to back up, and the limit used and left. When
+ * Android 14+ lets the app see only the photos the person selected, the
+ * folders card says only those are backed up, with "change selection". There is
  * no "free up space": deleting on the phone never removes anything from
  * the house.
  */
@@ -151,6 +156,11 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
         }
     }
     val report = remember(base, infos, reload) { if (base.isBlank()) null else store.report(base) }
+    // Photo access, read again whenever the app comes back (the person may
+    // have changed it in Android's settings) and after each prompt.
+    var mediaTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { mediaTick++ }
+    val access = remember(mediaTick) { mediaAccess(ctx) }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -179,8 +189,14 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
                         Notice("Couldn't read the backup's state", v.detail) { TextButton(onClick = { reload++ }) { Text("try again") } }
                     }
                     is HouseView.Ready -> {
-                        item { FoldersCard(settings.folders, onChange = { folders -> store.update { it.copy(folders = folders) } }) }
-                        item { SummaryCard(v.status, settings.folders, base, settings.placesAsked, running) }
+                        item {
+                            FoldersCard(
+                                settings.folders, access,
+                                onAccessAsked = { mediaTick++ },
+                                onChange = { folders -> store.update { it.copy(folders = folders) } },
+                            )
+                        }
+                        item { SummaryCard(v.status, settings.folders, base, settings.placesAsked, running, access) }
                         item {
                             RunCard(
                                 started = settings.started,
@@ -231,17 +247,22 @@ private val CAMERA = BackupFolder(FolderKind.CAMERA_KEY, "Camera", FolderKind.CA
 private val SCREENSHOTS = BackupFolder(FolderKind.SCREENSHOTS_KEY, "Screenshots", FolderKind.SCREENSHOTS)
 
 @Composable
-private fun FoldersCard(folders: List<BackupFolder>, onChange: (List<BackupFolder>) -> Unit) {
+internal fun FoldersCard(
+    folders: List<BackupFolder>,
+    access: MediaAccess,
+    onAccessAsked: () -> Unit,
+    onChange: (List<BackupFolder>) -> Unit,
+) {
     val ctx = LocalContext.current
     val toast = LocalToast.current
     var pendingPreset by remember { mutableStateOf<BackupFolder?>(null) }
-    var mediaTick by remember { mutableIntStateOf(0) }
-    val mediaAllowed = remember(mediaTick) { hasMediaRead(ctx) }
-    val askMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        mediaTick++
+    val askMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        onAccessAsked()
         val preset = pendingPreset
         pendingPreset = null
-        if (preset != null && result.values.all { it }) onChange(folders + preset)
+        // Every photo, or only the selected ones (Android 14+): either way
+        // the folder can be backed up; the card says which.
+        if (preset != null && mediaAccess(ctx) != MediaAccess.NONE) onChange(folders + preset)
         else if (preset != null) toast("allow photos and videos to back up ${preset.label}")
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -256,7 +277,7 @@ private fun FoldersCard(folders: List<BackupFolder>, onChange: (List<BackupFolde
     fun toggle(preset: BackupFolder, on: Boolean) {
         if (!on) {
             onChange(folders.filterNot { it.key == preset.key })
-        } else if (hasMediaRead(ctx)) {
+        } else if (mediaAccess(ctx) != MediaAccess.NONE) {
             onChange(folders + preset)
         } else {
             pendingPreset = preset
@@ -279,11 +300,16 @@ private fun FoldersCard(folders: List<BackupFolder>, onChange: (List<BackupFolde
                 )
             }
         }
-        if (!mediaAllowed && folders.any { it.kind != FolderKind.PICKED }) {
-            Text(
-                "Allow photos and videos for Domovoi to back up Camera and Screenshots.",
-                style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.warn,
-            )
+        BackupWords.mediaLine(access, folders.any { it.kind != FolderKind.PICKED })?.let { line ->
+            Text(line, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.warn)
+            // Asking again shows Android's choice again: allow all, or
+            // another selection (Android 14+).
+            TextButton(onClick = { askMedia.launch(mediaReadPermissions()) }) {
+                Text(
+                    if (access == MediaAccess.SELECTED) BackupWords.CHANGE_SELECTION else "allow access",
+                    color = Domovoi.colors.brand,
+                )
+            }
         }
         folders.filter { it.kind == FolderKind.PICKED }.forEach { f ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -316,13 +342,21 @@ private fun pickedFolder(ctx: Context, tree: Uri): BackupFolder? {
 // ── before the backup ───────────────────────────────────────────────────
 
 @Composable
-private fun SummaryCard(status: BackupStatus, folders: List<BackupFolder>, server: String, placesAsked: Boolean, running: Boolean) {
+private fun SummaryCard(
+    status: BackupStatus,
+    folders: List<BackupFolder>,
+    server: String,
+    placesAsked: Boolean,
+    running: Boolean,
+    access: MediaAccess,
+) {
     val ctx = LocalContext.current
     val store = remember { PhoneBackupJobs.store(ctx) }
     val makesCopies = remember { copyUnavailable(Build.VERSION.SDK_INT, heifDecoderPresent()) == null }
-    // What there is to back up: read off the phone, against what the ledger knows.
+    // What there is to back up: read off the phone, against what the ledger
+    // knows (only the selected photos, when that is all the app may see).
     var toBackUp by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(folders, running, server) {
+    LaunchedEffect(folders, running, server, access) {
         toBackUp = null
         if (folders.isEmpty()) {
             toBackUp = "Choose a folder first"
