@@ -48,7 +48,25 @@ data class FileEntry(
     val mtime: Double? = null,
     val kind: String = "other",
     @SerialName("locked_by") val lockedBy: String? = null,
+    /** 1.6.0: the friend house this file came from (it is marked as
+     *  received: "Make my own copy", never "Send to a friend"), or null. */
+    @SerialName("from_friend") val fromFriend: String? = null,
+    /** Its program flag's line ("A program: …"), or null. */
+    @SerialName("flag_text") val flagText: String? = null,
 )
+
+/** The received badge's words (the web's FilesFromFriend): "From The
+ *  Smiths", and the flag line when there is one; null for this house's
+ *  own files. */
+internal fun receivedBadge(e: FileEntry): String? {
+    val from = e.fromFriend?.takeIf { it.isNotBlank() } ?: return null
+    return com.domovoi.app.friendhouses.FhShareWords.from(from) + (e.flagText?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
+}
+
+/** "Make my own copy" on a row: a received server file (not a folder), and
+ *  only where this phone may write here (the web's `canWrite`). */
+internal fun offersOwnCopy(e: FileEntry, onPhone: Boolean, canWrite: Boolean): Boolean =
+    !onPhone && !e.isDir && !e.fromFriend.isNullOrBlank() && canWrite
 
 @Serializable
 data class FileBrowse(

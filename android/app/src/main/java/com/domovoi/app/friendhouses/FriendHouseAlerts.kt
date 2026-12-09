@@ -28,6 +28,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 // when that changed, the inbox, then the new messages of the conversations
 // whose friend asked for more than the inbox.
 //
+// Photos and files from friend houses (1.6.0) ride the same tick: the
+// status's `shares_unread` total, and only when it changed, GET
+// /api/friend-houses/shares/events; one notification per offer waiting or
+// share arrived that this phone hasn't notified yet, saying the event's
+// `text` and nothing else (an event never carries a note, a file name or
+// a photo). The tick never posts /shares/seen: an arrival is seen when
+// someone opens the Shares list (FriendSharesTab), as on the web.
+//
 // Nothing here logs a name, a title or a message: only counts and the
 // tick's outcome ([FhTick]).
 // ---------------------------------------------------------------------------
@@ -47,6 +55,9 @@ data class FhNote(
     val text: String?,
     val count: Int,
     val newestId: Long,
+    /** A share's notification (photos or files), not a conversation's:
+     *  [house] is then `share:<id>` ([FhNotify.shareTag]). */
+    val share: Boolean = false,
 )
 
 object FhNotify {
@@ -112,6 +123,20 @@ object FhNotify {
             else -> null
         }
     }
+
+    /** The title of every share notification. */
+    const val SHARE_TITLE = "Friend houses"
+
+    /** The tag part of a share's notification, in place of a house key. */
+    fun shareTag(id: String): String = "share:$id"
+
+    /** A share event's notification: its `text` only, cleaned and cut;
+     *  null for a kind this build can't say, or no words. */
+    fun noteForShare(e: FhShareEvent): FhNote? {
+        if (e.kind !in FH_SHARE_EVENT_KINDS || !FhSharePaths.isShareId(e.id)) return null
+        val text = cut(cleanText(e.text).replace('\n', ' ')).ifEmpty { return null }
+        return FhNote(shareTag(e.id), SHARE_TITLE, text, count = 1, newestId = 0, share = true)
+    }
 }
 
 /** Where the notifications go. The Android one is [FriendHouseNotifier]. */
@@ -126,8 +151,15 @@ interface FhSink {
 }
 
 /** What the tick remembers per server between runs: the unread total it
- *  last saw, and each conversation's newest message id it has dealt with. */
-data class FhSeen(val unread: Int = 0, val lastIds: Map<String, Long> = emptyMap())
+ *  last saw, and each conversation's newest message id it has dealt with;
+ *  and for shares, the `shares_unread` total it last saw (null: none yet,
+ *  a server before shares) and the share events it has notified. */
+data class FhSeen(
+    val unread: Int = 0,
+    val lastIds: Map<String, Long> = emptyMap(),
+    val sharesTotal: Int? = null,
+    val shareIds: Set<String> = emptySet(),
+)
 
 interface FhSeenStore {
     suspend fun read(serverKey: String): FhSeen?
@@ -173,6 +205,8 @@ class FriendHouseAlerts(
     private val budgetMs: Long = SYNC_BUDGET_MS,
     /** Never handed a name, a title or a message. */
     private val log: (String) -> Unit = {},
+    /** The share events' read (1.6.0); null: no share notifications. */
+    private val shareApi: FriendSharesApi? = null,
 ) {
     /** The background sync's tick. Never throws. */
     suspend fun backgroundTick(onLan: Boolean): FhTick {
@@ -207,20 +241,33 @@ class FriendHouseAlerts(
         val key = serverKey(server)
         val seen = store.read(key)
         val unread = status.unread.coerceAtLeast(0)
+        val shares = if (shareApi != null) fhSharesUnread(status) else null
 
         if (seen == null) {
             // First look: what is already there was there before this phone
             // was asked; the badge shows it, a notification would be old news.
             val ids = if (unread > 0) api.inbox().newestFirst().associate { it.house to it.lastId } else emptyMap()
-            store.write(key, FhSeen(unread, ids))
+            store.write(key, FhSeen(unread, ids, shares?.total, shareBaseline(shares)))
             return FhTick.BASELINE
         }
-        if (unread == seen.unread) return FhTick.QUIET
+        val (afterMessages, messagesPosted) = messages(key, seen, unread)
+        val (next, sharesPosted) = shares(key, afterMessages, shares)
+        if (next != seen) store.write(key, next)
+        val posted = messagesPosted + sharesPosted
+        return if (posted > 0) FhTick.NOTIFIED else FhTick.QUIET
+    }
+
+    /** The share events already there at a first look: never notified. */
+    private suspend fun shareBaseline(shares: FhSharesUnread?): Set<String> =
+        if (shareApi != null && shares != null && shares.total > 0) shareApi.events().events.map { it.id }.toSet() else emptySet()
+
+    /** The messages' part: what to remember next, and how many were posted. */
+    private suspend fun messages(key: String, seen: FhSeen, unread: Int): Pair<FhSeen, Int> {
+        if (unread == seen.unread) return seen to 0
         if (unread == 0) {
             // Everything was read (here or elsewhere): take back what is shown.
             seen.lastIds.keys.forEach { sink.withdraw(key, it) }
-            store.write(key, seen.copy(unread = 0))
-            return FhTick.QUIET
+            return seen.copy(unread = 0) to 0
         }
 
         val inbox = api.inbox().newestFirst()
@@ -242,8 +289,37 @@ class FriendHouseAlerts(
             sink.post(key, note)
             posted++
         }
-        store.write(key, FhSeen(unread, seen.lastIds + inbox.associate { it.house to it.lastId }))
         log("friend houses: ${plural(fresh.size, "conversation")} with new messages, $posted notified")
-        return if (posted > 0) FhTick.NOTIFIED else FhTick.QUIET
+        return seen.copy(unread = unread, lastIds = seen.lastIds + inbox.associate { it.house to it.lastId }) to posted
+    }
+
+    /**
+     * The shares' part: only when the status's total moved, the events; a
+     * notification for each one not notified before, and the notifications
+     * of those that left (answered, seen, ended) taken back. A server
+     * before shares ([shares] null) changes nothing; the first total this
+     * phone sees is a baseline, like the first look.
+     */
+    private suspend fun shares(key: String, seen: FhSeen, shares: FhSharesUnread?): Pair<FhSeen, Int> {
+        val read = shareApi
+        if (shares == null || read == null) return seen to 0
+        if (seen.sharesTotal == null) return seen.copy(sharesTotal = shares.total, shareIds = shareBaseline(shares)) to 0
+        if (shares.total == seen.sharesTotal) return seen to 0
+        if (shares.total == 0) {
+            seen.shareIds.forEach { sink.withdraw(key, FhNotify.shareTag(it)) }
+            return seen.copy(sharesTotal = 0, shareIds = emptySet()) to 0
+        }
+        val events = read.events().events.filter { FhSharePaths.isShareId(it.id) }
+        val now = events.map { it.id }.toSet()
+        (seen.shareIds - now).forEach { sink.withdraw(key, FhNotify.shareTag(it)) }
+        var posted = 0
+        for (e in events) {
+            if (e.id in seen.shareIds) continue
+            val note = FhNotify.noteForShare(e) ?: continue
+            sink.post(key, note)
+            posted++
+        }
+        log("friend houses: ${plural(events.size, "share")} waiting or arrived, $posted notified")
+        return seen.copy(sharesTotal = shares.total, shareIds = now) to posted
     }
 }

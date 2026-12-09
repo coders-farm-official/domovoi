@@ -102,6 +102,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
+import com.domovoi.app.friendhouses.FhShareWords
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.domovoi.app.LocalToast
 import com.domovoi.app.data.LocalMedia
 import com.domovoi.app.data.PhoneFolders
@@ -287,6 +290,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
     var imageEntry by remember { mutableStateOf<FileEntry?>(null) }
     var confirmDelete by remember { mutableStateOf<FileEntry?>(null) }
     var moveEntry by remember { mutableStateOf<FileEntry?>(null) }
+    var ownCopyEntry by remember { mutableStateOf<FileEntry?>(null) }
     var importEntry by remember { mutableStateOf<FileEntry?>(null) }
     var sendHomeEntry by remember { mutableStateOf<FileEntry?>(null) }
     var confirmForget by remember { mutableStateOf<FileLibrary?>(null) }
@@ -804,6 +808,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                                 // The web moves things by drag and drop; a phone
                                 // gets a destination picker instead (FilesMoveSheet).
                                 onMove = if (canWrite) ({ moveEntry = e }) else null,
+                                onOwnCopy = if (offersOwnCopy(e, source.onPhone, canWrite)) ({ ownCopyEntry = e }) else null,
                                 onDelete = if (editable && (source.onPhone || serverDeletes)) ({ confirmDelete = e }) else null,
                                 // Other only downloads: no printing from it.
                                 print = if (selectedId == OTHER_LIBRARY_ID) PrintOffer.None
@@ -868,6 +873,32 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                 onClose = { imageEntry = null },
             )
         }
+    }
+
+    ownCopyEntry?.let { e ->
+        // A file from a friend house (1.6.0): a deliberate copy beside it,
+        // with no received mark, so it can be sent like the person's own.
+        ConfirmDialog(
+            title = "${FhShareWords.OWN_COPY}?",
+            body = FhShareWords.FILE_OWN_COPY,
+            confirmLabel = FhShareWords.OWN_COPY,
+            onConfirm = {
+                ownCopyEntry = null
+                val lib = selectedId ?: return@ConfirmDialog
+                scope.launch {
+                    try {
+                        app.friendHouses.shares.ownFileCopy(lib, e.rel, app.prefs.deviceId)
+                        toast(FhShareWords.FILE_OWN_COPY_DONE)
+                        pager.reload()
+                    } catch (x: kotlinx.coroutines.CancellationException) {
+                        throw x
+                    } catch (x: Exception) {
+                        toast(failureText("Making your own copy", x))
+                    }
+                }
+            },
+            onDismiss = { ownCopyEntry = null },
+        )
     }
 
     confirmDelete?.let { e ->
@@ -1131,6 +1162,8 @@ private fun FileRow(
     onSendHome: (() -> Unit)?,
     onMove: (() -> Unit)?,
     onDelete: (() -> Unit)?,
+    /** "Make my own copy" of a file from a friend house (1.6.0). */
+    onOwnCopy: (() -> Unit)? = null,
     /** Set in "your device" mode: [onSendHome] is the Upload item, in this state. */
     upload: UploadButtonState? = null,
     /** The server's Print for this file: a menu item, a "save as PDF first" line, or nothing. */
@@ -1184,6 +1217,13 @@ private fun FileRow(
                     Spacer(Modifier.height(2.dp))
                     Pill("editing in $it", Tone.Warn)
                 }
+                // Received from a friend house: "From <friend>" and its flag.
+                // Another house's words for nothing here: the name is this
+                // house's for the friend, the flag the server's line.
+                receivedBadge(entry)?.let {
+                    Spacer(Modifier.height(2.dp))
+                    Pill(it, Tone.Idle, modifier = Modifier.semantics { contentDescription = "$it. ${FhShareWords.FILE_RECEIVED_TIP}" })
+                }
             }
             // An upload in flight shows its progress in the row (a status,
             // not a button); starting one is in the menu.
@@ -1221,6 +1261,7 @@ private fun FileRow(
                     }
                     onImport?.let { item("Import into a library", Icons.Filled.ContentCopy, onClick = it) }
                     onMove?.let { item("Move", Icons.AutoMirrored.Filled.DriveFileMove, onClick = it) }
+                    onOwnCopy?.let { item(FhShareWords.OWN_COPY, Icons.Filled.ContentCopy, onClick = it) }
                     when (print) {
                         PrintOffer.Print -> item("Print", Icons.Outlined.Print, onClick = onPrint)
                         is PrintOffer.PdfFirst -> Text(

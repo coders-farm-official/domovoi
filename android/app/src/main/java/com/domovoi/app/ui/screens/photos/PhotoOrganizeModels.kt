@@ -77,7 +77,20 @@ internal data class PhotoAlbum(
     val can_change_items: Boolean = false,
     val mine: Boolean = false,
     val cover: PhotoCover? = null,
+    /** 1.6.0: the friend house whose album this one follows (its photos
+     *  come from them), or null. */
+    val follows: AlbumFollows? = null,
 )
+
+/** An album that follows a friend house's (FRIEND-SHARES 1.1): who, and
+ *  what they call it. Another house's words: plain text. */
+@Serializable
+internal data class AlbumFollows(val friend_name: String = "", val their_title: String? = null)
+
+/** A photo received from a friend house (items/{id}/albums `received`):
+ *  from whom, and whether this phone may "Make my own copy". */
+@Serializable
+internal data class ReceivedPhoto(val friend_name: String = "", val can_copy: Boolean = false)
 
 @Serializable
 internal data class PhotoAlbums(
@@ -100,7 +113,7 @@ internal data class FavoriteAnswer(val id: Long = 0, val favorite: Boolean = fal
 
 /** GET /api/photos/items/{id}/albums. */
 @Serializable
-internal data class ItemAlbums(val id: Long = 0, val albums: List<AlbumRef> = emptyList())
+internal data class ItemAlbums(val id: Long = 0, val albums: List<AlbumRef> = emptyList(), val received: ReceivedPhoto? = null)
 
 @Serializable
 internal data class PlaceTown(val name: String = "", val count: Int = 0, val cover: PhotoCover? = null)
@@ -246,7 +259,18 @@ internal fun PhotoCover.toItem(): PhotoItem = PhotoItem(
 internal fun photosCount(n: Int): String = "${count(n)} ${if (n == 1) "photo" else "photos"}"
 
 /** An album's line under its name. */
-internal fun albumLine(a: PhotoAlbum): String = photosCount(a.count) + if (a.private) " · only me" else ""
+internal fun albumLine(a: PhotoAlbum): String =
+    photosCount(a.count) + (if (a.private) " · only me" else "") +
+        (a.follows?.let { " · " + com.domovoi.app.friendhouses.FhShareWords.from(it.friend_name) } ?: "")
+
+/** An album that follows a friend's, on its page (the web's words):
+ *  "Follows The Smiths’s album. The Smiths calls it Beach. Photos come
+ *  from them." */
+internal fun followsLine(f: AlbumFollows): String {
+    val who = f.friend_name.ifBlank { "a friend house" }
+    val calls = f.their_title?.takeIf { it.isNotBlank() }?.let { " $who calls it $it." } ?: ""
+    return "Follows $who’s album.$calls Photos come from them."
+}
 
 /** Who sees the album, under its name on its page. */
 internal fun albumWho(a: PhotoAlbum): String =

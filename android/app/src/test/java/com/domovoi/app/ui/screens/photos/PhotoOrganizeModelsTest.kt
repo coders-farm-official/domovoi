@@ -30,6 +30,25 @@ class PhotoOrganizeModelsTest {
         assertEquals(3L, page.items.single().toItem().id)
     }
 
+    /** 1.6.0: an album that follows a friend's says so ("From <friend>"
+     *  on its line, the web's words on its page), and a received photo's
+     *  mark comes with the albums it is in. */
+    @Test fun receivedAlbumsAndPhotosSayWhoTheyCameFrom() {
+        val doc = json("""{"albums":[
+            {"id":1,"name":"From The Smiths: Beach","private":false,"count":12,"can_edit":true,"can_change_items":true,
+             "mine":false,"cover":null,"follows":{"friend_name":"The Smiths","their_title":"Beach"},"shared_with":[],"shared_with_friends":[]},
+            {"id":2,"name":"Ours","count":1,"follows":null}],"can_create":true}""").decode<PhotoAlbums>()
+        val (theirs, ours) = doc.albums
+        assertEquals("12 photos · From The Smiths", albumLine(theirs))
+        assertEquals("1 photo", albumLine(ours))
+        assertEquals("Follows The Smiths’s album. The Smiths calls it Beach. Photos come from them.", followsLine(theirs.follows!!))
+        assertEquals("Follows The Smiths’s album. Photos come from them.", followsLine(AlbumFollows("The Smiths", null)))
+        val item = json("""{"id":9,"albums":[],"favorite":false,"can_like":true,
+            "received":{"friend_name":"The Smiths","can_copy":true}}""").decode<ItemAlbums>()
+        assertEquals(ReceivedPhoto("The Smiths", can_copy = true), item.received)
+        assertNull(json("""{"id":9,"albums":[],"received":null}""").decode<ItemAlbums>().received)
+    }
+
     @Test fun theMonthJumpReadsTheMonthsNewestFirst() {
         val doc = json("""{"months":[{"year":2024,"month":7,"count":312},{"year":2023,"month":12,"count":1}]}""").decode<PhotoMonths>()
         assertEquals(YearMonth.of(2024, 7), doc.months.first().yearMonth)

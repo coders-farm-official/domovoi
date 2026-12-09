@@ -371,8 +371,14 @@ internal fun SelectBar(sel: PhotoSelection, canAdd: Boolean, album: PhotoAlbum? 
     val scope = rememberCoroutineScope()
     val canRemove = album?.can_change_items == true
     val canCover = album?.can_edit == true
-    if (!canAdd && !canRemove && !canCover) return
+    // "Send to a friend" (1.6.0): only where the server says this person
+    // may share; received photos among those picked are left out and
+    // counted by the server (never sent on).
+    val available = rememberShareAvailable()
+    val canSend = available?.canShare == true && album?.follows == null
+    if (!canAdd && !canRemove && !canCover && !canSend) return
     var adding by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -389,6 +395,11 @@ internal fun SelectBar(sel: PhotoSelection, canAdd: Boolean, album: PhotoAlbum? 
         if (canAdd) {
             OutlinedButton(onClick = { adding = true }, enabled = ids.isNotEmpty() && !busy) {
                 Text("add to album", color = Domovoi.colors.fg)
+            }
+        }
+        if (canSend) {
+            OutlinedButton(onClick = { sending = true }, enabled = ids.isNotEmpty() && !busy) {
+                Text(com.domovoi.app.friendhouses.FhShareWords.SEND.lowercase(), color = Domovoi.colors.fg)
             }
         }
         if (album != null && canRemove) {
@@ -444,6 +455,16 @@ internal fun SelectBar(sel: PhotoSelection, canAdd: Boolean, album: PhotoAlbum? 
                 toast(done)
                 sel.stop()
                 onChanged()
+            }
+        }
+    }
+    val avail = available
+    if (sending && avail != null) {
+        SendToFriendDialog(sel.ids.toList(), avail) { done ->
+            sending = false
+            if (done != null) {
+                toast(done)
+                sel.stop()
             }
         }
     }
@@ -526,6 +547,7 @@ internal fun AlbumPage(
                 Text(album.name, style = MaterialTheme.typography.titleMedium, color = Domovoi.colors.fg,
                     modifier = Modifier.semantics { heading() })
                 Muted(albumWho(album))
+                album.follows?.let { Muted(followsLine(it)) }
                 if (album.can_edit) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { renaming = true }) { Text("rename", color = Domovoi.colors.fg) }
@@ -740,7 +762,23 @@ internal fun OrganizeSection(d: MediaDetails, onAlbum: (Long) -> Unit, onSimilar
     var adding by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val similar = offersSimilar(d)
-    if (d.can_like || d.can_organize || similar) {
+    // From a friend house (1.6.0)? Read once; "Send to a friend" waits for
+    // the answer, so a received photo never shows it, not even briefly.
+    var received by remember(id) { mutableStateOf<ReceivedPhoto?>(null) }
+    var receivedKnown by remember(id) { mutableStateOf(d.kind == "video") }
+    val available = rememberShareAvailable()
+    androidx.compose.runtime.LaunchedEffect(id) {
+        if (d.kind == "video") return@LaunchedEffect
+        runCatching { app.api.get(itemAlbumsPath(id)).decode<ItemAlbums>() }.getOrNull()?.let {
+            received = it.received
+            receivedKnown = true
+        }
+    }
+    val canSend = d.kind != "video" && receivedKnown &&
+        com.domovoi.app.friendhouses.fhMaySendPhoto(available, received = received != null)
+    var sending by remember { mutableStateOf(false) }
+    received?.let { ReceivedMark(id, it, onChanged) }
+    if (d.can_like || d.can_organize || similar || canSend) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (d.can_like) {
                 OutlinedButton(
@@ -773,6 +811,11 @@ internal fun OrganizeSection(d: MediaDetails, onAlbum: (Long) -> Unit, onSimilar
             }
             if (d.can_organize) OutlinedButton(onClick = { adding = true }) { Text("add to album", color = Domovoi.colors.fg) }
             if (similar) OutlinedButton(onClick = { onSimilar(id) }) { Text("more like this", color = Domovoi.colors.fg) }
+            if (canSend) {
+                OutlinedButton(onClick = { sending = true }) {
+                    Text(com.domovoi.app.friendhouses.FhShareWords.SEND.lowercase(), color = Domovoi.colors.fg)
+                }
+            }
         }
     }
     likedByLine(liked)?.let { Muted(it) }
@@ -787,6 +830,13 @@ internal fun OrganizeSection(d: MediaDetails, onAlbum: (Long) -> Unit, onSimilar
                     modifier = Modifier.clickable { onAlbum(a.id) }.padding(vertical = 2.dp),
                 )
             }
+        }
+    }
+    val avail = available
+    if (sending && avail != null) {
+        SendToFriendDialog(listOf(id), avail) { done ->
+            sending = false
+            done?.let { toast(it) }
         }
     }
     if (adding) {

@@ -339,4 +339,109 @@ class FriendHouseAlertsTest {
             }
         }
     }
+
+    // ---- photos and files (1.6.0): the share events ------------------------
+
+    private val offerId = "0a".repeat(16)
+    private val arrivedId = "1b".repeat(16)
+
+    private val withShares by lazy {
+        val client = ApiClient(baseUrlProvider = { url }, deviceTokenProvider = { "household-token-1234" })
+        FriendHouseAlerts(
+            api = FriendHousesApi(client),
+            shareApi = FriendSharesApi(client),
+            store = store,
+            sink = sink,
+            serverUrl = { url },
+            serverKey = { "k" },
+            log = { logs += it },
+        )
+    }
+
+    private fun sharesStatus(total: Int, unread: Int = 0) {
+        answers["GET /api/friend-houses"] =
+            """{"status":"on","unread":$unread,"shares_unread":{"offers":$total,"arrived":0,"total":$total}}"""
+    }
+
+    private fun events(vararg e: Pair<String, String>) {
+        answers["GET /api/friend-houses/shares/events"] = """{"events":[${e.joinToString(",") { (id, kind) ->
+            """{"kind":"$kind","id":"$id","friend_id":"f1","friend_name":${q(hostileName)},"sender_name":"Ana","count":2,
+               "album":false,"at":"2026-12-08T10:00:00+00:00","text":${q(if (kind == "share_offer") "Ana at The Smiths wants to share 2 photos" else "2 photos from The Smiths arrived")}}"""
+        }}],"unread":{"offers":0,"arrived":0,"total":${e.size}}}"""
+    }
+
+    @Test fun aShareOfferNotifiesItsTextOnceAndNoMore() = runBlocking {
+        looked()
+        store.map["k"] = FhSeen(sharesTotal = 0)
+        sharesStatus(1); events(offerId to "share_offer")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        val n = sink.posts.single()
+        assertEquals("Friend houses", n.title)
+        assertEquals("Ana at The Smiths wants to share 2 photos", n.text)
+        assertEquals("share:$offerId", n.house)
+        assertTrue(n.share)
+        assertEquals(FhSeen(sharesTotal = 1, shareIds = setOf(offerId)), store.map["k"])
+        // The same count: nothing more is asked.
+        asked.clear()
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf("GET /api/friend-houses"), asked)
+        // Another arrives: only the new one is notified.
+        sharesStatus(2); events(offerId to "share_offer", arrivedId to "share_arrived")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf("share:$offerId", "share:$arrivedId"), sink.posts.map { it.house })
+        assertEquals("2 photos from The Smiths arrived", sink.posts.last().text)
+        // The tick never marks anything seen: that is someone looking.
+        assertTrue(asked.none { it.startsWith("POST") })
+    }
+
+    @Test fun answeredOrSeenSharesTakeTheirNotificationsBack() = runBlocking {
+        looked()
+        store.map["k"] = FhSeen(sharesTotal = 2, shareIds = setOf(offerId, arrivedId))
+        sharesStatus(1); events(arrivedId to "share_arrived")
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf("share:$offerId"), sink.withdrawn.toList())
+        sharesStatus(0)
+        asked.clear()
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf("share:$offerId", "share:$arrivedId"), sink.withdrawn.toList())
+        // Nothing waits: the events aren't even asked for.
+        assertEquals(listOf("GET /api/friend-houses"), asked)
+        assertEquals(FhSeen(sharesTotal = 0), store.map["k"])
+    }
+
+    @Test fun theFirstShareCountIsABaseline() = runBlocking {
+        // A phone that looked before the server had shares (or never).
+        looked()
+        sharesStatus(1); events(offerId to "share_offer")
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertTrue(sink.posts.isEmpty())
+        assertEquals(FhSeen(sharesTotal = 1, shareIds = setOf(offerId)), store.map["k"])
+        store.map.clear()
+        assertEquals(FhTick.BASELINE, withShares.backgroundTick(onLan = true))
+        assertTrue(sink.posts.isEmpty())
+        assertEquals(FhSeen(sharesTotal = 1, shareIds = setOf(offerId)), store.map["k"])
+    }
+
+    @Test fun anOlderServerOrAnUnknownKindNotifiesNothing() = runBlocking {
+        looked()
+        status(0)
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertTrue(asked.none { it.contains("shares") })
+        store.map["k"] = FhSeen(sharesTotal = 0)
+        sharesStatus(1); events(offerId to "share_party")
+        assertEquals(FhTick.QUIET, withShares.backgroundTick(onLan = true))
+        assertTrue(sink.posts.isEmpty())
+    }
+
+    @Test fun messagesAndSharesNotifyInOneTick() = runBlocking {
+        looked()
+        store.map["k"] = FhSeen(sharesTotal = 0)
+        answers["GET /api/friend-houses"] = """{"status":"on","unread":1,"shares_unread":{"offers":1,"arrived":0,"total":1}}"""
+        inbox(Triple(smiths, 1, 12)); friends("sender"); messages(smiths, Triple(12, "unread", "x"))
+        events(offerId to "share_offer")
+        assertEquals(FhTick.NOTIFIED, withShares.backgroundTick(onLan = true))
+        assertEquals(listOf(smiths, "share:$offerId"), sink.posts.map { it.house })
+        assertEquals(FhSeen(1, mapOf(smiths to 12L), 1, setOf(offerId)), store.map["k"])
+        logs.forEach { line -> assertTrue(line, !line.contains("Smiths") && !line.contains("Ana")) }
+    }
 }
