@@ -413,11 +413,27 @@ namespace Domovoi.Windows
 
     public static class UninstallDisk
     {
-        public static DiskFate Decide(bool diskExists, bool imported, bool adopted, bool setupUndo)
+        // keepAsked: the keep-data uninstall (--keep-data) keeps, also in
+        // Setup's own undo.
+        public static DiskFate Decide(bool diskExists, bool imported, bool adopted, bool setupUndo, bool keepAsked)
         {
             if (!diskExists) return DiskFate.None;
-            if (imported || adopted) return DiskFate.Keep;
+            if (imported || adopted || keepAsked) return DiskFate.Keep;
             return setupUndo ? DiskFate.Drop : DiskFate.Keep;
+        }
+
+        // A disk DomovoiHost set aside under another name in the distro
+        // folder (Host.Import: ext4.vhdx.unregistered-<time>, a disk no
+        // import finished): it may hold a house (2026-12-08 security review:
+        // a brought-back disk whose import failed was set aside so, and
+        // deleted with C:\ProgramData\Domovoi). Always kept, by every
+        // uninstall: moved to a Domovoi-kept-<time> folder.
+        public const string SetAsidePrefix = "ext4.vhdx.unregistered-";
+
+        public static bool IsSetAside(string fileName)
+        {
+            return fileName != null && fileName.StartsWith(SetAsidePrefix, StringComparison.OrdinalIgnoreCase)
+                && fileName.Length > SetAsidePrefix.Length && fileName.IndexOfAny(new[] { '\\', '/' }) < 0;
         }
 
         // The keep-data uninstall instead of the asked "remove everything":

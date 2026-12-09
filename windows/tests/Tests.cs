@@ -1499,13 +1499,13 @@ static partial class Tests
         Run("uninstall disk: kept unless it is certainly a first install's own throwaway (2026-12-07 VM test)", delegate
         {
             // diskExists, imported, adopted, setupUndo
-            Eq(DiskFate.None, UninstallDisk.Decide(false, false, false, true), "no disk");
-            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, false), "imported");
-            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, true), "imported, Setup's undo");
-            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, false), "brought back from kept data, never imported");
-            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, true), "the undo of an install that brought kept data back");
-            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, false, false), "never imported, not Setup's undo (keep or remove everything)");
-            Eq(DiskFate.Drop, UninstallDisk.Decide(true, false, false, true), "never imported, nothing brought back, Setup's undo: the only drop");
+            Eq(DiskFate.None, UninstallDisk.Decide(false, false, false, true, false), "no disk");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, false, false), "imported");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, true, false, true, false), "imported, Setup's undo");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, false, false), "brought back from kept data, never imported");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, true, true, false), "the undo of an install that brought kept data back");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, false, false, false), "never imported, not Setup's undo (keep or remove everything)");
+            Eq(DiskFate.Drop, UninstallDisk.Decide(true, false, false, true, false), "never imported, nothing brought back, Setup's undo: the only drop");
             // The undo of an adopting install runs as keep-data, so even an
             // imported, registered distro is released, not unregistered.
             True(UninstallDisk.KeepData(false, true, true), "adopted + Setup's undo: keep data");
@@ -1516,7 +1516,7 @@ static partial class Tests
             // Setup's undo keeps the disk.
             True(UninstallDisk.Adopted(null), "no record: counts as brought back");
             True(!UninstallDisk.Adopted(FullLedger()), "a record without it: nothing brought back");
-            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: kept");
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, UninstallDisk.Adopted(null), true, false), "Setup's undo with no record: kept");
             True(UninstallDisk.KeepData(false, UninstallDisk.Adopted(null), true), "Setup's undo with no record: keep data");
         });
         Run("helper arguments: every line the uninstaller sends parses, its switches set (2026-12-08 VM test)", delegate
@@ -1536,6 +1536,71 @@ static partial class Tests
             bool threw = false;
             try { new Domovoi.Windows.Helper.Args(new[] { "adopt-kept", "--dir" }); } catch (ArgumentException) { threw = true; }
             True(threw, "--dir without a value is refused");
+        });
+        Run("uninstall disk: the keep-data uninstall keeps, also as Setup's undo (2026-12-08 review)", delegate
+        {
+            Eq(DiskFate.Keep, UninstallDisk.Decide(true, false, false, true, true), "--keep-data --setup-undo: kept");
+            Eq(DiskFate.Drop, UninstallDisk.Decide(true, false, false, true, false), "--setup-undo alone, nothing brought back: the only drop");
+        });
+        Run("set-aside disks: the names DomovoiHost gives them, and nothing else", delegate
+        {
+            True(UninstallDisk.IsSetAside("ext4.vhdx.unregistered-20261208120000"), "a set-aside disk");
+            True(UninstallDisk.IsSetAside("EXT4.VHDX.UNREGISTERED-1"), "any case");
+            True(!UninstallDisk.IsSetAside("ext4.vhdx"), "the disk itself");
+            True(!UninstallDisk.IsSetAside("ext4.vhdx.unregistered-"), "no time");
+            True(!UninstallDisk.IsSetAside("swap.vhdx"), "another file");
+            True(!UninstallDisk.IsSetAside(null), "nothing");
+        });
+        Run("kept import: Setup run again carries on from a brought-back disk; DomovoiHost never sets it aside (2026-12-08 review)", delegate
+        {
+            // InPlace(asked, adopted, diskExists, imported)
+            True(KeptImport.InPlace(true, false, true, false), "asked");
+            True(KeptImport.InPlace(false, true, true, false), "the record says brought back, the disk waits, not imported: in place");
+            True(!KeptImport.InPlace(false, true, true, true), "already imported: a plain repair");
+            True(!KeptImport.InPlace(false, true, false, false), "no disk");
+            True(!KeptImport.InPlace(false, false, true, false), "nothing brought back");
+            // WithDisk(diskExists, importedBefore, importInPlace, keptDisk)
+            Eq(LeftDisk.Import, KeptImport.WithDisk(false, false, false, false), "nothing there: import");
+            Eq(LeftDisk.ImportInPlace, KeptImport.WithDisk(true, false, true, true), "brought back: in place");
+            Eq(LeftDisk.Refuse, KeptImport.WithDisk(true, false, false, true), "brought back but the job says import: refuse, never set aside");
+            Eq(LeftDisk.Refuse, KeptImport.WithDisk(true, true, false, false), "imported before: refuse");
+            Eq(LeftDisk.Refuse, KeptImport.WithDisk(true, true, false, true), "imported before, brought back: refuse");
+            Eq(LeftDisk.SetAside, KeptImport.WithDisk(true, false, false, false), "a fresh import's own disk, killed midway: set aside");
+            var job = new HostJob();
+            job.Image = "i"; job.Provision = "p"; job.WslConfig = "w";
+            job.ImageSha256 = new string('a', 64); job.ProvisionSha256 = new string('b', 64);
+            job.KeptDisk = true;
+            True(HostJob.FromJson(Json.ParseObject(Json.Serialize(job.ToJson()))).KeptDisk, "kept_disk through job.json");
+            job.KeptDisk = false;
+            True(!job.ToJson().ContainsKey("kept_disk") && !HostJob.FromJson(Json.ParseObject(Json.Serialize(job.ToJson()))).KeptDisk, "absent: false");
+        });
+        Run("kept folders: a known house first, never a half-finished import ahead of an older real one", delegate
+        {
+            True(KeptName.Household(null), "no kept.json (before 1.5.1, only imported disks were kept): a house");
+            True(KeptName.Household(KeptName.Note(true, "imported", false)), "imported");
+            True(!KeptName.Household(KeptName.Note(false, "never imported", false)), "maybe half-finished");
+            True(KeptName.Household("not json"), "unreadable: a house (keep it first)");
+            Eq(0, KeptName.Rank(KeptName.Note(true, "set aside by DomovoiHost", true)), "a set-aside house");
+            Eq(1, KeptName.Rank(KeptName.Note(true, "imported", false)), "a house");
+            Eq(1, KeptName.Rank(null), "from before 1.5.1");
+            Eq(2, KeptName.Rank(KeptName.Note(false, "set aside by DomovoiHost", true)), "set aside, not known to be a house");
+            var order = KeptName.Order(new[]
+            {
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261201-100000", 1),
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-100000", 2),
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261205-100000", 1),
+            });
+            SeqEq(new[] { @"C:\ProgramData\Domovoi-kept-20261205-100000", @"C:\ProgramData\Domovoi-kept-20261201-100000", @"C:\ProgramData\Domovoi-kept-20261208-100000" },
+                order, "houses newest first, then the rest");
+            // A PC the old fault hit: one uninstall keeps the brought-back
+            // house DomovoiHost set aside (first, so the older name) and the
+            // empty house it imported after (newer). The set-aside one wins.
+            var hit = KeptName.Order(new[]
+            {
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-120000", KeptName.Rank(KeptName.Note(true, "set aside by DomovoiHost (ext4.vhdx.unregistered-1)", true))),
+                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-120001", KeptName.Rank(KeptName.Note(true, "imported", false))),
+            });
+            Eq(@"C:\ProgramData\Domovoi-kept-20261208-120000", hit[0], "the set-aside house is offered first");
         });
         Run("install record: adopted_kept survives a round trip, and an old record has none", delegate
         {

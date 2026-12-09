@@ -31,6 +31,7 @@ using System.Globalization;
 using System.IO;
 using System.Security.Principal;
 using System.ServiceProcess;
+using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -134,7 +135,7 @@ namespace Domovoi.Windows.Helper
             catch (IOException) { }
             catch (InvalidOperationException) { }
             bool imported = st != null && Json.Bool(st, "imported") == true;
-            DiskFate fate = UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo);
+            DiskFate fate = UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo, keep);
             o.LogOnly("the distro's disk: imported " + (imported ? "yes" : "no") + ", brought back from kept data " + (UninstallKeptDisk.Adopted ? "yes" : "no")
                 + ", Setup's undo " + (UninstallKeptDisk.SetupUndo ? "yes" : "no") + ": " + (fate == DiskFate.Drop ? "goes" : "kept"));
             if (fate == DiskFate.Drop)
@@ -142,10 +143,8 @@ namespace Domovoi.Windows.Helper
                 o.Say(Paths.DistroDisk + " was never imported and is this first install's own (Setup's undo, nothing brought back); it goes with " + Paths.ProgramData);
                 return null;
             }
-            string dir = Paths.ProgramData + "-kept-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-            Folders.CreateAdminOnly(dir);
-            string dest = Path.Combine(dir, "ext4.vhdx");
-            File.Move(Paths.DistroDisk, dest);
+            string dest = MoveToKept(Paths.DistroDisk, imported || UninstallKeptDisk.Adopted,
+                imported ? "imported" : UninstallKeptDisk.Adopted ? "brought back from kept data" : "never imported", false);
             string note = keep
                 ? "Your Domovoi data was kept, as you asked: its disk (the database, settings and the server's identity) is in "
                     + dest + ". Install Domovoi again and Setup offers to use it, so your rooms reconnect by themselves. Only administrators can open that folder; delete it if you won't install Domovoi again."
@@ -153,6 +152,50 @@ namespace Domovoi.Windows.Helper
                     + dest + ". Only administrators can open that folder; delete it when you no longer need it.";
             notes.Add(note);
             o.Say(note);
+            return null;
+        }
+
+        // A new Domovoi-kept-<time> folder (administrators only; the next
+        // free second, so two disks of one uninstall don't meet) holding the
+        // disk as ext4.vhdx, with kept.json saying whether it is known to
+        // hold a house. Returns the disk's new path.
+        static string MoveToKept(string disk, bool household, string why, bool setAside)
+        {
+            DateTime t = DateTime.Now;
+            string dir = null;
+            for (int i = 0; i < 120; i++, t = t.AddSeconds(1))
+            {
+                string d = Paths.KeptPrefix + t.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+                if (!Directory.Exists(d) && !File.Exists(d)) { dir = d; break; }
+            }
+            if (dir == null) throw new InvalidOperationException("no free name for a kept folder");
+            Folders.CreateAdminOnly(dir);
+            string dest = Path.Combine(dir, "ext4.vhdx");
+            File.Move(disk, dest);
+            File.WriteAllText(Path.Combine(dir, KeptName.NoteName), KeptName.Note(household, why, setAside), new UTF8Encoding(false));
+            return dest;
+        }
+
+        // Every disk DomovoiHost set aside in the distro folder
+        // (UninstallDisk.IsSetAside), before C:\ProgramData\Domovoi goes:
+        // each to a kept folder of its own, by every uninstall (it may hold
+        // a house; when in doubt, keep). Brought back from kept data per the
+        // install record: known to be a house; otherwise maybe a half-finished
+        // import (Setup then offers it after any real one).
+        static string KeepSetAsideDisks(List<string> notes, Output o)
+        {
+            if (!Directory.Exists(Paths.Distro)) return null;
+            if (Folders.IsReparse(Paths.Distro)) throw new InvalidOperationException(Paths.Distro + " is a link; not moving or deleting anything through it");
+            foreach (string f in Directory.GetFiles(Paths.Distro))
+            {
+                if (!UninstallDisk.IsSetAside(Path.GetFileName(f))) continue;
+                if ((File.GetAttributes(f) & FileAttributes.ReparsePoint) != 0) { o.LogOnly("not keeping " + f + ": a link"); continue; }
+                string dest = MoveToKept(f, UninstallKeptDisk.Adopted, "set aside by DomovoiHost (" + Path.GetFileName(f) + ")", true);
+                string note = "A Domovoi disk that was set aside (" + Path.GetFileName(f) + ") was kept: it may hold your database, settings and the server's identity. It is in "
+                    + dest + ". Install Domovoi again and Setup can use it. Only administrators can open that folder; delete it when you no longer need it.";
+                notes.Add(note);
+                o.Say(note);
+            }
             return null;
         }
 
@@ -300,7 +343,7 @@ namespace Domovoi.Windows.Helper
                     return null;
 
                 case UninstallKind.DeleteProgramData:
-                    return KeepOrDropDisk(notes, o, keep) ?? DeleteProgramData(ledger != null ? ledger.AccountSid : null, atRestart, o);
+                    return KeepSetAsideDisks(notes, o) ?? KeepOrDropDisk(notes, o, keep) ?? DeleteProgramData(ledger != null ? ledger.AccountSid : null, atRestart, o);
 
                 case UninstallKind.RemoveRunOnce:
                     using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))

@@ -1201,17 +1201,54 @@ def test_kept_data_brought_back_is_never_deleted():
     assert "return record == null || record.AdoptedKept;" in adopted
     disk = uninstall[uninstall.index("static string KeepOrDropDisk("):]
     disk = disk[: disk.index("\n        }\n")]
-    assert "UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo)" in disk
+    assert "UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo, keep)" in disk
     assert 'Json.Bool(st, "imported") != true' not in disk
     program = (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
     assert 'Uninstall.Run(o, dry, a.Flag("--keep-data"), a.Flag("--setup-undo"))' in program
     plan = (WIN / "common" / "UninstallPlan.cs").read_text(encoding="ascii")
     decide = plan[plan.index("public static DiskFate Decide("):]
     decide = decide[: decide.index("\n        }\n")]
-    assert "if (imported || adopted) return DiskFate.Keep;" in decide and "return setupUndo ? DiskFate.Drop : DiskFate.Keep;" in decide
+    assert "if (imported || adopted || keepAsked) return DiskFate.Keep;" in decide and "return setupUndo ? DiskFate.Drop : DiskFate.Keep;" in decide
     # The uninstaller passes --setup-undo only for Setup's own undo.
     step = _pascal_block(s, "procedure CurUninstallStepChanged")
     assert "if ExpandConstant('{param:setupundo|0}') = '1' then\n      Params := Params + ' --setup-undo';" in step
+
+
+def test_a_brought_back_disk_is_never_replaced_or_deleted():
+    """Security review 2026-12-08: a brought-back disk whose import failed;
+    Setup run again wrote the job without --import-in-place (its kept
+    folder was gone), DomovoiHost set the disk aside as a half-finished
+    import and imported a fresh, empty house, and any uninstall then
+    deleted the set-aside disk with C:\\ProgramData\\Domovoi. The decisions
+    (KeptImport, UninstallDisk) are unit-tested in windows/tests/Tests.cs;
+    this checks they are the ones used."""
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    job = steps[steps.index("public static void WriteJob("):]
+    assert "bool inPlace = KeptImport.InPlace(importInPlace, l.AdoptedKept, File.Exists(Paths.DistroDisk), hostImported);" in job
+    assert job.index("importInPlace = inPlace;") < job.index("job.ImportInPlace = importInPlace;")
+    assert "job.KeptDisk = l.AdoptedKept;" in job and "old.KeptDisk == job.KeptDisk" in job
+    host = (WIN / "host" / "Host.cs").read_text(encoding="ascii")
+    imp = host[host.index("        bool Import(HostJob job)"):]
+    imp = imp[: imp.index("\n        }\n")]
+    assert "LeftDisk what = KeptImport.WithDisk(exists, before, job.ImportInPlace, kept);" in imp
+    assert "bool kept = job.KeptDisk || (exists && !before && !job.ImportInPlace && Ledger.RecordSaysAdoptedKept());" in imp
+    # The disk is set aside only on SetAside, and Refuse comes before it.
+    assert imp.index("if (what == LeftDisk.Refuse)") < imp.index("if (what == LeftDisk.SetAside)") < imp.index("File.Move(vhd, aside)")
+    assert "UninstallDisk.SetAsidePrefix" in imp and '".unregistered-"' not in host
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    assert ("return KeepSetAsideDisks(notes, o) ?? KeepOrDropDisk(notes, o, keep) ?? DeleteProgramData(" in uninstall)
+    assert "UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo, keep)" in uninstall
+    aside = uninstall[uninstall.index("static string KeepSetAsideDisks("):]
+    aside = aside[: aside.index("\n        }\n")]
+    assert "UninstallDisk.IsSetAside(Path.GetFileName(f))" in aside and "MoveToKept(f," in aside
+    # Setup counts a set-aside disk as a house too, and offers known houses first.
+    assert "UninstallDisk.IsSetAside(Path.GetFileName(f))) disk = true;" in steps
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    assert "return KeptName.Order(ranked);" in kept and "KeptName.Rank(ReadNote(d))" in kept
+    # The refusals say the way out, so "run Setup again" can't loop.
+    assert host.count("+ KeptWayOut, null);") == 2
+    assert "uninstall Domovoi choosing Keep my data" in host and "don't bring the kept data back" in host
+    assert "If it keeps" in DOC.read_text(encoding="utf-8")
 
 
 def test_every_helper_switch_setup_passes_parses():

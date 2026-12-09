@@ -89,9 +89,24 @@ namespace Domovoi.Windows.Helper
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            found.Sort(StringComparer.Ordinal);
-            found.Reverse();
-            return found;
+            // A set-aside house, then a house, then a maybe (KeptName.Order), each newest first.
+            var ranked = new List<KeyValuePair<string, int>>();
+            foreach (string d in found) ranked.Add(new KeyValuePair<string, int>(d, KeptName.Rank(ReadNote(d))));
+            return KeptName.Order(ranked);
+        }
+
+        // kept.json of a kept folder (admin-only, checked above), or null.
+        static string ReadNote(string dir)
+        {
+            try
+            {
+                string p = Path.Combine(dir, KeptName.NoteName);
+                if (!File.Exists(p) || (File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0) return null;
+                if (new FileInfo(p).Length > 4096) return null;
+                return File.ReadAllText(p, Encoding.UTF8);
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
         }
 
         public static void Find(Output o)
