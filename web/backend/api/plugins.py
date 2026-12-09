@@ -312,6 +312,21 @@ async def check_updates(request: Request) -> JSONResponse:
     return await _proxy_post(request, "/v1/plugins/updates/check")
 
 
+@router.post("/sources/check-all")
+async def check_all_sources(request: Request) -> JSONResponse:
+    """**Check all** for plugins installed from a git link (one at a time,
+    one overall time limit). Admin-gated by the core; never automatic."""
+    return await _proxy_post(request, "/v1/plugins/sources/check-all")
+
+
+@router.post("/{slug}/check-source")
+async def check_source(request: Request, slug: str) -> JSONResponse:
+    """**Check for updates** for one plugin installed from a git link
+    (``git ls-remote --tags``, no code downloaded). Admin-gated by the
+    core; never automatic."""
+    return await _proxy_post(request, f"/v1/plugins/{slug}/check-source")
+
+
 @router.get("/{slug}/purge-preview", dependencies=[Depends(require_admin_read)])
 async def purge_preview(slug: str) -> dict[str, Any]:
     """What uninstall-with-purge would drop (§3.5): the plugin schema's

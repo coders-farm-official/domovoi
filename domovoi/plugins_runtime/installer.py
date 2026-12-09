@@ -2149,7 +2149,33 @@ async def _read_install_body(
     except Exception:
         body = {}
     body = body or {}
-    return None, None, body.get("github_url"), bool(body.get("force"))
+    if not isinstance(body, dict):
+        body = {}
+    url = body.get("source_url") or body.get("github_url")
+    return None, None, url, bool(body.get("force"))
+
+
+def _is_github_link(url: Any) -> bool:
+    """A ``https://github.com/<owner>/<repo>[@ref]`` link: the codeload
+    path (repository pins, release assets). Any other https link goes
+    through git (:mod:`domovoi.plugins_runtime.git_source`)."""
+    return isinstance(url, str) and bool(_GITHUB_URL_RE.match(url.strip()))
+
+
+_GITHUB_SOURCE_PREVIEW = {
+    "kind": "github", "host": "github.com", "label_kind": "known", "label": "From GitHub",
+}
+
+
+async def _fetch_git_source(url: str) -> Any:
+    """A plugin link on any git host, fetched by the hardened git wrapper:
+    its refusals in the installer's usual envelope."""
+    from domovoi.plugins_runtime import git_source
+
+    try:
+        return await git_source.fetch(url)
+    except git_source.GitSourceError as e:
+        raise InstallError(e.code, str(e), status=e.status) from None
 
 
 @plugins_admin_router.post(
@@ -2169,13 +2195,21 @@ async def api_install(request: Request) -> dict:
                 raise InstallError(
                     "bad_request",
                     "send a multipart zip in field 'file' or JSON "
-                    "{'github_url': ...}",
+                    "{'source_url': ...}",
                 )
-            data, source_ref = await download_github_zip(github_url)
-            staged = await stage_zip(
-                data, source_ref=source_ref, install_source="github"
-            )
-            await _stage_repo_pin(staged, staged.manifest.slug, source_ref, upgrade=False)
+            if _is_github_link(github_url):
+                data, source_ref = await download_github_zip(github_url)
+                staged = await stage_zip(
+                    data, source_ref=source_ref, install_source="github"
+                )
+                await _stage_repo_pin(staged, staged.manifest.slug, source_ref, upgrade=False)
+                staged.preview["source"] = dict(_GITHUB_SOURCE_PREVIEW)
+            else:
+                fetched = await _fetch_git_source(github_url)
+                staged = await stage_zip(
+                    fetched.data, source_ref=fetched.source_ref, install_source="git"
+                )
+                staged.preview["source"] = fetched.preview()
     except InstallError as e:
         raise _install_error_response(e)
     return {"staged_id": staged.staged_id, "preview": staged.preview}
@@ -2283,12 +2317,17 @@ async def api_upgrade(request: Request, slug: str) -> dict:
         data, source_ref, github_url, force = await _read_install_body(request)
         install_source = "zip"
         download: dict[str, Any] | None = None
+        source_preview: dict[str, Any] | None = None
+        if data is None and github_url and not _is_github_link(github_url):
+            fetched = await _fetch_git_source(github_url)
+            data, source_ref, install_source = fetched.data, fetched.source_ref, "git"
+            source_preview = fetched.preview()
         if data is None:
             if not github_url:
                 raise InstallError(
                     "bad_request",
                     "send a multipart zip in field 'file' or JSON "
-                    "{'github_url': ...}",
+                    "{'source_url': ...}",
                 )
             if await _wants_release_asset(request):
                 # An update from the Plugins page: the release's own zip,
@@ -2311,6 +2350,9 @@ async def api_upgrade(request: Request, slug: str) -> dict:
         )
         if install_source == "github":
             await _stage_repo_pin(staged, slug, source_ref, upgrade=True)
+            source_preview = dict(_GITHUB_SOURCE_PREVIEW)
+        if source_preview is not None:
+            staged.preview["source"] = source_preview
     except InstallError as e:
         raise _install_error_response(e)
     out: dict[str, Any] = {"staged_id": staged.staged_id, "preview": staged.preview}

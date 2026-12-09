@@ -62,6 +62,13 @@ afresh.
 
 The answers live in this process's memory: a restart checks again on the
 worker's first tick.
+
+Plugins from other git hosts (1.6.0, ``install_source = "git"``) are
+checked by :mod:`domovoi.plugins_runtime.git_source` (``git ls-remote``),
+ONLY when an admin clicks **Check for updates** (``POST
+/v1/plugins/{slug}/check-source``) or **Check all** (``POST
+/v1/plugins/sources/check-all``): no worker, no timer, no boot check.
+Their answers join this module's read (``origin = "git"``).
 """
 
 from __future__ import annotations
@@ -90,6 +97,11 @@ ALLOWED_HOSTS = frozenset({"api.github.com", "codeload.github.com"})
 CHECK_HOSTS = frozenset({"api.github.com"})
 
 CHECK_INTERVAL_SEC = 24 * 3600.0
+#: The daily check of GitHub-installed plugins (owner decision 2026-11-22,
+#: workers/plugin_update_check.py). False makes every update check
+#: click-only, as the checks of plugins from other git hosts always are
+#: (1.6.0, git_source.py).
+GITHUB_DAILY_CHECK = True
 REQUEST_TIMEOUT_SEC = 20.0
 NOTES_MAX_CHARS = 8000
 USER_AGENT = "domovoi-plugin-update-check (+github.com/coders-farm-official/domovoi)"
@@ -967,7 +979,7 @@ async def api_updates(request: Request) -> dict[str, Any]:
     ones included, and carry release notes: anyone else gets the same
     shape with an empty ``plugins`` map and ``details_hidden`` true
     (R7-ROUTE-5)."""
-    view = CHECKER.view(await _records())
+    view = _full_view(await _records())
     if not await plugin_details_visible(request):
         view = {**view, "plugins": {}, "details_hidden": True}
     return view
@@ -998,3 +1010,52 @@ async def api_check_now(request: Request) -> dict[str, Any]:
         )
     await CHECKER.run(records, force=True, only_slug=slug)
     return CHECKER.view(records)
+
+
+# ─── plugins from other git hosts: on click only (1.6.0) ─────────────────
+
+
+def _full_view(records: list[Any]) -> dict[str, Any]:
+    """The GitHub answers and the git-host answers, one map."""
+    from domovoi.plugins_runtime import git_source
+
+    view = CHECKER.view(records)
+    view["plugins"] = {**view["plugins"], **git_source.view(records)}
+    return view
+
+
+@update_check_router.post(
+    "/v1/plugins/{slug}/check-source", dependencies=[Depends(require_admin)]
+)
+async def api_check_source(slug: str) -> dict[str, Any]:
+    """**Check for updates** for one plugin installed from a git link
+    (admin): ``git ls-remote --tags`` through the hardened wrapper, no code
+    downloaded. 409 under ``INTERNET_ACCESS=never`` when the repo isn't on
+    this network (decided with no DNS lookup); a LAN repo is still asked.
+    Nothing is installed: the answer offers the normal upgrade."""
+    from domovoi.plugins_runtime import git_source
+
+    records = await _records()
+    rec = next((r for r in records if r.slug == slug and git_source.is_git_record(r)), None)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"plugin {slug!r} has no git link to check")
+    parsed = git_source.parse_source_ref(rec.source_ref)
+    if parsed is not None and egress.internet_turned_off() and not egress.is_local_host(parsed[0].host):
+        raise egress.http_exception("checking for plugin updates")
+    await git_source.run_checks([rec])
+    return _full_view(records)
+
+
+@update_check_router.post(
+    "/v1/plugins/sources/check-all", dependencies=[Depends(require_admin)]
+)
+async def api_check_all_sources() -> dict[str, Any]:
+    """**Check all** (admin): every plugin installed from a git link, one
+    at a time, grouped by host, under one overall time limit
+    (git_source.CHECK_ALL_DEADLINE_SEC). Under ``never`` a repo off this
+    network reads ``internet_off``. Never upgrades anything."""
+    from domovoi.plugins_runtime import git_source
+
+    records = await _records()
+    await git_source.run_checks(records)
+    return _full_view(records)
