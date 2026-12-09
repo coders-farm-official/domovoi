@@ -4285,9 +4285,10 @@ no error. A notice from a house that isn't a
 current friend, one for an earlier friendship with the same house, or one
 that arrives again, changes nothing: each notice names the friendship it
 ends. A friend removed in the friendship's first moments, before its house
-said it reads the notice, keeps a way to call this house for up to seven
-days, for saying that only (nothing else it sends is taken), so the
-notice can follow. **Blocking
+said it reads the notice, keeps a way to call this house for at most 24
+hours, for saying that only (nothing else it sends is taken), so the
+notice can follow; after 24 hours the notice is dropped and that way in
+closes. **Blocking
 sends nothing.**
 
 **Blocking** is removing, plus three things. The house's key is kept on a

@@ -204,8 +204,11 @@ and a notice that went out once counts as applied when the house then
 refuses the sender at the handshake. The receiver acknowledges before its
 listener's files change. A house removed before its `CAPS` came has the
 notice queued waiting for its word: the sender says its own `CAPS`, and
-until the word comes (or seven days, or a `CAPS` without it) the removed
-house may still call it for `CAPS` and `PING` only. A house sends it when it removes
+until the word comes the removed house may still call it for `CAPS` and
+`PING` only, for at most 24 hours. Past them, or at a `CAPS` without the
+word, the notice is dropped and that way in closes at once (the listener
+refuses it past the entry's `until`). A notice whose word came keeps the
+usual retries and seven days. A house sends it when it removes
 a friend (never when it blocks one), only to a friend whose own `CAPS` said
 the feature word `core_unfriend`, after its own `CAPS` on that connection;
 the listener takes it only after a `CAPS` saying that word on the same
