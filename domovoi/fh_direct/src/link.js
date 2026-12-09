@@ -260,7 +260,9 @@ class Attempt {
   }
 
   _sendProbe (family, direction, seq, port, host) {
-    if (this.sent >= MAX_PROBES) return false
+    // A cancelled or finished attempt sends nothing more (a SELECT still
+    // queued, a late timer): never a refused send.
+    if (this.closed || this.sent >= MAX_PROBES) return false
     this.sent++
     return this.ep.send(family, probe.encode(this.key, direction, this.attemptId, seq), port, host)
   }
@@ -282,15 +284,22 @@ class Attempt {
       this._finish = (res) => {
         if (this._settled) return
         this._settled = true
+        clearTimeout(this._start)
         clearInterval(this._tick)
         clearTimeout(this._deadline)
         clearTimeout(this._choose)
+        this._start = null
+        this._tick = null
         this._finish = null
         resolve(res)
       }
       this._settled = false
       let seq = 0
       const start = () => {
+        // Cancelled during the go-delay: nothing starts (F-5: a late start
+        // ran its probe timer for the helper's life).
+        this._start = null
+        if (this.closed || this._settled || !this._finish) return
         if (active && targets.length) {
           const fire = () => {
             seq++
@@ -302,7 +311,7 @@ class Attempt {
         this._deadline = setTimeout(() => this._finish && this._finish({ ok: false, reason: 'no_packets' }), PROBE_WINDOW_MS)
       }
       if (!targets.length && active) return this._finish({ ok: false, reason: 'no_packets' })
-      setTimeout(start, Math.max(0, Math.min(delayMs, 10000)))
+      this._start = setTimeout(start, Math.max(0, Math.min(delayMs, 10000)))
     })
   }
 
@@ -441,8 +450,18 @@ class Attempt {
     this.close()
   }
 
+  // Every timer this attempt may still hold (for tests and close()).
+  _timers () {
+    return [this._start, this._tick, this._deadline, this._choose].filter(Boolean)
+  }
+
   close () {
     this.closed = true
+    clearTimeout(this._start)
+    clearInterval(this._tick)
+    clearTimeout(this._deadline)
+    clearTimeout(this._choose)
+    this._start = this._tick = this._deadline = this._choose = null
     for (const r of this.releases.splice(0)) r()
     if (this.stream) this.stream.destroy()
     this.ep._done(this)

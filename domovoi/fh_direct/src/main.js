@@ -307,7 +307,8 @@ class Helper {
       onEnd: reason => {
         this.calls.delete(cid)
         try { codec.delete && codec.delete() } catch {}
-        this.write({ ev: 'call-closed', call: cid, reason, bad: session.counts.bad, decode_errors: session.counts.decodeErrors })
+        const c = session.counts
+        this.write({ ev: 'call-closed', call: cid, reason, bad: c.bad, decode_errors: c.decodeErrors, fec: c.fec, concealed: c.concealed, silent: c.silent })
         this._end(k)
       }
     })

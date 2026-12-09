@@ -549,3 +549,58 @@ test('a decoder fed junk throws or answers one frame; a 60 ms packet or an overs
       c.delete()
     }
   })
+
+// F-6: a lost packet is never a 20 ms hole once the decoder has state.
+test('a lost packet is recovered from the next one\'s FEC, else concealed, never silence', async () => {
+  const calls = []
+  const codec = {
+    encode: pcm => Buffer.from([pcm[0]]),
+    decode: p => { calls.push(['decode', p[0]]); return Buffer.alloc(PCM_BYTES, p[0]) },
+    decodeFec: p => { calls.push(['fec', p[0]]); return Buffer.alloc(PCM_BYTES, 100 + p[0]) },
+    conceal: () => { calls.push(['conceal']); return Buffer.alloc(PCM_BYTES, 200) }
+  }
+  const got = []
+  const now = clock()
+  const j = new call.JitterBuffer({ now })
+  const s = new call.CallSession(new EventEmitter(), codec, { onPcm: f => got.push(f[0]), onEnd: () => {}, timers: false })
+  s.jitter = j
+  // Frames 1, 2, (3, 4 lost), 5, (6 lost), 7, each arriving on time.
+  const arrive = (n) => { now.t = 1000 + n * 20; j.push(n * 320, Buffer.from([n])) }
+  arrive(1); arrive(2); s.tick(); s.tick()
+  arrive(5); s.tick(); s.tick(); s.tick()
+  arrive(7); s.tick(); s.tick()
+  // 3: its next (4) never came either: concealed. 4: recovered from 5's
+  // FEC. 6: from 7's.
+  assert.deepEqual(got, [1, 2, 200, 105, 5, 107, 7])
+  assert.equal(s.counts.fec, 2)
+  assert.equal(s.counts.concealed, 1)
+  assert.equal(s.counts.silent, 0)
+})
+
+test('real Opus: a lossy call plays no all-zero frame once the decoder has state',
+  { skip: !opus.available() && 'opus is not vendored here' }, async () => {
+    const [la, lb] = linkPair()
+    let n = 0
+    const send = la.send
+    // 5% loss, and one burst of three.
+    la.send = m => { n += 1; if (n % 20 === 7 || (n >= 60 && n <= 62)) return; send(m) }
+    const got = []
+    const a = new call.CallSession(la, new opus.OpusCodec(), { onPcm: () => {}, onEnd: () => {}, timers: false })
+    const b = new call.CallSession(lb, new opus.OpusCodec(), { onPcm: f => got.push(f), onEnd: () => {}, timers: false })
+    for (let i = 0; i < 150; i++) {
+      const pcm = Buffer.alloc(PCM_BYTES)
+      for (let k = 0; k < 320; k++) pcm.writeInt16LE(Math.round(6000 * Math.sin(2 * Math.PI * 440 * (i * 320 + k) / 16000)), k * 2)
+      a.pushPcm(pcm)
+      await settle()
+      b.tick()
+    }
+    for (let i = 0; i < 10; i++) b.tick()
+    const first = got.findIndex(f => f.some(x => x !== 0))
+    assert.ok(first >= 0)
+    const zero = got.slice(first).filter(f => f.every(x => x === 0)).length
+    assert.equal(zero, 0, `${zero} all-zero frames`)
+    assert.ok(b.counts.fec + b.counts.concealed >= 8, JSON.stringify(b.counts))
+    assert.equal(b.counts.silent, 0)
+    a.codec.delete(); b.codec.delete()
+    a.end('ended'); b.end('ended')
+  })

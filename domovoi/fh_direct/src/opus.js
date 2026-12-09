@@ -192,10 +192,32 @@ class OpusCodec {
   }
 
   decode (packet) {
+    return this._decode(packet, 0)
+  }
+
+  // A lost frame recovered from the NEXT packet's in-band FEC (libopus's
+  // decode_fec = 1: the low-bitrate copy of the previous frame it carries).
+  // That packet is then decoded normally on its own turn.
+  decodeFec (nextPacket) {
+    return this._decode(nextPacket, 1)
+  }
+
+  // A lost frame with nothing to recover it from: libopus's own packet loss
+  // concealment (opus_decode with no packet), which extrapolates from what
+  // the decoder last heard instead of a hole of silence.
+  conceal () {
+    const w = this.w
+    const n = check(w, w.opus_decode(this.dec, 0, 0, this.pcmOut, FRAME_SAMPLES, 0), 'conceal')
+    if (n !== FRAME_SAMPLES) throw new OpusError('not one frame')
+    return Buffer.from(new Uint8Array(w.memory.buffer).slice(this.pcmOut, this.pcmOut + PCM_BYTES))
+  }
+
+  _decode (packet, fec) {
     if (!packet || packet.length < 1 || packet.length > PACKET_MAX) throw new OpusError('packet size')
     const w = this.w
     new Uint8Array(w.memory.buffer).set(packet, this.packet)
-    const n = check(w, w.opus_decode(this.dec, this.packet, packet.length, this.pcmOut, FRAME_SAMPLES, 0), 'decode')
+    const n = check(w, w.opus_decode(this.dec, this.packet, packet.length, this.pcmOut, FRAME_SAMPLES, fec),
+      fec ? 'decode fec' : 'decode')
     if (n !== FRAME_SAMPLES) throw new OpusError('not one frame')
     return Buffer.from(new Uint8Array(w.memory.buffer).slice(this.pcmOut, this.pcmOut + PCM_BYTES))
   }

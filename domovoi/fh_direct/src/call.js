@@ -179,6 +179,12 @@ class JitterBuffer {
   }
 
   // How much audio it holds: from the next frame to the newest.
+  // The packet due right after the one just popped, if it has come (for
+  // in-band FEC of a lost frame). Never removes it.
+  peek () {
+    return this.next === null ? undefined : this.packets.get(this.next)
+  }
+
   get bufferedMs () {
     if (this.next === null || !this.packets.size) return 0
     return (this.newest - this.next + 1) * FRAME_MS
@@ -224,7 +230,7 @@ class CallSession {
     this.ts = 0
     this.guard = new SeqGuard()
     this.jitter = new JitterBuffer({ now })
-    this.counts = { bad: 0, decodeErrors: 0, overRate: 0, sent: 0, received: 0 }
+    this.counts = { bad: 0, decodeErrors: 0, overRate: 0, sent: 0, received: 0, fec: 0, concealed: 0, silent: 0 }
     this.lastHeard = now()
     this.lastSent = 0
     this.windowStart = now()
@@ -299,25 +305,45 @@ class CallSession {
     if (this.counts.bad >= BAD_MAX) this.end('damaged')
   }
 
-  // One play-out tick: decode what's due, or silence for a lost packet.
+  // One play-out tick: decode what's due. A lost packet (CALLS.md 4.5) is
+  // recovered from the next packet's in-band FEC when that has arrived,
+  // else concealed by Opus's own loss concealment; silence only when the
+  // codec can do neither (F-6: 20 ms holes were played before).
   tick () {
     if (this.ended) return
     const body = this.jitter.pop()
     if (body === undefined) return
     let pcm = null
     if (body !== null) {
-      try {
-        pcm = this.codec.decode(body)
-      } catch {
-        this.counts.decodeErrors += 1
-        pcm = null
+      pcm = this._try(() => this.codec.decode(body))
+    } else {
+      const next = this.jitter.peek()
+      if (next && typeof this.codec.decodeFec === 'function') {
+        pcm = this._try(() => this.codec.decodeFec(next))
+        if (pcm) this.counts.fec += 1
       }
-      if (pcm && pcm.length !== PCM_BYTES) {
-        this.counts.decodeErrors += 1
-        pcm = null
+      if (!pcm && typeof this.codec.conceal === 'function') {
+        pcm = this._try(() => this.codec.conceal())
+        if (pcm) this.counts.concealed += 1
       }
     }
+    if (!pcm) this.counts.silent += 1
     this.onPcm(pcm || Buffer.alloc(PCM_BYTES))
+  }
+
+  _try (fn) {
+    let pcm
+    try {
+      pcm = fn()
+    } catch {
+      this.counts.decodeErrors += 1
+      return null
+    }
+    if (!pcm || pcm.length !== PCM_BYTES) {
+      this.counts.decodeErrors += 1
+      return null
+    }
+    return pcm
   }
 
   housekeeping () {

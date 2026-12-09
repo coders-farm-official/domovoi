@@ -364,3 +364,40 @@ test('no answer at all: the report says the request went out and how long it wai
     await close(h)
   }
 })
+
+test('cancelled during the go-delay: nothing starts, no timer left, no refused send (F-5)', { timeout: 15000 }, async () => {
+  const logs = []
+  const mk = () => {
+    const out = []
+    const h = new Helper({
+      port: 0, write: o => out.push(o), log: m => logs.push(m), router: noRouter, loopbackOk: true,
+      localAddresses: () => ({ lan: [], ipv6: [] })
+    })
+    h.start()
+    h.out = out
+    return h
+  }
+  const a = mk()
+  const b = mk()
+  try {
+    const attempt = crypto.randomBytes(16).toString('hex')
+    await a.handle(JSON.stringify({ id: 1, op: 'prepare', attempt }))
+    await b.handle(JSON.stringify({ id: 1, op: 'prepare', attempt }))
+    const pb = b.out.find(x => x.id === 1)
+    const step = a.handle(JSON.stringify({
+      id: 2, op: 'attempt', attempt, initiator: true, remote_key: pb.public_key, remote_token: pb.token,
+      remote: [{ family: 4, kind: 'stun', port: b.port, address: '127.0.0.1' }], step: 'punch', delay_ms: 1500
+    }))
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const live = a.live.get(attempt)
+    await a.handle(JSON.stringify({ id: 3, op: 'cancel', attempt }))
+    await step
+    assert.equal(a.out.find(x => x.id === 2).reason, 'cancelled')
+    await new Promise(resolve => setTimeout(resolve, 2000)) // well past the go-delay
+    assert.equal(live.attempt.sent, 0)
+    assert.deepEqual(live.attempt._timers(), [])
+    assert.deepEqual(logs.filter(m => /BUG/.test(m)), [])
+  } finally {
+    await close(a, b)
+  }
+})
