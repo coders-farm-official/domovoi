@@ -3059,7 +3059,10 @@ the rule listen-in uses.
 quiet hours) has `DROPIN_RING_TIMEOUT_SEC` (30 s) to say yes, from a room or
 a phone alike. No answer, or a "no": a calling room hears "The office didn't
 answer." (the same words for both); a phone gets `dropin_end` `no_answer` or
-`declined` (at once). A "yes" after that is "That call has ended." and opens
+`declined` (at once). A phone's call from away that stops while the room is
+asked is logged `cancelled` with its own `end_reason`: `caller_cancelled`
+(the phone hung up) or `calls_off` (calls, or calls from away, were
+switched off); the room's question is withdrawn at once. A "yes" after that is "That call has ended." and opens
 nothing. A phone's call into a room is logged with the phone as the caller,
 also when the room declined (`declined`) or never answered (`missed`,
 `no_answer`).
