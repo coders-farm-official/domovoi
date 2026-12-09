@@ -83,7 +83,14 @@ ios/scripts/build-sim.sh
 ```
 
 (relative to `ios/Vendor/domovoi-calls`; SwiftPM doesn't check a local
-file's checksum, build-ios.sh holds it to SHA256SUMS). Its licence notice is
+file's checksum, build-ios.sh holds it to SHA256SUMS). **Debug builds
+only**: the app's "Check the calls library" build phase
+(`ios/scripts/check-calls-binary.sh`) fails a Release build while the
+variable is set, and fails it unless a linked `libdomovoi_calls.a` hashes to
+its slice's line in `SHA256SUMS`; `ios/scripts/release.sh` refuses the
+variable before it archives. The header and module map are in
+`Headers/DomovoiCallsFFI/`, so they never collide with DomovoiTor's in the
+app's `include/` folder. Its licence notice is
 `native/domovoi-calls/THIRD-PARTY-LICENSES.txt`, which goes to
 `ios/licences/notices/domovoi-calls/` with its `LicenceRule` when the app
 links the library.

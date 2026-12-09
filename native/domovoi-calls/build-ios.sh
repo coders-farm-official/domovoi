@@ -85,10 +85,17 @@ slice() { # name target sdk arch
 slice device "arm64-apple-ios$IOS_DEPLOYMENT_TARGET" iphoneos arm64
 slice sim-arm64 "arm64-apple-ios$IOS_DEPLOYMENT_TARGET-simulator" iphonesimulator arm64
 slice sim-x86_64 "x86_64-apple-ios$IOS_DEPLOYMENT_TARGET-simulator" iphonesimulator x86_64
-mkdir -p "$built/ios" "$built/sim" "$built/headers"
+mkdir -p "$built/ios" "$built/sim" "$built/headers/DomovoiCallsFFI"
 cp "$built/device/libdomovoi_calls.a" "$built/ios/"
 lipo -create "$built/sim-arm64/libdomovoi_calls.a" "$built/sim-x86_64/libdomovoi_calls.a" -output "$built/sim/libdomovoi_calls.a"
-cp "$here/include/domovoi_calls.h" "$here/include/module.modulemap" "$built/headers/"
+# The header and module map in Headers/DomovoiCallsFFI/, not at the root of
+# Headers/: Xcode copies every static xcframework's Headers/ into one
+# Products/include/, so two of them each with a root module.modulemap (this
+# and DomovoiTor's) fail the app's build ("Multiple commands produce
+# .../include/module.modulemap"). Clang finds a module's map in the include
+# folder's subfolder named after the module, so `import DomovoiCallsFFI` is
+# unchanged.
+cp "$here/include/domovoi_calls.h" "$here/include/module.modulemap" "$built/headers/DomovoiCallsFFI/"
 
 xcodebuild -create-xcframework \
   -library "$built/ios/libdomovoi_calls.a" -headers "$built/headers" \
