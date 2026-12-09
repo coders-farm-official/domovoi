@@ -1422,9 +1422,6 @@ def _on_caps(event: dict) -> None:
     from domovoi.friend_houses import plugin_mail
 
     plugin_mail.on_caps_event(house, proto, slugs, epoch)  # persisted: peer_proto, peer_caps (L8)
-    from domovoi.friend_houses import goodbye
-
-    spawn(goodbye.on_caps(house, slugs), "friend-houses-goodbye-word")  # a notice waiting for its word
     if proto >= fs.PROTO_DIRECT:
         from domovoi.friend_houses import direct_service
 

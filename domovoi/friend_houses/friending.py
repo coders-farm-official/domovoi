@@ -757,7 +757,11 @@ async def unfriend(friend_id: str) -> bool:
     await shares.before_unfriend(friend_id)
     async with _db() as s:
         row = await store.friend(s, friend_id)
-    queued = await goodbye.queue(friend_id) if row is not None else False
+    try:
+        queued = await goodbye.queue(friend_id) if row is not None else False
+    except Exception as e:  # noqa: BLE001 — a removal never fails for its notice
+        log.warning("Friend Houses: the removal notice couldn't be queued (%s)", type(e).__name__)
+        queued = False
     if queued:
         await goodbye.send_now(row.house_key)
     elif queued is None:

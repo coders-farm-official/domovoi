@@ -864,7 +864,14 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
     """A friend's CAPS (checked by the listener and again by service): it
     sets ``peer_proto`` and ``peer_caps`` (L8). A slug in it clears that
     pair's ``not_allowed`` hold and its pair backoff (L11); a slug missing
-    from it, for a pair under a hold, deletes the pair's queued mail (M2)."""
+    from it, for a pair under a hold, deletes the pair's queued mail (M2).
+    A removal notice waiting for this house's word goes, or ends (goodbye)."""
+    from domovoi.friend_houses import goodbye
+
+    try:
+        await goodbye.on_caps(house, slugs)
+    except Exception:  # noqa: BLE001 — its next CAPS tries again
+        log.exception("Friend Houses: a removal notice waiting for a word failed")
     wake_friend = None
     async with _db() as s:
         friend = await friend_row(s, house=house, lock=True)
