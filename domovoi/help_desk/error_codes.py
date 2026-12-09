@@ -417,6 +417,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
     "confirm_in_progress": _e("An install is already running",
                               "Another install or upgrade of this plugin is still going. Wait for it to finish.",
                               "plugins"),
+    "github_unreachable": _e("Couldn't reach GitHub",
+                             "Domovoi couldn't reach GitHub to get the plugin: there was no connection, no "
+                             "answer in time, or a certificate problem. Check that the house is online, "
+                             "then try again.", "plugins"),
     "dev_mode": _e("The plugin is in development mode",
                    "This plugin was registered from a folder for development, so it can't be changed "
                    "from Plugins.", "plugins"),
