@@ -514,6 +514,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
                         "A plugin installed from GitHub can only be updated from GitHub, so a link to "
                         "another place can't replace it. To move it, uninstall it (you can keep its data) "
                         "and install it again from the new link.", "plugins"),
+    "github_unreachable": _e("Couldn't reach GitHub",
+                             "Domovoi couldn't reach GitHub to get the plugin: there was no connection, no "
+                             "answer in time, or a certificate problem. Check that the house is online, "
+                             "then try again.", "plugins"),
     "repo_changed": _e("The plugin's repository moved or changed owner",
                        "Its GitHub repository isn't the one it was installed from, so no update is installed "
                        "from it. Reinstall the plugin from its new address if you trust it.", "plugins"),
