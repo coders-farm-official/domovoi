@@ -2973,6 +2973,10 @@ your own server) → **fetch & preview**. Read the trust screen: it names
 the host and the commit. **A plugin runs with full access to your
 server**, so install only from publishers you trust.
 
+A repo on your own server needs an https certificate the house trusts. A
+home Gitea or NAS with a self-signed certificate can't be used yet: give it
+a certificate from a public authority, or install the plugin from its zip.
+
 Updates are checked only when you press **Check for updates** on a plugin,
 or **Check all**: nothing is checked by itself. An "update" badge says when
 it was checked; **Update to** goes through the trust screen again.
