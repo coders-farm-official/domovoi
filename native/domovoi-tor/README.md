@@ -52,8 +52,9 @@ HKDF-SHA256 combiner (`k_i2r`, `k_r2i`, `h_pq`; link labels `fh-session`,
 NIST ACVP and C2SP CCTV known answers (`testdata/mlkem768_vectors.json`,
 which says where each came from) and the shared
 `domovoi/tests/vectors/pq_hybrid.json` the other platforms read. CI runs
-`cargo test --locked` here (job `native-tor`); the published binaries are
-older than this until the next release (below).
+`cargo test --locked` here (job `native-tor`). The binaries carry it from
+the release `domovoi-tor-arti-0.49.0-pq1` on (below); the apps can call it
+only when built against that release or a later one.
 
 **Threads.** The apps may call these from any thread, in any order. Every
 `start` and `stop` moves a generation counter on, and a `start` installs its
@@ -102,7 +103,12 @@ cargo test --locked     # in native/domovoi-tor, on the Mac (or Linux)
 The built libraries are not committed. Each Arti version's binaries are a
 release of [coders-farm-official/domovoi-models](https://github.com/coders-farm-official/domovoi-models),
 tagged `domovoi-tor-arti-<arti-client version>` (today
-`domovoi-tor-arti-0.49.0`), as the ONNX Runtime mirror there is:
+`domovoi-tor-arti-0.49.0-pq1`), as the ONNX Runtime mirror there is. A rebuild
+with the same Arti (a change to this crate, such as the ML-KEM layer, or
+another dependency's fix) never replaces a published release, whose assets
+the apps already pin: it gets a `-pqN` style suffix, counting up
+(`domovoi-tor-arti-0.49.0-pq1`, then `-pq2`), and the next Arti bump starts
+without one again.
 
 | Asset | What |
 |---|---|
@@ -129,7 +135,11 @@ second clean build gives the same bytes, then `bash
 native/domovoi-tor/release-assets.sh <dir>` gathers the assets and prints
 the `gh release create` line; change the release name in
 `android/app/build.gradle.kts` (`domovoiTorRelease`) and
-`ios/Vendor/domovoi-tor/Package.swift` (`release`) to match.
+`ios/Vendor/domovoi-tor/Package.swift` (`release`) to match. A same-Arti
+rebuild is the same steps without moving the pins, and its suffix goes to
+release-assets.sh as `DTOR_RELEASE_SUFFIX` (`DTOR_RELEASE_SUFFIX=-pq1 bash
+native/domovoi-tor/release-assets.sh <dir>` stages
+`domovoi-tor-arti-<version>-pq1`).
 
 ## Android
 
@@ -150,7 +160,7 @@ puts `libdomovoi_tor.so` for each ABI it packages into
 `app/build/domovoi-tor/jniLibs/`, before the native libraries are merged:
 
 - By default it downloads
-  `https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-0.49.0/libdomovoi_tor-<abi>.so`
+  `https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-0.49.0-pq1/libdomovoi_tor-<abi>.so`
   (plain HTTPS, no account; CI does the same), checks it against
   `android/native/domovoi-tor/SHA256SUMS`, and keeps it in the Gradle
   home's `caches/domovoi-tor/<sha256>/`, so it is fetched once per machine.

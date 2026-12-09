@@ -233,7 +233,7 @@ those voices shaped it; **Synthetic voices only** avoids that.
   (`arti-client` 0.49.0), the Tor Project's Tor in Rust, under MIT or
   Apache-2.0, built from this repository's `native/domovoi-tor` crate into
   `libdomovoi_tor.so` (Android) and `DomovoiTor.xcframework` (iPhone). The
-  built libraries are the domovoi-models release `domovoi-tor-arti-0.49.0`;
+  built libraries are the domovoi-models release `domovoi-tor-arti-0.49.0-pq1`;
   each app's build downloads them and stops on any SHA-256 other than the
   one the repository records. About 440 crates are built in, nearly all MIT
   or Apache-2.0; since 1.6.0 that includes Cryspen's **libcrux-ml-kem**

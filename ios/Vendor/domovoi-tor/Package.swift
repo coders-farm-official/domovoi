@@ -13,8 +13,8 @@ import class Foundation.ProcessInfo
 // beside this file). A different file fails the build. SHA256SUMS and
 // BUILD-INFO.txt say which bytes and what built them. DomovoiKit links it
 // on iOS only (`DomovoiTorEngine`); ios/Vendor/README.md says more.
-let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-0.49.0"
-let checksum = "3a017f6d91e1a77e306e4e73e21cef510d5a976451bb894edc28453cccdd1a1e"
+let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-tor-arti-0.49.0-pq1"
+let checksum = "d638c3f7f320ae4f73b32a3cc9e9cd01a5fa71f51519d435b4b5e536fa7350f4"
 
 let tor: Target
 if let local = ProcessInfo.processInfo.environment["DOMOVOI_TOR_XCFRAMEWORK"], !local.isEmpty {
