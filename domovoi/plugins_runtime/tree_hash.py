@@ -45,7 +45,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
+_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}\Z")
 _SKIP_DIRS = frozenset({"__pycache__"})
 
 
