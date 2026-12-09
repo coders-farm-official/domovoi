@@ -14,7 +14,7 @@ import java.security.MessageDigest
  * Calls from away's native library (libdomovoi_calls.so, built from the
  * repository's native/domovoi-calls by its build-android.sh). Git holds only
  * android/native/domovoi-calls/SHA256SUMS and BUILD-INFO.txt; the Gradle task
- * domovoiCallsLibs fetches the published libraries (once published) or takes
+ * domovoiCallsLibs fetches the published libraries or takes
  * a from-source build, and stops the build on any hash mismatch. Here:
  * SHA256SUMS records all four ABIs and no library is committed; and, when
  * domovoiCallsLibs packaged libraries in the same build, they are the
@@ -54,7 +54,7 @@ class NativeCallsLibraryTest {
     private fun present(): Map<String, File> {
         val libs = abis.keys.associateWith { File(verified ?: File("/nonexistent"), "$it/libdomovoi_calls.so") }.filterValues { it.isFile }
         assumeTrue(
-            "libdomovoi_calls.so isn't in this build (unpublished, and no -Pdomovoi.calls.fromSource)",
+            "libdomovoi_calls.so isn't in this build (domovoiCallsLibs didn't run, or no release is named)",
             libs.isNotEmpty(),
         )
         return libs

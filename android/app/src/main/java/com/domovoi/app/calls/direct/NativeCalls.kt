@@ -9,9 +9,10 @@ package com.domovoi.app.calls.direct
  * call session itself (call.js) runs in Kotlin over them.
  *
  * [available] is false when the library isn't in this build (the app's
- * Gradle task packages it only once its release is published, or with
- * -Pdomovoi.calls.fromSource; native/domovoi-calls/README.md) or is another
- * API version: away calling then stays hidden.
+ * Gradle task packages the published release, or -Pdomovoi.calls.fromSource's
+ * build; none only while a new version isn't published yet,
+ * native/domovoi-calls/README.md) or is another API version: away calling
+ * then stays hidden.
  *
  * Handles are the native pointers as a Long (0 is none); free each exactly
  * once (close first), never use one after. Every call may come from any

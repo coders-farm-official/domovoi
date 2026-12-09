@@ -14,21 +14,22 @@ import class Foundation.ProcessInfo
 // this file). A different file fails the build. SHA256SUMS and
 // BUILD-INFO.txt say which bytes and what built them.
 //
-// Not published yet: `published` is false until the owner publishes the
-// release (native/domovoi-calls/README.md, "Releases"); until then the
-// package is an empty stand-in module (Unpublished/), so whatever depends
-// on it builds and `canImport(DomovoiCallsFFI)` is false, unless
-// DOMOVOI_CALLS_XCFRAMEWORK names a local build:
+// Published: the owner published domovoi-calls-1.0.0
+// (native/domovoi-calls/README.md, "Releases"), so `published` is true and
+// every build fetches it. DOMOVOI_CALLS_XCFRAMEWORK names a local build
+// instead (Debug only; offline, or testing a new build):
 //
 //   export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip
 //
 // (relative to this folder; build-ios.sh writes it there). SwiftPM doesn't
 // check a local file's checksum; build-ios.sh holds a build to SHA256SUMS.
-// Publishing: set `published` to true in the same change that names the
-// published release, so a build never fetches a release that isn't there.
+// A new version: `published` goes back to false (the package is then an
+// empty stand-in module, Unpublished/, and `canImport(DomovoiCallsFFI)` is
+// false) until its release is published; set it to true in the same change
+// that names that release, so a build never fetches one that isn't there.
 let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-calls-1.0.0"
 let checksum = "0c10b3ea80db7c46c0910b6464c046f00201c8374381a0ca9be140d2c9fd4e91"
-let published = false
+let published = true
 
 let calls: Target
 if let local = ProcessInfo.processInfo.environment["DOMOVOI_CALLS_XCFRAMEWORK"], !local.isEmpty {
