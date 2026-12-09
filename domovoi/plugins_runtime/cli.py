@@ -30,6 +30,7 @@ from domovoi.plugins_runtime.manifest import (
     PluginManifest,
     check_web_import_hygiene,
     parse_manifest,
+    top_level_module_files,
     validate_plugin_dir,
 )
 from domovoi.plugins_runtime.migrations import PluginMigrationRunner
@@ -169,11 +170,16 @@ def _cmd_new(args: argparse.Namespace) -> int:
 
 
 def _validate_dir(path: Path) -> PluginManifest:
+    """The layout checks an install runs, except the top-level module
+    rule: ``dev`` and ``pack`` work on the developer's working copy, where
+    a top-level ``conftest.py`` or ``setup.py`` is normal. ``dev`` loads
+    the copy as it is (the loader exempts dev registrations too); ``pack``
+    leaves such files out of the zip (:func:`_top_level_modules`)."""
     manifest_path = path / "domovoi-plugin.toml"
     if not manifest_path.is_file():
         raise ManifestError(f"no domovoi-plugin.toml at {path}")
     manifest = parse_manifest(manifest_path.read_text(encoding="utf-8"))
-    errors = validate_plugin_dir(path, manifest)
+    errors = validate_plugin_dir(path, manifest, modules=False)
     errors += check_web_import_hygiene(path, manifest)
     if errors:
         raise ManifestError("; ".join(errors))
@@ -214,6 +220,13 @@ async def _dev_register(path: Path, manifest: PluginManifest) -> None:
             f"{existing.install_source!r} — uninstall it before registering "
             f"a dev copy"
         )
+
+
+def _top_level_modules(path: Path) -> list[str]:
+    """The working copy's top-level module files (``conftest.py``,
+    ``setup.py``, ...): an install refuses them (they would shadow a module
+    of that name on the server, PLG-5), so ``pack`` leaves them out."""
+    return top_level_module_files(path)
 
 
 def _tree_mtime(path: Path) -> float:
@@ -320,6 +333,13 @@ def _cmd_pack(args: argparse.Namespace) -> int:
         "__pycache__", ".git", ".pytest_cache", ".mypy_cache",
         ".venv", "venv", "env", ".tox", "dist", "build", "node_modules",
     }
+    left_out = set(_top_level_modules(path))
+    for name in sorted(left_out):
+        print(
+            f"warning: left {name} out of the zip: an install refuses a module "
+            f"file at the plugin's top level (it would shadow a module of that "
+            f"name on the server); move code into the plugin's package"
+        )
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(path.rglob("*")):
             if f.is_dir():
@@ -327,6 +347,8 @@ def _cmd_pack(args: argparse.Namespace) -> int:
             rel = f.relative_to(path)
             if any(part in skip_dirs for part in rel.parts) or f.resolve() == out:
                 continue                       # (never the zip being written, when -o is inside the plugin)
+            if len(rel.parts) == 1 and rel.name in left_out:
+                continue
             zf.write(f, rel.as_posix())
     # Plain ASCII output — Windows consoles default to cp1252 (host is
     # Windows-first; an arrow glyph here crashes the command).

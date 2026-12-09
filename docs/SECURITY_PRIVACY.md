@@ -2331,6 +2331,34 @@ What the install flow *does* do (verified in
 - **Downgrades require `force`** — installing an older version than what's
   present is refused by default, because it may reintroduce fixed
   vulnerabilities.
+- **What was confirmed is what loads (PLG-5).** The staged tree is hashed
+  at preview and again at confirm, and an install staged but never
+  confirmed is removed after 24 hours. At confirm the core also records a
+  hash of the installed folder (outside it, in
+  `~/.domovoi/plugins/.tree-hashes/<slug>.json`, by the version the
+  registry row holds), and every later load (core start, enable, the
+  uninstall hook's cleanup-only load, and the dashboard process before it
+  imports the plugin's web module) hashes the folder again before its
+  migrations run or its code is imported: a folder whose files changed is
+  not loaded, and the plugin's status is `load_error` with that reason.
+  Editing the version in the folder's own manifest finds no fresh record:
+  a plugin with a record file but none for the row's version is refused
+  too. Only a plugin with no record at all (installed before the record
+  was kept) is recorded, at its first core load. This catches files changed
+  behind the installer's back; it is not a boundary against someone who
+  can already write to the server's files (they can rewrite the record
+  too). `__pycache__` folders are not hashed, because Python writes them;
+  bundled plugins and dev registrations are not hashed, because git and the
+  developer change them. A plugin may not put a module file (`.py`,
+  `.pyc`, `.pyd`, `.so`) at the top of its folder, which goes first on the
+  import path and would shadow that module (the standard library's
+  included) for the whole process; both processes refuse to load one
+  (except a `domovoi plugin dev` registration, the developer's own working
+  copy).
+  Every path the manifest names (the lockfiles, the migrations, sounds
+  and satellite folders, the satellite script) must stay inside the
+  plugin: no absolute path or `..`, and no symlink leading out, checked at
+  install and at load.
 - **Database containment — a guard against mistakes, not a wall:** each
   plugin gets its own Postgres schema, and its migration files run **as a
   per-plugin `NOLOGIN` role** with the search path pinned to that schema.

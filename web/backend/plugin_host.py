@@ -62,7 +62,12 @@ from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from domovoi.plugins_runtime.accent import manifest_accent
-from domovoi.plugins_runtime.manifest import NAV_GROUPS, nav_icon_problem
+from domovoi.plugins_runtime.manifest import (
+    NAV_GROUPS,
+    nav_icon_problem,
+    top_level_module_errors,
+)
+from domovoi.plugins_runtime import tree_hash
 from web.backend.db import session_scope
 from web.backend.static_cache import STATIC_CACHE_CONTROL
 
@@ -560,6 +565,26 @@ class PluginHost:
             return  # router gate handles enable/disable; re-import is unsafe
         install_dir = row["install_dir"]
         try:
+            # The core refuses to load such a folder too (PLG-5); this
+            # process checks for itself before the folder goes first on
+            # its own sys.path: no top-level module file (not for a dev
+            # registration, the developer's working copy), and an
+            # installed plugin's files as the confirm recorded them,
+            # looked up by the row's version. Only the core records a
+            # missing hash; this process reads.
+            source = row.get("install_source")
+            if source != "dev":
+                shadowing = top_level_module_errors(Path(install_dir))
+                if shadowing:
+                    raise RuntimeError("; ".join(shadowing))
+            if source in ("zip", "github") and not row.get("bundled"):
+                changed = tree_hash.verify(
+                    slug, str(row.get("version") or ""), Path(install_dir),
+                    installed=Path(install_dir).resolve().parent,
+                    record_missing=False,
+                )
+                if changed:
+                    raise RuntimeError(changed)
             if install_dir not in sys.path:
                 sys.path.insert(0, install_dir)
             module = importlib.import_module(entry_web)

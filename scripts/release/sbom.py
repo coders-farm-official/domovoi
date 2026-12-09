@@ -85,9 +85,9 @@ TOR_RELEASES = "https://github.com/coders-farm-official/domovoi-models/releases/
 #: folder's README, docs/LICENSES.md or the file itself.
 WEB_LIBRARIES: list[dict[str, Any]] = [
     {"name": "react", "version": "18.3.1", "license": "MIT", "npm": True,
-     "files": ["react/react.development.js"]},
+     "files": ["react/react.production.min.js"]},
     {"name": "react-dom", "version": "18.3.1", "license": "MIT", "npm": True,
-     "files": ["react/react-dom.development.js"]},
+     "files": ["react/react-dom.production.min.js"]},
     {"name": "@babel/standalone", "version": "7.29.0", "license": "MIT", "npm": True,
      "files": ["babel/babel.min.js"]},
     {"name": "lucide", "version": "1.22.0", "license": "ISC", "npm": True,
