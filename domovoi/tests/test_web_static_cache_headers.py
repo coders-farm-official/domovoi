@@ -305,7 +305,7 @@ def test_which_paths_count_as_a_page():
     assert names_a_page("manual/") and names_a_page("index.html")
     assert names_a_page("sub/page.HTM")
     assert not names_a_page("files.jsx")
-    assert not names_a_page("vendor/react/react.development.js")
+    assert not names_a_page("vendor/react/react.production.min.js")
     assert not names_a_page("styles.css")
 
 
