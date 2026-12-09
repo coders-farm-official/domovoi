@@ -1,6 +1,8 @@
 package com.domovoi.app.player
 
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
@@ -12,10 +14,12 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import androidx.media3.session.SessionToken
 import com.domovoi.app.DomovoiApplication
 import com.domovoi.app.MainActivity
 import com.google.common.util.concurrent.Futures
@@ -41,6 +45,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         // Not the ExoPlayer itself: while casting, the notification and the
         // lock screen act on the room (CastAwarePlayer).
         val player = (application as DomovoiApplication).container.player.sessionPlayer
@@ -162,6 +167,14 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Started for real: by the app, or by media3 itself as it moves the
+        // service into the foreground for playback. A controller that only
+        // bound the service to bring it up ([wake]) can let go now.
+        letGo()
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away stops playback and dismisses the media
         // notification. clearQueue() also flushes the podcast/audiobook
@@ -172,6 +185,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        running = false
+        letGo()
         serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         session?.player?.removeListener(buttonsFollowTheItem)
         session?.release()
@@ -253,8 +268,45 @@ class PlaybackService : MediaSessionService() {
             )
     }
 
-    private companion object {
-        const val ARTWORK_MAX_PX = 1024
-        const val TAG = "PlaybackService"
+    companion object {
+        private const val ARTWORK_MAX_PX = 1024
+        private const val TAG = "PlaybackService"
+
+        /**
+         * Whether the service is up (between onCreate and onDestroy), and so
+         * the media session and its notification with it. Android stops the
+         * service about a minute after a pause with the app in the
+         * background, while the player keeps its queue, ready to play
+         * ([PlayerController] starts it again before playing). Main thread.
+         */
+        @Volatile
+        var running = false
+            private set
+
+        /** The controller holding the service up after [wake]; null when none. */
+        private var waking: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+
+        /**
+         * Bring the service and its session up when Android refuses to start
+         * it (the app is in the background: a play from outside the app, a
+         * minute after it was left). Binding is allowed where starting
+         * is not: a MediaController connecting to the service's session
+         * creates the service, and media3 then starts it in the foreground,
+         * with its notification, once the player plays. The controller lets
+         * go when the service is started for real ([onStartCommand]), or when
+         * the queue is cleared ([letGo]). Main thread.
+         */
+        fun wake(context: Context) {
+            if (running || waking != null) return
+            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            waking = MediaController.Builder(context, token).buildAsync()
+        }
+
+        /** Release [wake]'s controller, if there is one. Main thread. */
+        fun letGo() {
+            val w = waking ?: return
+            waking = null
+            MediaController.releaseFuture(w)
+        }
     }
 }
