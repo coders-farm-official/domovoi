@@ -1,0 +1,173 @@
+package com.domovoi.app.calls
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.domovoi.app.DomovoiApplication
+import com.domovoi.app.dropin.DropinCallClient.CallState
+import com.domovoi.app.roommode.RoomStore
+import com.domovoi.app.ui.theme.Domovoi
+import com.domovoi.app.ui.theme.DomovoiTheme
+
+/**
+ * The call screen (1.6.0 calls): a ring with Answer and Decline, then the
+ * live call with Mute and Hang up. Opened only by a person: the incoming
+ * call notification's tap or its Answer (never a full-screen intent). An
+ * Answer from the notification is that person's press; the microphone
+ * permission is asked first when it isn't held, and the call is answered
+ * only once it is granted.
+ */
+class CallActivity : ComponentActivity() {
+    private val calls get() = (application as DomovoiApplication).container.calls
+
+    /** The call the person asked to answer while the permission was asked. */
+    private var pendingAnswer: String? = null
+
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val id = pendingAnswer
+        pendingAnswer = null
+        if (id != null && granted) calls.answer(id)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // A room phone is never rung as a person's phone.
+        if (RoomStore.isActive(this)) {
+            finish()
+            return
+        }
+        enableEdgeToEdge()
+        if (savedInstanceState == null) handle(intent)
+        val container = (application as DomovoiApplication).container
+        setContent {
+            val themeMode by container.prefs.themeMode.collectAsState()
+            DomovoiTheme(mode = themeMode) {
+                CallScreen(calls, onAnswer = ::answer, onClose = ::finish)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(intent: Intent?) {
+        if (intent?.action == ACTION_ANSWER) {
+            intent.getStringExtra(EXTRA_CALL_ID)?.let(::answer)
+            // Consumed: a recreation must never answer again.
+            intent.action = ACTION_SHOW
+        }
+    }
+
+    private fun answer(callId: String) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            calls.answer(callId)
+        } else {
+            pendingAnswer = callId
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    companion object {
+        const val ACTION_SHOW = "com.domovoi.app.calls.SHOW"
+        const val ACTION_ANSWER = "com.domovoi.app.calls.ANSWER"
+        const val EXTRA_CALL_ID = "call_id"
+
+        fun show(context: Context) {
+            context.startActivity(
+                Intent(context, CallActivity::class.java).setAction(ACTION_SHOW).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClose: () -> Unit) {
+    val ring by calls.incoming.collectAsState()
+    val call by calls.audio.state.collectAsState()
+    val muted by calls.audio.muted.collectAsState()
+    val notice by calls.notice.collectAsState()
+    val status by calls.status.collectAsState()
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val r = ring
+        when {
+            call is CallState.Connecting -> Title("Connecting…")
+            call is CallState.Live -> {
+                Title("In a call with ${(call as CallState.Live).peerRoom}")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = { calls.audio.setMuted(!muted) }) { Text(if (muted) "Unmute" else "Mute") }
+                    Button(
+                        onClick = { calls.hangUp() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.err),
+                    ) { Text("Hang up") }
+                }
+            }
+            r != null -> {
+                Title(r.title)
+                Line("Domovoi call")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = { calls.decline(r.callId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Domovoi.colors.err),
+                    ) { Text("Decline") }
+                    Button(onClick = { onAnswer(r.callId) }) { Text("Answer") }
+                }
+            }
+            else -> {
+                val end = when (val c = call) {
+                    is CallState.Failed -> c.message
+                    is CallState.Ended -> CallsText.ended(c.reason)
+                    else -> notice ?: status ?: "No call right now."
+                }
+                Title(end)
+                OutlinedButton(onClick = {
+                    calls.clearNotice()
+                    if (call is CallState.Ended || call is CallState.Failed) calls.audio.reset()
+                    onClose()
+                }) { Text("Close") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Title(text: String) {
+    Text(text, style = MaterialTheme.typography.headlineSmall, color = Domovoi.colors.fg, textAlign = TextAlign.Center)
+}
+
+@Composable
+private fun Line(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted, textAlign = TextAlign.Center)
+}

@@ -85,6 +85,14 @@ class Prefs(
         PrefsVaultStore(context, AWAY_KEYS_FILE),
         KeystoreSealer(AWAY_KEYS_ALIAS, AWAY_KEYS_AAD),
     ) { Log.w(TAG, it.replace("token", "away key")) },
+    /** The ring keys (1.6.0 calls, calls/CallProof.kt), per server: the
+     *  Ed25519 seed this phone signs the house's ring-key challenges with,
+     *  sealed under a Keystore key of their own, in a file of their own,
+     *  outside every backup and transfer like the device keys. */
+    private val ringKeyVault: TokenVault = TokenVault(
+        PrefsVaultStore(context, RING_KEYS_FILE),
+        KeystoreSealer(RING_KEYS_ALIAS, RING_KEYS_AAD),
+    ) { Log.w(TAG, it.replace("token", "ring key")) },
 ) : IdentityGate.PinStore, DeveloperOptions.Store, TokenHealth.RejectedBook, ClaimBook,
     com.domovoi.app.calendarshare.CalendarKeys, com.domovoi.app.net.GrantShelf, DeviceKeyBook,
     com.domovoi.app.away.AwayKeyBook, com.domovoi.app.net.ClaimWaitingBook, com.domovoi.app.net.AdminPhoneMarks {
@@ -225,6 +233,7 @@ class Prefs(
     /** The calendar key held per server (never logged, never shown). */
     @Volatile
     private var calendarKeys: Map<String, String> = emptyMap()
+    @Volatile private var ringKeys: Map<String, String> = emptyMap()
 
     /** The device keys held per server (never logged, never shown), over
      *  a vault that may not open at first (HeldDeviceKeys): loaded in init,
@@ -454,6 +463,7 @@ class Prefs(
             _deviceOwners.value = decodeDeviceOwners(p[kDeviceOwners])
             claimKeys = claimVault.read()
             calendarKeys = calendarKeyVault.read()
+            ringKeys = ringKeyVault.read()
             heldDeviceKeys.load()
             awayRecords = awayVault.read()
             _awayRecheck.value = ServerCredentials.decodeTrusted(p[kAwayRecheck])
@@ -988,6 +998,25 @@ class Prefs(
         scope.launch { calendarKeyVault.write(calendarKeys) }
     }
 
+    // ── The ring key (1.6.0 calls, calls/CallProof.kt) ───────────────────
+
+    /** This phone's ring key seed for [server] (unpadded base64url), or null.
+     *  Never logged. */
+    fun ringKeyFor(server: String): String? =
+        ringKeys[ServerCredentials.normalize(server)]?.takeIf { it.isNotBlank() }
+
+    /** Keep [seed] for [server] (null: forget it). Written at once: true
+     *  once it is on disk. Callers are on a background thread. */
+    @Synchronized
+    fun rememberRingKey(server: String, seed: String?): Boolean {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return false
+        val next = ServerCredentials.withToken(ringKeys, clean, seed)
+        if (next == ringKeys) return true
+        ringKeys = next
+        return ringKeyVault.write(next)
+    }
+
     // ── The device key and the device id per server (DeviceKeyBook) ─────
 
     override fun deviceKeyFor(server: String): String? =
@@ -1474,6 +1503,9 @@ class Prefs(
          *  key and its request id: never a server address. */
         const val PENDING_KEY_SLOT = "pending-key|"
         const val PENDING_REQUEST_SLOT = "pending-request|"
+        const val RING_KEYS_FILE = "domovoi-ring-keys"
+        const val RING_KEYS_ALIAS = "domovoi-ring-keys"
+        val RING_KEYS_AAD: ByteArray = "domovoi-ring-keys-v1".toByteArray(Charsets.UTF_8)
         const val AWAY_KEYS_FILE = "domovoi-away-keys"
         const val AWAY_KEYS_ALIAS = "domovoi-away-keys"
         val AWAY_KEYS_AAD: ByteArray = "domovoi-away-keys-v1".toByteArray(Charsets.UTF_8)

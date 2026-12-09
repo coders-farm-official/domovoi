@@ -89,17 +89,44 @@ class DropinCallClient(
             _state.value = CallState.Failed(it.message ?: "couldn't reach the server")
             return
         }
+        open(url, roomId, proof = null)
+    }
 
+    /**
+     * A call a person ANSWERED on this phone (1.6.0 calls, phase C1): the
+     * audio socket `/v1/calls/{call_id}/audio` at [url]. The house first
+     * sends a challenge, answered with [proof] (the ring key's signature,
+     * calls/CallProof.kt); only after its `dropin_start` does the
+     * microphone open. Then the `/v1/dropin` wire exactly. Must hold
+     * RECORD_AUDIO.
+     */
+    fun startAnswered(url: String, peerLabel: String, proof: (challenge: String) -> String) {
+        if (_state.value is CallState.Connecting || _state.value is CallState.Live) return
+        val lease = MicArbiter.tryAcquire(MicOwnership.Owner.DROP_IN)
+        if (lease == null) {
+            _state.value = CallState.Failed(MicArbiter.refusal(MicOwnership.Owner.DROP_IN) ?: "the microphone is in use")
+            return
+        }
+        micLease = lease
+        _state.value = CallState.Connecting
+        _muted.value = false
+        open(url, peerLabel, proof)
+    }
+
+    private fun open(url: String, fallbackPeer: String, proof: ((String) -> String)?) {
+        var proved = proof == null
         startPlayback()
         // Carries this phone's household device token, like every other call.
         ws = api.http.newWebSocket(
             api.wsRequest(url),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    startMic()
+                    // A call's audio waits for the proof and the house's start.
+                    if (proof == null) startMic()
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (!proved) return
                     val t = track ?: return
                     val b = bytes.toByteArray()
                     runCatching { t.write(b, 0, b.size) }
@@ -108,10 +135,20 @@ class DropinCallClient(
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val obj = runCatching { DomovoiJson.parseToJsonElement(text).jsonObject }
                         .getOrNull() ?: return
+                    if (!proved && proof != null) {
+                        val challenge = com.domovoi.app.calls.CallProof.challengeOf(obj)
+                        if (challenge != null) {
+                            proved = true
+                            webSocket.send(proof(challenge))
+                            return
+                        }
+                    }
                     when (obj["type"]?.jsonPrimitive?.contentOrNull) {
                         "dropin_start" -> {
-                            val peer = obj["peer_room"]?.jsonPrimitive?.contentOrNull ?: roomId
+                            val peer = obj["peer_label"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["peer_room"]?.jsonPrimitive?.contentOrNull ?: fallbackPeer
                             _state.value = CallState.Live(peer)
+                            if (proof != null && record == null) startMic()
                         }
                         "dropin_end" -> {
                             val reason = obj["reason"]?.jsonPrimitive?.contentOrNull ?: "ended"
@@ -121,7 +158,9 @@ class DropinCallClient(
                         "error" -> {
                             val code = obj["code"]?.jsonPrimitive?.contentOrNull ?: "refused"
                             teardown()
-                            _state.value = CallState.Failed(friendlyRefusal(code))
+                            _state.value = CallState.Failed(
+                                if (proof != null) com.domovoi.app.calls.CallsText.answerLost(code) else friendlyRefusal(code),
+                            )
                         }
                     }
                 }
@@ -134,10 +173,23 @@ class DropinCallClient(
                     }
                 }
 
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    // A failed ring-key proof is said plainly, never as "ended".
+                    if (code == com.domovoi.app.calls.CallProof.CLOSE_PROOF &&
+                        (_state.value is CallState.Connecting || _state.value is CallState.Live)
+                    ) {
+                        teardown()
+                        _state.value = CallState.Failed(com.domovoi.app.calls.CallsText.PROOF_FAILED)
+                    }
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (_state.value is CallState.Live) {
                         teardown()
                         _state.value = CallState.Ended("closed")
+                    } else if (_state.value is CallState.Connecting) {
+                        teardown()
+                        _state.value = CallState.Failed(com.domovoi.app.calls.CallsText.AUDIO_FAILED)
                     }
                 }
             },

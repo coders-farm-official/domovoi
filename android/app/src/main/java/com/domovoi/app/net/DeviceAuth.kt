@@ -123,7 +123,13 @@ class DeviceAuthInterceptor(
         // never the drop-in socket's), on the routes that read it, the key
         // that server issued. Like the claim key it goes only once the
         // server has proved who it is, token or not.
-        val deviceKey = if (TokenScope.sameServer(base, request.url) && DeviceKeyRoutes.carries(request.url.encodedPath)) {
+        // The calls sockets (1.6.0) are the one exception to the exact port:
+        // on a WebSocket upgrade to the same host, those two paths only.
+        val callSocket = wsUpgrade && TokenScope.sameHost(base, request.url) &&
+            CallSocketRoutes.carries(request.url.encodedPath)
+        val deviceKey = if (callSocket ||
+            (TokenScope.sameServer(base, request.url) && DeviceKeyRoutes.carries(request.url.encodedPath))
+        ) {
             // A `device_key` claim request's own calls present the key it was
             // handed (inactive until the yes) instead of the one held; for
             // the active server alone, on those routes alone.

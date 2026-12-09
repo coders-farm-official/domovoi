@@ -47,6 +47,11 @@
          (asked for only when "Scan" is pressed, and never required to
          install). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Calls (1.6.0): "Ring this phone at home" is an opt-in foreground
+         service of type specialUse that keeps the phone's ringing line to
+         the house (calls/CallRingService.kt; the Play declaration is in
+         android/play/DECLARATIONS.md, "Calls"). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- ACCESS_WIFI_STATE alone makes Play treat Wi-Fi hardware as required
          and hide the app from devices without it (Play's quick check,
@@ -233,6 +238,26 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <!-- Calls (1.6.0): the call screen (opened only by a person's tap on
+             the incoming call notification: no full-screen intent), the
+             notification's Decline, and the ringing line's service. -->
+        <activity
+            android:name=".calls.CallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+        <receiver
+            android:name=".calls.CallActionReceiver"
+            android:exported="false" />
+        <service
+            android:name=".calls.CallRingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the phone's line to the person's own home server open so that a room in their house can ring them (an incoming call they answer or decline); opt-in, with a permanent notification." />
+        </service>
         <service
             android:name=".roommode.RoomService"
             android:exported="false"

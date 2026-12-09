@@ -113,6 +113,53 @@ on Google's video site); paste the link.
   jobs for this, which WorkManager does not support yet; WorkManager's
   foreground service is the documented fallback.
 
+### specialUse (calls, 1.6.0: `calls/CallRingService.kt`) *(draft, not yet filed)*
+
+Calls add one new type, `specialUse`, and its permission
+`FOREGROUND_SERVICE_SPECIAL_USE`; the same service is a `microphone`
+service too while a call is live (the existing microphone entry's
+permission). Play asks a `specialUse` service for the subtype in the
+manifest (`PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, set to the first sentence of
+the description below) and a justification in the Console
+([help](https://support.google.com/googleplay/android-developer/answer/13392821)).
+No push server exists or ever will (owner decision), so a ring can only
+reach the phone over a line the phone keeps open itself. F-Droid ships
+first; this entry is for the Play listing.
+
+- **Feature description:** "Ring this phone at home" lets the rooms of the
+  user's own home (their Domovoi server and its room speakers, on their
+  own network) ring the user on this phone: someone in the kitchen says
+  "Domovoi, call Mom" and Mom's phone shows a normal incoming call
+  notification with Answer and Decline. It is off until the user turns it
+  on in Settings → Calls, and only for the user's own claimed phone. While
+  it is on, the service keeps one small connection to the user's own
+  server on the home network and a permanent notification says so; it
+  sends nothing but a keepalive every 25 seconds and never records or
+  streams audio until the user presses Answer. Turning room mode on, or
+  the setting off, stops it. A later release adds the same, also opt-in,
+  for when the phone is away from home ("Ring this phone when I'm away"):
+  one connection to the user's own server over its private away link,
+  accepting only calls, closed by the server after 24 hours and opened
+  again.
+- **Why no other type fits:** it is not media playback, not a data
+  transfer and not location; `phoneCall` is for a call already in
+  progress (and needs the telecom roles), while this service waits for a
+  call that may never come. Firebase Cloud Messaging would need a push
+  server, which this local-first app does not have by design.
+- **User impact if deferred or interrupted:** a room's call would not ring
+  the phone at all while the app is in the background or the screen is
+  off, which is almost always: the person in the room would hear "Mom's
+  phone isn't connected to the house right now, so I can't ring it."
+  A ring has to arrive within the house's 30-second ringing window; it
+  cannot wait for a later time.
+- **Use case:** Other (receiving calls from the user's own home system,
+  user-enabled, with a persistent notification).
+- **Video:** *(to record)* `domovoi-fgs-demo-5-calls.mp4`: Settings →
+  Calls, turning "Ring this phone at home" on, the permanent notification,
+  the screen off, a room saying "call Mom", the heads-up call
+  notification, Answer, the call, Hang up; then the setting off and the
+  notification gone.
+
 ## 4. AI-generated content (no separate form)
 
 The on-device assistant (`assistant/`) runs a language model on the phone.

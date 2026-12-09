@@ -1,0 +1,439 @@
+package com.domovoi.app.calls
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.media.AudioManager
+import android.util.Log
+import com.domovoi.app.data.Prefs
+import com.domovoi.app.dropin.DropinCallClient
+import com.domovoi.app.net.ApiClient
+import com.domovoi.app.net.HouseholdLock
+import com.domovoi.app.net.IdentityGate
+import com.domovoi.app.net.IdentityVerdict
+import com.domovoi.app.net.TokenScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.URI
+
+/**
+ * Calls on this phone (1.6.0, phase C1: ringing at home;
+ * docs/API_REFERENCE.md §3.13d).
+ *
+ * "Ring this phone at home" is opt-in, per server. While it is on (and the
+ * phone is paired, not a room, and the app's [CallRingService] runs with
+ * its permanent notification), the phone keeps one ringing line,
+ * `WS /v1/calls/listen` on the core's port, open to the house — and only
+ * once the house has proved its identity on this network ([IdentityGate],
+ * Verified with a pinned fingerprint): nothing carrying the household token
+ * or the device key goes on that line before. The line's proof is signed
+ * with this phone's ring key over the fingerprint THIS PHONE PINNED.
+ *
+ * A ring shows a normal heads-up call notification with Answer and Decline
+ * ([CallNotifier]; no full-screen intent). Nothing here answers by itself:
+ * [answer] is called only from a person's press of Answer ([CallActivity]).
+ * A "no" ([decline]) ends the ring at once.
+ */
+class CallsController(
+    private val context: Context,
+    private val api: ApiClient,
+    private val prefs: Prefs,
+    private val identity: IdentityGate,
+    val audio: DropinCallClient,
+) {
+    private val calls = CallsApi(api)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val settings: SharedPreferences = context.getSharedPreferences(SETTINGS_FILE, Context.MODE_PRIVATE)
+
+    private val _ringAtHome = MutableStateFlow(false)
+    /** "Ring this phone at home" for the active server. */
+    val ringAtHome: StateFlow<Boolean> = _ringAtHome
+
+    private val _status = MutableStateFlow<String?>(null)
+    /** One plain line about the ringing line (listening, waiting, why not). */
+    val status: StateFlow<String?> = _status
+
+    private val _listening = MutableStateFlow(false)
+    val listening: StateFlow<Boolean> = _listening
+
+    private val _incoming = MutableStateFlow<Ring?>(null)
+    /** The ring a person can answer now, or null. */
+    val incoming: StateFlow<Ring?> = _incoming
+
+    private val _notice = MutableStateFlow<String?>(null)
+    /** What happened to the last ring or answer ("Answered on another phone"). */
+    val notice: StateFlow<String?> = _notice
+
+    private val notifier by lazy { CallNotifier(context) }
+
+    @Volatile private var lineJob: Job? = null
+    @Volatile private var line: RingLineClient? = null
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    /** The ring being answered, its server's pin and seed: for the audio proof. */
+    private class Answering(val ring: Ring, val server: String, val seed: ByteArray, val fingerprint: String)
+
+    @Volatile private var answering: Answering? = null
+
+    init {
+        refreshSetting()
+        // A server switch: the line is the old house's; the new one's own
+        // setting decides (each server has its own ring key).
+        scope.launch {
+            var last: String? = null
+            prefs.serverUrl.collect { now ->
+                val before = last
+                last = now
+                if (before != null && before != now) {
+                    stopLine()
+                    _status.value = null
+                    ensureRunning()
+                }
+            }
+        }
+    }
+
+    // ── The setting ──────────────────────────────────────────────────────
+
+    private fun serverKey(): String = prefs.serverUrl.value.trim()
+
+    /** Read the setting again for the active server (a server switch). */
+    fun refreshSetting() {
+        val key = norm(serverKey())
+        _ringAtHome.value = settings.getBoolean(KEY_RING_HOME + key, false)
+        settings.getString(KEY_HALTED + key, null)?.let { _status.value = it }
+    }
+
+    /** Stopped for good until the person turns it off and on (a failed
+     *  proof: retrying on every app start would walk into the lockout). */
+    private fun halted(server: String): Boolean = settings.getString(KEY_HALTED + norm(server), null) != null
+
+    /**
+     * Turn "Ring this phone at home" on: a fresh ring key, registered with
+     * the house (home network only, once it proved itself), then the
+     * service. Returns null when done, or the line to show.
+     */
+    suspend fun turnOn(): String? = withContext(Dispatchers.IO) {
+        val server = serverKey()
+        when {
+            server.isBlank() || !prefs.isPaired() -> return@withContext CallsText.NOT_PAIRED
+            HouseholdLock.roomModeActive -> return@withContext CallsText.ROOM_MODE
+        }
+        // A fresh key each time it is turned on (off forgot the old one).
+        val seed = CallProof.newSeed()
+        if (!prefs.rememberRingKey(server, CallProof.b64url(seed))) return@withContext "This phone couldn't save its ring key."
+        settings.edit().putBoolean(KEY_REGISTERED + norm(server), false).remove(KEY_HALTED + norm(server)).apply()
+        _status.value = null
+        register(server)?.let { return@withContext it }
+        settings.edit().putBoolean(KEY_RING_HOME + norm(server), true).apply()
+        _ringAtHome.value = true
+        ensureRunning()
+        null
+    }
+
+    /** Turn it off: the line closes, the service stops, the ring key is
+     *  forgotten here and dropped at the house (best effort). */
+    suspend fun turnOff() = withContext(Dispatchers.IO) {
+        val server = serverKey()
+        settings.edit().putBoolean(KEY_RING_HOME + norm(server), false)
+            .putBoolean(KEY_REGISTERED + norm(server), false).remove(KEY_HALTED + norm(server)).apply()
+        _ringAtHome.value = false
+        stopLine()
+        CallRingService.stop(context)
+        runCatching { calls.dropRingKey(server) }.onFailure { Log.i(TAG, "dropping the ring key: ${it.javaClass.simpleName}") }
+        prefs.rememberRingKey(server, null)
+        _status.value = null
+    }
+
+    /** Register this server's ring key: only once the house proved itself
+     *  here, and only when its answer names the fingerprint this phone
+     *  pinned. Null when registered, else the line to show. */
+    private suspend fun register(server: String): String? {
+        val pin = provenPin(server) ?: return CallsText.NOT_PROVEN
+        val seed = CallProof.unb64url(prefs.ringKeyFor(server), 32) ?: return CallsText.NO_RING_KEY
+        val answer = try {
+            calls.registerRingKey(server, CallProof.publicKey(seed))
+        } catch (e: Exception) {
+            return "Couldn't reach the house to set up calls. Try again at home."
+        }
+        return when (answer) {
+            is RingKeyAnswer.Refused -> answer.line
+            is RingKeyAnswer.Registered -> {
+                if (answer.fingerprint != null && answer.fingerprint != pin) {
+                    CallsText.FINGERPRINT_CHANGED
+                } else {
+                    settings.edit().putBoolean(KEY_REGISTERED + norm(server), true).apply()
+                    null
+                }
+            }
+        }
+    }
+
+    /** The pinned fingerprint of [server], once the house proved itself on
+     *  this network (Verified: a legacy, unpinned house can't sign calls). */
+    private fun provenPin(server: String): String? {
+        val base = TokenScope.baseOf(server) ?: return null
+        val verdict = runCatching { identity.verdictFor(base) }.getOrNull() ?: return null
+        if (verdict !is IdentityVerdict.Verified) return null
+        val pinned = prefs.pinForServer(server)?.fingerprint ?: return null
+        return pinned.takeIf { it == verdict.fingerprint }
+    }
+
+    // ── The service and the line ─────────────────────────────────────────
+
+    /** Start the service when the setting is on and it may run (an app
+     *  start, a return to the app, a boot). */
+    fun ensureRunning() {
+        refreshSetting()
+        if (mayListen()) CallRingService.start(context) else CallRingService.stop(context)
+    }
+
+    private fun mayListen(): Boolean =
+        _ringAtHome.value && prefs.isPaired() && serverKey().isNotBlank() && !HouseholdLock.roomModeActive &&
+            !halted(serverKey())
+
+    /** Room mode came or went: a room phone closes its ringing line. */
+    fun roomModeChanged() {
+        if (HouseholdLock.roomModeActive) {
+            stopLine()
+            CallRingService.stop(context)
+            _status.value = CallsText.ROOM_MODE
+        }
+    }
+
+    /** The network changed: a line waiting to retry tries now. */
+    fun networkChanged() {
+        wake.trySend(Unit)
+    }
+
+    /** The service is up: run the line until [stopLine]. */
+    fun startLine() {
+        if (lineJob?.isActive == true) return
+        lineJob = scope.launch { lineLoop() }
+    }
+
+    fun stopLine() {
+        lineJob?.cancel()
+        lineJob = null
+        line?.close()
+        line = null
+        _listening.value = false
+        _incoming.value?.let { notifier.cancelRing(it.callId) }
+        _incoming.value = null
+    }
+
+    private suspend fun lineLoop() {
+        var attempt = 0
+        var reregistered = false
+        while (scope.isActive) {
+            if (!mayListen()) {
+                _status.value = when {
+                    HouseholdLock.roomModeActive -> CallsText.ROOM_MODE
+                    else -> settings.getString(KEY_HALTED + norm(serverKey()), null)
+                }
+                CallRingService.stop(context)
+                return
+            }
+            val server = serverKey()
+            val end = runLineOnce(server)
+            _listening.value = false
+            _incoming.value?.let { notifier.cancelRing(it.callId) }
+            _incoming.value = null
+            if (end is LineEnd.Dropped && wasListening) attempt = 0
+            when (val next = RingLinePolicy.after(end, attempt, reregistered)) {
+                is LineNext.Retry -> {
+                    if (end is LineEnd.NotHome) _status.value = end.why
+                    else if (_status.value == CallsText.LISTENING) _status.value = CallsText.CONNECTING
+                    attempt++
+                    waitOrWake(next.afterMs)
+                }
+                LineNext.Reregister -> {
+                    reregistered = true
+                    settings.edit().putBoolean(KEY_REGISTERED + norm(server), false).apply()
+                    register(server)?.let { line ->
+                        _status.value = line
+                        waitOrWake(RingLinePolicy.backoff(3))
+                    }
+                }
+                is LineNext.Stop -> {
+                    _status.value = next.line
+                    // A failed proof is never retried on its own (each one
+                    // counts toward the house's lockout); a lockout waits it
+                    // out. The person's off-and-on starts over.
+                    // Not listening, so no notification says it is.
+                    val wait = next.retryAfterMs ?: run {
+                        settings.edit().putString(KEY_HALTED + norm(server), next.line).apply()
+                        CallRingService.stop(context)
+                        return
+                    }
+                    delay(wait)
+                    attempt = 0
+                }
+            }
+        }
+    }
+
+    @Volatile private var wasListening = false
+
+    private suspend fun waitOrWake(ms: Long) {
+        while (wake.tryReceive().isSuccess) Unit
+        withTimeoutOrNull(ms) { wake.receive() }
+    }
+
+    /** One line, from the identity check to its close. */
+    private suspend fun runLineOnce(server: String): LineEnd {
+        wasListening = false
+        _status.value = CallsText.CONNECTING
+        // The IdentityGate before ANY token goes on this line.
+        val pin = provenPin(server) ?: return LineEnd.NotHome(CallsText.NOT_HOME)
+        if (!settings.getBoolean(KEY_REGISTERED + norm(server), false)) {
+            register(server)?.let { return LineEnd.NotHome(it) }
+        }
+        val seed = CallProof.unb64url(prefs.ringKeyFor(server), 32) ?: return LineEnd.Refused("no_ring_key")
+        val url = coreSocketUrl(server, "/v1/calls/listen") ?: return LineEnd.NotHome(CallsText.NOT_HOME)
+        val m = RingLineMachine(prefs.deviceIdFor(server), pin, seed)
+        val client = RingLineClient(api.http, api.wsRequest(url), m) { ev -> handle(ev, server) }
+        line = client
+        return try {
+            client.run(scope)
+        } finally {
+            if (line === client) line = null
+        }
+    }
+
+    private fun handle(ev: LineEvent, server: String) {
+        when (ev) {
+            is LineEvent.Send, is LineEvent.Refused -> Unit
+            LineEvent.Listening -> {
+                wasListening = true
+                _listening.value = true
+                _status.value = CallsText.LISTENING
+            }
+            is LineEvent.Rang -> {
+                // Already in a call (Domovoi's or the phone network's): busy,
+                // as the house asks. Never an answer.
+                if (busy()) {
+                    line?.decline(ev.ring.callId, busy = true)
+                    return
+                }
+                _incoming.value = ev.ring
+                _notice.value = null
+                notifier.ring(ev.ring)
+            }
+            is LineEvent.Cancelled -> {
+                notifier.cancelRing(ev.callId)
+                val ring = _incoming.value?.takeIf { it.callId == ev.callId }
+                if (ring != null) {
+                    _notice.value = CallsText.cancelled(ev.reason)
+                    _incoming.value = null
+                }
+                if (ev.reason != "answered_elsewhere") notifier.missed(ev.callId, ring?.from?.label)
+            }
+            is LineEvent.Answered -> {
+                val a = answering?.takeIf { it.ring.callId == ev.callId } ?: return
+                answering = null
+                _incoming.value = null
+                notifier.cancelRing(ev.callId)
+                val url = coreSocketUrl(server, ev.audioPath)
+                if (url == null) {
+                    _notice.value = CallsText.AUDIO_FAILED
+                    return
+                }
+                audio.startAnswered(url, a.ring.from.label) { challenge ->
+                    CallProof.answer(a.seed, CallProof.AUDIO_CONTEXT, a.ring.callId, challenge, a.fingerprint)
+                }
+            }
+            is LineEvent.AnswerLost -> {
+                ev.callId?.let(notifier::cancelRing)
+                if (ev.callId == null || _incoming.value?.callId == ev.callId || answering?.ring?.callId == ev.callId) {
+                    _incoming.value = null
+                    answering = null
+                    _notice.value = CallsText.answerLost(ev.code)
+                }
+            }
+        }
+    }
+
+    /** A person pressed Answer on [callId]. The only way a call is answered. */
+    fun answer(callId: String): Boolean {
+        val l = line ?: return false
+        val ring = _incoming.value?.takeIf { it.callId == callId } ?: return false
+        val server = serverKey()
+        val seed = CallProof.unb64url(prefs.ringKeyFor(server), 32) ?: return false
+        val pin = prefs.pinForServer(server)?.fingerprint ?: return false
+        // Held before the frame goes: the house's "answered" may come at once.
+        answering = Answering(ring, server, seed, pin)
+        if (!l.answer(callId)) {
+            answering = null
+            return false
+        }
+        return true
+    }
+
+    /** A person pressed Decline: the ring ends at once. */
+    fun decline(callId: String) {
+        line?.decline(callId)
+        notifier.cancelRing(callId)
+        if (_incoming.value?.callId == callId) _incoming.value = null
+    }
+
+    fun hangUp() {
+        audio.hangUp()
+    }
+
+    fun clearNotice() {
+        _notice.value = null
+    }
+
+    /** Whether this phone is in a call already: Domovoi's, or the phone's own. */
+    private fun busy(): Boolean {
+        val s = audio.state.value
+        if (s is DropinCallClient.CallState.Connecting || s is DropinCallClient.CallState.Live) return true
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    // ── Settings → Calls ─────────────────────────────────────────────────
+
+    suspend fun me(): CallsMe = calls.me(serverKey())
+
+    suspend fun saveMe(roomsCanRing: Boolean? = null, doNotRing: String? = null): CallsMe =
+        calls.saveMe(serverKey(), roomsCanRing, doNotRing)
+
+    companion object {
+        private const val TAG = "Calls"
+        private const val SETTINGS_FILE = "domovoi-calls"
+        private const val KEY_RING_HOME = "ring_home|"
+        private const val KEY_REGISTERED = "registered|"
+        private const val KEY_HALTED = "halted|"
+
+        /** The core's port: the house's own convention (6370). */
+        const val CORE_PORT = 6370
+
+        private fun norm(server: String) = com.domovoi.app.data.ServerCredentials.normalize(server)
+
+        /**
+         * A calls socket's address: the core's port on the saved server's
+         * OWN host, always (as the drop-in socket: an answer never points
+         * the phone anywhere else), [path] checked to be one of the two
+         * calls sockets.
+         */
+        fun coreSocketUrl(server: String, path: String): String? {
+            if (!com.domovoi.app.net.CallSocketRoutes.carries(path)) return null
+            val uri = runCatching { URI(server.trim()) }.getOrNull() ?: return null
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+            val scheme = if (server.trim().startsWith("https", ignoreCase = true)) "wss" else "ws"
+            val h = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+            return "$scheme://$h:$CORE_PORT$path"
+        }
+    }
+}
