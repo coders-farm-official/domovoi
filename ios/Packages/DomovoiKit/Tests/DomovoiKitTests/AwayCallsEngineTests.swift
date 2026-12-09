@@ -637,6 +637,75 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(memory.stun(for: server), [], "a house that says no to outside lookups")
     }
 
+    /// call.listen's answer carries the STUN list (1.6.0): the very first
+    /// call's candidates ask it, before any call.media answer came.
+    func testTheListensStunListIsUsedForTheFirstCall() async {
+        link.replies["call.listen"] = .open(["calls": 1, "audio": true, "ring_timeout_sec": 30,
+                                             "stun": [["host": "stun.listen.example.org", "port": 3478],
+                                                      ["host": "stun2.listen.example.org", "port": 19302]],
+                                             "outside_lookups": true])
+        var answer = mediaAnswer
+        answer["stun"] = [] as [Any]
+        link.replies["call.media"] = .open(answer)
+        let m = model()
+        await listening(m)
+        XCTAssertEqual(memory.stun(for: server), ["stun.listen.example.org:3478", "stun2.listen.example.org:19302"])
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor("media sent") { self.link.ops().contains("call.media") }
+        XCTAssertEqual(media.knownStun, ["stun.listen.example.org:3478", "stun2.listen.example.org:19302"],
+                       "known before the call, not from call.media")
+        guard case .callMedia(let offer) = link.requests[2] else { return XCTFail() }
+        XCTAssertEqual(offer.candidates.filter { $0.kind == "stun" }.map(\.address), ["8.8.8.8"],
+                       "the server-reflexive candidate goes with the call's own")
+        m.hangUp()
+    }
+
+    /// The admin chose "Don't ask outside servers": the listen says so, and a
+    /// list an earlier call.media answer left is not asked.
+    func testAListenThatSaysNoForgetsAnEarlierList() async {
+        memory.setStun(["stun.example.org:3478"], for: server)
+        link.replies["call.listen"] = .open(["calls": 1, "audio": true, "ring_timeout_sec": 30,
+                                             "stun": [] as [Any], "outside_lookups": false])
+        var answer = mediaAnswer
+        answer["outside_lookups"] = false
+        answer["stun"] = [] as [Any]
+        link.replies["call.media"] = .open(answer)
+        let m = model()
+        await listening(m)
+        XCTAssertEqual(memory.stun(for: server), [])
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor("media sent") { self.link.ops().contains("call.media") }
+        XCTAssertEqual(media.knownStun, [])
+        m.hangUp()
+    }
+
+    /// A house whose listen carries no list (from before 1.6.0's change),
+    /// or an empty one: call.media's own list from an earlier call is still
+    /// the one asked.
+    func testCallMediasListIsTheFallback() async {
+        for listen: [String: Any] in [
+            ["calls": 1, "audio": true, "ring_timeout_sec": 30],
+            ["calls": 1, "audio": true, "ring_timeout_sec": 30, "stun": [] as [Any], "outside_lookups": true],
+        ] {
+            memory.setStun(["stun.example.org:3478"], for: server)
+            link = ScriptedCallSignalling()
+            link.replies = [
+                "call.listen": .open(listen),
+                "call.start": .resp(["call_id": callID, "state": "connecting"]),
+                "call.media": .open(mediaAnswer),
+            ]
+            media = FakeDirectCallMedia()
+            let m = model()
+            await listening(m)
+            XCTAssertEqual(memory.stun(for: server), ["stun.example.org:3478"])
+            await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+            await waitFor("media sent") { self.link.ops().contains("call.media") }
+            XCTAssertEqual(media.knownStun, ["stun.example.org:3478"])
+            m.hangUp()
+            m.dismiss()
+        }
+    }
+
     /// An ask-first room being asked, then the house's `ended` in words.
     func testAnAskFirstRoomAndTheHousesEnd() async {
         let m = model()

@@ -112,8 +112,10 @@ public protocol AwayCallMemory: AnyObject, Sendable {
     func setRooms(_ rooms: [AwayCallRoom], for server: String)
     func calls(for server: String) -> Int
     func setCalls(_ calls: Int, for server: String)
-    /// The STUN list (`host:port`) of the house's last `call.media` answer
-    /// that said `"outside_lookups": true`; empty otherwise.
+    /// The STUN list (`host:port`) the house last let this phone use: from
+    /// `call.listen`'s answer when it carries one, else from the last
+    /// `call.media` answer that said `"outside_lookups": true`; empty after
+    /// either said false (``AwayCallStun``).
     func stun(for server: String) -> [String]
     func setStun(_ stun: [String], for server: String)
     func forget(server: String)
@@ -476,6 +478,12 @@ public final class AwayCallsModel {
                         let parsed = AwayCallListenAnswer.parse(body)
                         self.listenAudio = parsed?.audio ?? false
                         if let t = parsed?.ringTimeoutSec, (5...120).contains(t) { self.ringTimeoutSec = t }
+                        // The house's STUN list, before any call: the next
+                        // call's candidates carry the phone's own internet
+                        // address without waiting for call.media's list.
+                        if let parsed, let stun = AwayCallStun.afterListen(parsed) {
+                            self.deps.memory.setStun(stun, for: self.deps.server())
+                        }
                     case .event(let body):
                         guard let event = AwayCallListenEvent.parse(body) else { continue }
                         if case .listenEnded = event { retry = false; self.listenReplaced = true }
@@ -706,8 +714,9 @@ public final class AwayCallsModel {
     private func openLink(_ house: AwayCallMediaAnswer, callID: String, raw: Data, pq: Data, token: Int) {
         guard let c = current(token) else { return }
         // Kept for the next call's candidates: only a list the house let the
-        // phone use ("outside_lookups": true).
-        deps.memory.setStun(house.outsideLookups ? house.stun : [], for: deps.server())
+        // phone use ("outside_lookups": true). The fallback for a house whose
+        // listen carries no list.
+        deps.memory.setStun(AwayCallStun.afterMedia(house), for: deps.server())
         guard let media,
               let psk = AwayCallKeys.psk(callID: raw, phonePQHalf: pq,
                                          housePQHalf: AwayKeyCodec.unbase64url(house.pqHalf, size: 32) ?? Data()),

@@ -105,6 +105,54 @@ final class AwayCallsTests: XCTestCase {
         XCTAssertEqual(AwayCallListenAnswer.parse(Data(#"{"calls":1,"audio":false}"#.utf8))?.audio, false)
     }
 
+    /// call.listen's answer carries the house's STUN list, the shape
+    /// call.media's has (calls_away.listen_stun); an older house's says
+    /// nothing, which is not the same as "no".
+    func testTheListenAnswerCarriesTheStunList() throws {
+        let yes = try XCTUnwrap(AwayCallListenAnswer.parse(Data("""
+        {"calls":1,"audio":true,"ring_timeout_sec":30,
+         "stun":[{"host":"stun.example.org","port":3478},{"host":"stun2.example.org","port":19302},
+                 {"host":"","port":3478},{"host":"bad.example.org","port":0},{"host":"x.example.org"},"junk"],
+         "outside_lookups":true}
+        """.utf8)))
+        XCTAssertEqual(yes.stun, ["stun.example.org:3478", "stun2.example.org:19302"], "what isn't a host and a port is skipped")
+        XCTAssertEqual(yes.outsideLookups, true)
+        XCTAssertEqual(AwayCallStun.afterListen(yes), ["stun.example.org:3478", "stun2.example.org:19302"])
+
+        let no = try XCTUnwrap(AwayCallListenAnswer.parse(Data(#"{"calls":1,"audio":true,"stun":[],"outside_lookups":false}"#.utf8)))
+        XCTAssertEqual(no.stun, [])
+        XCTAssertEqual(no.outsideLookups, false)
+        XCTAssertEqual(AwayCallStun.afterListen(no), [], "the admin's \"Don't ask outside servers\" forgets any list")
+
+        // Even a list sent beside a false is not used.
+        let mixed = AwayCallListenAnswer(calls: 1, audio: true, ringTimeoutSec: 30,
+                                         stun: ["stun.example.org:3478"], outsideLookups: false)
+        XCTAssertEqual(AwayCallStun.afterListen(mixed), [])
+
+        let older = try XCTUnwrap(AwayCallListenAnswer.parse(Data(#"{"calls":1,"audio":true,"ring_timeout_sec":30}"#.utf8)))
+        XCTAssertEqual(older.stun, [])
+        XCTAssertNil(older.outsideLookups)
+        XCTAssertNil(AwayCallStun.afterListen(older), "an older house: call.media's list stays the one used")
+
+        let empty = try XCTUnwrap(AwayCallListenAnswer.parse(Data(#"{"calls":1,"audio":true,"stun":[],"outside_lookups":true}"#.utf8)))
+        XCTAssertNil(AwayCallStun.afterListen(empty), "an empty list replaces nothing")
+
+        XCTAssertNil(AwayCallListenAnswer.parse(Data(#"{"calls":1,"outside_lookups":1}"#.utf8))?.outsideLookups,
+                     "a JSON true or false, not a 1")
+    }
+
+    /// call.media's list is kept only when that answer allows outside lookups.
+    func testTheMediaAnswersStunListIsKeptOnlyWhenAllowed() throws {
+        func media(_ outside: Bool) throws -> AwayCallMediaAnswer {
+            try XCTUnwrap(AwayCallMediaAnswer.parse(Data("""
+            {"pub":"\(key32)","token_half":"\(key32)","pq_half":"\(key32)","candidates":[],
+             "stun":[{"host":"stun.example.org","port":3478}],"outside_lookups":\(outside),"step":"punch"}
+            """.utf8)))
+        }
+        XCTAssertEqual(AwayCallStun.afterMedia(try media(true)), ["stun.example.org:3478"])
+        XCTAssertEqual(AwayCallStun.afterMedia(try media(false)), [])
+    }
+
     // MARK: - the candidates
 
     /// The house's own verdicts (`usable_phone_candidates`, run on these

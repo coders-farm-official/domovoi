@@ -197,15 +197,76 @@ public struct AwayCallListenAnswer: Equatable, Sendable {
     public let calls: Int
     public let audio: Bool
     public let ringTimeoutSec: Int
+    /// The house's STUN list (`host:port`), as `call.media`'s RESP gives it
+    /// (1.6.0): sent here too, so the phone knows it before its first call's
+    /// candidates go. Empty when the house sent none.
+    public let stun: [String]
+    /// `"outside_lookups"`: nil when the house said nothing (one from before
+    /// the list came with the listen), false when its admin chose "Don't ask
+    /// outside servers".
+    public let outsideLookups: Bool?
+
+    public init(calls: Int, audio: Bool, ringTimeoutSec: Int, stun: [String] = [], outsideLookups: Bool? = nil) {
+        self.calls = calls
+        self.audio = audio
+        self.ringTimeoutSec = ringTimeoutSec
+        self.stun = stun
+        self.outsideLookups = outsideLookups
+    }
 
     public static func parse(_ json: Data) -> AwayCallListenAnswer? {
         guard let o = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else { return nil }
         return AwayCallListenAnswer(
             calls: AwaySigned.integer(o["calls"]) ?? 0,
             // A JSON `true`, not a 1.
-            audio: (o["audio"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false,
-            ringTimeoutSec: AwaySigned.integer(o["ring_timeout_sec"]) ?? 30
+            audio: AwayCallStun.jsonBool(o["audio"]) ?? false,
+            ringTimeoutSec: AwaySigned.integer(o["ring_timeout_sec"]) ?? 30,
+            stun: AwayCallStun.list(o["stun"]),
+            outsideLookups: AwayCallStun.jsonBool(o["outside_lookups"])
         )
+    }
+}
+
+/// The house's STUN list, which the phone asks (from the call's own socket,
+/// ``DirectCallMedia/prepare(knownStun:)``) for its server-reflexive
+/// candidate. Only a list the house let the phone use
+/// (`"outside_lookups": true`) is ever kept.
+public enum AwayCallStun {
+
+    /// `[{"host", "port"}]` as `host:port`; anything else in it is skipped.
+    public static func list(_ raw: Any?) -> [String] {
+        (raw as? [Any] ?? []).compactMap { entry -> String? in
+            guard let s = entry as? [String: Any],
+                  let host = s["host"] as? String, !host.isEmpty,
+                  let port = AwaySigned.integer(s["port"]), (1...65_535).contains(port) else { return nil }
+            return "\(host):\(port)"
+        }
+    }
+
+    /// A JSON `true` or `false`, not a 1 or 0; nil when absent or not a bool.
+    static func jsonBool(_ raw: Any?) -> Bool? {
+        guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
+    }
+
+    /// What to remember after `call.listen`'s RESP, for the next call's
+    /// candidates: its list when it allows outside lookups and names a
+    /// server, nothing at all when it doesn't allow them, and nil (keep what
+    /// an earlier `call.media` answer left) when it says neither: a house
+    /// from before the list came with the listen, or an empty list.
+    public static func afterListen(_ answer: AwayCallListenAnswer) -> [String]? {
+        switch answer.outsideLookups {
+        case false?: return []
+        case true? where !answer.stun.isEmpty: return answer.stun
+        default: return nil
+        }
+    }
+
+    /// What to remember after `call.media`'s RESP: its list, only when it
+    /// allows outside lookups. The fallback for a house whose listen says
+    /// nothing, and the newest word when it does.
+    public static func afterMedia(_ answer: AwayCallMediaAnswer) -> [String] {
+        answer.outsideLookups ? answer.stun : []
     }
 }
 
@@ -253,10 +314,7 @@ public struct AwayCallMediaAnswer: Equatable, Sendable {
                   let a = c["address"] as? String, let p = AwaySigned.integer(c["port"]) else { return nil }
             return AwayCallCandidate(family: f, kind: k, address: a, port: p)
         }
-        let stun = (o["stun"] as? [[String: Any]] ?? []).compactMap { s -> String? in
-            guard let host = s["host"] as? String, let port = AwaySigned.integer(s["port"]) else { return nil }
-            return "\(host):\(port)"
-        }
+        let stun = AwayCallStun.list(o["stun"])
         return AwayCallMediaAnswer(
             pub: pub, tokenHalf: token, pqHalf: pq,
             // The house's addresses go through the same rule: a house can't

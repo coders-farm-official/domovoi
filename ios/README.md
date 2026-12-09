@@ -515,8 +515,11 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   it, the Tor engine also runs while the app is on screen away from home and
   the house's signed status says `"calls": 1` (for `call.listen`), not only
   while chat is open, and stays up in the background during a call. STUN is
-  asked only of a server the same house listed in an earlier answer that
-  allowed outside lookups.
+  asked only of a server the same house listed in an answer that allowed
+  outside lookups: `call.listen`'s, so even the first call carries the
+  phone's internet address, or else an earlier `call.media`'s. The lookups
+  run from the call's own socket as the call starts, since that socket's
+  mapping is the address the house needs.
 - **No `voip` background mode.** Without PushKit it buys nothing on current
   iOS, and App Review asks why an app declares it. The one background mode
   stays `audio`, which carries an answered call off the screen.

@@ -109,11 +109,13 @@ public protocol DirectCallMedia: AnyObject, Sendable {
 
     /// Bind the call's UDP socket and make this attempt's key pair and token
     /// half; gather the socket's candidates. `knownStun` (`host:port`) is the
-    /// STUN list of an earlier `call.media` answer from the same house that
-    /// said `"outside_lookups": true`, else empty: the house's own list only
-    /// comes after the candidates went, and with none the link asks no STUN
-    /// server. Throws when the socket can't be bound at all (the engine ends
-    /// the call with `failed`).
+    /// STUN list the house let this phone use (``AwayCallStun``): from
+    /// `call.listen`'s answer, or else an earlier `call.media` answer that
+    /// said `"outside_lookups": true`; empty otherwise, and with none the
+    /// link asks no STUN server. The lookups run here, from the call's own
+    /// socket, because a server-reflexive address is that socket's mapping
+    /// and no other's. Throws when the socket can't be bound at all (the
+    /// engine ends the call with `failed`).
     func prepare(knownStun: [String]) async throws -> DirectCallOffer
 
     /// Run `params.step` as the initiator after `params.goDelayMs`, with the

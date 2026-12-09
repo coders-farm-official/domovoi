@@ -57,6 +57,8 @@ final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
     private static let secretBytes = 64
     /// The phone tries one known STUN server, briefly: a punch works without.
     private static let stunTimeoutMs: Int32 = 1_500
+    /// At most this many servers asked, so a call waits at most 3 s on them.
+    private static let stunServersTried = 2
     /// The step's window (10 s), the handshake's (10 s), and some.
     private static let openTimeoutMs = 30_000
 
@@ -172,12 +174,16 @@ final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
             candidates.append(AwayCallCandidate(family: family, kind: family == 6 ? "ipv6" : "lan",
                                                 address: Self.text(a), port: Int(a.port)))
         }
-        // One "stun" candidate, from a server this house let the phone use.
-        if let server = knownStun.first, let (host, port) = Self.hostPort(server) {
+        // One "stun" candidate, from the servers this house let the phone
+        // use, in its order: the next is asked only when one doesn't answer,
+        // and no more than ``stunServersTried`` of them.
+        for server in knownStun.prefix(Self.stunServersTried) {
+            guard let (host, port) = Self.hostPort(server) else { continue }
             var mapped = dc_address()
             if dc_link_stun(handle.pointer, host, port, Self.stunTimeoutMs, &mapped) == 0 {
                 candidates.append(AwayCallCandidate(family: Int(mapped.family), kind: "stun",
                                                     address: Self.text(mapped), port: Int(mapped.port)))
+                break
             }
         }
         return DirectCallOffer(pub: Data(pub), tokenHalf: Data(token), candidates: candidates)
