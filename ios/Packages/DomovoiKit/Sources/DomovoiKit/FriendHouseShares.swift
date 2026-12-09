@@ -672,7 +672,7 @@ private let fhWebExts: Set<String> = ["html", "htm"]
 private let fhScriptExts: Set<String> = ["sh", "bash", "zsh", "ps1", "bat", "cmd", "vbs", "py", "js", "jsx", "ts", "tsx", "rb", "pl", "php"]
 private let fhProgramExts: Set<String> = ["exe", "msi", "apk", "aab", "dmg", "pkg", "app", "deb", "rpm", "appimage", "jar", "com", "scr", "dll", "so", "bin", "elf"]
 private let fhArchiveExts: Set<String> = ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso"]
-private let fhTextExts: Set<String> = ["txt", "md", "markdown", "rst", "log", "json", "yaml", "yml", "ini", "toml", "conf", "cfg", "xml", "css", "sql", "c", "h", "cpp", "java", "go", "rs", "kt", "swift"]
+private let fhTextExts: Set<String> = ["txt", "md", "rst", "log", "json", "yaml", "yml", "ini", "toml", "conf", "cfg", "xml", "css", "sql", "c", "h", "cpp", "java", "go", "rs", "kt", "swift"]
 
 /// A file's kind in plain words, for a files offer (Testing: "text/x-sh"
 /// was shown as it came): picture, video, audio, PDF, document,
