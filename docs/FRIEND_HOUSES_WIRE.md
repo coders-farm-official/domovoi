@@ -216,7 +216,26 @@ word, the notice is dropped and that way in closes at once (the listener
 refuses it past the entry's `until`; a sweep every minute drops the row and
 withdraws Tor's key). A notice whose word came keeps the usual retries and
 seven days. A removal returns at once: the notice (or the `CAPS`) goes in
-the background.
+the background, and so does the reconcile that withdraws Tor's key (the
+listener's files are rewritten at once).
+
+A friend whose `CAPS` hasn't come yet but who speaks `DFH2` (a v2
+statement, or pinned) is taken to read the notice: every released Domovoi
+that speaks `DFH2` does, so the notice goes at once instead of waiting for
+the word. A friend's `CAPS` is answered with this house's own whenever
+this house's last went out more than 10 minutes before, so a house waiting
+for a word gets it. A notice that can't reach the house is given up after
+3 unreachable tries in a row once it went out (its ack lost: the house
+most likely applied it and no longer lets this one in), or after 6 when it
+never went (the two houses removed each other, or the house stays away),
+logged once.
+
+A friend request from a house that is a current friend here, on a friend
+file still open here and with another code than the friendship's, is a
+new pairing: on that house's side the old friendship is over (its notice
+was lost), so the old row goes and the request is taken. A request with
+the friendship's own code, or a resend on a used file, is dropped as a
+repeat.
 
 Test note: the listener reads only its own files (`friends.json` and the
 rest), which the core rewrites at each reconcile; it never reads the

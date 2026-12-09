@@ -320,6 +320,17 @@ async def remove() -> None:
     """Remove the container, if one was left behind (the core killed
     hard, say): there is only ever one listener."""
     rc, _, err = await _docker("rm", "-f", container(), timeout=40.0)
+    if rc != 0 and "already in progress" in err:
+        # A removal already under way (a restart's own): wait for it to
+        # finish rather than report it (Testing r22: logged 9 times).
+        import asyncio
+
+        for _ in range(40):
+            rc2, _, err2 = await _docker("inspect", "-f", "{{.Id}}", container(), timeout=15.0)
+            if rc2 != 0:
+                return  # gone
+            await asyncio.sleep(0.5)
+        return  # still going: the next start removes it
     if rc != 0 and "No such container" not in err:
         raise DockerFailed("removing the old Friend Houses listener failed: " + err.strip()[:200])
 
