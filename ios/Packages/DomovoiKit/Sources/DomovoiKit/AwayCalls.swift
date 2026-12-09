@@ -26,14 +26,18 @@ import Foundation
 // `call.listen` it could not answer. Everything that doesn't need the link
 // is here and tested, ready for it: the seven requests, their answers and
 // events, the gate, the candidate filter, the psk, the packet format and the
-// sentences.
+// sentences; the engine (`AwayCallsModel.swift`) and the audio
+// (`AwayCallSession.swift`) on top of them; and the protocol the native
+// library implements (`DirectCallMedia.swift`, whose header names the single
+// plug-in point).
 // ===========================================================================
 
 /// Whether to show calling from away.
 public enum AwayCallGate {
 
     /// Whether this build can carry a call's audio (the direct link and the
-    /// Opus codec). False: see the file's header.
+    /// Opus codec). False: see the file's header. Becomes
+    /// ``DirectCallNative/available`` when the native library is wired in.
     public static let phoneCarriesAudio = false
 
     /// Shown only when the house's `call.listen` answered `"audio": true`,

@@ -28,6 +28,9 @@ import UserNotifications
 final class CallsAppWiring {
 
     let model: CallsModel
+    /// Calls from away (C2/C3): calling a room, and a room's ring while the
+    /// app runs away from home. Shares the system call screen with C1.
+    let away: AwayCallsModel
     private let ringer: CallKitRinger
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var sinks: [Int] = []
@@ -38,7 +41,7 @@ final class CallsAppWiring {
         let ringer = CallKitRinger()
         let observer = CXCallObserver()
         self.ringer = ringer
-        model = CallsModel(
+        let model = CallsModel(
             deps: CallsDeps(
                 client: container.client,
                 vault: CallsRingKeyVault(),
@@ -55,15 +58,37 @@ final class CallsAppWiring {
             ),
             ringer: ringer
         )
+        self.model = model
         ringer.model = model
-        let model = self.model
-        sinks.append(container.onServerChange { Task { @MainActor in model.serverChanged() } })
+        let away = AwayCallsModel(
+            deps: AwayCallsDeps(
+                memory: DefaultsAwayCallMemory(),
+                server: { container.client.baseURL },
+                audio: DropInAudioEngine(),
+                session: AVAudioSessionControl(),
+                permission: AVAudioMicPermission(),
+                speaker: { on in AwayCallSpeaker.route(speaker: on) },
+                busyElsewhere: { [weak ringer] in
+                    observer.calls.contains { !$0.hasEnded && !(ringer?.owns($0.uuid) ?? false) }
+                }
+            ),
+            ringer: ringer
+        )
+        self.away = away
+        ringer.away = away
+        sinks.append(container.onServerChange { Task { @MainActor in model.serverChanged(); away.serverChanged() } })
         sinks.append(container.onNetworkChange { Task { @MainActor in model.networkChanged() } })
     }
 
-    func forget(server: String) { model.forget(server: server) }
+    func forget(server: String) {
+        model.forget(server: server)
+        away.forget(server: server)
+    }
 
-    func roomMode(active: Bool) { model.roomModeChanged(active: active) }
+    func roomMode(active: Bool) {
+        model.roomModeChanged(active: active)
+        away.roomModeChanged()
+    }
 
     /// The scene's phase. Background: the line stays for as long as iOS lets
     /// the app run, then closes.
@@ -95,10 +120,15 @@ final class CallsAppWiring {
 /// system won't show a call (CallKit refused it), the app's own card rings,
 /// and a notification says who is calling when the app isn't on screen.
 @MainActor
-final class CallKitRinger: NSObject, CallsRinger, CXProviderDelegate {
+final class CallKitRinger: NSObject, CallsRinger, AwayCallsRinger, CXProviderDelegate {
 
     weak var model: CallsModel?
+    /// Calls from away share this provider: one call at a time, either kind.
+    weak var away: AwayCallsModel?
     private let provider: CXProvider
+    private let controller = CXCallController()
+    /// Calls this phone placed (calls from away), until they connect.
+    private var placing: Set<UUID> = []
     /// The calls this provider reported, and those a CallKit action already
     /// ended (so they aren't reported ended twice).
     private var reported: Set<UUID> = []
@@ -162,9 +192,38 @@ final class CallKitRinger: NSObject, CallsRinger, CXProviderDelegate {
         reported.remove(id)
     }
 
-    func callConnected(id: UUID) {}
+    func callConnected(id: UUID) {
+        // A call this phone placed: the system's screen moves to connected.
+        if placing.remove(id) != nil { provider.reportOutgoingCall(with: id, connectedAt: nil) }
+    }
+
+    /// A call from away this phone places: the system's call screen and the
+    /// green pill carry it, as a call the phone made.
+    func outgoing(id: UUID, label: String) {
+        let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: label))
+        action.contactIdentifier = label
+        controller.request(CXTransaction(action: action)) { [weak self] error in
+            guard error == nil else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                self.reported.insert(id)
+                self.placing.insert(id)
+                let update = CXCallUpdate()
+                update.remoteHandle = CXHandle(type: .generic, value: label)
+                update.localizedCallerName = label
+                update.hasVideo = false
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                update.supportsDTMF = false
+                self.provider.reportCall(with: id, updated: update)
+                self.provider.reportOutgoingCall(with: id, startedConnectingAt: nil)
+            }
+        }
+    }
 
     func callEnded(id: UUID) {
+        placing.remove(id)
         if let posted = notified.removeValue(forKey: id) {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [posted])
         }
@@ -190,7 +249,9 @@ final class CallKitRinger: NSObject, CallsRinger, CXProviderDelegate {
     nonisolated func providerDidReset(_ provider: CXProvider) {
         MainActor.assumeIsolated {
             reported.removeAll()
+            placing.removeAll()
             model?.hangUp()
+            away?.hangUp()
         }
     }
 
@@ -198,6 +259,10 @@ final class CallKitRinger: NSObject, CallsRinger, CXProviderDelegate {
         let id = action.callUUID
         let taken = MainActor.assumeIsolated { () -> Bool in
             // A person's tap on the system's Answer.
+            if let away, away.call?.id == id {
+                Task { await away.answer() }
+                return true
+            }
             guard let model, model.call?.id == id else { return false }
             Task { await model.answer() }
             return true
@@ -212,13 +277,38 @@ final class CallKitRinger: NSObject, CallsRinger, CXProviderDelegate {
             reported.remove(id)
             // Decline while it rings, hang up once answered.
             if model?.call?.id == id { model?.hangUp() }
+            if away?.call?.id == id { away?.hangUp() }
         }
         action.fulfill()
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
         let muted = action.isMuted
-        MainActor.assumeIsolated { model?.setMuted(muted) }
+        let id = action.callUUID
+        MainActor.assumeIsolated {
+            if away?.call?.id == id { away?.setMuted(muted) } else { model?.setMuted(muted) }
+        }
         action.fulfill()
+    }
+
+    /// The system's own Start for a call from away this app asked for.
+    nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        action.fulfill()
+    }
+}
+
+/// Speaker or earpiece for a call from away. The call's session is
+/// ``PlayerAudioCategory/recording`` (`.playAndRecord` with
+/// `.defaultToSpeaker`), so the earpiece needs the option off.
+enum AwayCallSpeaker {
+    @MainActor static func route(speaker on: Bool) {
+        let session = AVAudioSession.sharedInstance()
+        if on {
+            try? session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker])
+            try? session.overrideOutputAudioPort(.speaker)
+        } else {
+            try? session.setCategory(.playAndRecord, mode: .spokenAudio, options: [])
+            try? session.overrideOutputAudioPort(.none)
+        }
     }
 }

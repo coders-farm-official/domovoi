@@ -1,0 +1,737 @@
+import Foundation
+import XCTest
+@testable import DomovoiKit
+
+// ===========================================================================
+// Calls from away, the engine and the audio (C2/C3), against fakes of the
+// native library (``FakeDirectCallMedia``, ``FakeCallCodec``) and of the away
+// link (``ScriptedCallSignalling``).
+// ===========================================================================
+
+// MARK: - fakes
+
+/// A codec whose packets say what went in: `[0xA0, first byte]`; nil for an
+/// all-zero frame (DTX). Decode answers 640 bytes of the packet's second
+/// byte, FEC 640 of 0xFE, concealment 640 of 0xCC.
+final class FakeCallCodec: DirectCallCodec, @unchecked Sendable {
+    var encoded = 0, decoded = 0, fec = 0, concealed = 0
+    var fecWorks = true
+
+    func encode(_ pcm: Data) -> Data? {
+        encoded += 1
+        guard let first = pcm.first(where: { $0 != 0 }) else { return nil }
+        return Data([0xA0, first])
+    }
+
+    func decode(_ packet: Data) -> Data? {
+        decoded += 1
+        guard packet.count == 2, packet[packet.startIndex] == 0xA0 else { return nil }
+        return Data(repeating: packet[packet.startIndex + 1], count: AwayCallTiming.pcmBytes)
+    }
+
+    func decodeFEC(_ next: Data) -> Data? {
+        guard fecWorks else { return nil }
+        fec += 1
+        return Data(repeating: 0xFE, count: AwayCallTiming.pcmBytes)
+    }
+
+    func conceal() -> Data? {
+        concealed += 1
+        return Data(repeating: 0xCC, count: AwayCallTiming.pcmBytes)
+    }
+}
+
+/// The direct link, in memory.
+final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
+    private let lock = NSLock()
+    var offer = DirectCallOffer(
+        pub: Data(repeating: 1, count: 32), tokenHalf: Data(repeating: 2, count: 32),
+        candidates: [
+            AwayCallCandidate(family: 4, kind: "lan", address: "192.168.1.40", port: 40000),
+            AwayCallCandidate(family: 4, kind: "stun", address: "8.8.8.8", port: 40001),
+        ])
+    /// What `open` does: connect at this step, or fail with this reason.
+    var opens: Result<String, DirectCallLinkFailed> = .success("punch")
+    let codec = FakeCallCodec()
+    private(set) var prepared = 0
+    private(set) var params: DirectCallLinkParams?
+    private var events: (@Sendable (DirectCallLinkEvent) -> Void)?
+    private var _sent: [Data] = []
+    private var _closed = 0
+
+    var sent: [Data] { lock.withLock { _sent } }
+    var sentPackets: [AwayCallPacket] { sent.compactMap(AwayCallPacket.parse) }
+    var closed: Int { lock.withLock { _closed } }
+
+    func prepare() async throws -> DirectCallOffer {
+        prepared += 1
+        return offer
+    }
+
+    func open(_ params: DirectCallLinkParams,
+              events: @escaping @Sendable (DirectCallLinkEvent) -> Void) async throws -> DirectCallOpened {
+        self.params = params
+        switch opens {
+        case .success(let step):
+            lock.withLock { self.events = events }
+            return DirectCallOpened(step: step)
+        case .failure(let failed):
+            throw failed
+        }
+    }
+
+    func send(_ message: Data) { lock.withLock { _sent.append(message) } }
+    func close() { lock.withLock { _closed += 1; events = nil } }
+    func makeCodec() throws -> any DirectCallCodec { codec }
+
+    /// The house sends `packet`.
+    func deliver(_ packet: AwayCallPacket) {
+        let sink = lock.withLock { events }
+        sink?(.message(packet.encoded()!))
+    }
+}
+
+/// The away link, scripted per op. `call.listen` and `call.media` stay open
+/// for the test to send events on.
+final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
+    enum Reply {
+        case resp([String: Any])
+        case err(String, String)
+        case open([String: Any])
+    }
+
+    private let lock = NSLock()
+    private var _requests: [AwayRequest] = []
+    private var open: [String: AsyncThrowingStream<AwayAnswer, Error>.Continuation] = [:]
+    var replies: [String: Reply] = [:]
+
+    var requests: [AwayRequest] { lock.withLock { _requests } }
+    func ops() -> [String] { requests.map(\.op) }
+
+    func callRequest(_ request: AwayRequest) async throws -> AsyncThrowingStream<AwayAnswer, Error> {
+        _ = try request.json()
+        let reply = lock.withLock { () -> Reply in
+            _requests.append(request)
+            return replies[request.op] ?? .resp([:])
+        }
+        let (stream, continuation) = AsyncThrowingStream<AwayAnswer, Error>.makeStream()
+        switch reply {
+        case .resp(let body):
+            continuation.yield(.resp(try JSONSerialization.data(withJSONObject: body)))
+            continuation.finish()
+        case .err(let code, let detail):
+            continuation.finish(throwing: AwayErr(code: code, detail: detail))
+        case .open(let body):
+            continuation.yield(.resp(try JSONSerialization.data(withJSONObject: body)))
+            lock.withLock { open[request.op] = continuation }
+        }
+        return stream
+    }
+
+    func event(_ op: String, _ body: [String: Any]) {
+        let c = lock.withLock { open[op] }
+        c?.yield(.event(try! JSONSerialization.data(withJSONObject: body)))
+        if body["type"] as? String == "ended" || body["type"] as? String == "listen_ended" { c?.finish() }
+    }
+}
+
+/// The 20 ms clock, fired by hand.
+final class ManualCallTicker: AwayCallTicker, @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (@Sendable () -> Void)?
+    private(set) var stops = 0
+
+    var running: Bool { lock.withLock { body != nil } }
+
+    func start(everyMs: Int, _ body: @escaping @Sendable () -> Void) { lock.withLock { self.body = body } }
+    func stop() { lock.withLock { body = nil; stops += 1 } }
+
+    func fire(_ n: Int = 1) {
+        for _ in 0..<n { lock.withLock { body }?() }
+    }
+}
+
+@MainActor
+final class RecordingAwayRinger: AwayCallsRinger {
+    var rung: [CallsRing] = []
+    var stopped: [CallsRingStop] = []
+    var outgoing: [String] = []
+    var connected = 0
+    var ended = 0
+    var missedCalls: [CallsRing] = []
+    var takes = true
+
+    func ring(_ ring: CallsRing, id: UUID) async -> Bool {
+        rung.append(ring)
+        return takes
+    }
+    func ringStopped(id: UUID, reason: CallsRingStop) { stopped.append(reason) }
+    func outgoing(id: UUID, label: String) { outgoing.append(label) }
+    func callConnected(id: UUID) { connected += 1 }
+    func callEnded(id: UUID) { ended += 1 }
+    func missed(_ ring: CallsRing) { missedCalls.append(ring) }
+}
+
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var t: Double = 1_000_000
+    var ms: Double { lock.withLock { t } }
+    func advance(_ d: Double) { lock.withLock { t += d } }
+}
+
+// MARK: - the audio session (call.js's rules)
+
+final class AwayCallSessionTests: XCTestCase {
+
+    private func frame(_ byte: UInt8) -> Data { Data(repeating: byte, count: AwayCallTiming.pcmBytes) }
+
+    private func audio(_ seq: UInt32, frame: UInt32, _ byte: UInt8) -> Data {
+        AwayCallPacket(kind: .audio, seq: seq, ts: frame * 320, body: Data([0xA0, byte])).encoded()!
+    }
+
+    private func make(_ clock: TestClock, codec: FakeCallCodec = FakeCallCodec(),
+                      ended: @escaping @Sendable (String) -> Void = { _ in }) -> (AwayCallSession, FakeDirectCallMedia) {
+        let link = FakeDirectCallMedia()
+        let session = AwayCallSession(codec: codec, send: { link.send($0) }, now: { clock.ms }, onEnd: ended)
+        return (session, link)
+    }
+
+    /// Each frame is one audio message with the next seq; the clock moves 320
+    /// samples a frame, sent or not (DTX).
+    func testFramesGoUpAsAudioPacketsAndTheClockMovesThroughDTX() {
+        let clock = TestClock()
+        let (session, link) = make(clock)
+        XCTAssertTrue(session.pushPCM(frame(5)))
+        XCTAssertFalse(session.pushPCM(frame(0)), "a DTX frame sends nothing")
+        XCTAssertTrue(session.pushPCM(frame(7)))
+        XCTAssertFalse(session.pushPCM(Data(count: 960)), "only 20 ms frames")
+        let sent = link.sentPackets
+        XCTAssertEqual(sent.map(\.kind), [.audio, .audio])
+        XCTAssertEqual(sent.map(\.seq), [0, 1])
+        XCTAssertEqual(sent.map(\.ts), [0, 640])
+        XCTAssertEqual(sent.map(\.body), [Data([0xA0, 5]), Data([0xA0, 7])])
+    }
+
+    /// Packets 20 ms apart, a tick after each, then the buffer drained: the
+    /// bytes played.
+    private func run(_ session: AwayCallSession, _ clock: TestClock, frames: [UInt32], byte: (UInt32) -> UInt8) -> [UInt8] {
+        var out: [UInt8] = []
+        for (seq, f) in frames.enumerated() {
+            session.receive(audio(UInt32(seq), frame: f, byte(f)))
+            clock.advance(20)
+            if let pcm = session.tick() { out.append(pcm.first!) }
+        }
+        for _ in 0..<12 { if let pcm = session.tick() { out.append(pcm.first!) } }
+        return out
+    }
+
+    /// The buffer fills before it plays (nothing on the first tick), then
+    /// one frame a tick, in order, whatever order they came in; then it
+    /// waits (DTX), never playing silence.
+    func testTheJitterBufferFillsThenPlaysInOrder() {
+        let clock = TestClock()
+        let (session, _) = make(clock)
+        session.receive(audio(0, frame: 0, 10))
+        XCTAssertNil(session.tick(), "still filling")
+        let (other, _) = make(clock)
+        XCTAssertEqual(run(other, clock, frames: [0, 2, 1, 3, 4, 5], byte: { UInt8(10 + $0) }), [10, 11, 12, 13, 14, 15])
+        XCTAssertEqual(other.jitterCounts.late, 0)
+        XCTAssertNil(other.tick())
+        XCTAssertEqual(other.counters.silent, 0)
+    }
+
+    /// A lost frame comes from the next packet's FEC when it has come, else
+    /// from libopus's concealment; never silence while either works.
+    func testALostFrameIsRecoveredByFECOrConcealed() {
+        let clock = TestClock()
+        let codec = FakeCallCodec()
+        let (session, _) = make(clock, codec: codec)
+        XCTAssertEqual(run(session, clock, frames: [0, 1, 3, 4, 5, 6], byte: { UInt8(20 + $0) }),
+                       [20, 21, 0xFE, 23, 24, 25, 26])
+        XCTAssertEqual(session.counters.fec, 1)
+
+        let quiet = FakeCallCodec()
+        quiet.fecWorks = false
+        let (other, _) = make(clock, codec: quiet)
+        XCTAssertEqual(run(other, clock, frames: [0, 1, 2, 5], byte: { _ in 1 }), [1, 1, 1, 0xCC, 0xCC, 1])
+        XCTAssertEqual(other.counters.concealed, 2)
+        XCTAssertEqual(other.counters.silent, 0)
+    }
+
+    /// A packet held far past the depth is dropped rather than letting the
+    /// delay grow (call.js's slack rule).
+    func testABurstPastTheDepthDropsTheOldest() {
+        let clock = TestClock()
+        let (session, _) = make(clock)
+        for f in UInt32(0)..<10 { session.receive(audio(f, frame: f, 1)) }
+        XCTAssertGreaterThan(session.jitterCounts.dropped, 0)
+    }
+
+    /// A repeat, and a seq 64 behind the newest, are dropped.
+    func testRepeatsAndOldSeqsAreDropped() {
+        let clock = TestClock()
+        let (session, _) = make(clock)
+        session.receive(audio(100, frame: 0, 1))
+        session.receive(audio(100, frame: 1, 1))
+        session.receive(audio(30, frame: 2, 1))
+        XCTAssertEqual(session.counters.received, 1)
+    }
+
+    /// 50 bad messages end the call as `damaged`, with a bye; the far end's
+    /// bye ends it as `ended` with none back.
+    func testBadMessagesEndTheCallAndAByeEndsIt() {
+        let clock = TestClock()
+        let reasons = Reasons()
+        let (session, link) = make(clock, ended: { reasons.add($0) })
+        for _ in 0..<49 { session.receive(Data([9, 9, 9])) }
+        XCTAssertNil(session.ended)
+        session.receive(Data([1, 99, 0, 0, 0, 0, 0, 0, 0, 0]))
+        XCTAssertEqual(session.ended, "damaged")
+        XCTAssertEqual(link.sentPackets.last?.kind, .bye)
+        XCTAssertEqual(reasons.all, ["damaged"])
+
+        let (other, otherLink) = make(clock, ended: { reasons.add($0) })
+        other.receive(AwayCallPacket(kind: .bye, seq: 0).encoded()!)
+        XCTAssertEqual(other.ended, "ended")
+        XCTAssertTrue(otherLink.sent.isEmpty, "no bye back to a bye")
+        XCTAssertEqual(reasons.all, ["damaged", "ended"])
+    }
+
+    /// A keepalive after a second with nothing sent; ten seconds without a
+    /// message is `link_lost`.
+    func testKeepalivesAndTheTenSecondSilence() {
+        let clock = TestClock()
+        let reasons = Reasons()
+        let (session, link) = make(clock, ended: { reasons.add($0) })
+        clock.advance(1_000)
+        session.housekeeping()
+        XCTAssertEqual(link.sentPackets.map(\.kind), [.keepalive])
+        clock.advance(500)
+        session.housekeeping()
+        XCTAssertEqual(link.sentPackets.count, 1, "not again within the second")
+        clock.advance(8_500)
+        session.housekeeping()
+        XCTAssertEqual(session.ended, "link_lost")
+        XCTAssertEqual(reasons.all, ["link_lost"])
+    }
+
+    /// A report says loss, late, jitter and buffer in call.js's six bytes.
+    func testAReportCarriesTheStats() {
+        let clock = TestClock()
+        let (session, link) = make(clock)
+        session.receive(audio(0, frame: 0, 1))
+        session.receive(audio(1, frame: 2, 1))
+        session.sendReport()
+        let report = try? XCTUnwrap(link.sentPackets.last?.report)
+        XCTAssertEqual(link.sentPackets.last?.kind, .report)
+        XCTAssertEqual(report?.bufferMs, 60)
+    }
+
+    /// At most 120 messages a second are looked at.
+    func testTheRateLimit() {
+        let clock = TestClock()
+        let (session, _) = make(clock)
+        for i in 0..<130 { session.receive(AwayCallPacket(kind: .keepalive, seq: UInt32(i)).encoded()!) }
+        XCTAssertEqual(session.counters.received, 120)
+        XCTAssertEqual(session.counters.overRate, 10)
+        clock.advance(1_000)
+        session.receive(AwayCallPacket(kind: .keepalive, seq: 500).encoded()!)
+        XCTAssertEqual(session.counters.received, 121)
+    }
+
+    /// Two sessions back to back: what one end's microphone says, the other
+    /// plays.
+    func testTwoEndsTalk() {
+        let clock = TestClock()
+        let box = SessionBox()
+        let phone = AwayCallSession(codec: FakeCallCodec(), send: { box.house?.receive($0) }, now: { clock.ms }, onEnd: { _ in })
+        let house = AwayCallSession(codec: FakeCallCodec(), send: { _ in }, now: { clock.ms }, onEnd: { _ in })
+        box.house = house
+        var heard: [UInt8] = []
+        for b in UInt8(1)...UInt8(6) {
+            phone.pushPCM(frame(b))
+            clock.advance(20)
+            if let pcm = house.tick() { heard.append(pcm.first!) }
+        }
+        for _ in 0..<10 { if let pcm = house.tick() { heard.append(pcm.first!) } }
+        XCTAssertEqual(heard, [1, 2, 3, 4, 5, 6])
+    }
+
+    func testTheFrameCutterMakesTwentyMillisecondFrames() {
+        var cutter = AwayCallFrameCutter()
+        XCTAssertEqual(cutter.take(Data(count: 960)).count, 1)
+        XCTAssertEqual(cutter.pending, 320)
+        XCTAssertEqual(cutter.take(Data(count: 960)).count, 2)
+        XCTAssertEqual(cutter.pending, 0)
+    }
+}
+
+final class Reasons: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String] = []
+    func add(_ r: String) { lock.withLock { list.append(r) } }
+    var all: [String] { lock.withLock { list } }
+}
+
+final class SessionBox: @unchecked Sendable {
+    var house: AwayCallSession?
+}
+
+// MARK: - the engine
+
+@MainActor
+final class AwayCallsModelTests: XCTestCase {
+
+    private let callID = CallsProofTests.callID
+    private let server = "http://192.168.1.20:6369"
+    private var memory = InMemoryAwayCallMemory()
+    private var link = ScriptedCallSignalling()
+    private var media = FakeDirectCallMedia()
+    private var ticker = ManualCallTicker()
+    private var audio = RecordingDropInAudio()
+    private var session = RecordingPlayerAudioSession()
+    private var ringer = RecordingAwayRinger()
+    private var speaker: [Bool] = []
+    private let housePQ = Data(repeating: 4, count: 32)
+    private let phonePQ = Data(repeating: 9, count: 32)
+
+    override func setUp() async throws {
+        memory = InMemoryAwayCallMemory()
+        link = ScriptedCallSignalling()
+        media = FakeDirectCallMedia()
+        ticker = ManualCallTicker()
+        audio = RecordingDropInAudio()
+        session = RecordingPlayerAudioSession()
+        ringer = RecordingAwayRinger()
+        speaker = []
+        memory.setCalls(1, for: server)
+        link.replies = [
+            "call.listen": .open(["calls": 1, "audio": true, "ring_timeout_sec": 30]),
+            "call.start": .resp(["call_id": callID, "state": "connecting"]),
+            "call.media": .open([
+                "pub": AwayKeyCodec.base64url(Data(repeating: 3, count: 32)),
+                "token_half": AwayKeyCodec.base64url(Data(repeating: 5, count: 32)),
+                "pq_half": AwayKeyCodec.base64url(housePQ),
+                "candidates": [["family": 4, "kind": "stun", "address": "8.8.4.4", "port": 5000],
+                               ["family": 4, "kind": "lan", "address": "10.0.0.2", "port": 5000]],
+                "stun": [["host": "stun.example.org", "port": 3478]],
+                "outside_lookups": true, "go_delay_ms": 250, "step": "punch",
+            ]),
+        ]
+    }
+
+    private func model(carriesAudio: Bool = true, permission: Bool = true) -> AwayCallsModel {
+        let media = self.media, ticker = self.ticker
+        let server = self.server
+        let m = AwayCallsModel(deps: AwayCallsDeps(
+            carriesAudio: carriesAudio,
+            makeMedia: { media },
+            makeTicker: { ticker },
+            memory: memory,
+            server: { server },
+            roomMode: { false },
+            audio: audio,
+            session: session,
+            permission: FixedMicPermission(permission),
+            arbiter: PlayerMicOwnership(),
+            speaker: { [weak self] in self?.speaker.append($0) },
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            nowMs: { 0 },
+            random: { [phonePQ] n in phonePQ.prefix(n) },
+            clientID: { "00000000-0000-4000-8000-000000000000" }
+        ), ringer: ringer)
+        return m
+    }
+
+    private func waitFor(_ what: String = "", _ cond: () -> Bool) async {
+        for _ in 0..<500 {
+            if cond() { return }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        XCTFail("never happened: \(what)")
+    }
+
+    /// Away, on screen, with the house's signed "calls": 1: the listen opens.
+    private func listening(_ m: AwayCallsModel) async {
+        m.update(away: true, active: true)
+        m.linkChanged(link)
+        await waitFor("listen answered") { m.listenAudio != nil }
+    }
+
+    private func live(_ m: AwayCallsModel, futureProof: Bool = true) async {
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor("link open") { self.audio.open }
+        await waitFor("result sent") { self.link.ops().contains("call.result") }
+        link.event("call.media", ["type": "connected", "future_proof": futureProof])
+        link.event("call.media", ["type": "open", "label": "Kitchen"])
+        await waitFor("live") { m.call?.phase == .live }
+    }
+
+    // MARK: the gate
+
+    /// Without the native library nothing listens and nothing is offered,
+    /// whatever the house says.
+    func testWithoutTheAudioNothingListensOrShows() async {
+        let m = model(carriesAudio: false)
+        m.update(away: true, active: true)
+        m.linkChanged(link)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(m.wantsLink)
+        XCTAssertFalse(m.canCall)
+        XCTAssertTrue(link.requests.isEmpty)
+        XCTAssertFalse(AwayCallGate.phoneCarriesAudio, "kept off until the native library is wired in")
+        XCTAssertFalse(DirectCallNative.available)
+        XCTAssertNil(DirectCallNative.make())
+    }
+
+    /// Shown only with "audio": true AND the signed "calls": 1, away and on
+    /// screen.
+    func testTheCallButtonShowsOnlyThroughTheGate() async {
+        let m = model()
+        XCTAssertFalse(m.wantsLink, "at home")
+        await listening(m)
+        XCTAssertEqual(link.ops(), ["call.listen"])
+        XCTAssertTrue(m.canCall)
+        m.update(away: true, active: false)
+        XCTAssertFalse(m.canCall, "not in the background")
+
+        link.replies["call.listen"] = .open(["calls": 1, "audio": false])
+        let other = model()
+        await listening(other)
+        XCTAssertFalse(other.canCall, "the house's helper is down")
+
+        memory.setCalls(0, for: server)
+        let third = model()
+        third.update(away: true, active: true)
+        XCTAssertFalse(third.wantsLink, "the signed status didn't say calls")
+    }
+
+    /// The signed status is remembered only from a document this phone
+    /// verified as its own.
+    func testOnlyAVerifiedStatusIsRemembered() {
+        let m = model()
+        memory.setCalls(0, for: server)
+        m.noteStatus(AwayStatus(house: "on", enrolled: true, state: "ready", keys: .notChecked("sig"), calls: 1))
+        XCTAssertEqual(memory.calls(for: server), 0)
+        m.noteStatus(AwayStatus(house: "on", enrolled: true, state: "ready", keys: .ours, calls: 1))
+        XCTAssertEqual(memory.calls(for: server), 1)
+    }
+
+    /// Rooms read at home are what the away screen offers to call.
+    func testRoomsAreRememberedFromHome() {
+        let m = model()
+        m.noteRooms(HouseRoomsDoc(rooms: [HouseRoom(roomID: "kitchen", name: "Kitchen"),
+                                          HouseRoom(roomID: "Bad Id", name: "x")]))
+        XCTAssertEqual(m.rooms, [AwayCallRoom(roomID: "kitchen", label: "Kitchen")])
+        XCTAssertEqual(model().rooms, m.rooms)
+    }
+
+    // MARK: calling a room
+
+    /// The whole call: start, media (filtered candidates, the pq half), the
+    /// link with the psk and attempt id, call.result, audio both ways, and
+    /// a hang-up that tells the house and the link.
+    func testCallingARoomFromAway() async throws {
+        let m = model()
+        await live(m)
+        XCTAssertEqual(ringer.outgoing, ["Kitchen"])
+        XCTAssertEqual(link.ops(), ["call.listen", "call.start", "call.media", "call.result"])
+        guard case .callMedia(let offer) = link.requests[2] else { return XCTFail() }
+        XCTAssertEqual(offer.callID, callID)
+        XCTAssertEqual(offer.candidates.map(\.address), ["8.8.8.8"], "the LAN address never leaves")
+        XCTAssertEqual(offer.pqHalf, AwayKeyCodec.base64url(phonePQ))
+        XCTAssertEqual(offer.pub, AwayKeyCodec.base64url(Data(repeating: 1, count: 32)))
+
+        let raw = try XCTUnwrap(AwayKeyCodec.unbase64url(callID, size: 32))
+        let params = try XCTUnwrap(media.params)
+        XCTAssertEqual(params.psk, AwayCallKeys.psk(callID: raw, phonePQHalf: phonePQ, housePQHalf: housePQ))
+        XCTAssertEqual(params.attemptID, raw.prefix(16))
+        XCTAssertEqual(params.housePub, Data(repeating: 3, count: 32))
+        XCTAssertEqual(params.houseCandidates.map(\.address), ["8.8.4.4"])
+        XCTAssertEqual(params.stun, ["stun.example.org:3478"])
+        XCTAssertEqual(params.step, "punch")
+        XCTAssertEqual(link.requests[3], .callResult(callID: callID, result: .connected(step: "punch")))
+
+        XCTAssertEqual(m.call?.futureProofLabel, "Future-proof")
+        XCTAssertEqual(ringer.connected, 1)
+        XCTAssertEqual(session.active, .recording)
+
+        // Up: the microphone's 30 ms frames go as 20 ms Opus packets.
+        audio.feed(Data(repeating: 7, count: 960))
+        audio.feed(Data(repeating: 7, count: 960))
+        XCTAssertEqual(media.sentPackets.filter { $0.kind == .audio }.count, 3)
+        // Down: the house's packets play, a frame a tick.
+        for f in UInt32(0)..<5 {
+            media.deliver(AwayCallPacket(kind: .audio, seq: f, ts: f * 320, body: Data([0xA0, 0x33])))
+        }
+        ticker.fire(5)
+        XCTAssertFalse(audio.played.isEmpty)
+        XCTAssertEqual(audio.played.first?.first, 0x33)
+
+        m.hangUp()
+        XCTAssertEqual(m.call?.phase, .ended(CallsStrings.ended))
+        XCTAssertEqual(media.sentPackets.last?.kind, .bye)
+        XCTAssertGreaterThan(media.closed, 0)
+        XCTAssertFalse(audio.open)
+        XCTAssertFalse(ticker.running)
+        await waitFor("hang-up sent") { self.link.ops().contains("call.hangup") }
+        XCTAssertEqual(ringer.ended, 1)
+    }
+
+    /// No "Future-proof" unless the house said so: no label at all.
+    func testNoFutureProofLabelUnlessTheHouseSaysSo() async {
+        let m = model()
+        await live(m, futureProof: false)
+        XCTAssertNil(m.call?.futureProofLabel)
+    }
+
+    /// An ask-first room being asked, then the house's `ended` in words.
+    func testAnAskFirstRoomAndTheHousesEnd() async {
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { self.audio.open }
+        link.event("call.media", ["type": "room_ringing", "label": "Kitchen"])
+        await waitFor { m.call?.phase == .roomRinging }
+        XCTAssertEqual(AwayCallStrings.phaseLine(m.call!), "Asking Kitchen…")
+        link.event("call.media", ["type": "ended", "reason": "declined"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("The room said no."))
+        XCTAssertFalse(audio.open)
+    }
+
+    /// Every ERR's detail is shown exactly as the house wrote it.
+    func testAnErrorsDetailIsShownAsWritten() async {
+        link.replies["call.start"] = .err("room_busy", "Kitchen is already on a call with Dad.")
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        XCTAssertEqual(m.call?.phase, .ended("Kitchen is already on a call with Dad."))
+        XCTAssertFalse(link.ops().contains("call.media"))
+
+        link.replies["call.start"] = .resp(["call_id": callID, "state": "connecting"])
+        link.replies["call.media"] = .err("no_direct_path", "This network doesn't give the phone an address the house can reach.")
+        m.dismiss()
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("This network doesn't give the phone an address the house can reach."))
+    }
+
+    /// The link not opening is told to the house as `call.result`, and the
+    /// house's `ended` says why.
+    func testAFailedLinkIsReported() async {
+        media.opens = .failure(DirectCallLinkFailed(reason: "udp_blocked"))
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor("result sent") { self.link.ops().contains("call.result") }
+        XCTAssertEqual(link.requests.last, .callResult(callID: callID, result: .failed(reason: "udp_blocked")))
+        XCTAssertFalse(audio.open, "nothing goes up without a link")
+        link.event("call.media", ["type": "ended", "reason": "no_direct_path"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended(AwayCallStrings.reasons["no_direct_path"]!))
+    }
+
+    /// The microphone refused: nothing is started at the house.
+    func testAMicrophoneRefusalStartsNothing() async {
+        let m = model(permission: false)
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        XCTAssertEqual(m.call?.phase, .ended(CallsStrings.micRefused))
+        XCTAssertEqual(link.ops(), ["call.listen"])
+    }
+
+    /// The link going silent ends the call (`link_lost`) and tells the house.
+    func testTheLinkGoingSilentEndsTheCall() async {
+        let m = model()
+        await live(m)
+        // The session's own end, as its housekeeping would decide it.
+        media.deliver(AwayCallPacket(kind: .bye, seq: 99))
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended(CallsStrings.ended))
+        await waitFor { self.link.ops().contains("call.hangup") }
+    }
+
+    /// Mute and speaker reach the audio while the call runs.
+    func testMuteAndSpeaker() async {
+        let m = model()
+        await live(m)
+        m.setMuted(true)
+        XCTAssertEqual(audio.muteCalls.last, true)
+        m.setSpeaker(false)
+        XCTAssertEqual(speaker.last, false)
+        XCTAssertFalse(m.speakerOn)
+        m.hangUp()
+        XCTAssertFalse(m.muted)
+        XCTAssertTrue(m.speakerOn)
+    }
+
+    /// A call runs on even when the app leaves the screen, and holds the link.
+    func testALiveCallKeepsTheLinkInTheBackground() async {
+        let m = model()
+        await live(m)
+        XCTAssertTrue(m.holdsLink)
+        m.update(away: true, active: false)
+        XCTAssertEqual(m.call?.phase, .live)
+    }
+
+    // MARK: a room's ring
+
+    /// A ring shows; nothing answers it but a person; Answer sends
+    /// call.answer and the media follows.
+    func testARoomsRingIsAnsweredOnlyByAPerson() async {
+        let m = model()
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor { self.ringer.rung.count == 1 }
+        XCTAssertEqual(m.call?.phase, .ringing)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(link.ops().contains("call.answer"), "never answers by itself")
+        await m.answer()
+        await waitFor { self.audio.open }
+        XCTAssertEqual(Array(link.ops().prefix(3)), ["call.listen", "call.answer", "call.media"])
+        link.event("call.media", ["type": "connected", "future_proof": false])
+        link.event("call.media", ["type": "open", "label": "Kitchen"])
+        await waitFor { m.call?.phase == .live }
+    }
+
+    func testDeclineTellsTheHouse() async {
+        let m = model()
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor { m.call?.phase == .ringing }
+        m.decline()
+        XCTAssertEqual(ringer.stopped, [.declinedHere])
+        await waitFor { self.link.ops().contains("call.decline") }
+        XCTAssertEqual(link.requests.last, .callDecline(callID: callID, busy: false))
+    }
+
+    /// Answered on another phone: the ring ends here.
+    func testRingCancelledElsewhere() async {
+        let m = model()
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor { m.call?.phase == .ringing }
+        link.event("call.listen", ["type": "ring_cancel", "call_id": callID, "reason": "answered_elsewhere"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended(CallsStrings.answeredElsewhere))
+        XCTAssertEqual(ringer.stopped, [.answeredElsewhere])
+    }
+
+    /// One call at a time: a second ring is declined busy.
+    func testASecondRingIsDeclinedBusy() async {
+        let m = model()
+        await live(m)
+        let other = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        link.event("call.listen", ["type": "ring", "call_id": other,
+                                   "from": ["kind": "room", "room_id": "den", "label": "Den"]])
+        await waitFor { self.link.ops().contains("call.decline") }
+        XCTAssertEqual(link.requests.last, .callDecline(callID: other, busy: true))
+        XCTAssertEqual(m.call?.phase, .live)
+    }
+}

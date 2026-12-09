@@ -397,17 +397,31 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   started.
 - **No ringing while away.** Android's "Ring this phone when I'm away" (C2b)
   keeps the away link open in a foreground service; iOS has no such thing.
-- **Calls from away (C2/C3) are not offered yet.** The signalling is here
-  (`AwayCalls.swift`: the seven `call.*` requests on the away link, their
-  answers and events, the candidate filter the house uses, the direct
-  link's psk, the audio packet format, every error's `detail` shown as
-  written, "Future-proof" only when the house says so), but a call's audio
-  goes over a direct UDX + secret-stream link as Opus with in-band FEC and
-  DTX, and this app has neither: Apple's Opus encoder takes only a bit rate.
-  Both need new native code (libopus, and libudx with libsodium or a port),
-  which is the owner's decision. Until then `AwayCallGate.phoneCarriesAudio`
-  is false, so away calling is never shown, even when `call.listen` says
-  `"audio": true` and the signed away status says `"calls": 1`.
+- **Calls from away (C2/C3) are built, and not offered yet.** The
+  signalling (`AwayCalls.swift`: the seven `call.*` requests on the away
+  link, their answers and events, the house's candidate filter, the direct
+  link's psk, the packet format), the engine (`AwayCallsModel.swift`:
+  calling a room from the open app with `call.start`, answering a room's
+  ring while the app runs with `call.listen`, `call.media`, `call.result`,
+  hang-up, every error's `detail` shown as written, "Future-proof" only
+  when the house says so, CallKit shared with C1), the audio
+  (`AwayCallSession.swift`: `call.js`'s rules, 20 ms Opus frames up, a
+  jitter buffer with FEC and concealment down) and the screens (a Call
+  button per room on the away screen, remembered from home; the in-call
+  screen with mute, speaker and hang up) are all here and tested against
+  fakes. What carries the audio, a direct UDX + secret-stream link and
+  libopus with in-band FEC and DTX, is native code, behind one protocol
+  (`DirectCallMedia.swift`). **The single plug-in point** is
+  `DirectCallNative.swift`: implement `DirectCallMedia` and
+  `DirectCallCodec` there over the native library (`native/domovoi-calls`,
+  an xcframework; a local build through `DOMOVOI_CALLS_XCFRAMEWORK`, as
+  `DOMOVOI_TOR_XCFRAMEWORK` works for Tor), then set
+  `AwayCallGate.phoneCarriesAudio` to `DirectCallNative.available`. Until
+  then away calling is never shown and nothing listens, even when
+  `call.listen` says `"audio": true` and the signed away status says
+  `"calls": 1`. Once it is on, the Tor engine also runs while the app is on
+  screen away from home (for `call.listen`), not only while chat is open,
+  and stays up in the background during a call.
 - **No `voip` background mode.** Without PushKit it buys nothing on current
   iOS, and App Review asks why an app declares it. The one background mode
   stays `audio`, which carries an answered call off the screen.

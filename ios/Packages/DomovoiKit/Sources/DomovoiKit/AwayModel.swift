@@ -106,8 +106,25 @@ public final class AwayChatController {
     /// keys for this house. At home, chat is today's path, whatever is kept.
     public var awayPath: Bool { !atHome && enrolment != nil }
 
+    /// Calls from away want the link while the app is on screen (a
+    /// `call.listen` for rooms' rings, and the Call buttons): set by the app
+    /// from ``AwayCallsModel/wantsLink``.
+    public var callsWanted = false {
+        didSet { if callsWanted != oldValue { reconcile() } }
+    }
+
+    /// A call from away is under way: its `call.media` lives on this link,
+    /// so the engine stays up in the background too (the `audio` background
+    /// mode carries the app). Set by the app from ``AwayCallsModel/holdsLink``.
+    public var callInProgress = false {
+        didSet { if callInProgress != oldValue { reconcile() } }
+    }
+
+    /// The away link's call requests, while a session exists.
+    public var callLink: (any AwayCallSignalling)? { client }
+
     /// The engine may run now.
-    public var wanted: Bool { (chatOpen || leaving) && awayPath && active }
+    public var wanted: Bool { (((chatOpen || leaving || callsWanted) && active) || callInProgress) && awayPath }
 
     /// Whether the engine is running (a session exists).
     public var running: Bool { session != nil }

@@ -254,6 +254,10 @@ struct HouseholdRootView: View {
                 // card, and the ringing line kept while the app runs.
                 .environment(root.calls.model)
                 .safeAreaInset(edge: .bottom, spacing: 0) { CallsCallCard(calls: root.calls.model) }
+                // Calls from away (C2/C3): the away screen's Call buttons,
+                // the in-call screen, and what away calling is told.
+                .environment(root.calls.away)
+                .modifier(AwayCallsLifecycle(shell: root.model, calls: root.calls.away))
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     root.calls.scene(active: phase == .active, background: phase == .background)
                 }
