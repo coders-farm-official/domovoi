@@ -450,7 +450,7 @@ the feature is first used.
 | `FOREGROUND_SERVICE` with `MEDIA_PLAYBACK`, `DATA_SYNC`, `MICROPHONE` | Music playback; the model download; room mode's microphone |
 | `WAKE_LOCK` | Keeps playback, downloads and a room awake |
 | `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED` | Timers ring on time with the app closed; re-armed after a restart. The person's own "Alarms & reminders" grant on Android 12 and later |
-| `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION` | A phone chat's "where am I" (approximate) and the Wi-Fi network's name (precise); optional, asked on first use |
+| `ACCESS_COARSE_LOCATION` | A phone chat's "where am I" (approximate only); optional, asked on first use. No build declares precise or background location (`ManifestPermissionsTest` checks the merged manifest), so a phone chat can't read the Wi-Fi network's name and says so |
 | `READ_CONTACTS`, `READ_CALENDAR` | A phone chat calling or texting by name; reading the phone's own calendar; optional, asked on first use |
 | `com.android.alarm.permission.SET_ALARM` | A phone chat's timers and alarms in the Clock app; a normal permission, no prompt |
 
@@ -491,10 +491,11 @@ one credential the app has. The rules, all unit-tested under
     SSID that hands out a different lease is a change too). A proof
     stands at most ten minutes on one network, is taken again whenever
     the app comes back to the foreground after a spell away, and a proof
-    that straddled a network change is thrown away. The Wi-Fi SSID/BSSID
-    join the fingerprint only where the app may read them (the network
-    check never asks for location; a phone chat's optional Wi-Fi-name
-    permission, below, is a separate question).
+    that straddled a network change is thrown away. The Wi-Fi network's
+    name and access point would join the fingerprint where Android shows
+    them, but it masks them from an app without precise location, which
+    this app never declares; the addresses, gateways and DHCP server are
+    what catch a roam.
   - **The pin is the trust decision:** the picker's dialog shows the key
     the server advertises (compare it with the dashboard's Settings →
     About & updates) and pins it when you say yes, so the first proof has to match
@@ -650,8 +651,10 @@ phone*.
   Disturb (and the ringer, for "on silent");
   which phone and Android; which model is answering; the connected
   Bluetooth headphones (Android's audio outputs, no permission); and, with
-  permission, the phone's own calendar, where am I (the last fix Android
-  has, as coordinates: no address lookup) and the Wi-Fi network's name.
+  permission, the phone's own calendar and where am I (the last fix
+  Android has, as coordinates: no address lookup). Asked the Wi-Fi
+  network's name, it says plainly that it can't see it (Android shows it
+  only with precise location, which the app never asks for).
   The weather says plainly that a phone chat doesn't use the internet.
 - **Library fast paths** (`LibraryQuestions`): "do I have songs by…",
   "do I have a video called…", "where did I leave off in…", "which
@@ -675,8 +678,7 @@ phone*.
   offered (`resolveActivity`, with the manifest's `<queries>`). Timers and
   alarms through the Clock app work the same way (see *Actions*, below).
 - **Permissions, asked on first use, always optional**: approximate
-  location (where am I), precise location (only for the Wi-Fi name, with
-  its own reason), contacts (calling or texting by name), the
+  location (where am I; never precise), contacts (calling or texting by name), the
   calendar (reading it), the camera (taking a picture for a chat; the room-code
   scanner asks for it too). The chat's card gives the one-line reason, then
   Android's dialog; "not now" or a refusal is kept

@@ -72,8 +72,7 @@ class AppPhoneContext(
     }
 
     override fun permission(p: PhonePermission): PermissionState = when {
-        // The first is the one that matters: fine for the Wi-Fi name (coarse
-        // alone doesn't name it), coarse for "where am I".
+        // The first is the one the feature needs (coarse for "where am I").
         granted(androidPermissions(p).first()) -> PermissionState.GRANTED
         p.name in settings.declinedPermissions -> PermissionState.DECLINED
         else -> PermissionState.ASKABLE
@@ -94,9 +93,6 @@ class AppPhoneContext(
         fun androidPermissions(p: PhonePermission): List<String> = when (p) {
             // Approximate only for "where am I".
             PhonePermission.LOCATION -> listOf(Manifest.permission.ACCESS_COARSE_LOCATION)
-            // Android 12+ asks for fine together with coarse; the person may
-            // still pick approximate, which leaves the Wi-Fi name unread.
-            PhonePermission.PRECISE_LOCATION -> listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             PhonePermission.CONTACTS -> listOf(Manifest.permission.READ_CONTACTS)
             PhonePermission.CALENDAR -> listOf(Manifest.permission.READ_CALENDAR)
         }

@@ -72,7 +72,7 @@ Not declared, and why:
 | Camera | QR frames decoded on the phone and dropped (`roommode/RoomScanner.kt`). A photo taken for a phone chat's question (`ui/screens/chat/PhonePhotoButtons.kt`) is held in memory, read by the model on the phone, and discarded from memory after the reply; it is never written to storage, the gallery or another app, and never sent to anyone but the user's own server, and only when the person picks "a letter for the home server" on a phone that can't read photos itself (`PhonePicturesControllerTest` checks nothing of it reaches disk). For a letter, the text read from the photo is kept in that conversation on the phone and deleted with it. |
 | Photos picked for a phone chat | Read through Android's photo picker (no permission), shrunk and read on the phone the same way, never stored, and sent only as the camera row says (a letter, to the user's own server, on a tap); the chat keeps only a "photo" mark (`StoredMessage.photo`). Google's definition counts data sent off the device: none. *(Owner: re-check the form's "Photos" row at v1; conservative reading is "not collected", processed on device only.)* |
 | Device or other IDs | The app's own random device id goes only to the user's server (`data/Prefs.kt`). No advertising ID, no Android ID use for tracking. |
-| Location | Since 2026-10-21 the app may ask for **approximate** location only when a phone chat is asked "where am I", and for **precise** location only when it is asked the Wi-Fi network's name (which Android shows only with it), each with its reason first, always optional. The last fix Android already has is read on the phone and shown as coordinates; it is never looked up online, never read in the background, never sent anywhere (`assistant/AndroidPhoneReader.kt`; `NoNetworkTest` pins that the phone chat's code names no network or server client). Processed on the device only, so not collected. |
+| Location | The app may ask for **approximate** location only, and only when a phone chat is asked "where am I", with its reason first, always optional (since 2026-10-21; approximate only since 1.6.0, when the app stopped declaring any other location permission). The last fix Android already has is read on the phone and shown as coordinates; it is never looked up online, never read in the background, never sent anywhere (`assistant/AndroidPhoneReader.kt`; `NoNetworkTest` pins that the phone chat's code names no network or server client). Processed on the device only, so not collected. |
 | Contacts | Asked for (optional) only to call or text someone by name from a phone chat; the name and number are read on the phone to fill in the dialer or Messages, which the person then uses themselves. Without it the system contact picker hands over only the row picked. Never sent anywhere: not collected. |
 | Calendar events | Asked for (optional) when a phone chat is asked what's on the calendar (read on the phone into that conversation, app-private, outside backups, never sent), or when the person turns on **Settings → Phone calendars** (1.3.0). Only then, the calendars the person ticks are copied to the user's own Domovoi server, never to Coders Farm or a third party: the "judgement call" again, so **not collected, not shared** (see "Note for 1.3.0" below for the cautious alternative). New events go through the calendar app's own editor (`ACTION_INSERT`), which the person saves themselves. |
 | Phone facts in a phone chat (battery, storage, network type, next alarm, Do Not Disturb, now playing, device model, connected headphones, the phone's music/video/book titles) | Read on the phone when asked and put only in the conversation on the phone (`assistant/PhoneQuestions.kt`, `PhoneTools.kt`). Not collected. **Such replies can't be reported** ("report this reply" is not offered on them, and `ReplyReport.draft` refuses them), so none of this, the location, contacts or calendar included, can leave the phone in a report; the model's own prompt facts never include location, contacts or calendar. |
@@ -117,8 +117,8 @@ Declare these two rows in the form at v1 (they are also in Section 2).
 
 ## Note for v1: location, contacts and calendar (2026-10-21)
 
-The manifest now declares `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`,
-`READ_CONTACTS` and `READ_CALENDAR`. Under Google's definitions nothing
+The manifest now declares `ACCESS_COARSE_LOCATION` (approximate location;
+see the 1.6.0 note below), `READ_CONTACTS` and `READ_CALENDAR`. Under Google's definitions nothing
 above changes (all processed on the phone, nothing transmitted), so the
 form's answers stay as drafted; the cautious reading is the same. **At
 v1, re-open the Data safety form in the Play Console** and check that it
@@ -141,8 +141,8 @@ and confirm it still matches this file, because Play compares it with the
 bundle's permissions.
 
 * **Permissions since rc3:** the same ones already drafted above:
-  `ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, `READ_CONTACTS`,
-  `READ_CALENDAR`, `com.android.alarm.permission.SET_ALARM`. Nothing else
+  `ACCESS_COARSE_LOCATION` (and, until 1.6.0, the precise-location
+  permission), `READ_CONTACTS`, `READ_CALENDAR`, `com.android.alarm.permission.SET_ALARM`. Nothing else
   was added. There is no new foreground service type (still
   `microphone|mediaPlayback`, `mediaPlayback`, `dataSync`).
 * **Battery level (phone rooms):** a phone in room mode sends its battery
@@ -337,6 +337,21 @@ functionality", with the same encryption caveat as calendars.
 - [ ] Check **Sensitive app permissions** lists nothing for
       `ACCESS_MEDIA_LOCATION` *(unverified)*.
 - [ ] The dataSync declaration (DECLARATIONS.md §3) now also covers backup.
+
+## Note for 1.6.0: approximate location only (2026-12-07)
+
+Owner decision: no 1.6.0 build declares precise or background location.
+The manifest keeps `ACCESS_COARSE_LOCATION` alone, for a phone chat's
+"where am I"; `ManifestPermissionsTest` checks the merged manifest (the
+app's and every library's) on every unit-test run. A phone chat asked the
+Wi-Fi network's name now says plainly that it can't see it (Android shows
+the name only with precise location) and asks for nothing.
+
+- [ ] Re-open **Data safety**: the "Location" answer stays "not collected"
+      (approximate, read on the phone, never sent). Confirm the form no
+      longer mentions the Wi-Fi network's name.
+- [ ] **App content → Sensitive app permissions:** no location declaration
+      is filed, and none should be asked for.
 
 ## Security practices (shown on the listing)
 

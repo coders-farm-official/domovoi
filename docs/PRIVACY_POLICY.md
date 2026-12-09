@@ -104,8 +104,8 @@ with the reason, and always optional:
 
 - **Approximate location**, for "where am I" (the last location Android
   already has, shown as coordinates; never looked up online, never in the
-  background). The app never asks for precise location, so it can't see
-  the Wi-Fi network's name (since 1.6.0).
+  background). The app never asks for precise location, so a phone chat
+  can't read the Wi-Fi network's name, and says so.
 - **Contacts**, to call or text someone by name. Without it, you choose the
   person in your contacts app each time.
 - **Calendar**, to read what is on this phone's calendar (and, only if
