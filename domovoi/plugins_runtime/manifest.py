@@ -1252,7 +1252,9 @@ def parse_manifest_dir(root: Path) -> PluginManifest:
 
 # ─── directory-level validation ─────────────────────────────────────────────
 
-def validate_plugin_dir(root: Path, manifest: PluginManifest) -> list[str]:
+def validate_plugin_dir(
+    root: Path, manifest: PluginManifest, *, modules: bool = True
+) -> list[str]:
     """Layout checks (§3.2 step 4): package dir is exactly
     ``domovoi_plugin_<slug>``, entry-point files exist, migration files
     match the filename lint and form a gapless V001.. sequence, declared
@@ -1290,7 +1292,8 @@ def validate_plugin_dir(root: Path, manifest: PluginManifest) -> list[str]:
                 f"package allowed at the plugin root is {manifest.package_name}/"
                 + (f" (and the decoder's {manifest.isolated.package}/)" if manifest.isolated else "")
             )
-    errors.extend(top_level_module_errors(root))
+    if modules:   # off for `domovoi plugin dev` / `pack` (a working copy)
+        errors.extend(top_level_module_errors(root))
     errors.extend(plugin_path_errors(root, manifest))
 
     migrations = root / manifest.migrations_dir
@@ -1513,31 +1516,36 @@ def isolated_dir_problems(root: Path, manifest: PluginManifest) -> list[str]:
     return problems
 
 
-def top_level_module_errors(root: Path) -> list[str]:
-    """The plugin folder goes first on ``sys.path`` in both processes, so
-    an importable file at its top level (``json.py``, ``yaml.pyd``,
-    ``ssl.cpython-312-x86_64-linux-gnu.so``, a bare ``.pyc``) would shadow
-    the module of that name, the standard library's or a dependency's, for
-    the whole process (PLG-5). A plugin's code lives in its package; the
-    top level may hold no module file at all. (Extra top-level packages
-    are refused by :func:`validate_plugin_dir`.)"""
+def top_level_module_files(root: Path) -> list[str]:
+    """The importable files at ``root``'s top level (``json.py``,
+    ``yaml.pyd``, ``ssl.cpython-312-x86_64-linux-gnu.so``, a bare
+    ``.pyc``), sorted. See :func:`top_level_module_errors`."""
     import importlib.machinery
 
     # This platform's suffixes, plus every platform's: a zip is checked on
     # whatever the house runs.
     suffixes = tuple(importlib.machinery.all_suffixes()) + (".pyw", ".pyc", ".pyd", ".so")
-    errors: list[str] = []
     if not root.is_dir():
-        return errors
-    for child in sorted(root.iterdir()):
-        name = child.name
-        if name.lower().endswith(suffixes) and not child.is_dir():
-            errors.append(
-                f"top-level module file {name} — the plugin folder is on the "
-                f"import path, so it would shadow any module named "
-                f"{name.split('.')[0]!r}; move it into the plugin's package"
-            )
-    return errors
+        return []
+    return [
+        child.name for child in sorted(root.iterdir())
+        if child.name.lower().endswith(suffixes) and not child.is_dir()
+    ]
+
+
+def top_level_module_errors(root: Path) -> list[str]:
+    """The plugin folder goes first on ``sys.path`` in both processes, so
+    an importable file at its top level would shadow the module of that
+    name, the standard library's or a dependency's, for the whole process
+    (PLG-5). A plugin's code lives in its package; the top level may hold
+    no module file at all. (Extra top-level packages are refused by
+    :func:`validate_plugin_dir`.)"""
+    return [
+        f"top-level module file {name} — the plugin folder is on the "
+        f"import path, so it would shadow any module named "
+        f"{name.split('.')[0]!r}; move it into the plugin's package"
+        for name in top_level_module_files(root)
+    ]
 
 
 def plugin_path_errors(root: Path, manifest: PluginManifest) -> list[str]:
@@ -1570,12 +1578,15 @@ def plugin_path_errors(root: Path, manifest: PluginManifest) -> list[str]:
     return errors
 
 
-def load_layout_problems(root: Path, manifest: PluginManifest) -> list[str]:
+def load_layout_problems(
+    root: Path, manifest: PluginManifest, *, modules: bool = True
+) -> list[str]:
     """What the loader checks before it puts ``root`` on ``sys.path``,
-    at every load, bundled and dev plugins included: no top-level module
-    file, and every manifest path inside the folder (PLG-5). Cheap: one
-    directory listing and a few ``resolve`` calls."""
-    return top_level_module_errors(root) + plugin_path_errors(root, manifest)
+    at every load: every manifest path inside the folder and, with
+    ``modules`` (not for a dev registration), no top-level module file
+    (PLG-5). Cheap: one directory listing and a few ``resolve`` calls."""
+    shadowing = top_level_module_errors(root) if modules else []
+    return shadowing + plugin_path_errors(root, manifest)
 
 
 def _inside(root: Path, p: Path) -> bool:

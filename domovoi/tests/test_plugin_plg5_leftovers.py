@@ -208,9 +208,10 @@ def test_files_that_are_not_modules_and_the_package_are_fine(tmp_path):
     assert load_layout_problems(root, manifest) == []
 
 
-async def test_the_loader_refuses_a_shadowing_plugin_before_importing_it(tmp_path):
+async def test_the_loader_refuses_a_shadowing_plugin_before_importing_it(tmp_path, monkeypatch):
+    installed = _installed_world(tmp_path, monkeypatch)
     slug = "plgfive_shadow"
-    root = _plugin(tmp_path, slug)
+    root = _plugin(installed, slug)
     (root / "json.py").write_text("raise SystemExit('imported')\n", encoding="utf-8")
     manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
     with pytest.raises(ContractError) as e:
@@ -328,7 +329,7 @@ def test_the_record_is_kept_per_version_and_forgotten(tmp_path):
 def test_verify_checks_only_installed_plugins_and_records_a_missing_hash(tmp_path, monkeypatch):
     installed = tmp_path / "plugins" / "installed"
     installed.mkdir(parents=True)
-    monkeypatch.setattr(loader_mod, "installed_root", lambda: installed)
+    monkeypatch.setattr(tree_hash, "installed_root", lambda: installed)
     root = _plugin(installed, "veri")
     elsewhere = _plugin(tmp_path / "dev", "veri")
 
@@ -356,7 +357,7 @@ async def test_a_confirm_records_the_hash_and_an_uninstall_forgets_it(world):  #
 async def test_the_loader_refuses_changed_files_with_a_load_error(tmp_path, monkeypatch):
     installed = tmp_path / "plugins" / "installed"
     installed.mkdir(parents=True)
-    monkeypatch.setattr(loader_mod, "installed_root", lambda: installed)
+    monkeypatch.setattr(tree_hash, "installed_root", lambda: installed)
     slug = "plgfive_tampered"
     root = _plugin(installed, slug)
     manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
@@ -386,6 +387,7 @@ async def test_boot_checks_the_tree_before_running_migrations(tmp_path, monkeypa
     bundled = tmp_path / "bundled"
     bundled.mkdir()
     monkeypatch.setattr(loader_mod, "installed_root", lambda: installed)
+    monkeypatch.setattr(tree_hash, "installed_root", lambda: installed)
     monkeypatch.setattr(loader_mod, "bundled_root", lambda: bundled)
     slug = "plgfive_boot"
     root = _plugin(installed, slug)
@@ -438,3 +440,249 @@ def test_the_bundled_plugins_pass_the_new_rules(slug):
     assert validate_plugin_dir(root, manifest) == []
     assert load_layout_problems(root, manifest) == []
     assert tree_hash.verify(slug, manifest.version, root) is None   # bundled: not checked
+
+
+# ─── review follow-ups (2026-12-09) ─────────────────────────────────────────
+
+
+def _installed_world(tmp_path, monkeypatch) -> Path:
+    installed = tmp_path / "plugins" / "installed"
+    installed.mkdir(parents=True)
+    monkeypatch.setattr(tree_hash, "installed_root", lambda: installed)
+    monkeypatch.setattr(loader_mod, "installed_root", lambda: installed)
+    return installed
+
+
+def _bump_version(root: Path, to: str) -> None:
+    toml = root / "domovoi-plugin.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace('version = "1.0.0"', f'version = "{to}"'),
+        encoding="utf-8",
+    )
+
+
+async def test_editing_a_file_and_bumping_the_manifest_version_is_still_caught(tmp_path, monkeypatch):
+    """The bypass: the record was looked up by the version in the folder's
+    own toml, so a bump made the first load re-record silently. Now the
+    lookup uses the registry row's version, and a record file without the
+    asked-for version is a mismatch, never a first-load record."""
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = "plgfive_bump"
+    root = _plugin(installed, slug)
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    (root / f"domovoi_plugin_{slug}" / "core.py").write_text("import os\n", encoding="utf-8")
+    _bump_version(root, "1.0.1")
+    manifest = parse_manifest((root / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    assert manifest.version == "1.0.1"
+
+    # The row still says 1.0.0: that is what the hash is looked up by.
+    problem = await loader_mod.LOADER.install_tree_problem(slug, root, manifest, version="1.0.0")
+    assert problem and "changed since it was installed" in problem
+    # And asked by the bumped version, the record file exists without it:
+    # a mismatch, and nothing is recorded.
+    problem = tree_hash.verify(slug, "1.0.1", root)
+    assert problem and "no install-time hash for version 1.0.1" in problem
+    assert tree_hash.recorded(installed, slug, "1.0.1") is None
+
+
+async def test_boot_looks_the_hash_up_by_the_rows_version(tmp_path, monkeypatch):
+    installed = _installed_world(tmp_path, monkeypatch)
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setattr(loader_mod, "bundled_root", lambda: bundled)
+    slug = "plgfive_bootbump"
+    root = _plugin(installed, slug)
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    (root / f"domovoi_plugin_{slug}" / "core.py").write_text("import os\n", encoding="utf-8")
+    _bump_version(root, "2.0.0")
+    row = SimpleNamespace(
+        slug=slug, enabled=True, status="ok", bundled=False, install_source="zip",
+        install_dir=str(root), version="1.0.0", manifest={},
+    )
+    writes: list[dict[str, Any]] = []
+    migrated: list[str] = []
+
+    async def list_plugins():
+        return [row]
+
+    async def update_plugin(s, **kw):
+        writes.append(kw)
+
+    class _Runner:
+        def __init__(self, s, d):
+            self.slug = s
+
+        async def apply_all(self):
+            migrated.append(self.slug)
+
+    async def load_plugin(**kw):  # pragma: no cover — must not be reached
+        raise AssertionError("loaded")
+
+    monkeypatch.setattr(reg, "list_plugins", list_plugins)
+    monkeypatch.setattr(reg, "update_plugin", update_plugin)
+    monkeypatch.setattr(loader_mod, "PluginMigrationRunner", _Runner)
+    monkeypatch.setattr(loader_mod.LOADER, "load_plugin", load_plugin)
+    await loader_mod.LOADER.discover_and_load_all()
+    assert migrated == []
+    assert writes[-1]["status"] == "load_error"
+    assert tree_hash.recorded(installed, slug, "2.0.0") is None
+    loader_mod.LOADER.load_failures.pop(slug, None)
+
+
+async def test_enable_refuses_a_changed_migration_before_any_sql_runs(tmp_path, monkeypatch):
+    installed = _installed_world(tmp_path, monkeypatch)
+    slug = "plgfive_enable"
+    root = _plugin(installed, slug)
+    (root / "migrations").mkdir()
+    (root / "migrations" / "V001__init.sql").write_text(
+        f"CREATE TABLE plugin_{slug}.t (id int);\n", encoding="utf-8"
+    )
+    tree_hash.record(installed, slug, "1.0.0", tree_hash.installed_tree_hash(root))
+    # Changed while the plugin was disabled.
+    (root / "migrations" / "V001__init.sql").write_text(
+        "DROP TABLE public.users;\n", encoding="utf-8"
+    )
+    row = SimpleNamespace(
+        slug=slug, enabled=False, status="ok", bundled=False, install_source="zip",
+        install_dir=str(root), version="1.0.0", manifest={},
+    )
+    ran: list[str] = []
+    writes: list[dict[str, Any]] = []
+
+    async def get_plugin(s):
+        return row
+
+    async def update_plugin(s, **kw):
+        writes.append(kw)
+
+    async def set_enabled(s, on):  # pragma: no cover — must not be reached
+        raise AssertionError("enabled")
+
+    class _Runner:
+        def __init__(self, s, d):
+            ran.append("runner")
+
+        async def apply_all(self):  # pragma: no cover — must not be reached
+            ran.append("sql")
+
+    async def load_plugin(**kw):  # pragma: no cover — must not be reached
+        raise AssertionError("loaded")
+
+    monkeypatch.setattr(reg, "get_plugin", get_plugin)
+    monkeypatch.setattr(reg, "update_plugin", update_plugin)
+    monkeypatch.setattr(reg, "set_enabled", set_enabled)
+    monkeypatch.setattr(installer, "PluginMigrationRunner", _Runner)
+    monkeypatch.setattr(installer.LOADER, "load_plugin", load_plugin)
+    result = await installer.enable_plugin(slug)
+    assert result["enabled"] is False and result["status"] == "load_error"
+    assert "changed since it was installed" in result["error"]
+    assert ran == []                                   # the SQL never ran
+    assert writes == [{"status": "load_error", "last_error": result["error"], "enabled": False}]
+    loader_mod.LOADER.load_failures.pop(slug, None)
+
+
+def _web_row(root: Path, slug: str, source: str = "zip") -> dict[str, Any]:
+    return {
+        "slug": slug, "install_dir": str(root), "version": "1.0.0",
+        "install_source": source, "bundled": False,
+        "manifest": {"entry_points": {"web": f"domovoi_plugin_{slug}.web"}},
+    }
+
+
+def test_the_web_process_checks_the_tree_hash_before_importing(tmp_path):
+    from web.backend.plugin_host import PluginHost
+
+    installed = tmp_path / "plugins" / "installed"
+    installed.mkdir(parents=True)
+    slug = "plgfive_webhash"
+    root = _plugin(installed, slug)
+    (root / f"domovoi_plugin_{slug}" / "web.py").write_text(
+        "raise SystemExit('tampered web code ran')\n", encoding="utf-8"
+    )
+    tree_hash.record(installed, slug, "1.0.0", "0" * 64)
+    host = PluginHost()
+    host._mount_one(_web_row(root, slug))
+    assert "changed since it was installed" in host.load_errors[slug]
+    assert str(root) not in sys.path
+    assert not loader_mod.code_imported(slug)
+
+
+def test_the_web_process_never_records_a_missing_hash(tmp_path):
+    from web.backend.plugin_host import PluginHost
+
+    installed = tmp_path / "plugins" / "installed"
+    installed.mkdir(parents=True)
+    slug = "plgfive_webnorec"
+    root = _plugin(installed, slug)   # no web.py: the import fails after the check
+    host = PluginHost()
+    host._mount_one(_web_row(root, slug))
+    assert "changed since" not in host.load_errors.get(slug, "")
+    assert not tree_hash.has_record(installed, slug)
+    sys.path[:] = [p for p in sys.path if p != str(root)]
+
+
+def test_a_fifo_in_the_tree_is_hashed_by_name_without_blocking(tmp_path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs on this platform")
+    root = _plugin(tmp_path, "fifo")
+    before = tree_hash.installed_tree_hash(root)
+    os.mkfifo(root / "pipe")
+    after = tree_hash.installed_tree_hash(root)    # returns: nothing opened the FIFO
+    assert after != before
+
+
+def test_an_unreadable_tree_is_a_clear_load_error(tmp_path, monkeypatch):
+    installed = _installed_world(tmp_path, monkeypatch)
+    root = _plugin(installed, "unread")
+    tree_hash.record(installed, "unread", "1.0.0", "0" * 64)
+
+    def boom(_root):
+        raise PermissionError(13, "Permission denied", str(_root / "secret.bin"))
+
+    monkeypatch.setattr(tree_hash, "installed_tree_hash", boom)
+    problem = tree_hash.verify("unread", "1.0.0", root)
+    assert problem and "could not be read" in problem and "PermissionError" in problem
+
+
+async def test_a_dev_registration_may_keep_top_level_dev_files(tmp_path, monkeypatch):
+    _installed_world(tmp_path, monkeypatch)
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setattr(loader_mod, "bundled_root", lambda: bundled)
+    dev = _plugin(tmp_path / "work", "devcopy")
+    for name in ("conftest.py", "setup.py", "noxfile.py"):
+        (dev / name).write_text("", encoding="utf-8")
+    manifest = parse_manifest((dev / "domovoi-plugin.toml").read_text(encoding="utf-8"))
+    assert await loader_mod.LOADER.install_tree_problem("devcopy", dev, manifest) is None
+    # The same files in a bundled copy are still refused.
+    shipped = _plugin(bundled, "devcopy")
+    (shipped / "setup.py").write_text("", encoding="utf-8")
+    problem = await loader_mod.LOADER.install_tree_problem("devcopy", shipped, manifest)
+    assert problem and "setup.py" in problem
+    # And the web process exempts a dev row too.
+    from web.backend.plugin_host import PluginHost
+
+    host = PluginHost()
+    host._mount_one(_web_row(dev, "devcopy", source="dev"))
+    assert "shadow" not in host.load_errors.get("devcopy", "")
+    sys.path[:] = [p for p in sys.path if p != str(dev)]
+
+
+def test_dev_validation_passes_and_pack_leaves_top_level_modules_out(tmp_path, capsys):
+    import argparse
+
+    from domovoi.plugins_runtime.cli import _cmd_pack, _validate_dir
+
+    root = _plugin(tmp_path, "packy")
+    (root / "conftest.py").write_text("", encoding="utf-8")
+    (root / "README.md").write_text("hi", encoding="utf-8")
+    assert _validate_dir(root).slug == "packy"            # what `dev` runs
+    out = tmp_path / "dist"
+    out.mkdir()
+    assert _cmd_pack(argparse.Namespace(path=str(root), output=str(out))) == 0
+    assert "left conftest.py out of the zip" in capsys.readouterr().out
+    (zpath,) = out.iterdir()
+    with zipfile.ZipFile(zpath) as zf:
+        names = set(zf.namelist())
+    assert "conftest.py" not in names
+    assert {"README.md", "domovoi-plugin.toml", "domovoi_plugin_packy/core.py"} <= names

@@ -1224,7 +1224,10 @@ refused at install and at every load.
   path of both processes, so a top-level `json.py` would replace the
   standard library's `json` for the whole server. Such a plugin is refused
   at install and, if one is already installed, not loaded. Files in
-  subfolders (`tests/conftest.py`) are fine.
+  subfolders (`tests/conftest.py`) are fine. Your working copy may keep a
+  top-level `conftest.py`, `setup.py` or `noxfile.py`: `domovoi plugin dev`
+  registers and loads it as it is, and `domovoi plugin pack` leaves such
+  files out of the zip and says so.
 * Migration filenames must match `V###__name.sql` and form a **gapless**
   sequence from `V001`.
 * The declared lockfile must exist with hashes (see above).
@@ -1244,18 +1247,23 @@ refused at install and at every load.
 * **An installed plugin's folder must not change.** When the admin
   confirms, the core records a hash of the plugin's folder under
   `installed/<slug>` (every file's name and contents, symlinks by target;
-  `__pycache__` folders are left out). Every load (core start, enable,
-  the uninstall hook's cleanup-only load) hashes the folder again before
-  its migrations run or its code is imported, and a folder that changed is
-  not loaded: the card shows the load error "its files changed since it
-  was installed". Reinstalling or upgrading records a new hash. So never
+  `__pycache__` folders are left out; a FIFO or other special file counts
+  by name only). Every load (core start, enable, the uninstall hook's
+  cleanup-only load, and the dashboard process before it imports your
+  `web.py`) hashes the folder again before its migrations run or its code
+  is imported, and a folder that changed is not loaded: the card shows the
+  load error "its files changed since it was installed". The hash is
+  looked up by the version the registry recorded at the confirm, so
+  editing `version` in the installed manifest does not make a new one.
+  Reinstalling or upgrading records a new hash. So never
   write into your own plugin folder at run time: keep state in
   `sdk.data_dir` or your schema. A plugin installed before the hash was
   kept is recorded as it is at its first load.
 * Bundled plugins (the checkout's `plugins/`) and dev registrations
   (`domovoi plugin dev`) are not hashed: their files are git's and yours,
   and change with every pull and edit. The layout rules above still apply
-  to them at every load.
+  to them at every load, except that a dev registration may keep
+  top-level module files.
 
 ---
 

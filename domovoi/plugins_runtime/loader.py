@@ -472,6 +472,7 @@ class PluginLoader:
         foreign_web_routes: list[tuple[str, str]] | None = None,
         update_registry_status: bool = True,
         tree_checked: bool = False,
+        registry_version: str | None = None,
     ) -> LoadedPlugin:
         """Import + register + contract-check one plugin (install step 13,
         enable, boot). Raises on failure AFTER tearing its registrations
@@ -481,8 +482,10 @@ class PluginLoader:
         Before anything is imported, the folder passes
         :meth:`install_tree_problem` (the layout rules and, for an
         installed plugin, the install-time tree hash), unless the caller
-        ran it already (``tree_checked``: boot checks before the migration
-        catch-up)."""
+        ran it already (``tree_checked``: boot and enable check before the
+        migration catch-up). ``registry_version`` is the row's version, which
+        the hash is looked up by (default: the manifest's, right for a
+        confirm that just wrote both)."""
         if not bootstrap.dlls_registered:
             raise RuntimeError(
                 "PluginLoader.load_plugin called before "
@@ -504,7 +507,9 @@ class PluginLoader:
 
         install_dir = install_dir.resolve()
         if not tree_checked:
-            problem = await self.install_tree_problem(slug, install_dir, manifest)
+            problem = await self.install_tree_problem(
+                slug, install_dir, manifest, version=registry_version
+            )
             if problem:
                 self.load_failures[slug] = problem
                 await self._record_status(
@@ -836,7 +841,9 @@ class PluginLoader:
                 slug, manifest.version, ran_version,
             )
             return UninstallCleanup(error="it never ran", skipped=True)
-        problem = await self.install_tree_problem(slug, install_dir, manifest)
+        problem = await self.install_tree_problem(
+            slug, install_dir, manifest, version=ran_version
+        )
         if problem:
             log.warning("plugin %s uninstall cleanup skipped: %s", slug, problem)
             return UninstallCleanup(error=f"its files were not loaded: {problem}")
@@ -1069,7 +1076,9 @@ class PluginLoader:
                 )
                 # The folder is checked before its migrations run, not
                 # only before its code is imported (PLG-5).
-                problem = await self.install_tree_problem(slug, install_dir, manifest)
+                problem = await self.install_tree_problem(
+                    slug, install_dir, manifest, version=row.version
+                )
                 if problem:
                     log.error("plugin %s not loaded: %s", slug, problem)
                     self.load_failures[slug] = problem
@@ -1344,19 +1353,27 @@ class PluginLoader:
 
     @staticmethod
     async def install_tree_problem(
-        slug: str, install_dir: Path, manifest: PluginManifest
+        slug: str, install_dir: Path, manifest: PluginManifest,
+        *, version: str | None = None,
     ) -> str | None:
         """Why ``install_dir`` must not be loaded, or None (PLG-5): a
-        top-level module file or a manifest path leading outside the folder
-        (every plugin), or files changed since the confirm (an installed
-        plugin: :mod:`domovoi.plugins_runtime.tree_hash`). One read of the
-        folder per load, in a worker thread."""
+        manifest path leading outside the folder (every plugin), a
+        top-level module file (installed and bundled plugins; a dev
+        registration is the developer's working copy, where a top-level
+        ``conftest.py`` or ``setup.py`` is normal), or files changed since
+        the confirm (an installed plugin:
+        :mod:`domovoi.plugins_runtime.tree_hash`). ``version`` is the
+        registry row's version, which the hash is looked up by; never take
+        it from the folder's own manifest, which the folder's files can
+        change. One read of the folder per load, in a worker thread."""
 
         def check() -> str | None:
-            problems = load_layout_problems(install_dir, manifest)
+            installed = tree_hash.checked_root(install_dir)
+            dev = installed is None and not _is_inside(install_dir, bundled_root())
+            problems = load_layout_problems(install_dir, manifest, modules=not dev)
             if problems:
                 return "; ".join(problems)
-            return tree_hash.verify(slug, manifest.version, install_dir)
+            return tree_hash.verify(slug, version or manifest.version, install_dir)
 
         return await asyncio.to_thread(check)
 
@@ -1374,6 +1391,13 @@ class PluginLoader:
                 await reg.set_status(slug, status, last_error)
         except Exception as e:  # noqa: BLE001 — status write is best-effort
             log.debug("could not write plugin %s status: %s", slug, e)
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except OSError:
+        return False
 
 
 def code_imported(slug: str) -> bool:

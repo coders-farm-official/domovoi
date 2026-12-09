@@ -1720,6 +1720,16 @@ async def enable_plugin(slug: str) -> dict[str, Any]:
     manifest = parse_manifest(
         (install_dir / "domovoi-plugin.toml").read_text(encoding="utf-8")
     )
+    # The folder is checked before its migrations run, not only before its
+    # code is imported (PLG-5): files changed while it was disabled never
+    # reach the database.
+    problem = await LOADER.install_tree_problem(
+        slug, install_dir, manifest, version=row.version
+    )
+    if problem:
+        LOADER.load_failures[slug] = problem
+        await reg.update_plugin(slug, status="load_error", last_error=problem, enabled=False)
+        return {"enabled": False, "slug": slug, "status": "load_error", "error": problem}
     # Migration catch-up on BOTH DBs (a newer version may have been copied
     # in while disabled), then load + contract checks + resync.
     runner = PluginMigrationRunner(slug, install_dir / manifest.migrations_dir)
@@ -1730,7 +1740,10 @@ async def enable_plugin(slug: str) -> dict[str, Any]:
         # version loads at the restart the upgrade is waiting for.
         return {"enabled": True, "slug": slug, "restart_required": True}
     try:
-        await LOADER.load_plugin(slug=slug, install_dir=install_dir, manifest=manifest)
+        await LOADER.load_plugin(
+            slug=slug, install_dir=install_dir, manifest=manifest,
+            tree_checked=True,
+        )
     except Exception as e:
         return {"enabled": False, "slug": slug, "status": "load_error", "error": str(e)}
     await _best_effort_resync()
@@ -2104,7 +2117,8 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
                     (old_dir / "domovoi-plugin.toml").read_text(encoding="utf-8")
                 )
                 await LOADER.load_plugin(
-                    slug=slug, install_dir=old_dir, manifest=old_manifest
+                    slug=slug, install_dir=old_dir, manifest=old_manifest,
+                    registry_version=old_row.version,
                 )
         except Exception:  # pragma: no cover — double fault
             log.exception("upgrade rollback of %s failed", slug)

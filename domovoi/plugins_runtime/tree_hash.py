@@ -24,8 +24,12 @@ The record lives outside the plugin folder, one small JSON file per
 plugin in ``.tree-hashes/`` beside ``installed/`` (in a house,
 ``~/.domovoi/plugins/.tree-hashes/<slug>.json``), keyed by version so an
 upgrade that rolls back finds the previous version's hash still there.
-A plugin installed before this record existed has none: its first load
-records the folder as it is then (logged), and later loads check it.
+The record is looked up by the registry row's version, never the one in
+the folder's own manifest. A plugin installed before this record existed
+has no record file: its first core load records the folder as it is then
+(logged), and later loads check it. A record file that lacks the row's
+version is a mismatch. The web process checks too, before it imports the
+plugin's web module, and never records.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ import json
 import logging
 import os
 import re
+import stat
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -43,9 +48,18 @@ _SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
 _SKIP_DIRS = frozenset({"__pycache__"})
 
 
+def installed_root() -> Path:
+    """The installer's ``installed/`` folder (the same path as
+    ``loader.installed_root``; kept here so the web process can check a
+    tree without importing the core's loader)."""
+    return Path.home() / ".domovoi" / "plugins" / "installed"
+
+
 def records_root(installed: Path) -> Path:
-    """Where the records for the plugins under ``installed`` live."""
-    return Path(installed).parent / ".tree-hashes"
+    """Where the records for the plugins under ``installed`` live. Resolved,
+    so the confirm (which writes) and every load (which reads) name the
+    same folder however the path was spelled."""
+    return Path(installed).resolve().parent / ".tree-hashes"
 
 
 def _record_path(installed: Path, slug: str) -> Path:
@@ -55,29 +69,37 @@ def _record_path(installed: Path, slug: str) -> Path:
 
 
 def installed_tree_hash(root: Path) -> str:
-    """sha256 over ``root``: each entry's relative path and kind, a file's
-    size and contents, a symlink's target (never followed). Deterministic
-    across platforms (POSIX separators, sorted names). Files are read in
-    blocks."""
+    """sha256 over ``root``: each entry's relative path and kind, a regular
+    file's size and contents, a symlink's target (never followed), and for
+    anything else (a FIFO, a socket, a device) only its name and kind, so
+    the walk never blocks on it. Deterministic across platforms (POSIX
+    separators, sorted names). Files are read in blocks. An unreadable
+    file raises ``OSError``."""
     h = hashlib.sha256()
     root = Path(root)
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+
+    def _raise(e: OSError) -> None:
+        raise e
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_raise):
         here = Path(dirpath)
         # Symlinked folders are listed in dirnames but never walked into.
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
-        entries = sorted([*((d, True) for d in dirnames), *((f, False) for f in filenames)])
-        for name, is_dir in entries:
+        for name in sorted([*dirnames, *filenames]):
             path = here / name
             rel = path.relative_to(root).as_posix()
-            if path.is_symlink():
+            st = path.lstat()
+            if stat.S_ISLNK(st.st_mode):
                 h.update(f"L:{rel}:{os.readlink(path)}\n".encode())
-            elif is_dir:
+            elif stat.S_ISDIR(st.st_mode):
                 h.update(f"D:{rel}\n".encode())
-            else:
-                h.update(f"F:{rel}:{path.stat().st_size}\n".encode())
+            elif stat.S_ISREG(st.st_mode):
+                h.update(f"F:{rel}:{st.st_size}\n".encode())
                 with open(path, "rb") as fh:
                     for block in iter(lambda: fh.read(1024 * 1024), b""):
                         h.update(block)
+            else:
+                h.update(f"O:{rel}:{stat.S_IFMT(st.st_mode)}\n".encode())
     return h.hexdigest()
 
 
@@ -99,6 +121,15 @@ def _write(installed: Path, slug: str, versions: dict[str, str]) -> None:
     tmp.write_text(json.dumps({"slug": slug, "versions": versions}, sort_keys=True),
                    encoding="utf-8")
     os.replace(tmp, path)
+
+
+def has_record(installed: Path, slug: str) -> bool:
+    """Whether a record file exists for ``slug`` at all (any version, or
+    one that no longer parses)."""
+    try:
+        return _record_path(installed, slug).exists()
+    except (OSError, ValueError):
+        return False
 
 
 def recorded(installed: Path, slug: str, version: str) -> str | None:
@@ -133,8 +164,6 @@ def checked_root(install_dir: Path) -> Path | None:
     """The ``installed/`` folder ``install_dir`` sits directly in, when it
     is one the installer manages (so its tree is checked at load); None
     for a bundled plugin or a dev registration."""
-    from domovoi.plugins_runtime.loader import installed_root
-
     try:
         root = installed_root().resolve()
         return root if Path(install_dir).resolve().parent == root else None
@@ -142,27 +171,57 @@ def checked_root(install_dir: Path) -> Path | None:
         return None
 
 
-def verify(slug: str, version: str, install_dir: Path) -> str | None:
-    """Hash ``install_dir`` and compare it with the record. None when it
-    matches, when the folder isn't one the installer manages, or when
-    there is no record yet (then this hash becomes the record). Otherwise
-    the reason the plugin must not load. Blocking: run it off the event
-    loop."""
-    installed = checked_root(install_dir)
+def verify(
+    slug: str,
+    version: str,
+    install_dir: Path,
+    *,
+    installed: Path | None = None,
+    record_missing: bool = True,
+) -> str | None:
+    """Hash ``install_dir`` and compare it with the record for ``version``.
+
+    ``version`` is the registry row's version, never the one in the
+    folder's own manifest: a manifest edited to a new version must not
+    find (or make) a fresh record. ``installed`` names the ``installed/``
+    folder when the caller already knows the folder is an install (the
+    web process, from the row); otherwise :func:`checked_root` decides,
+    and a folder outside it (bundled, dev) is not checked.
+
+    None when it matches, or when the plugin has no record file at all (a
+    plugin installed before hashes were kept): then, with
+    ``record_missing``, this hash becomes its record (the core does this;
+    the web process only reads). A record file without ``version`` is a
+    mismatch. Otherwise the reason the plugin must not load. Blocking:
+    run it off the event loop."""
     if installed is None:
+        installed = checked_root(install_dir)
+        if installed is None:
+            return None
+    try:
+        now = installed_tree_hash(install_dir)
+    except OSError as e:
+        return (
+            f"its files could not be read to check them against the install "
+            f"({type(e).__name__}: {e}); not loaded"
+        )
+    if not has_record(installed, slug):
+        if record_missing:
+            log.warning(
+                "plugin %s %s: no install-time hash on record (installed before "
+                "hashes were kept); recording its files as they are now", slug, version,
+            )
+            try:
+                record(installed, slug, version, now)
+            except OSError as e:
+                log.warning("plugin %s: could not record its tree hash: %s", slug, e)
         return None
-    now = installed_tree_hash(install_dir)
     want = recorded(installed, slug, version)
     if want is None:
-        log.warning(
-            "plugin %s %s: no install-time hash on record (installed before "
-            "hashes were kept); recording its files as they are now", slug, version,
+        return (
+            f"its files changed since it was installed (no install-time hash "
+            f"for version {version}); not loaded — reinstall or upgrade it"
         )
-        try:
-            record(installed, slug, version, now)
-        except OSError as e:
-            log.warning("plugin %s: could not record its tree hash: %s", slug, e)
-        return None
     if now != want:
         return (
             f"its files changed since it was installed (tree hash {now[:12]}, "
