@@ -130,8 +130,9 @@ public enum CalendarShareStrings {
         (c.name, c.source.label)
     }
 
-    /// `PRIVACY_CALENDAR_POINT` (`PrivacyCard.kt:74-76`), **verbatim**: the
-    /// Settings privacy card's sentence about this.
+    /// `PRIVACY_CALENDAR_POINT` (`PrivacyCard.kt`) as it read in 1.3.0: the
+    /// Settings privacy card's sentence about this
+    /// (``SystemSettingsPrivacy/phoneCalendars`` says why it stops there).
     public static let privacyPoint =
         "If you turn on Phone calendars, the calendars you tick are copied to your Domovoi server, and nowhere "
             + "else: their events' titles, times and places, never descriptions or guests. Turning it off deletes "

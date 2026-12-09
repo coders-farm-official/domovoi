@@ -36,6 +36,7 @@ actor FakeHouse: PhoneBackupHouse {
     var refuseBegin: (@Sendable (PhoneBackupFile) -> PhoneBackupRefusal?)?
     var refusePuts: [PhoneBackupRefusal] = []
     var refuseFinish: [String: PhoneBackupRefusal] = [:]
+    var refuseRemove: PhoneBackupRefusal?
     var checkOverride: (@Sendable (PhoneBackupFile) -> PhoneBackupCheckResult?)?
     var startAt: [String: Int64] = [:]
 
@@ -131,6 +132,7 @@ actor FakeHouse: PhoneBackupHouse {
 
     func remove(folderID: Int, path: String, sha256: String) async throws -> PhoneBackupRemoveAnswer {
         removes.append((path, sha256))
+        if let r = refuseRemove { throw r }
         guard stored[path] == sha256 else { throw PhoneBackupRefusal(status: 404, code: "no_file") }
         stored[path] = nil
         return PhoneBackupRemoveAnswer(usedBytes: 50)
@@ -738,6 +740,41 @@ final class PhoneBackupEngineTests: XCTestCase {
         let again = await engine(house).run(sources: [src])
         guard case .finished = again else { return XCTFail("\(again)") }
         XCTAssertNil(PhoneBackupLedger.decoded(ledger.load()).entry("ios-photos", "a")?.edit)
+    }
+
+    func testARemoveAnsweredNoFolderForgetsTheEditSilentlyAndAFailureKeepsItForNextTime() async throws {
+        let house = FakeHouse()
+        let src = try FakeSource()
+        try src.add("a", path: "IMG_1.JPG", bytes: Self.bytes("original"))
+        src.setEdit("a", fingerprint: "r1", bytes: Data([0xFF, 0xD8, 0xFF]) + Self.bytes("one"))
+        _ = await engine(house).run(sources: [src])
+        XCTAssertNotNil(PhoneBackupLedger.decoded(ledger.load()).entry("ios-photos", "a")?.edit)
+
+        // A refusal that isn't "nothing of yours is there": kept, tried again.
+        await house.configure { $0.refuseRemove = PhoneBackupRefusal(status: 500, code: "internal", detail: "Oops.") }
+        src.setEdit("a", fingerprint: nil, bytes: nil)
+        let kept = await engine(house).run(sources: [src])
+        guard case .finished(let k) = kept else { return XCTFail("\(kept)") }
+        XCTAssertEqual(k.editsRemoved, 0)
+        XCTAssertNotNil(PhoneBackupLedger.decoded(ledger.load()).entry("ios-photos", "a")?.edit,
+                        "a removal that failed for another reason is tried again next run")
+
+        // 404 no_folder: the folder isn't this phone's, so nothing in it is.
+        await house.configure {
+            $0.refuseRemove = PhoneBackupRefusal(status: 404, code: "no_folder", detail: "That folder isn't this phone's.")
+        }
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.editsRemoved, 0)
+        XCTAssertTrue(s.skipped.isEmpty, "silently: nothing listed")
+        XCTAssertNil(PhoneBackupLedger.decoded(ledger.load()).entry("ios-photos", "a")?.edit)
+        let removes = await house.removes
+        XCTAssertEqual(removes.count, 2)
+
+        // Nothing left to remove: the next run asks the house nothing.
+        _ = await engine(house).run(sources: [src])
+        let after = await house.removes
+        XCTAssertEqual(after.count, 2)
     }
 
     func testFoldersHaveNoEditsAndAChangedFileIsReadAgain() async throws {

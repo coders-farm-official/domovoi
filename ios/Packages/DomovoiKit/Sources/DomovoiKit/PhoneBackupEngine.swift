@@ -205,6 +205,11 @@ public enum PhoneBackupOutcome: Equatable, Sendable {
 
 /// At most `limit` holders at once.
 actor PhoneBackupGate {
+    /// The one JPEG conversion this app makes at a time, process-wide: a
+    /// backup run's copies and edits and a Files upload's (HEIC-ON-PHONE §3,
+    /// "one conversion at a time"), so two never hold a decoded photo each.
+    static let conversions = PhoneBackupGate(1)
+
     private let limit: Int
     private var used = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -290,7 +295,7 @@ public actor PhoneBackupEngine {
     private var inFlight: Set<String> = []
     private var cancelledStale = false
     private var unsaved = 0
-    private var convertGate = PhoneBackupGate(1)
+    private let convertGate = PhoneBackupGate.conversions
     private var tempGate = PhoneBackupGate(2)
 
     /// How a run ends early, inside the engine.
@@ -310,7 +315,6 @@ public actor PhoneBackupEngine {
         total = 0
         inFlight = []
         cancelledStale = false
-        convertGate = PhoneBackupGate(1)
         tempGate = PhoneBackupGate(hooks.tempSlots)
         defer { for s in sources { s.cleanUp() } }
         do {
@@ -823,9 +827,17 @@ public actor PhoneBackupEngine {
         }
     }
 
+    /// What `/remove` may answer that means "nothing of this phone's is left
+    /// to remove there", so the ledger forgets the edit without a word:
+    /// `no_file` (gone already, or deleted in Files), `no_folder` (the folder
+    /// isn't this phone's any more, so neither is anything in it), and
+    /// `not_replaceable` (someone changed it on the house, which keeps it).
+    /// Anything else leaves the entry for the next run to try again.
+    static let removeForgets: Set<String> = ["no_file", "no_folder", "not_replaceable"]
+
     /// The person reverted: the house removes this phone's own edit (the
-    /// owner chose remove). `no_file` means it is gone already;
-    /// `not_replaceable` means someone changed it on the house, which keeps it.
+    /// owner chose remove). See ``removeForgets`` for the refusals that just
+    /// clear the ledger's entry.
     func removeEdit(_ source: any PhoneBackupSource, folderID: Int, _ item: PhoneBackupItem) async throws {
         guard let old = ledger.entry(source.key, item.id)?.edit, old.sent,
               let path = old.path, let sha = old.sha256 else { return }
@@ -835,7 +847,7 @@ public actor PhoneBackupEngine {
             if let used = answer.usedBytes { summary.usedBytes = used }
             summary.editsRemoved += 1
         } catch let r as PhoneBackupRefusal {
-            guard r.code == "no_file" || r.code == "not_replaceable" else { return }
+            guard Self.removeForgets.contains(r.code) else { return }
         }
         ledger.update(source.key, item.id) { $0.edit = nil }
         changed()

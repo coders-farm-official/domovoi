@@ -263,7 +263,15 @@ Videos, under `Phone backups/<person>/<phone>/`.
   never made twice (the phone's ledger). AVIF goes as it is.
 - **Edits:** the latest edit of a photo goes as `<stem>-edited.jpg`, replacing
   the previous one on the house (`replaces_sha256`); a Revert removes it. An
-  edit is told apart from a favourite by the hash of its edit recipe.
+  edit is told apart from a favourite by the hash of its edit recipe. A
+  removal the house answers `no_file` or `no_folder` (nothing of this phone's
+  is there) just clears the phone's record.
+- **Files uploads into Pictures** (Files › "Your device", into Pictures or a
+  folder in it) send the same JPEG copy beside a HEIC, HEIF or ProRAW, and a
+  library photo's latest edit as `<stem>-edited.jpg`, with backup's names
+  and fallback (`PhoneUploadCompanions`), built on the name the photo got
+  on the house. It is a one-off copy: nothing is replaced later. Other
+  libraries get the file as it is.
 - **When:** at home only (away it says "paused until home"), when the person
   asks, when the app comes to the front, and in an opportunistic background
   task (`processing`, `com.domovoi.app.phone-backup`): "Backed up when the
