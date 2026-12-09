@@ -186,6 +186,9 @@ async def test_the_per_address_place_is_taken_before_the_database_work(monkeypat
     got = await asyncio.gather(*(one(i, f"Robin {i}") for i in range(6)))
     assert sorted(got) == [201, 201, 429, 429, 429, 429], got
     assert len(entered) == 2                 # the refused four never reached the database
+    with pytest.raises(cr.ClaimRefused) as refused:
+        await cr.ask("phone-6", cr.ClaimAsk(kind="new_person", name="Robin 6"), req(), Response())
+    assert refused.value.body["code"] == "too_many_from_here"   # not the per-device code
     # Refused or repeated further in: the place comes back.
     limiter.reset()
     assert await one(7, "Sam") == 409 and await one(8, "again") == 200
@@ -1028,7 +1031,7 @@ async def test_someone_new_asks_are_limited_per_address(_db, clean, monkeypatch)
             assert (await _ask(phones[i], f"phone-{i}", kind="new_person", name=f"Robin {i}")).status_code == 201
         r = await _ask(phones[2], "phone-2", kind="new_person", name="Robin 2")
         assert r.status_code == 429, r.text
-        assert r.json()["code"] == "too_many_requests" and "network address" in r.json()["detail"]
+        assert r.json()["code"] == "too_many_from_here" and "network address" in r.json()["detail"]
         assert (await _sql("SELECT COUNT(*) FROM claim_requests")).scalar() == 2
     finally:
         await _close(*phones)
@@ -1061,7 +1064,7 @@ async def test_a_burst_from_one_address_gets_exactly_the_limit_through(_db, clea
         ))
         codes = sorted(r.status_code for r in rs)
         assert codes == [201, 201, 429, 429, 429], [r.text for r in rs]
-        assert {r.json()["code"] for r in rs if r.status_code == 429} == {"too_many_requests"}
+        assert {r.json()["code"] for r in rs if r.status_code == 429} == {"too_many_from_here"}
         assert (await _sql("SELECT COUNT(*) FROM claim_requests")).scalar() == 2
         assert sum(len(v) for v in limiter._hits.values()) == 2
     finally:

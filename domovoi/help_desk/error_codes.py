@@ -147,6 +147,13 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "the waiting asks in Settings, Phones & browsers, then try again.",
         "people",
     ),
+    "too_many_from_here": _e(
+        "Too many new people asked from here",
+        "Five asks to add someone new came from this network address in the last hour, which is "
+        "the most Domovoi takes from one place. Wait an hour and try again, or ask an admin to "
+        "add you.",
+        "people",
+    ),
     "too_many_requests": _e(
         "Too many asks",
         "This phone or browser asked three times in 10 minutes. Wait 10 minutes and try again, or "

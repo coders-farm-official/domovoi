@@ -523,7 +523,7 @@ def _too_many_from_here() -> ClaimRefused:
     return ClaimRefused(429, {
         "detail": ("too many asks to add someone new from this network address: "
                    "wait an hour and try again, or ask an admin"),
-        "code": "too_many_requests",
+        "code": "too_many_from_here",
     })
 
 
@@ -798,8 +798,9 @@ async def _ask_new_person(
     responses={200: {"description": "a request for the same person is already waiting: that one"},
                403: {"description": '{"detail", "code"}: claim_needs_admin, claim_blocked, claim_key_required'},
                409: {"description": '{"detail", "code"}: claim_not_needed, shared_screen, claim_request_pending'},
-               429: {"description": '{"detail", "code"}: too_many_requests (this device, or this address '
-                                    'for "Someone new"), too_many_waiting ("Someone new" asks, house-wide)'}},
+               429: {"description": '{"detail", "code"}: too_many_requests (this device), too_many_from_here '
+                                    '("Someone new" asks from this address), too_many_waiting ("Someone new" '
+                                    'asks, house-wide)'}},
 )
 async def ask(device_id: str, body: ClaimAsk, request: Request, response: Response) -> dict[str, Any]:
     """Ask the person's devices (CLAIM-APPROVAL.md §2.2): ``{person_id}``

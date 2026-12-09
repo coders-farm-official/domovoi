@@ -17,7 +17,8 @@ Hardening from the review of 1.5.1 (all rated Low, no known misuse):
   downloads and the model catalog now need the household key or an admin.
 - **"Someone new" asks are capped:** at most 20 can wait house-wide and 5
   an hour from one network address; the admin list shows the oldest 100
-  and a total. A new refusal code, `too_many_waiting`.
+  and a total. New refusal codes: `too_many_waiting` (house-wide) and
+  `too_many_from_here` (one address).
 - **Subscribing to a podcast** checks the feed within its 6 seconds, at
   most 3 checks at a time (a fourth answers "busy, try again").
 - **Card games:** Solitaire keeps only the last 50 moves in memory. Euchre's

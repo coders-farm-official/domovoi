@@ -7737,7 +7737,7 @@
             "description": "{\"detail\", \"code\"}: claim_not_needed, shared_screen, claim_request_pending"
           },
           "429": {
-            "description": "{\"detail\", \"code\"}: too_many_requests (this device, or this address for \"Someone new\"), too_many_waiting (\"Someone new\" asks, house-wide)"
+            "description": "{\"detail\", \"code\"}: too_many_requests (this device), too_many_from_here (\"Someone new\" asks from this address), too_many_waiting (\"Someone new\" asks, house-wide)"
           },
           "422": {
             "description": "Validation Error",

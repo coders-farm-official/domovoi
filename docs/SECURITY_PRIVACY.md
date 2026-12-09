@@ -2734,7 +2734,9 @@ the per-device limit, those asks are also capped (R8-MAIN151-3): at most
 **20 wait house-wide** (one more is `429 too_many_waiting`, "too many people
 are already waiting for an admin to add them", until an admin answers some
 or they run out) and at most **5 an hour from one network address** (`429
-too_many_requests`), whatever device ids it uses. The admin's list shows
+too_many_from_here`), whatever device ids it uses; an ask takes its place
+before any database work, so a burst from one address can't pass the check
+all at once, and gives it back if it comes to nothing. The admin's list shows
 the oldest 100 waiting asks with a `total`. The asker's first read after the yes links it and
 mints its claim key through the claim route's own write, returned once,
 to the asker alone (anyone else reading the request gets 404). Every
