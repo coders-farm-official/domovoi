@@ -574,7 +574,12 @@ private fun ShellContent(
         LocalSettingsTabRequest provides settingsRequest,
         LocalSourceChoices provides sourceChoices,
     ) {
-        val counts = SidebarCounts(friendHouses = fhStatus?.unread?.takeIf { it > 0 })
+        // Unread messages, and (1.6.0) shares waiting for an answer or
+        // arrived unseen: both are answered on the Friend houses screen.
+        val counts = SidebarCounts(
+            friendHouses = fhStatus?.let { it.unread.coerceAtLeast(0) + (com.domovoi.app.friendhouses.fhSharesUnread(it)?.total ?: 0) }
+                ?.takeIf { it > 0 },
+        )
         val widthClass = currentWindowAdaptiveInfo().windowSizeClass.windowWidthSizeClass
 
         when (widthClass) {

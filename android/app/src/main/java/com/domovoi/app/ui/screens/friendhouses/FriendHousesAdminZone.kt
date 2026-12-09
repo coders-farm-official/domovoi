@@ -40,6 +40,7 @@ import com.domovoi.app.friendhouses.FhBlockedHouse
 import com.domovoi.app.friendhouses.FhConversation
 import com.domovoi.app.friendhouses.FhFriend
 import com.domovoi.app.friendhouses.FhRequest
+import com.domovoi.app.friendhouses.fhUnfriendedKey
 import com.domovoi.app.friendhouses.FriendHousesAdminApi
 import com.domovoi.app.friendhouses.fhProblem
 import com.domovoi.app.net.AdminSession
@@ -69,9 +70,13 @@ import java.time.LocalDate
 /** The tabs this phone shows: the household's two, and the admin one while
  *  this phone holds admin (signed in, or kept today) and is not a shared
  *  screen. */
-fun fhTabsFor(admin: AdminSession.State, shared: Boolean): List<FhTab> =
-    if (admin is AdminSession.State.SignedOut || shared) listOf(FhTab.Messages, FhTab.Shared)
-    else listOf(FhTab.Messages, FhTab.Shared, FhTab.Connections)
+fun fhTabsFor(admin: AdminSession.State, shared: Boolean, shares: Boolean = false): List<FhTab> = buildList {
+    add(FhTab.Messages)
+    add(FhTab.Shared)
+    // Photos and files (1.6.0): only where the server has them.
+    if (shares) add(FhTab.Shares)
+    if (admin !is AdminSession.State.SignedOut && !shared) add(FhTab.Connections)
+}
 
 object FhAdminWords {
     const val SUB = "Requests, friends and blocked houses, as admin on this phone."
@@ -146,7 +151,12 @@ internal fun fhConversationsByFriend(friends: List<FhFriend>, inbox: List<FhConv
 }
 
 @Composable
-internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
+internal fun FriendsAndConnectionsTab(
+    onChanged: () -> Unit,
+    /** Changes when a friend house removed this one ([fhUnfriendedKey]):
+     *  the friends are read again, and that friend is gone from the list. */
+    reloadKey: String? = null,
+) {
     val app = LocalApp.current
     val context = LocalContext.current
     val toast = LocalToast.current
@@ -190,7 +200,7 @@ internal fun FriendsAndConnectionsTab(onChanged: () -> Unit) {
         }
     }
 
-    LaunchedEffect(live, tick) { if (live) load(viaAct = false) }
+    LaunchedEffect(live, tick, reloadKey) { if (live) load(viaAct = false) }
     // The admin sign-in ended (R7-APP3-8): what it read goes off screen.
     LaunchedEffect(live) { if (!live) { requests = null; blocked = emptyList() } }
 
