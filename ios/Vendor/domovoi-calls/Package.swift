@@ -27,7 +27,7 @@ import class Foundation.ProcessInfo
 // Publishing: set `published` to true in the same change that names the
 // published release, so a build never fetches a release that isn't there.
 let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-calls-1.0.0"
-let checksum = "bf68da44a158029fd520b78deee47ca71b6097191373a4aeedb4f9c723a7fd1a"
+let checksum = "0c10b3ea80db7c46c0910b6464c046f00201c8374381a0ca9be140d2c9fd4e91"
 let published = false
 
 let calls: Target
