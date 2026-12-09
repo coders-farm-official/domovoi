@@ -51,8 +51,34 @@ class KidsListenTest {
             assertTrue(code, words.endsWith("."))
         }
         assertEquals("That room isn't a kids' room any more.", KidsListenWords.refusal("not_kids_room", "Nursery"))
-        // A code from a newer house still says something whole.
-        assertEquals("The house couldn't start listening in (brand_new).", KidsListenWords.refusal("brand_new"))
+        // A code from a newer house still says something whole, with no
+        // code in it (Testing K-4).
+        assertEquals("The house couldn't start listening in.", KidsListenWords.refusal("brand_new"))
+        assertFalse(KidsListenWords.refusal("brand_new").contains("brand"))
+        assertFalse(KidsListenWords.refusal("brand_new").contains("("))
+        assertEquals("The house didn't renew listening in.", KidsListenWords.renewRefused("brand_new"))
+    }
+
+    @Test fun aRoomUnmarkedMidListenSaysSoInTheLog() {
+        assertEquals("stopped: no longer a kids' room", KidsListenLog.endReason("not_kids_room"))
+        val (entries, _) = KidsListenLog.parse(json("""{"entries":[
+            {"id":3,"kind":"listen","room_id":"nursery","room_name":"Nursery","person_name":"Sam","chime":true,
+             "started_at":"2027-01-15T03:00:00Z","ended_at":"2027-01-15T03:05:00Z","end_reason":"not_kids_room","renewals":0,"live":false}
+        ]}"""), ZoneId.of("UTC"), Locale.US)
+        assertTrue(entries.single().detail!!.contains("stopped: no longer a kids' room"))
+    }
+
+    /** Testing K-2: the card reads the log again once a listen-in is live
+     *  and once it has ended, and again a moment after the end. */
+    @Test fun theLogIsReadAgainWhenAListenGoesLiveAndWhenItEnds() {
+        assertTrue(KidsListenLog.rereadsOn(ListenPhase.LIVE))
+        assertTrue(KidsListenLog.rereadsOn(ListenPhase.ENDED))
+        assertFalse(KidsListenLog.rereadsOn(ListenPhase.IDLE))
+        assertFalse(KidsListenLog.rereadsOn(ListenPhase.CONNECTING))
+        val src = File(mainDir(), "ui/screens/satellites/KidsListenUi.kt").readText()
+        val card = src.substringAfter("fun KidsListenCard()").substringBefore("private fun KidsRoomRow(")
+        assertTrue(card.contains("KidsListenLog.rereadsOn(listen.phase)"))
+        assertTrue(card.contains("log.refresh()"))
     }
 
     @Test fun aRefusalEndsTheStartWithItsWords() {

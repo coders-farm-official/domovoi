@@ -129,6 +129,17 @@ fun KidsListenCard() {
     val mine = mineState.data
     val rooms = mine?.rooms.orEmpty()
     val log = rememberKidsLog(adminSignedIn)
+    // The log too: a listen-in that went live adds its "listening now"
+    // line, and one that ended says how. Read once more a moment later,
+    // as the house may write the end just after the phone hears it.
+    LaunchedEffect(listen.phase) {
+        if (!KidsListenLog.rereadsOn(listen.phase)) return@LaunchedEffect
+        log.refresh()
+        if (listen.phase == ListenPhase.ENDED) {
+            delay(KidsListenLog.SETTLE_MS)
+            log.refresh()
+        }
+    }
     if (rooms.isEmpty() && log.entries.isEmpty()) return
 
     DomovoiCard {
@@ -224,7 +235,12 @@ private fun granted(context: Context, permission: String) =
 
 // ── the listen log ──────────────────────────────────────────────────────
 
-private class KidsLog(val entries: List<KidsListenLog.Entry>, val more: Boolean, val loadMore: () -> Unit)
+private class KidsLog(
+    val entries: List<KidsListenLog.Entry>,
+    val more: Boolean,
+    val refresh: () -> Unit,
+    val loadMore: () -> Unit,
+)
 
 /** The log's newest page, and older ones on request. Empty on a 403 (not
  *  a household adult), on an older house, and while it can't be read. */
@@ -239,7 +255,7 @@ private fun rememberKidsLog(adminKey: Any?): KidsLog {
     val scope = rememberCoroutineScope()
     val head = first.data?.let { KidsListenLog.parse(it, zone, locale).first }.orEmpty()
     val all = head + older
-    return KidsLog(all, more && all.size >= PAGE) {
+    return KidsLog(all, more && all.size >= PAGE, first.refresh) {
         val last = all.lastOrNull()?.id ?: return@KidsLog
         scope.launch {
             val page = runCatching { kidsGet(app, "/api/kids-rooms/log?limit=$PAGE&before_id=$last") }.getOrNull()

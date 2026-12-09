@@ -485,7 +485,7 @@ private fun DropInSection(s: Satellite, roomName: String? = null) {
     fun hangUp() {
         scope.launch {
             runCatching { app.api.post(satPath(s.room_id, "/dropin/end")) }
-                .onSuccess { toast("hung up ${s.room_id}") }
+                .onSuccess { toast("hung up ${dropinRoomTitle(s.room_id, roomName)}") }
                 .onFailure { toast(failureText("hang up", it)) }
         }
     }
