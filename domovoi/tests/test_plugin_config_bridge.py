@@ -301,6 +301,19 @@ def test_a_number_that_is_not_finite_is_refused(ranged, value) -> None:
     assert r.get("rngtest").interval_sec == 5.0 and not env.exists()
 
 
+def test_a_huge_whole_number_is_refused_by_range_not_a_crash(ranged) -> None:
+    """math.isfinite raises OverflowError on an int too big for a float:
+    only floats are tested for NaN/inf, so a huge int meets the range check
+    and is refused there, not answered with a 500 (Security, #139)."""
+    from domovoi.plugins_runtime.config_bridge import ConfigFieldRejected
+
+    r, env = ranged
+    with pytest.raises(ConfigFieldRejected) as e:
+        r.write_values("rngtest", {"sdr_http_port": 10 ** 400})
+    assert e.value.field == "sdr_http_port"
+    assert not env.exists()
+
+
 def test_a_bound_that_is_not_finite_is_not_handed_on() -> None:
     from domovoi.plugins_runtime.config_bridge import number_range
 

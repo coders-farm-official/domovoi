@@ -8,10 +8,11 @@ a way that would otherwise get reported as a bug.
 
 Hardening from the review of 1.5.1 (all rated Low, no known misuse):
 
-- **Dashboard errors never repeat what was sent.** The dashboard's own
+- **A wrongly shaped request never comes back.** The dashboard's own
   "invalid input" (422) errors now drop the submitted value, as the core's
   already did (a too-short new password no longer comes back), and a few
-  hand-written refusals no longer echo a value or a server path.
+  hand-written refusals (a document or podcast path, a satellite card's
+  board or microphone) no longer echo a value or a server path.
 - **The AI models pages are household reads.** Installed models, model
   downloads and the model catalog now need the household key or an admin.
 - **"Someone new" asks are capped:** at most 20 can wait house-wide and 5

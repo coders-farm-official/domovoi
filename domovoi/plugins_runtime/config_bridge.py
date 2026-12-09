@@ -270,7 +270,7 @@ class PluginConfigRegistry:
             got = getattr(new_instance, name)
             if isinstance(got, bool) or not isinstance(got, (int, float)):
                 continue
-            if spec_by_name[name].kind in ("int", "float") and not math.isfinite(got):
+            if isinstance(got, float) and not math.isfinite(got):
                 # NaN passes every comparison below; inf passes a missing max.
                 raise ConfigFieldRejected(name, "must be a number")
             if lo is None and hi is None:
