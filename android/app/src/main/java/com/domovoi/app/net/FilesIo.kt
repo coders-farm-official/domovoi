@@ -83,6 +83,9 @@ internal data class UploadResult(
     val reindexTriggered: Boolean,
     /** The first skipped file and why, as the server put it. */
     val firstSkipped: String? = null,
+    /** HEIC photos into Pictures: the JPEG copies sent, or why one wasn't
+     *  (backup/UploadCopy.kt, uploadCopiesText). */
+    val copyNote: String? = null,
 )
 internal data class DeleteResult(val deleted: Int, val failed: Int, val reindexTriggered: Boolean)
 internal data class ImportResult(val copied: Int, val skipped: Int, val reindexTriggered: Boolean)
