@@ -164,6 +164,11 @@ Draft answer (the form's exact questions are not public *(unverified)*):
 > permission, the tabs show a "allow access" prompt and the rest of the app
 > works. Code: `data/LocalMedia.kt`, `ui/screens/files/PhoneFileSource.kt`.
 
+`READ_MEDIA_VISUAL_USER_SELECTED` (1.6.0) is declared too, so on Android
+14+ a person can allow only the photos and videos they select (Android
+recommends it for apps that read the photo library); the Files and Videos tabs
+and phone backup then work on the selection.
+
 `ACCESS_MEDIA_LOCATION` (1.6.0, phone backup) has no declaration form
 *(unverified)*: it lets the app read the place already written in the
 person's own photos so a backup keeps it, asked once with its reason first
