@@ -762,13 +762,16 @@ async def unfriend(friend_id: str) -> bool:
     except Exception as e:  # noqa: BLE001 — a removal never fails for its notice
         log.warning("Friend Houses: the removal notice couldn't be queued (%s)", type(e).__name__)
         queued = False
+    done = await drop_friend(friend_id)
+    # The notice (or, removed before its CAPS came, this house's CAPS so it
+    # answers with its word) goes in the background: the removal returns at
+    # once (Testing r21: ~2 minutes for an unreachable friend). Its keys
+    # stay with the queued notice, so it can still be reached.
     if queued:
-        await goodbye.send_now(row.house_key)
+        _service().spawn(goodbye.send_now(row.house_key), "friend-houses-goodbye-send")
     elif queued is None:
-        # Removed before its CAPS came (r20): it hears this house's word
-        # now and answers with its own; the notice goes then.
-        await goodbye.say_caps(row.house_key)
-    return await drop_friend(friend_id)
+        _service().spawn(goodbye.say_caps(row.house_key), "friend-houses-goodbye-caps")
+    return done
 
 
 async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcile_after: float = 0.0) -> bool:
@@ -783,6 +786,14 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
         # is never an upgrade (plugin_mail's lock order).
         await plugin_mail.lock_friend_for_delete(s, friend_id)
         row = await store.friend(s, friend_id)
+        if row is not None:
+            # Its tag joins the ended ones: a late notice for it is told
+            # from one for a later friendship (goodbye.on_event).
+            from domovoi.friend_houses import goodbye, identity
+
+            keys = identity.load()
+            if keys is not None:
+                await goodbye.note_ended(s, row.house_key, goodbye.tag_for(row, keys.house_key))
         # Apps with friends (§6.9): the closure in the same transaction; the
         # friend row's delete then cascades to its pairs, mail and sender.
         pairs = await plugin_mail.close_pairs(s, friend_id=friend_id) if row is not None else []
@@ -809,8 +820,31 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
 # ─── retries ──────────────────────────────────────────────────────────────
 
 
+_DELIVERING = {"lock": None, "again": False}
+
+
 async def deliver_pending() -> None:
-    """One pass: send unsent requests, deliver unsent accepts, drop expired."""
+    """One pass: send unsent requests, deliver unsent accepts, drop expired.
+    Never two at once (Testing r21, F-9: the import's pass and the retry
+    pass both asked the same friend file; both pairings completed at the
+    other house's listener, which kept the first code, while this house
+    kept the code of whichever finished last, and the two houses' codes
+    differed). A pass asked for while one runs runs once more after it."""
+    lock = _DELIVERING["lock"]
+    if lock is None:
+        lock = _DELIVERING["lock"] = asyncio.Lock()
+    if lock.locked():
+        _DELIVERING["again"] = True
+        return
+    async with lock:
+        while True:
+            _DELIVERING["again"] = False
+            await _deliver_pending_once()
+            if not _DELIVERING["again"]:
+                break
+
+
+async def _deliver_pending_once() -> None:
     async with _db() as s:
         dropped = await store.drop_expired(s)
         outgoing = await store.requests(s, direction="out", states=("unsent",))

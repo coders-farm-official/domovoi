@@ -192,12 +192,18 @@ a new key, after which those friends friend this house again.
 ## The removal notice: `KIND_UNFRIEND` (1.6.0)
 
 Envelope kind 5. Its body is its version (2) and the 16-byte tag of the
-friendship it ends: SHA-256 of `domovoi-fh-friendship-v1`, that
-friendship's code and the two house keys in order, cut to 16 bytes, which
-both houses derive alike. It is signed under its own context,
-`domovoi-fh-unfriend-v1`. The receiver applies it only to the friendship
-with that tag: one for an earlier friendship (its ack lost, the houses
-friends again) is acknowledged and changes nothing, as is a repeat. A
+friendship it ends: SHA-256 of `domovoi-fh-friendship-v2`, the two house
+keys in order, and the two reach keys the friendship was made with (the
+asking house's from its request, the accepting house's from its accept),
+in order, cut to 16 bytes. Each house holds one reach key's public half
+and the other's private half, so both derive the same tag (the pairing
+code was used before; on fast re-pairing the houses could keep different
+codes, Testing r21). It is signed under its own context,
+`domovoi-fh-unfriend-v1`. The receiver ignores it (acknowledged, nothing
+changes) only when its tag is one of a friendship with that house that it
+already ended (it remembers the last 8); otherwise, a tag that differs
+from the current friendship's included, it is applied, and both tags are
+logged as hash prefixes. A repeat is acknowledged and changes nothing. A
 new friendship drops any notice still queued for that house; retries back
 off (5 minutes doubling to 6 hours) and stop after 40 tries or seven days,
 and a notice that went out once counts as applied when the house then
@@ -207,8 +213,18 @@ notice queued waiting for its word: the sender says its own `CAPS`, and
 until the word comes the removed house may still call it for `CAPS` and
 `PING` only, for at most 24 hours. Past them, or at a `CAPS` without the
 word, the notice is dropped and that way in closes at once (the listener
-refuses it past the entry's `until`). A notice whose word came keeps the
-usual retries and seven days. A house sends it when it removes
+refuses it past the entry's `until`; a sweep every minute drops the row and
+withdraws Tor's key). A notice whose word came keeps the usual retries and
+seven days. A removal returns at once: the notice (or the `CAPS`) goes in
+the background.
+
+Test note: the listener reads only its own files (`friends.json` and the
+rest), which the core rewrites at each reconcile; it never reads the
+database. So a test that back-dates a waiting notice in the database must
+also back-date the entry's `until` in `friends.json` (or wait for the
+minute's sweep, which drops the row and reconciles). This is on purpose:
+the listener runs in its own container with no database access, and the
+cutoff it enforces is the `until` it was given. A house sends it when it removes
 a friend (never when it blocks one), only to a friend whose own `CAPS` said
 the feature word `core_unfriend`, after its own `CAPS` on that connection;
 the listener takes it only after a `CAPS` saying that word on the same

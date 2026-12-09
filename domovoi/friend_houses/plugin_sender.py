@@ -221,8 +221,13 @@ class _Sender:
                             return
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 — woken again later
-            log.exception("Friend Houses: a plugin mail sender failed")
+        except Exception as e:  # noqa: BLE001 — woken again later
+            from domovoi.friend_houses import store
+
+            if store.friend_gone(e):
+                log.info("Friend Houses: a removed friend's plugin mail sender stopped")
+            else:
+                log.exception("Friend Houses: a plugin mail sender failed")
         finally:
             self.drop()
             if _SENDERS.get(self.friend_id) is self:

@@ -44,8 +44,10 @@ reconciles).
 **Bound to one friendship** (Testing r20: a notice whose ack was lost was
 sent again after the two houses became friends again, and ended the new
 friendship). The notice carries :func:`friendship_tag`, which both houses
-derive from that friendship's code and their two keys; the receiver
-applies it only to the friendship with that tag. A new friendship with the
+derive from their two keys and the friendship's two reach keys; the
+receiver ignores it only when its tag is one of a friendship with that
+house it already ended (:func:`note_ended`), and otherwise applies it,
+logging both tags hashed if they differ (Testing r21). A new friendship with the
 house drops any notice still queued for it (store.insert_friend). Retries
 back off (:data:`RETRY_AFTER_SEC`) and stop after :data:`MAX_ATTEMPTS`; a
 notice that went out once without its ack counts as applied when the house
@@ -88,14 +90,71 @@ MAX_ATTEMPTS = 40
 #: The receiver's reconcile after applying a notice waits this long, so the
 #: ack leaves first.
 APPLY_AFTER_SEC = 3.0
-_TAG_CONTEXT = b"domovoi-fh-friendship-v1"
+_TAG_CONTEXT = b"domovoi-fh-friendship-v2"
+#: Ended friendships remembered per house (their tags), so a late notice
+#: for one of them is told from a notice for this one.
+ENDED_KEEP = 8
 
 
-def friendship_tag(code: str | None, house_a: bytes, house_b: bytes) -> bytes:
-    """The tag of one friendship, the same at both houses: its code (both
-    show the same one) and the two house keys, in order."""
+def friendship_tag(house_a: bytes, house_b: bytes, reach_publics: tuple[bytes, bytes] | None,
+                   code: str | None = None) -> bytes:
+    """The tag of one friendship, the same at both houses: the two houses'
+    keys and the two reach keys the friendship was made with (the asking
+    house's, in its request; the accepting house's, in its accept), in
+    order. Each house holds one public half and the other's private half,
+    so each derives both. Testing r21: the pairing code was used before,
+    and on fast re-pairing the two houses could keep different codes (two
+    runs of one request at once; see friending.deliver_pending). Without
+    the reach keys (an old row), the code stands in."""
     lo, hi = sorted((house_a, house_b))
-    return hashlib.sha256(_TAG_CONTEXT + (code or "").encode("ascii", "replace") + lo + hi).digest()[:16]
+    if reach_publics is not None:
+        k1, k2 = sorted(reach_publics)
+        material = b"keys" + k1 + k2
+    else:
+        material = b"code" + (code or "").encode("ascii", "replace")
+    return hashlib.sha256(_TAG_CONTEXT + lo + hi + material).digest()[:16]
+
+
+def tag_for(row: Any, my_house: bytes) -> bytes:
+    """A friend row's friendship tag (store.FriendRow, or a mapping with
+    house_key, reach_public, reach_private, code)."""
+    get = row.get if isinstance(row, dict) else (lambda k: getattr(row, k, None))
+    pubs = None
+    own, theirs = get("reach_public"), get("reach_private")
+    if own and theirs:
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+        from domovoi.friend_houses.noise import public_bytes
+
+        pubs = (bytes(own), public_bytes(X25519PrivateKey.from_private_bytes(bytes(theirs))))
+    return friendship_tag(my_house, bytes(get("house_key")), pubs, get("code"))
+
+
+def _short(b: bytes | str | None) -> str:
+    """A hash prefix for the log: diagnosable, not the value."""
+    raw = b.encode("utf-8", "replace") if isinstance(b, str) else (b or b"")
+    return hashlib.sha256(raw).hexdigest()[:8]
+
+
+async def note_ended(s: Any, house_key: bytes, *tags: bytes) -> None:
+    """Remember the tags of a friendship with this house that just ended."""
+    from domovoi.friend_houses import store
+
+    settings = await store.household_settings(s)
+    ended = dict(settings.get("fh_ended_friendships") or {})
+    keep = [t for t in ended.get(house_key.hex(), []) if isinstance(t, str)]
+    for t in tags:
+        if t.hex() not in keep:
+            keep.append(t.hex())
+    ended[house_key.hex()] = keep[-ENDED_KEEP:]
+    settings["fh_ended_friendships"] = ended
+    await store.save_household_settings(s, settings)
+
+
+async def _ended(s: Any, house_key: bytes) -> list[str]:
+    from domovoi.friend_houses import store
+
+    return list(((await store.household_settings(s)).get("fh_ended_friendships") or {}).get(house_key.hex(), []))
 
 
 def _db():
@@ -142,7 +201,7 @@ async def queue(friend_id: str) -> bool | None:
         pq = await hybrid.friend_pq(s, row.house_key)
         epoch, seq = await messages._next_seq(s)
         env = notice_envelope(keys, to=row.house_key, epoch=epoch, seq=seq,
-                              tag=friendship_tag(row.code, keys.house_key, row.house_key))
+                              tag=tag_for(row, keys.house_key))
         await s.execute(text(
             "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, reach_private, "
             "pq_pinned, pq_commit, v2_seen, msg_id, envelope, expires_at, word_known, reach_public) "
@@ -369,13 +428,26 @@ async def on_event(event: dict[str, Any]) -> bool:
         return False
     async with _db() as s:
         friend = await store.friend_by_house(s, house)
-    if friend is None or friend.state != "active":
+        ended = await _ended(s, house)
+    if friend is None or friend.state != "active" or keys is None:
         return True  # not a current friend (any more): a replay, or a stranger; nothing changes
-    if keys is None or env.body[1:] != friendship_tag(friend.code, keys.house_key, house):
-        # For an earlier friendship (its ack was lost, the houses are
-        # friends again): acknowledged, never applied to this one.
-        log.info("Friend Houses: a removal notice for an earlier friendship was ignored")
-        return True
+    theirs, ours = env.body[1:], tag_for(friend, keys.house_key)
+    if theirs != ours:
+        if theirs.hex() in ended:
+            # Provably for a friendship already ended here (its ack was
+            # lost and the houses are friends again): acknowledged, never
+            # applied to this one.
+            log.info("Friend Houses: a removal notice for an earlier friendship was ignored "
+                     "(its tag %s, this friendship's %s, code %s)", _short(theirs), _short(ours),
+                     _short(friend.code))
+            return True
+        # Not one this house ended: it names this house pair and no older
+        # friendship, so it is this one (Testing r21: the houses kept
+        # different codes; ignoring it left a one-sided friendship).
+        log.warning("Friend Houses: a removal notice's tag differs from this friendship's (its %s, ours %s, "
+                    "code %s); applied", _short(theirs), _short(ours), _short(friend.code))
+    async with _db() as s:
+        await note_ended(s, house, ours, theirs)
     await friending.drop_friend(friend.id, removed_by_them=True, reconcile_after=APPLY_AFTER_SEC)
     async with _db() as s:
         await friending._set_notice(s, {"kind": "unfriended", "text": NOTICE_TEXT.format(name=friend.local_name),
