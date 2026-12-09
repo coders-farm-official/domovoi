@@ -621,3 +621,101 @@ async def test_r20_a_new_friendship_says_its_caps_at_once_on_both_sides(house, m
     for c in spawned:
         await c
     assert woken == ["fthem", "fthem"]
+
+
+async def _waiting_notice(house, monkeypatch, *, age_hours: float) -> None:
+    """A friend removed before its word came, ``age_hours`` ago."""
+    async def say_caps(_h):
+        return True
+
+    monkeypatch.setattr(goodbye, "say_caps", say_caps)
+    await _proto(None, knows=False)
+    assert await fr.unfriend("fthem")
+    async with fm._db() as s:
+        await s.execute(text(
+            "UPDATE friend_houses_goodbyes SET created_at = now() - make_interval(secs => :a), "
+            "expires_at = now() - make_interval(secs => :a) + make_interval(hours => :w)"),
+            {"a": int(age_hours * 3600), "w": goodbye.WORD_WAIT_HOURS})
+
+
+async def _call_as_leaving(tmp_path, house, capsys, monkeypatch):
+    """The removed house calls with its CAPS and a PING; what the listener
+    did (events, and whether the ping was answered)."""
+    from domovoi.friend_houses import plugin_wire, service
+
+    peers, _inv = await service._inputs()
+    monkeypatch.setattr(service, "_listener_folder", lambda: tmp_path / ("lf" + os.urandom(3).hex()))
+    folder = service._write_friend_list(peers, {})
+    (folder / fl.HELLO_FILE).write_bytes(fs.Hello(house.us.address_statement(bytes([8]) * 32, int(time.time())),
+                                                  b"\x01" * 8).to_bytes())
+    state = fl.State(folder, house.us, pq_ok=False)
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    them_hello = fs.Hello(house.them.address_statement(bytes([5]) * 32, int(time.time())), b"\x02" * 8)
+    answered = False
+    capsys.readouterr()
+    async with server:
+        try:
+            sess = await fs.initiate(*(await asyncio.open_connection("127.0.0.1", port)), keys=house.them,
+                                     me=them_hello, friend=fs.Friend(house.us.house_key, house.us.session_key))
+            try:
+                await sess.send(fs.Kind.CAPS, plugin_wire.encode_caps([]))
+                answered = await sess.ping() >= 0
+            finally:
+                await sess.close()
+        except (fs.SessionRefused, ConnectionError, OSError, asyncio.IncompleteReadError):
+            answered = False
+    events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    return answered, events
+
+
+async def test_r20_after_24_hours_a_waiting_notice_goes_and_the_way_in_closes(
+        tmp_path, house, monkeypatch, capsys) -> None:  # noqa: F811
+    """Owner 2026-12-08: a notice waits for the removed house's word at
+    most 24 hours. After them the row is gone and a CAPS or ping from that
+    house is refused at once, even before the retry pass reconciles."""
+    await _waiting_notice(house, monkeypatch, age_hours=23.5)
+    answered, events = await _call_as_leaving(tmp_path, house, capsys, monkeypatch)
+    assert answered and [e["event"] for e in events] == ["caps"]      # within its 24 hours
+    async with fm._db() as s:   # an hour later: 24.5 hours since the removal
+        await s.execute(text("UPDATE friend_houses_goodbyes SET created_at = created_at - interval '1 hour', "
+                             "expires_at = expires_at - interval '1 hour'"))
+    # The listener's files still list it (no reconcile yet): refused all the same.
+    answered, events = await _call_as_leaving(tmp_path, house, capsys, monkeypatch)
+    assert not answered and events == []
+    reconciled: list = []
+
+    async def reconcile(*a, **k):
+        reconciled.append(1)
+
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    assert await goodbye.end_waits() == 1 and reconciled == [1]
+    assert await _goodbyes() == []
+    from domovoi.friend_houses import service
+
+    peers, _inv = await service._inputs()
+    assert not [p for p in peers if p.house_key == house.them.house_key]   # Tor's key and the entry go
+
+
+async def test_r20_the_word_at_23_hours_sends_the_notice_with_the_usual_limits(house, monkeypatch) -> None:  # noqa: F811
+    from domovoi.friend_houses import plugin_wire
+
+    await _waiting_notice(house, monkeypatch, age_hours=23)
+    delivered: list = []
+
+    async def deliver(h=None):
+        delivered.append(h)
+        return 1
+
+    async def reconcile(*a, **k):
+        return None
+
+    monkeypatch.setattr(goodbye, "deliver", deliver)
+    monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(reconcile=reconcile))
+    await goodbye.on_caps(house.them.house_key, (plugin_wire.FEATURE_UNFRIEND,))
+    assert delivered == [house.them.house_key]
+    async with fm._db() as s:
+        row = (await s.execute(text(
+            "SELECT word_known, reach_public IS NULL, expires_at - created_at FROM friend_houses_goodbyes"))).first()
+    assert row[0] and row[1] and row[2].days == goodbye.KEEP_DAYS             # the usual seven days now
+    assert await goodbye.end_waits() == 0

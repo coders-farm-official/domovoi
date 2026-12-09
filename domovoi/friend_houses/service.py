@@ -351,6 +351,7 @@ class _Peer:
     # listener's "leaving" entry), with its pins (pinned, commit, v2).
     leaving: bool = False
     leaving_pins: tuple = (False, None, False)
+    leaving_until: float = 0.0   # unix seconds: the listener refuses it after (24 h wait)
 
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
@@ -378,7 +379,7 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
             bytes(g["reach_private"]), bytes(g["onion_key"]), bytes(g["session_key"]), bytes(g["house_key"]),
             False, outbound_only=not leaving, leaving=leaving,
             leaving_pins=(bool(g["pq_pinned"]), bytes(g["pq_commit"]) if g["pq_commit"] else None,
-                          bool(g["v2_seen"]))))
+                          bool(g["v2_seen"])), leaving_until=float(g["until"] or 0)))
     return peers, {i["id"]: i["expires_at"].timestamp() for i in invites}
 
 
@@ -922,6 +923,7 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None)
             # Removed, its notice waiting for its word: CAPS and PING only,
             # called the way it was pinned.
             entry["leaving"] = True
+            entry["until"] = p.leaving_until
             pinned, commit, v2 = p.leaving_pins
             entry["pq"], entry["v2"] = bool(pinned), bool(v2)
             if commit is not None:
@@ -976,7 +978,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
             pins, versions = _LAST_PINS["pins"], {}
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
-                       p.leaving, p.leaving_pins)
+                       p.leaving, p.leaving_pins, p.leaving_until)
                  for p in peers]
         folder = _write_friend_list(peers, pins)
         _write_invites(invites, versions)
@@ -1538,6 +1540,7 @@ async def _retry_loop() -> None:
         # Removal notices still on their way (goodbye.py), for up to a week.
         from domovoi.friend_houses import goodbye
 
+        await _after_reconcile(goodbye.end_waits)
         await _after_reconcile(goodbye.deliver)
         await _tor_watch()
         # Presence: ping friends not heard from in 10 minutes, and tell any

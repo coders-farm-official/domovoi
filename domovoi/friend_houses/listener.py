@@ -189,6 +189,7 @@ class Peer:
     # A house this one removed whose removal notice waits for its word
     # (goodbye.py, r20): it may say its CAPS (and PING), nothing else.
     leaving: bool = False
+    leaving_until: float = 0.0   # unix seconds; past it, refused at once
 
     def view(self, now: float) -> fs.Friend:
         """The friend with its pins, for the handshake's checks."""
@@ -429,9 +430,10 @@ def _read_friends(path: Path) -> dict[bytes, Peer]:
             if len(session_key) == 32 and len(house_key) == 32:
                 pending = bool(entry.get("pending"))
                 leaving = bool(entry.get("leaving")) and not pending
+                until = float(entry.get("until") or 0) if leaving else 0.0
                 apps = frozenset() if pending or leaving else _read_apps(entry.get("apps"))
                 out[session_key] = Peer(fs.Friend(house_key, session_key), pending, apps,
-                                        _read_pq(entry), leaving)
+                                        _read_pq(entry), leaving, until)
         return out
     except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError) as e:
         # An unreadable list means nobody gets in, never everybody.
@@ -525,6 +527,8 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
             peer = state.peers().get(session_key)
             if peer is None or state._per_friend.get(session_key, 0) >= MAX_PER_FRIEND:
                 return None
+            if peer.leaving and time.time() >= peer.leaving_until:
+                return None  # its 24 hours to say its word are over
             return peer.view(time.time())
 
         hello2 = state.hello2()
@@ -574,8 +578,8 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 break
             elif peer.pending:
                 break  # a pending house may only deliver its accept
-            elif peer.leaving and kind not in (fs.Kind.PING, fs.Kind.CAPS):
-                break  # a removed house whose notice waits for its word: CAPS and PING only
+            elif peer.leaving and (kind not in (fs.Kind.PING, fs.Kind.CAPS) or time.time() >= peer.leaving_until):
+                break  # a removed house whose notice waits for its word: CAPS and PING only, 24 h
             elif kind is fs.Kind.PING:
                 pings += 1
                 if pings > PINGS_PER_CONNECTION:

@@ -34,8 +34,12 @@ the same, waiting for the word (``word_known`` false): this house says its
 own CAPS to the friend at once, the friend answers with its own (a word
 first heard is answered), and until then the friend may still call this
 house, for CAPS and PING only (the listener's "leaving" entry, Tor's key
-kept). Once its CAPS says the word the notice goes; a CAPS without it (an
-older house) or seven days end the wait, and nothing is sent.
+kept). Once its CAPS says the word the notice goes, with the usual retries
+and seven days. A CAPS without it (an older house) or
+:data:`WORD_WAIT_HOURS` (24, owner 2026-12-08) end the wait: the notice is
+dropped and the removed house's way in closes at once (the listener
+refuses it past its ``until``; the retry pass drops the row and
+reconciles).
 
 **Bound to one friendship** (Testing r20: a notice whose ack was lost was
 sent again after the two houses became friends again, and ended the new
@@ -74,6 +78,8 @@ log = logging.getLogger("domovoi.friend_houses")
 
 SEND_NOW_SEC = 10.0
 KEEP_DAYS = 7
+#: How long a notice waits for the removed house's word (owner 2026-12-08).
+WORD_WAIT_HOURS = 24
 NOTICE_TEXT = "{name} removed you as a friend."
 #: Waits between tries (then the last, repeated), and the most tries; the
 #: seven days still bound it.
@@ -140,7 +146,8 @@ async def queue(friend_id: str) -> bool | None:
         await s.execute(text(
             "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, reach_private, "
             "pq_pinned, pq_commit, v2_seen, msg_id, envelope, expires_at, word_known, reach_public) "
-            "VALUES (:h, :n, :sk, :ok, :rp, :pin, :pc, :v2, :m, :e, now() + make_interval(days => :d), :w, :rpub) "
+            "VALUES (:h, :n, :sk, :ok, :rp, :pin, :pc, :v2, :m, :e, "
+            "now() + CASE WHEN :w THEN make_interval(days => :d) ELSE make_interval(hours => :wh) END, :w, :rpub) "
             "ON CONFLICT (house_key) DO UPDATE SET "
             "session_key = EXCLUDED.session_key, onion_key = EXCLUDED.onion_key, "
             "reach_private = EXCLUDED.reach_private, pq_pinned = EXCLUDED.pq_pinned, "
@@ -152,7 +159,7 @@ async def queue(friend_id: str) -> bool | None:
              "rp": row.reach_private, "pin": bool(pq.pinned) if pq else False,
              "pc": pq.pq_commit if pq else None,
              "v2": bool(pq and pq.statement_version >= fid.STATEMENT_V2), "m": env.msg_id,
-             "e": env.to_bytes(), "d": KEEP_DAYS, "w": word,
+             "e": env.to_bytes(), "d": KEEP_DAYS, "w": word, "wh": WORD_WAIT_HOURS,
              "rpub": None if word else row.reach_public})
     return True if word else None
 
@@ -265,8 +272,10 @@ async def on_caps(house: bytes, slugs: tuple[str, ...]) -> None:
         if row is None or row[0]:
             return
         if plugin_wire.FEATURE_UNFRIEND in slugs:
+            # Within its 24 hours: it goes now, with the usual seven days.
             await s.execute(text("UPDATE friend_houses_goodbyes SET word_known = TRUE, reach_public = NULL, "
-                                 "next_at = now() WHERE house_key = :h"), {"h": house})
+                                 "next_at = now(), expires_at = created_at + make_interval(days => :d) "
+                                 "WHERE house_key = :h AND expires_at > now()"), {"h": house, "d": KEEP_DAYS})
         else:
             await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house})
     await deliver(house)
@@ -313,6 +322,20 @@ async def send_now(house_key: bytes) -> bool:
         return False
 
 
+async def end_waits() -> int:
+    """Notices still waiting for their word past :data:`WORD_WAIT_HOURS`:
+    dropped, and the removed houses' way in closed (a reconcile). Returns
+    how many."""
+    async with _db() as s:
+        gone = (await s.execute(text(
+            "DELETE FROM friend_houses_goodbyes WHERE NOT word_known AND expires_at <= now() "
+            "RETURNING house_key"))).all()
+    if gone:
+        log.info("Friend Houses: %d removal notice(s) never got their word in 24 hours; dropped", len(gone))
+        await _service().reconcile()
+    return len(gone)
+
+
 async def pending_houses() -> list[dict[str, Any]]:
     """What Tor's key folders and the listener keep for the notices still
     on their way: the client key to reach each of those houses' onion; and,
@@ -321,7 +344,7 @@ async def pending_houses() -> list[dict[str, Any]]:
     async with _db() as s:
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, reach_private, reach_public, word_known, "
-            "pq_pinned, pq_commit, v2_seen FROM friend_houses_goodbyes "
+            "pq_pinned, pq_commit, v2_seen, extract(epoch FROM expires_at) AS until FROM friend_houses_goodbyes "
             "WHERE expires_at > now() AND reach_private IS NOT NULL"))).mappings().all()
     return [dict(r) for r in rows]
 
