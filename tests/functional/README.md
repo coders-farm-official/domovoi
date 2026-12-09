@@ -315,7 +315,7 @@ cd tests/functional
 python ft.py up --with-core
 python ft.py seed all
 python ft.py status          # open the dashboard URL it prints in a browser
-python ft.py room --room ft-kitchen --token <token printed by seed> --seconds 60
+python ft.py room --room ft-kitchen --token seeded --seconds 60
 python ft.py down
 ```
 

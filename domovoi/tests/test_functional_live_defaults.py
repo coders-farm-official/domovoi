@@ -148,3 +148,12 @@ def test_ft_core_probe_stays_on_loopback(tmp_path, monkeypatch):
     assert env["CONNECTIVITY_PROBE_TARGET"] == "127.0.0.1:9"
     env = ft.core_env(tmp_path, _args(), {"CONNECTIVITY_PROBE_TARGET": "127.0.0.1:7349"})
     assert env["CONNECTIVITY_PROBE_TARGET"] == "127.0.0.1:7349"
+
+
+def test_seed_never_prints_the_raw_pairing_token():
+    """Seed results are printed to the console; the room's pairing token must
+    not be in them (`ft.py room --token seeded` derives it instead)."""
+    src = (FT_DIR / "ft.py").read_text(encoding="utf-8")
+    assert '"pairing_token": raw_token' not in src
+    assert '"pairing_token": seed_room_token(' not in src
+    assert 'args.token == "seeded"' in src
