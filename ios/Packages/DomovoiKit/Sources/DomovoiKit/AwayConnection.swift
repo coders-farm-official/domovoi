@@ -305,7 +305,7 @@ public actor AwayConnection {
             let object = try AwayWire.houseObject(m.body)
             p.continuation.yield(.event(m.body))
             let type = object["type"] as? String
-            if type == "done" || type == "error" { end(m.req, nil) }
+            if type == "done" || type == "error" || Self.lastEvent(p.request, type) { end(m.req, nil) }
         case .err:
             let object = (try? AwayWire.houseObject(m.body)) ?? [:]
             let retry = (object["retry_after"] as? NSNumber).map { $0.intValue }
@@ -323,7 +323,19 @@ public actor AwayConnection {
     static func eventsFollow(_ request: AwayRequest, _ resp: [String: Any]) -> Bool {
         switch request {
         case .send: return true
+        // Calls from away: `call.listen` and `call.media` stay open.
+        case .callListen, .callMedia: return true
         case .stream: return resp["streaming"] as? Bool == true
+        default: return false
+        }
+    }
+
+    /// The `EVENT` that ends a call request's stream: `listen_ended` on a
+    /// `call.listen`, `ended` on a `call.media`.
+    static func lastEvent(_ request: AwayRequest, _ type: String?) -> Bool {
+        switch request {
+        case .callListen: return type == "listen_ended"
+        case .callMedia: return type == "ended"
         default: return false
         }
     }

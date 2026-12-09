@@ -431,13 +431,20 @@ public struct AwayStatus: Equatable, Sendable {
     /// (R7-TOR-1 §4).
     public let keys: AwayKeysCheck
 
+    /// The SIGNED status's `"calls"` (1.6.0): 1 while the house carries calls
+    /// from away. Read only from a document this phone verified as its own
+    /// (``keys`` is ``AwayKeysCheck/ours``); 0 otherwise. Away calling shows
+    /// only with this AND `call.listen`'s `"audio": true` (``AwayCallGate``).
+    public let calls: Int
+
     public init(house: String, enrolled: Bool, state: String?, secondsLeft: Int? = nil,
-                keys: AwayKeysCheck = .none) {
+                keys: AwayKeysCheck = .none, calls: Int = 0) {
         self.house = house
         self.enrolled = enrolled
         self.state = state
         self.secondsLeft = secondsLeft
         self.keys = keys
+        self.calls = calls
     }
 
     /// An answer's `seconds_left`: a whole number, never below 0; nil when it
@@ -742,32 +749,32 @@ public struct AwayEnrolApi: Sendable {
               let house = object["house"] as? String, let enrolled = object["enrolled"] as? Bool else {
             throw .trouble("the house's answer made no sense")
         }
-        let keys = enrolled ? check(object["signed"], mine: mine, id: id, challenge: nonce) : .none
+        let (keys, calls) = enrolled ? check(object["signed"], mine: mine, id: id, challenge: nonce) : (.none, 0)
         return AwayStatus(house: house, enrolled: enrolled, state: object["state"] as? String,
-                          secondsLeft: AwayStatus.secondsLeft(in: object), keys: keys)
+                          secondsLeft: AwayStatus.secondsLeft(in: object), keys: keys, calls: calls)
     }
 
     /// What a status's `signed` block proves about `mine`.
-    private func check(_ signed: Any?, mine: AwayEnrolment?, id: String, challenge: String) -> AwayKeysCheck {
+    private func check(_ signed: Any?, mine: AwayEnrolment?, id: String, challenge: String) -> (AwayKeysCheck, Int) {
         guard let mine,
               let noise = try? NoiseKeyPair(privateKey: mine.noisePrivate),
-              let tor = try? NoiseKeyPair(privateKey: mine.torAuthPrivate) else { return .none }
+              let tor = try? NoiseKeyPair(privateKey: mine.torAuthPrivate) else { return (.none, 0) }
         let doc: AwaySigned.Doc
         do {
             doc = try AwaySigned.verify(signed, context: AwaySigned.statusContext, kind: AwaySigned.statusKind,
                                         pinned: identity(), challenge: challenge)
         } catch {
             AwayLog.statusNotChecked(error.rawValue)
-            return .notChecked(error.rawValue)
+            return (.notChecked(error.rawValue), 0)
         }
         // A document about another device proves nothing about this one.
         guard !id.isEmpty, doc.deviceID == id else {
             AwayLog.statusNotChecked(AwaySigned.Failure.deviceID.rawValue)
-            return .notChecked(AwaySigned.Failure.deviceID.rawValue)
+            return (.notChecked(AwaySigned.Failure.deviceID.rawValue), 0)
         }
         if AwaySigned.clockFarOff(issuedAt: doc.issuedAt, now: now()) { AwayLog.clockFarOff() }
         let ours = doc.noisePub == AwayKeyCodec.base64url(noise.publicKey)
             && doc.torAuthPub == AwayKeyCodec.base32(tor.publicKey)
-        return ours ? .ours : .notOurs
+        return ours ? (.ours, doc.calls == 1 ? 1 : 0) : (.notOurs, 0)
     }
 }

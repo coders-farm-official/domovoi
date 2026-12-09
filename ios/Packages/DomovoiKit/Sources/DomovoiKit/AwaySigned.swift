@@ -73,6 +73,9 @@ public enum AwaySigned {
         public let proto: Int
         public let issuedAt: Int
         public let challenge: String
+        /// `"calls": 1` while the house carries calls from away (1.6.0, the
+        /// status document only; 0 when absent, as on an older house).
+        public var calls: Int = 0
     }
 
     // MARK: canonical JSON
@@ -169,8 +172,10 @@ public enum AwaySigned {
               let houseNoisePub = doc["house_noise_pub"] as? String,
               let proto = integer(doc["proto"]),
               let issuedAt = integer(doc["issued_at"]) else { throw .shape }
-        return Doc(kind: kind, deviceID: deviceID, noisePub: noisePub, torAuthPub: torAuthPub, onion: onion,
-                   port: port, houseNoisePub: houseNoisePub, proto: proto, issuedAt: issuedAt, challenge: echoed)
+        var verified = Doc(kind: kind, deviceID: deviceID, noisePub: noisePub, torAuthPub: torAuthPub, onion: onion,
+                           port: port, houseNoisePub: houseNoisePub, proto: proto, issuedAt: issuedAt, challenge: echoed)
+        verified.calls = integer(doc["calls"]) ?? 0
+        return verified
     }
 
     /// A JSON integer (not a boolean, not a fraction).
