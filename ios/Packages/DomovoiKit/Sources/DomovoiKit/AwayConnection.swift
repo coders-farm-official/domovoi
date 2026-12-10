@@ -428,6 +428,10 @@ public actor AwayConnection {
     /// cut short, and closing the stream ends the write that held it.
     public func close() async {
         guard closed == nil else { return }
+        // Before the first suspension: while the BYE is on the wire the
+        // read loop can see the house hang up (or the write fail) and would
+        // call it lost. A close asked for here is always `closedHere`.
+        closingHere = true
         if transport != nil {
             let deadline = Task { [clock, weak self] in
                 try? await clock.sleep(Self.byeWaitSec)
@@ -440,8 +444,12 @@ public actor AwayConnection {
         await finish(.closedHere)
     }
 
-    private func finish(_ why: AwayClosed) async {
+    /// ``close()`` has begun: whatever ends the connection now, it ended here.
+    private var closingHere = false
+
+    private func finish(_ reason: AwayClosed) async {
         guard closed == nil else { return }
+        let why = closingHere ? AwayClosed.closedHere : reason
         closed = why
         pinger?.cancel()
         for (req, _) in pending { end(req, why) }

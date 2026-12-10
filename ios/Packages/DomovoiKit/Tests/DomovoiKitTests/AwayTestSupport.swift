@@ -32,11 +32,15 @@ final class AwayPipeEnd: AwayByteStream {
     let inbound: AwayByteQueue
     let outbound: AwayByteQueue
     let writeDelay: Double
+    /// How long a write takes to return after its bytes have gone: the other
+    /// end can read them, and answer, before the writer hears it went.
+    let writeSettle: Double
 
-    init(inbound: AwayByteQueue, outbound: AwayByteQueue, writeDelay: Double = 0) {
+    init(inbound: AwayByteQueue, outbound: AwayByteQueue, writeDelay: Double = 0, writeSettle: Double = 0) {
         self.inbound = inbound
         self.outbound = outbound
         self.writeDelay = writeDelay
+        self.writeSettle = writeSettle
     }
 
     func read() async throws -> Data { await inbound.pop() }
@@ -44,6 +48,7 @@ final class AwayPipeEnd: AwayByteStream {
     func write(_ data: Data) async throws {
         if writeDelay > 0 { try await Task.sleep(for: .milliseconds(Int(writeDelay * 1000))) }
         await outbound.push(data)
+        if writeSettle > 0 { try? await Task.sleep(for: .milliseconds(Int(writeSettle * 1000))) }
     }
 
     func close() async {
@@ -52,9 +57,10 @@ final class AwayPipeEnd: AwayByteStream {
     }
 
     /// Two ends: (phone, house).
-    static func pair(phoneWriteDelay: Double = 0) -> (AwayPipeEnd, AwayPipeEnd) {
+    static func pair(phoneWriteDelay: Double = 0, phoneWriteSettle: Double = 0) -> (AwayPipeEnd, AwayPipeEnd) {
         let a = AwayByteQueue(), b = AwayByteQueue()
-        return (AwayPipeEnd(inbound: a, outbound: b, writeDelay: phoneWriteDelay), AwayPipeEnd(inbound: b, outbound: a))
+        return (AwayPipeEnd(inbound: a, outbound: b, writeDelay: phoneWriteDelay, writeSettle: phoneWriteSettle),
+                AwayPipeEnd(inbound: b, outbound: a))
     }
 }
 
