@@ -399,11 +399,15 @@ enum PhoneBackupBackground {
 
     /// Before the app finishes launching (``DomovoiApp``'s `init`).
     static func register(scene: RoomModeScene) {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { [weak scene] task in
+        // The handler runs on a background queue and hands over to the main
+        // actor: only Sendable lets cross (a captured `weak var` is a
+        // mutable capture, which Swift 6.2's region checker refuses to send).
+        let sceneRef = WeakScene(scene: scene)
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
             let box = TaskBox(task: task)
             Task { @MainActor in
                 // A room never backs up, and no household is built for it.
-                guard let scene, !scene.roomActive else {
+                guard let scene = sceneRef.scene, !scene.roomActive else {
                     box.task.setTaskCompleted(success: true)
                     return
                 }
@@ -432,5 +436,11 @@ enum PhoneBackupBackground {
     final class TaskBox: @unchecked Sendable {
         let task: BGTask
         init(task: BGTask) { self.task = task }
+    }
+
+    /// The scene, held weakly, as a value that may cross to the main actor
+    /// (RoomModeScene is main-actor isolated, so its reference is Sendable).
+    struct WeakScene: Sendable {
+        weak var scene: RoomModeScene?
     }
 }
