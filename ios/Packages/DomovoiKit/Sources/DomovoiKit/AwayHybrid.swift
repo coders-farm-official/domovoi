@@ -92,9 +92,22 @@ enum AwayPq {
         let hPq: Data
     }
 
-    /// Whether this build links the library at all (iOS does; a Mac build
-    /// of the package has no xcframework and says so rather than pretending).
+    /// Whether this build can make hybrid connections: it links the library
+    /// (iOS does; a Mac build of the package has no xcframework and says so
+    /// rather than pretending). Nothing falls back to DAC1 when this is
+    /// false: a connection that needs DAC2 fails.
     static var available: Bool {
+        #if DEBUG
+        // Debug builds only (the tests): `DOMOVOI_TEST_NO_PQ=1` makes the
+        // library look absent, so the Mac build's behaviour can be run on
+        // the Simulator. A Release build never reads it.
+        if ProcessInfo.processInfo.environment["DOMOVOI_TEST_NO_PQ"] == "1" { return false }
+        #endif
+        return linked
+    }
+
+    /// The library is part of this build.
+    static var linked: Bool {
         #if canImport(DomovoiTorFFI)
         return true
         #else
@@ -115,6 +128,7 @@ enum AwayPq {
         private var handle: UInt64
 
         init() throws(NoiseError) {
+            guard AwayPq.available else { throw NoiseError("this build has no hybrid library") }
             var ek = [UInt8](repeating: 0, count: AwayPq.ekLength)
             var handle: UInt64 = 0
             let status = ek.withUnsafeMutableBufferPointer { buffer in
@@ -170,6 +184,7 @@ enum AwayPq {
     /// label, `ek` and `ct`.
     static func combine(secret: SecretBytes, ck: Data, h: Data, ek: Data, ct: Data,
                        label: String = AwayPq.label) throws(NoiseError) -> Keys {
+        guard available else { throw NoiseError("this build has no hybrid library") }
         guard secret.count == ssLength, ck.count == 32, h.count == 32,
               ek.count == ekLength, ct.count == ctLength else {
             throw NoiseError("the hybrid inputs have the wrong sizes")
@@ -213,6 +228,7 @@ enum AwayPq {
     /// phone never answers; this is for the tests' fake houses and the
     /// vectors. `randomness` is 32 bytes, or nil for fresh randomness.
     static func encapsulate(ek: Data, randomness: Data? = nil) throws(NoiseError) -> (ct: Data, secret: SecretBytes) {
+        guard available else { throw NoiseError("this build has no hybrid library") }
         if let randomness, randomness.count != 32 { throw NoiseError("encapsulation randomness is 32 bytes") }
         var ct = [UInt8](repeating: 0, count: ctLength)
         let secret = SecretBytes(count: ssLength)
@@ -239,6 +255,7 @@ enum AwayPq {
 
     /// `dtor_pq_validate_ek`.
     static func validate(ek: Data) -> Bool {
+        guard available else { return false }
         let bytes = [UInt8](ek)
         return bytes.withUnsafeBufferPointer { dtor_pq_validate_ek($0.baseAddress, $0.count) } == 0
     }

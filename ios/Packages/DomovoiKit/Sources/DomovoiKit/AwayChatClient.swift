@@ -124,6 +124,18 @@ public actor AwaySession {
             // before message 2 (``AwayClosed/silent``, which the connection
             // reports for nothing else). A bad message 2, a timeout or a
             // failed first message is a failure here, never a fallback.
+            #if DEBUG
+            // Tests on a platform without the ML-KEM library (a Mac build of
+            // the package) run the legacy DAC1 tests this way. Compiled out of
+            // Release: no shipping build can choose it.
+            if AwayPrefaceTestPolicy.classicOnly {
+                let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport,
+                                                        version: version, clock: clock, timeout: handshakeTimeout,
+                                                        closedSink: closedSink, silentIs: nil)
+                opened(false)
+                return connection
+            }
+            #endif
             let pinned = pin()?.speaks == true
             do {
                 let connection = try await Self.attempt(.hybrid, enrolment: enrolment, transport: transport, version: version,
@@ -517,3 +529,19 @@ public func awayFailureLine(_ error: any Error, hadPicture: Bool = false) -> Str
     default: return AwayStrings.unreachable
     }
 }
+
+#if DEBUG
+/// A test-only switch (Debug builds only): say DAC1 and nothing else, so the
+/// tests written before DAC2 still run where the ML-KEM library isn't linked.
+/// Nothing in the app sets it; ``AwaySession`` reads it, and only a Debug
+/// build can.
+enum AwayPrefaceTestPolicy {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _classicOnly = false
+
+    static var classicOnly: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _classicOnly }
+        set { lock.lock(); _classicOnly = newValue; lock.unlock() }
+    }
+}
+#endif

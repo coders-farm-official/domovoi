@@ -42,6 +42,7 @@ final class AwayHybridTests: XCTestCase {
     // MARK: the whole away handshake, byte for byte
 
     func testTheAwayVectorIsReproducedByteForByteWithTheRealLibrary() throws {
+        try requireMlKem()
         let h = try away(try vectors())
         XCTAssertEqual(h["prologue"] as? String, "domovoi-away-v2-pq")
         XCTAssertEqual(String(decoding: AwayWire.prologueHybrid, as: UTF8.self), h["prologue"] as? String)
@@ -119,6 +120,7 @@ final class AwayHybridTests: XCTestCase {
     // MARK: the combiner and Rekey, vector by vector
 
     func testTheCombinerVectorsMatchTheRealLibrary() throws {
+        try requireMlKem()
         let rows = try XCTUnwrap(try vectors()["combiner"] as? [[String: Any]])
         XCTAssertFalse(rows.isEmpty)
         for row in rows {
@@ -153,6 +155,7 @@ final class AwayHybridTests: XCTestCase {
     // MARK: ML-KEM with the real library
 
     func testTheLibraryAcceptsEveryKeyItMakesAndDecapsulatesWhatIsEncapsulatedToIt() throws {
+        try requireMlKem()
         for _ in 0..<3 {
             let kem = try AwayPq.KeyPair()
             XCTAssertEqual(kem.ek.count, AwayPq.ekLength)
@@ -167,6 +170,7 @@ final class AwayHybridTests: XCTestCase {
     }
 
     func testAWrongCiphertextGivesAnotherSecretNeverTheSame() throws {
+        try requireMlKem()
         let kem = try AwayPq.KeyPair()
         let (ct, secret) = try AwayPq.encapsulate(ek: kem.ek)
         var bent = [UInt8](ct)
@@ -176,12 +180,14 @@ final class AwayHybridTests: XCTestCase {
     }
 
     func testAWrongSizedCiphertextIsRefusedAndStillUsesTheHandleUp() throws {
+        try requireMlKem()
         let kem = try AwayPq.KeyPair()
         XCTAssertThrowsError(try kem.decapsulate(Data(count: 1087)))
         XCTAssertFalse(kem.holdsHandle)
     }
 
     func testTheVectorsInvalidKeysAreRefused() throws {
+        try requireMlKem()
         let rows = try XCTUnwrap(try vectors()["invalid_ek"] as? [[String: Any]])
         XCTAssertFalse(rows.isEmpty)
         for row in rows {
@@ -192,6 +198,7 @@ final class AwayHybridTests: XCTestCase {
     }
 
     func testTheHandleIsFreedOnEveryPath() throws {
+        try requireMlKem()
         // The library holds 64 handles at most. Far more connections than
         // that, each ending a different way, never run it out.
         for i in 0..<300 {
@@ -221,6 +228,7 @@ final class AwayHybridTests: XCTestCase {
     }
 
     func testTheTransportKeysSurviveTheirSecretsBeingWiped() throws {
+        try requireMlKem()
         let kem = try AwayPq.KeyPair()
         let (ct, phoneSide) = try AwayPq.encapsulate(ek: kem.ek)
         let secret = try kem.decapsulate(ct)
@@ -250,5 +258,31 @@ final class AwayHybridTests: XCTestCase {
             || line.contains("chainingKey") {
             XCTAssertFalse(line.trimmingCharacters(in: .whitespaces).hasPrefix("public "), String(line))
         }
+    }
+}
+
+/// Nothing outside the session and its test hook may choose DAC1-only.
+final class AwayPolicyScanTests: XCTestCase {
+    func testOnlyTheSessionAndItsDebugOnlyHookKnowTheClassicOnlySwitch() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { url = url.deletingLastPathComponent() }
+        let sources = url.appendingPathComponent("Sources/DomovoiKit")
+        var users: [String] = []
+        for file in try FileManager.default.contentsOfDirectory(atPath: sources.path) where file.hasSuffix(".swift") {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            if text.contains("AwayPrefaceTestPolicy") { users.append(file) }
+            if file == "AwayChatClient.swift" {
+                // Every use is inside `#if DEBUG`.
+                var depth = 0
+                for line in text.split(separator: "\n") {
+                    let t = line.trimmingCharacters(in: .whitespaces)
+                    if t == "#if DEBUG" { depth += 1 } else if t == "#endif" { depth -= 1 }
+                    if t.contains("AwayPrefaceTestPolicy"), !t.hasPrefix("//"), !t.hasPrefix("///") {
+                        XCTAssertGreaterThan(depth, 0, String(line))
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(users, ["AwayChatClient.swift"])
     }
 }

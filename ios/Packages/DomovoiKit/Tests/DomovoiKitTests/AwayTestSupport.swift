@@ -74,6 +74,22 @@ struct PhoneMessage: Equatable, Sendable {
     var json: [String: Any] { (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:] }
 }
 
+/// DAC2's tests need the ML-KEM library, which a Mac build of the package
+/// doesn't link: they skip there, with this one message (grep for it).
+func requireMlKem() throws {
+    guard AwayPq.available else { throw XCTSkip("ML-KEM library not linked on this platform") }
+}
+
+/// Where the library is missing, the tests that predate DAC2 run their
+/// sessions in DAC1, as before. Done once, by the first fake transport.
+enum LegacyAwayPolicy {
+    static let once: Void = {
+        #if DEBUG
+        if !AwayPq.available { AwayPrefaceTestPolicy.classicOnly = true }
+        #endif
+    }()
+}
+
 /// How a fake house answers `DAC2`.
 enum FakeDac2 {
     /// Doesn't speak it: closes on the preface, as a 1.5.x house does.
@@ -292,6 +308,7 @@ final class FakeAwayTransport: AwayTransport, @unchecked Sendable {
     }
 
     init(house: FakeAwayHouse, available: Bool = true) {
+        _ = LegacyAwayPolicy.once
         self.house = house
         self.available = available
     }

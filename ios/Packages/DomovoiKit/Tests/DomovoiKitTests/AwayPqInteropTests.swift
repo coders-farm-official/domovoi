@@ -51,6 +51,7 @@ final class AwayPqInteropTests: XCTestCase {
     }
 
     func testTheAppDoesARealDAC2AgainstTheHousesPythonAnswererAndTheHousePinsIt() async throws {
+        try requireMlKem()
         let (c, url) = try config()
         let conn = try await connection(c, key: c.fresh_private_hex, preface: .hybrid)
         let hybrid = await conn.isHybrid
@@ -67,6 +68,7 @@ final class AwayPqInteropTests: XCTestCase {
     }
 
     func testRekeyBothWaysAgainstTheRealHouse() async throws {
+        try requireMlKem()
         let (c, _) = try config()
         // The phone rekeys every 4 frames (REKEY, the last under the old key);
         // the house every `rekey_frames` of its own (HOUSE_REKEY before its
@@ -86,6 +88,7 @@ final class AwayPqInteropTests: XCTestCase {
     }
 
     func testADAC1FromAPhoneThatPinnedDAC2IsRefusedBeforeMessage2() async throws {
+        try requireMlKem()
         let (c, url) = try config()
         // The fresh phone completed DAC2 above (or does now): pinned at the house.
         let first = try await connection(c, key: c.fresh_private_hex, preface: .hybrid)
@@ -103,6 +106,7 @@ final class AwayPqInteropTests: XCTestCase {
     }
 
     func testAPinnedPhoneSessionGoesDAC2AndNeverSaysDAC1() async throws {
+        try requireMlKem()
         let (c, _) = try config()
         let transport = DirectAwayTransport(host: "127.0.0.1", port: c.port)
         let pin = AwayPqPin(speaks: true)

@@ -30,6 +30,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     // MARK: the handshake
 
     func testDAC2SendsItsHelloWithTheKeyAndReadsTheHouses() async throws {
+        try requireMlKem()
         let house = answering()
         let c = try await connection(house)
         let hello = await c.hello
@@ -60,6 +61,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testAStreamThatClosesBeforeMessage2IsSilenceAndNothingElseIs() async throws {
+        try requireMlKem()
         let off = FakeAwayHouse()
         await off.setDac2(.off)
         await assertOpen(off, fails: .silent)
@@ -90,7 +92,33 @@ final class AwayHybridConnectionTests: XCTestCase {
         }
     }
 
+    /// Every caller waiting on one failed connect gets the failure (none is
+    /// left waiting), and the next call tries again. With the library
+    /// (DAC2 first) and without it (DAC1 only, or a refused hybrid) alike.
+    func testEveryCallerOnAFailedConnectGetsTheFailureAndTheNextOneTriesAgain() async throws {
+        let transport = SingleStreamTransport(BrokenWriteStream())
+        let enrolment = await fakeEnrolment(house: FakeAwayHouse())
+        let s = AwaySession(enrolment: enrolment, transport: transport, version: "1.6.0", handshakeTimeout: 2)
+        let callers = (0..<3).map { _ in Task { try await s.connection() } }
+        for caller in callers {
+            do {
+                _ = try await caller.value
+                XCTFail("connected")
+            } catch {
+                XCTAssertTrue(error is AwayClosed, "\(error)")
+            }
+        }
+        do {
+            _ = try await s.connection()
+            XCTFail("connected")
+        } catch {
+            XCTAssertTrue(error is AwayClosed, "\(error)")
+        }
+        XCTAssertGreaterThanOrEqual(transport.opens, 2, "the failed connect was forgotten")
+    }
+
     func testAHouseThatNeverAnswersDAC2TimesOutAndIsNotSilence() async throws {
+        try requireMlKem()
         let (phone, _) = AwayPipeEnd.pair()
         let c = AwayConnection(stream: phone, phoneKey: .generate(), housePublicKey: NoiseKeyPair.generate().publicKey,
                                version: "1.6.0", preface: .hybrid)
@@ -103,6 +131,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testAFirstMessageThatCouldNotBeWrittenIsNotSilence() async throws {
+        try requireMlKem()
         let c = AwayConnection(stream: BrokenWriteStream(), phoneKey: .generate(),
                                housePublicKey: NoiseKeyPair.generate().publicKey, version: "1.6.0", preface: .hybrid)
         do {
@@ -114,6 +143,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testAWrongCiphertextOpensButNothingMoreWorks() async throws {
+        try requireMlKem()
         // FIPS 203 gives a secret for any ciphertext: the keys differ, the
         // first message the house can't read ends the connection. Nothing
         // here ever reaches DAC1.
@@ -145,6 +175,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testThePhoneSendsRekeyAsTheLastFrameUnderTheOldKeyAfterTenMinutes() async throws {
+        try requireMlKem()
         let house = answering()
         let dial = Dial()
         let c = try await connection(house, clock: dial.clock)
@@ -166,6 +197,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testThePhoneRekeysAfterTheFrameCountToo() async throws {
+        try requireMlKem()
         let house = answering()
         let c = try await connection(house)
         await c.setRekeyFrames(3)
@@ -177,6 +209,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testAHouseRekeyIsAcceptedAndTrafficContinues() async throws {
+        try requireMlKem()
         let house = answering()
         let c = try await connection(house)
         try await drain(try await c.request(.list(archived: false, limit: 10, cursor: nil)))
@@ -230,6 +263,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testNotPinnedTriesDAC2FirstAndKeepsIt() async throws {
+        try requireMlKem()
         let house = FakeAwayHouse()
         let done = Counter()
         let (s, transport) = await session(house, pinned: false, handshakes: done)
@@ -241,6 +275,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testNotPinnedFallsBackToDAC1OnlyWhenTheStreamClosedBeforeMessage2() async throws {
+        try requireMlKem()
         let house = FakeAwayHouse()
         await house.setDac2(.off)
         let done = Counter()
@@ -255,6 +290,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testABadMessage2IsAFailureNotAFallback() async throws {
+        try requireMlKem()
         let house = FakeAwayHouse()
         await house.setDac2(.badMessage2)
         let (s, transport) = await session(house, pinned: false)
@@ -270,6 +306,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testATimeoutIsAFailureNotAFallback() async throws {
+        try requireMlKem()
         // A house that reads and never answers.
         let (phone, _) = AwayPipeEnd.pair()
         let transport = SingleStreamTransport(phone)
@@ -285,6 +322,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testPinnedSaysDAC2OnlyAndNeverDAC1() async throws {
+        try requireMlKem()
         // Even a house that closes on DAC2 (an old one, or someone cutting
         // the stream) is never answered with DAC1.
         let house = FakeAwayHouse()
@@ -303,6 +341,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testPinnedConnectsWithDAC2WhenTheHouseSpeaksIt() async throws {
+        try requireMlKem()
         let house = FakeAwayHouse()
         let (s, _) = await session(house, pinned: true)
         let c = try await s.connection()
@@ -311,6 +350,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testTheOpenedCallbackSaysWhichKind() async throws {
+        try requireMlKem()
         let house = FakeAwayHouse()
         let said = Said()
         let transport = FakeAwayTransport(house: house)
@@ -512,6 +552,7 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     func testAHybridConnectionOlderThanADayIsClosedAndDialledAgain() async throws {
+        try requireMlKem()
         let house = answering()
         let dial = Dial()
         let transport = FakeAwayTransport(house: house)
