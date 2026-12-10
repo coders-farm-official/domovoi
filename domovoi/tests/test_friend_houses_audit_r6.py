@@ -514,3 +514,27 @@ async def test_fh13_the_rebuild_runs_apt_again(monkeypatch) -> None:
         await rt.build_image()
     assert "--no-cache" in seen[0]
     assert "apt-get upgrade" in rt.DOCKERFILE.read_text(encoding="utf-8")
+
+
+def test_r27_g2_the_event_limit_is_logged_once_per_house_until_it_frees(monkeypatch, tmp_path, caplog):
+    import logging
+
+    monkeypatch.setattr(fl, "EVENTS_PER_HOUR", 2)
+    state = fl.State(folder=tmp_path, keys=None)
+    a, b = b"\x01" * 32, b"\x02" * 32
+    with caplog.at_level(logging.INFO, logger="domovoi.friend_houses.listener"):
+        assert state.event_allowed(a) and state.event_allowed(a)
+        assert not state.event_allowed(a)
+        assert not state.event_allowed(a)
+        assert state.event_allowed(b)
+    said = [r.getMessage() for r in caplog.records if "event limit reached" in r.getMessage()]
+    assert said == ["event limit reached for house " + (b"\x01" * 6).hex()
+                    + " (2 an hour): its connects, accepts and I'm back are not passed on until "
+                    "the hour frees a place"]
+    # The hour frees a place: allowed again, and a later refusal is logged again.
+    state._event_times[a].clear()
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="domovoi.friend_houses.listener"):
+        assert state.event_allowed(a) and state.event_allowed(a)
+        assert not state.event_allowed(a)
+    assert sum("event limit reached" in r.getMessage() for r in caplog.records) == 1

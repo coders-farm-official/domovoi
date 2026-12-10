@@ -267,12 +267,25 @@ about 5.5 minutes later). A request the other house broke off partway is
 not tried again. The asking house's listener answers an accept's `ACCEPT`
 with `ACCEPT_OK` only once its core says it stored it (a `stored <id>` line
 on the listener's stdin, the id the first 16 bytes of SHA-256 over
-`domovoi-fh-accept `, the accepting house's key and the key it gave), so
+`domovoi-fh-accept` and a zero byte, the accepting house's key and the key it gave), so
 an accept the listener's hourly event cap or the core dropped is tried
-again rather than lost (Testing r26). Share offers and answers held for a friend whose `CAPS`
-hadn't yet said fast transfer go as soon as that `CAPS` is stored, not at
-the next pass (Testing r25: a share made right after a re-friend waited
-5-12 minutes).
+again rather than lost (Testing r26). When that cap refuses an event, the
+listener logs "event limit reached" once for that house, until its hour
+frees a place (Testing r27). Share offers and answers held for a friend
+whose `CAPS` hadn't yet said fast transfer go as soon as that `CAPS` is
+stored, not at the next pass (Testing r25: a share made right after a
+re-friend waited 5-12 minutes).
+
+Removing and re-friending the same house many times in a row can make
+deliveries between the two stall for up to about 15 minutes (Testing r27:
+after an hour of re-friending one pair, Tor logged "Client authorization
+for requested onion address is invalid"). Each re-friend changes the keys
+on both onions, and a house that looks up its friend's onion before the
+friend's new descriptor has reached the directories gets the old one,
+which it can't decrypt. Tor then won't ask those directories for that
+onion again for 15 minutes. Domovoi has no Tor control port to clear
+this, and restarting Tor for it would cut every other friend off, so
+the retries simply deliver once Tor asks again. Nothing is lost.
 
 Pairing changes an admin makes (a friend file made or withdrawn, a file
 imported, a request accepted or taken back) return at once: the listener's

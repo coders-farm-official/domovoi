@@ -236,6 +236,7 @@ class State:
     _pairing_handshaking: deque = field(default_factory=deque)  # pairing.sock writers
     _per_friend: dict[bytes, int] = field(default_factory=dict)
     _event_times: dict[bytes, deque] = field(default_factory=dict)
+    _event_capped: set = field(default_factory=set)  # houses told about, until the window frees
     _pairing_times: dict[bytes, deque] = field(default_factory=dict)
     # invite id -> runs broken off after this house's nonce went out, plus
     # runs still going (each holds its place until it ends)
@@ -278,8 +279,18 @@ class State:
     def event_allowed(self, house: bytes) -> bool:
         """Whether core hears about one more connected / I'm back / accept
         from this house this hour. Each becomes a task in core with its own
-        database connection, so none of them is unbounded (R6 FH-3)."""
-        return _within(self._event_times.setdefault(house, deque()), EVENTS_PER_HOUR)
+        database connection, so none of them is unbounded (R6 FH-3). The
+        first refusal for a house is logged once, until its hour frees a
+        place again (Testing r27, G2)."""
+        if _within(self._event_times.setdefault(house, deque()), EVENTS_PER_HOUR):
+            self._event_capped.discard(house)
+            return True
+        if house not in self._event_capped:
+            self._event_capped.add(house)
+            log.info("event limit reached for house %s (%d an hour): its connects, accepts and "
+                     "I'm back are not passed on until the hour frees a place", house.hex()[:12],
+                     EVENTS_PER_HOUR)
+        return False
 
     async def stored(self, msg_id: bytes) -> bool:
         """Wait for core to say it stored (True) or refused (False) a
