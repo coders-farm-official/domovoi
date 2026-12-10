@@ -75,7 +75,7 @@ final class AwayHybridConnectionTests: XCTestCase {
 
         let short = FakeAwayHouse()
         await short.setDac2(.shortPayload)
-        await assertOpen(short, fails: .protocolError("house hello has the wrong size"))
+        await assertOpen(short, fails: .protocolError("message 2 has the wrong size"))
     }
 
     private func assertOpen(_ house: FakeAwayHouse, fails expected: AwayClosed,
@@ -416,7 +416,7 @@ final class AwayHybridConnectionTests: XCTestCase {
             "noise_pub": "Xkd9vEZp826JObbGQ0pnOlktvQmleNpOI-GLTowSOAE",
             "tor_auth_pub": "2JUFSN2KIRKR47T63WC3KWCFEFOVC3WIYBP3LFQ4RNXOYDP4CF5A",
             "onion": onion, "port": 80, "house_noise_pub": "V7ZAMRhIupZf55DWZryuzRUue1CKNbV-e6zK7nWOufA",
-            "proto": 1, "issued_at": 1_764_470_400, "challenge": "c1",
+            "proto": pq ? 2 : 1, "issued_at": 1_764_470_400, "challenge": "c1",
         ]
         if pq {
             d["pq"] = 1
@@ -453,13 +453,13 @@ final class AwayHybridConnectionTests: XCTestCase {
             "noise_pub": "Xkd9vEZp826JObbGQ0pnOlktvQmleNpOI-GLTowSOAE",
             "tor_auth_pub": "2JUFSN2KIRKR47T63WC3KWCFEFOVC3WIYBP3LFQ4RNXOYDP4CF5A",
             "onion": onion, "port": 80,
-            "house_noise_pub": "V7ZAMRhIupZf55DWZryuzRUue1CKNbV-e6zK7nWOufA", "proto": 1,
+            "house_noise_pub": "V7ZAMRhIupZf55DWZryuzRUue1CKNbV-e6zK7nWOufA", "proto": 2,
             "issued_at": 1_764_470_400, "challenge": "test-challenge", "pq": 1,
             "pq_id_commitment": "zUiVgrWRmnv2NbdqBpbiFcpb6Df0yL5ihYJPDXD4NAY=",
         ]
         let envelope: [String: Any] = [
             "algorithm": "ed25519", "public_key": AwayTestIdentity.publicKey.base64EncodedString(), "doc": doc,
-            "signature": "MFR1o/FOOUH/cd92nAZnFraTBvaHnMaweGzjfteoGVKWHM3vUrC12rIdUFMJhJxHGQqezKhQnTg5Mgpl2bhxCg==",
+            "signature": "ptNUwE+4Z64KZx+uOqM4HJFxZvZHw9EV3SyJ01lIhiouGaz3XC6SgpHKFXvFuzwCkrDNRykvHBZwsi/+17TfAw==",
         ]
         let checked = try AwaySigned.verify(envelope, context: AwaySigned.statusContext, kind: AwaySigned.statusKind,
                                             pinned: AwayTestIdentity.publicKey, challenge: "test-challenge")
@@ -499,6 +499,39 @@ final class AwayHybridConnectionTests: XCTestCase {
         XCTAssertThrowsError(try verify(signed(doc(kind: "away_enroll"), context: "domovoi-away-status-v2"), kind: "away_enroll")) {
             XCTAssertEqual($0 as? AwaySigned.Failure, .signature)
         }
+    }
+
+    func testAV2DocumentMustSayProto2AndAV1DocumentProto1() throws {
+        var d = doc()
+        d["proto"] = 1
+        XCTAssertThrowsError(try verify(signed(d, context: "domovoi-away-status-v2"))) {
+            XCTAssertEqual($0 as? AwaySigned.Failure, .badValue)
+        }
+        XCTAssertEqual(try verify(signed(doc(), context: "domovoi-away-status-v2")).proto, 2)
+        XCTAssertEqual(try verify(signed(doc(pq: false), context: AwaySigned.statusContext)).proto, 1)
+    }
+
+    func testAHybridConnectionOlderThanADayIsClosedAndDialledAgain() async throws {
+        let house = answering()
+        let dial = Dial()
+        let transport = FakeAwayTransport(house: house)
+        let s = AwaySession(enrolment: await fakeEnrolment(house: house), transport: transport, version: "1.6.0",
+                            clock: dial.clock)
+        let first = try await s.connection()
+        let same = try await s.connection()
+        XCTAssertTrue(first === same)
+        dial.advance(AwayWire.hybridMaxAgeSeconds + 1)
+        let second = try await s.connection()
+        XCTAssertFalse(first === second)
+        let closed = await first.closed
+        XCTAssertEqual(closed, .closedHere)
+        XCTAssertEqual(transport.opens, 2)
+        let hybrid = await second.isHybrid
+        XCTAssertTrue(hybrid)
+    }
+
+    func testMessage2HasOneExactSize() {
+        XCTAssertEqual(AwayWire.hybridMessage2Size, 1142)
     }
 
     func testABadlyShapedV2DocumentIsRefused() {
@@ -582,7 +615,7 @@ final class AwayHybridConnectionTests: XCTestCase {
                 d["tor_auth_pub"] = asked["tor_auth_pub"]
                 d["challenge"] = asked["challenge"]
                 d["house_noise_pub"] = house
-                let top: [String: Any] = ["onion": onion, "port": 80, "house_noise_pub": house, "proto": 1,
+                let top: [String: Any] = ["onion": onion, "port": 80, "house_noise_pub": house, "proto": 2,
                                           "state": "ready", "signed": AwayTestIdentity.envelope(context: context, doc: d)]
                 return try! JSONSerialization.data(withJSONObject: top)
             }

@@ -205,6 +205,8 @@ public enum AwaySigned {
                   let raw = Data(base64Encoded: commitment), raw.count == 32, raw.base64EncodedString() == commitment else {
                 throw .pqShape
             }
+            // A v2 document is about DAC2: proto 2 (the house's `PROTO_PQ`).
+            guard proto == Int(AwayWire.protoHybrid) else { throw .badValue }
             verified.pqCommitment = commitment
         }
         if let pin, pin.speaks {

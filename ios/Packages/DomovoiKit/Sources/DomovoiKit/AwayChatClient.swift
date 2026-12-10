@@ -98,7 +98,13 @@ public actor AwaySession {
     public func connection() async throws -> AwayConnection {
         if stopped { throw AwayClosed.closedHere }
         if let current {
-            let open = await current.isOpen
+            var open = await current.isOpen
+            // A hybrid connection older than 24 h is closed so this request
+            // redials (pq.MAX_CONNECTION_SECONDS).
+            if open, await current.isHybrid, await current.age >= AwayWire.hybridMaxAgeSeconds {
+                await current.close()
+                open = false
+            }
             // A stop that came while this asked the connection never sees a
             // connect started now: nothing starts (Tor nobody would stop).
             if stopped { throw AwayClosed.closedHere }

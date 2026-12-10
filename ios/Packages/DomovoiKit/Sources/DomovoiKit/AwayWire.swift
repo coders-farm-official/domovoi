@@ -75,6 +75,12 @@ public enum AwayWire {
     /// Each side rekeys its sending direction after this many messages or
     /// this many seconds, whichever comes first. The house's numbers
     /// (`domovoi/friend_houses/pq.py` `REKEY_FRAMES`, `REKEY_SECONDS`).
+    /// DAC2's Noise message 2, exactly: `e` (32), HOUSE_HELLO (6) and the
+    /// 1,088-byte ciphertext, and the payload's tag (16).
+    static let hybridMessage2Size = 32 + 6 + AwayPq.ctLength + NoiseSizes.tag
+    /// A hybrid connection older than this is closed and dialled again
+    /// (`pq.MAX_CONNECTION_SECONDS`).
+    public static let hybridMaxAgeSeconds: Double = 24 * 3600
     public static let rekeyFrames = 65_536
     public static let rekeySeconds: Double = 600
     /// PHONE_HELLO's `platform`: 1 Android, 2 iPhone.

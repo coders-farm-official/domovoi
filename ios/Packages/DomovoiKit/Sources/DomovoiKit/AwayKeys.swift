@@ -797,7 +797,9 @@ public struct AwayEnrolApi: Sendable {
             AwayLog.setUpRefused(AwaySigned.Failure.badValue.rawValue)
             throw .unsafe(AwaySigned.Failure.badValue.rawValue)
         }
-        guard doc.proto == Int(AwayWire.proto) else { throw .trouble("the house speaks a newer away chat") }
+        // v1 documents say proto 1, v2 ones (pq) say 2.
+        let expectedProto = doc.pqCommitment == nil ? Int(AwayWire.proto) : Int(AwayWire.protoHybrid)
+        guard doc.proto == expectedProto else { throw .trouble("the house speaks a newer away chat") }
         if AwaySigned.clockFarOff(issuedAt: doc.issuedAt, now: now()) { AwayLog.clockFarOff() }
         let enrolment = AwayEnrolment(server: server, torAuthPrivate: tor.privateKey, noisePrivate: noise.privateKey,
                                       onion: doc.onion, port: doc.port, houseNoisePublic: houseKey, proto: doc.proto)

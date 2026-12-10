@@ -111,6 +111,10 @@ public actor AwayConnection {
     /// Messages after which the sending key changes: the house's number.
     /// A test makes it small to see rekeys without 65,536 messages.
     private var rekeyFrames = AwayWire.rekeyFrames
+    /// When the handshake completed (the clock's time).
+    public private(set) var openedAt: Double = 0
+    /// How long this connection has been open.
+    public var age: Double { clock.now() - openedAt }
     func setRekeyFrames(_ n: Int) { rekeyFrames = n }
     /// How many REKEYs this phone sent and HOUSE_REKEYs it read (the tests).
     private(set) var rekeysSent = 0
@@ -211,6 +215,7 @@ public actor AwayConnection {
         transport = try hs.transport()
         hello = houseHello
         lastRekey = clock.now()
+        openedAt = lastRekey
         reader = Task { [weak self] in await self?.readLoop() }
         pinger = Task { [weak self] in await self?.pingLoop() }
         return houseHello
@@ -263,6 +268,9 @@ public actor AwayConnection {
         } catch {
             try await fail(.silent)
         }
+        guard second.count == AwayWire.hybridMessage2Size else {
+            try await fail(.protocolError("message 2 has the wrong size"))
+        }
         var payload: Data
         do {
             payload = try hs.readMessage(second)
@@ -291,6 +299,7 @@ public actor AwayConnection {
         }
         hello = parsed.hello
         lastRekey = clock.now()
+        openedAt = lastRekey
         reader = Task { [weak self] in await self?.readLoop() }
         pinger = Task { [weak self] in await self?.pingLoop() }
         return parsed.hello
