@@ -21,7 +21,7 @@ class AwayNoKeyMaterialApiTest {
     /** Byte-array results a public member may have, none a key: the
      *  hash of the transcript, the other side's PUBLIC key, and the
      *  messages (sealed or opened) that pass through the channel. */
-    private val allowed = setOf("getHandshakeHash", "getRemoteStaticKey", "readMessage", "writeMessage", "encrypt", "decrypt")
+    private val allowed = setOf("getHandshakeHash", "getRemoteStaticKey", "readMessage", "writeMessage", "encrypt", "decrypt", "heldPicture") // heldPicture: a picture this phone sent
 
     @Test fun noPublicMemberReturnsBytes() {
         val offenders = mutableListOf<String>()
