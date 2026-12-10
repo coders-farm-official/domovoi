@@ -1149,8 +1149,13 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
                        p.leaving, p.leaving_pins, p.leaving_until)
                  for p in peers]
-        folder = _write_friend_list(peers, pins)
-        _write_invites(invites, versions)
+        # The writes fsync each file, which can take seconds on a busy
+        # disk: off the event loop, so the core keeps answering meanwhile
+        # (Testing r25 M3: a removal stalled core A ~19 s, and an API call,
+        # a friend's notice and a plugin's handler all timed out). Still
+        # one at a time, in order, under the lock.
+        folder = await asyncio.to_thread(_write_friend_list, peers, pins)
+        await asyncio.to_thread(_write_invites, invites, versions)
         await _write_phones(folder)
         if onion is _KEEP:
             return
@@ -1168,13 +1173,13 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         epoch = await _current_epoch_locked()
         hello = fs.Hello(keys.address_statement(onion, now), epoch)
         _STATE["hello"] = hello
-        tc._write_private(path, hello.to_bytes())
+        await asyncio.to_thread(tc._write_private, path, hello.to_bytes())
         # The v2 hello only while this house speaks DFH2 (M2): without the
         # file the listener answers DFH1 only and pins nothing.
         hello2 = None
         if pq_ready() and keys.mldsa_seed is not None:
             hello2 = fs.Hello(keys.address_statement_v2(onion, now), epoch)
-            tc._write_private(path2, hello2.to_bytes())
+            await asyncio.to_thread(tc._write_private, path2, hello2.to_bytes())
         else:
             path2.unlink(missing_ok=True)
         _STATE["hello2"] = hello2
@@ -1205,7 +1210,7 @@ async def _write_phones(folder: Path) -> None:
             doc.update(pq_house=away_pq_ready(), pq=pinned)
     from domovoi.away import listener as al
 
-    tc._write_private(folder / al.PHONES_FILE, json.dumps(doc))
+    await asyncio.to_thread(tc._write_private, folder / al.PHONES_FILE, json.dumps(doc))
 
 
 async def my_hello() -> fs.Hello | None:

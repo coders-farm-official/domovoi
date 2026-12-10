@@ -260,6 +260,15 @@ friend (Testing r24: the first chat to the accepting house waited
 reload, because an onion's first client added by reload leaves it open for
 a while (spike S1), and the core logs why at info.
 
+A friend request and an accept that can't reach the other house go again
+after 30 s and 90 s too, before the 5-minute pass (Testing r25: Tor reloads
+or restarts around an accept, and the asking house listed the friendship
+about 5.5 minutes later). A request the other house broke off partway is
+not tried again. Share offers and answers held for a friend whose `CAPS`
+hadn't yet said fast transfer go as soon as that `CAPS` is stored, not at
+the next pass (Testing r25: a share made right after a re-friend waited
+5-12 minutes).
+
 Pairing changes an admin makes (a friend file made or withdrawn, a file
 imported, a request accepted or taken back) return at once: the listener's
 files are rewritten straight away and Tor follows in the background.

@@ -882,6 +882,7 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
     except Exception:  # noqa: BLE001 — its next CAPS tries again
         log.exception("Friend Houses: a removal notice waiting for a word failed")
     wake_friend = None
+    stored = False
     async with _db() as s:
         friend = await friend_row(s, house=house, lock=True)
         if friend is None or friend["state"] != "active":
@@ -902,6 +903,7 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
             "OR caps_sent_at < now() - make_interval(secs => :again) WHERE id = :i"),
             {"p": int(proto), "c": list(slugs), "e": epoch, "learned": learned, "i": friend["id"],
              "again": CAPS_ANSWER_SEC})
+        stored = True
         await lock_pairs(s, "friend_id = :i", {"i": friend["id"]})  # level 2, in order
         await s.execute(text(
             "UPDATE friend_houses_plugin_pairs SET na_hold_until = NULL, na_first_at = NULL, "
@@ -923,6 +925,16 @@ async def on_caps(house: bytes, proto: int, slugs: tuple[str, ...], epoch: bytes
 
         plugin_sender.wake(wake_friend)
         friends_changed()  # has_plugin may read differently
+    if stored:
+        # Share offers held for this friend's first fast-transfer CAPS go
+        # now, not at the 5-minute pass (Testing r25 M1): peer_proto is
+        # committed, so queued_envelopes sees them.
+        from domovoi.friend_houses import shares
+
+        try:
+            await shares.wake_if_waiting(house)
+        except Exception:  # noqa: BLE001 — the retry pass still has them
+            log.exception("Friend Houses: waking held share offers failed")
 
 
 async def caps_slugs(s, friend: dict[str, Any], permitted: list[str] | None = None) -> list[str]:

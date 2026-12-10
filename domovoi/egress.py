@@ -230,12 +230,15 @@ def internet_turned_off() -> bool:
 def override_policy(value: str | None) -> Iterator[None]:
     """Pin the answer for a block (tests and the egress harness).
     Nestable; the innermost wins. ``None`` adds no override at this
-    level. The value goes through :func:`normalize_policy`."""
-    _overrides.append(None if value is None else normalize_policy(value))
+    level. The value goes through :func:`normalize_policy`. The exit
+    pops the list it pushed to, even if a test swapped the module's list
+    meanwhile."""
+    stack = _overrides
+    stack.append(None if value is None else normalize_policy(value))
     try:
         yield
     finally:
-        _overrides.pop()
+        stack.pop()
 
 
 # ─── Where a URL goes ─────────────────────────────────────────────────────

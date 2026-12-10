@@ -445,6 +445,11 @@ def _friend_houses_quick_retries_off(monkeypatch):
     monkeypatch.setattr(messages, "_QUICK", {})
     monkeypatch.setattr(direct_service, "CAPS_RETRY_SEC", ())
     monkeypatch.setattr(direct_service, "_CAPS_RETRY", {})
+    from domovoi.friend_houses import friending
+
+    monkeypatch.setattr(friending, "QUICK_RETRY_SEC", ())
+    monkeypatch.setattr(friending, "_QUICK_FAILS", {})
+    monkeypatch.setattr(friending, "_QUICK", {})
 
 
 @pytest.fixture(autouse=True)

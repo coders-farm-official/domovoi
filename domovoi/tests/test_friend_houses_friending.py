@@ -235,6 +235,102 @@ async def test_an_unreachable_friend_keeps_the_accept_for_later(house, monkeypat
     assert req["state"] == "accepted" and "timed out" in req["last_error"]
 
 
+async def test_an_unreachable_accept_goes_again_at_30_and_90_seconds(house, monkeypatch) -> None:
+    """Testing r25 M2: Tor reloads or restarts around an accept, and the
+    other house listed the friendship only ~5.5 min later (the next
+    5-minute pass). An accept that can't reach it goes again at +30 s and
+    +90 s, then only on the pass; delivered, the count is forgotten."""
+    import asyncio
+
+    made = await fr.make_invite()
+    await fr.on_request(_request_event(made["id"], _other(house.tmp, "b")))
+    await fr.accept((await fr.list_requests())[0]["id"], local_name="Patels")
+    req_id = (await fr.list_requests())[0]["id"]
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+    tasks: list[asyncio.Task] = []
+
+    async def sleep(sec, *a, **k):
+        waits.append(sec)
+        await real_sleep(0)
+
+    def spawn(coro, name):
+        task = asyncio.get_running_loop().create_task(coro)
+        tasks.append(task)
+        return task
+
+    deliveries: list[int] = []
+    fake = fr._service()
+    monkeypatch.setattr(fake, "spawn", spawn)
+    monkeypatch.setattr(fake, "schedule_deliveries", lambda: deliveries.append(1))
+    monkeypatch.setattr(fr, "QUICK_RETRY_SEC", (30.0, 90.0))
+    monkeypatch.setattr(fr.asyncio, "sleep", sleep)
+
+    async def unreachable(*a, **k):
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    monkeypatch.setattr(fc, "open_session", unreachable)
+    for _ in range(3):
+        await fr.deliver_pending()
+        await asyncio.gather(*tasks)
+        tasks.clear()
+    assert waits == [30.0, 90.0] and deliveries == [1, 1]  # the third failure waits for the pass
+    assert fr._QUICK_FAILS[req_id] == 3
+
+    class _Sess:
+        async def send(self, kind, body=b""):
+            pass
+
+        async def recv(self, timeout=60):
+            return fs.Kind.ACCEPT_OK, b""
+
+        async def close(self):
+            pass
+
+    async def reachable(*a, **k):
+        return _Sess()
+
+    monkeypatch.setattr(fc, "open_session", reachable)
+    await fr.deliver_pending()
+    assert req_id not in fr._QUICK_FAILS and await fr.list_requests() == []
+
+
+async def test_an_unreachable_request_goes_again_soon_but_a_broken_off_one_does_not(
+        house, monkeypatch) -> None:
+    """Testing r25 M2: the first request of a run took 288 s."""
+    _a, text_ = _their_file(house.tmp)
+    await fr.send_request(text_, local_name="Smiths")
+    req_id = (await fr.list_requests())[0]["id"]
+    spawned: list[str] = []
+    fake = fr._service()
+
+    def spawn(coro, name):
+        spawned.append(name)
+        coro.close()
+
+    monkeypatch.setattr(fake, "spawn", spawn)
+    monkeypatch.setattr(fr, "QUICK_RETRY_SEC", (30.0, 90.0))
+
+    async def unreachable(socks, *, onion, timeout=0):
+        raise fc.Unreachable("no route")
+
+    monkeypatch.setattr(fc, "open_stream", unreachable)
+    await fr.deliver_pending()
+    assert spawned == ["friend-houses-deliver-soon"] and fr._QUICK_FAILS[req_id] == 1
+
+    async def open_stream(socks, *, onion, timeout=0):
+        return None, SimpleNamespace(close=lambda: None)
+
+    async def ask(r, w, **kw):
+        raise fp.PairingRefused("the other house didn't take the request", after_nonces=True)
+
+    monkeypatch.setattr(fc, "open_stream", open_stream)
+    monkeypatch.setattr(fp, "ask", ask)
+    fr._QUICK.clear()
+    await fr.deliver_pending()
+    assert spawned == ["friend-houses-deliver-soon"] and req_id not in fr._QUICK_FAILS
+
+
 @pytest.mark.parametrize("name", ["", "   ", "‮"])
 async def test_a_friend_needs_a_name(house, name) -> None:
     made = await fr.make_invite()

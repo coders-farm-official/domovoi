@@ -860,6 +860,16 @@ async def queued_envelopes(house_key: bytes) -> list[tuple[bytes, bytes]]:
         return [(bytes(r[0]), bytes(r[1])) for r in rows]
 
 
+async def wake_if_waiting(house_key: bytes) -> bool:
+    """A friend's CAPS was just stored: share offers and answers held
+    until it said fast transfer's protocol go now (Testing r25 M1). True
+    when a flush was started."""
+    if not await queued_envelopes(house_key):
+        return False
+    _flush_soon(house_key)
+    return True
+
+
 async def mark_sent(msg_id: bytes) -> None:
     async with _db() as s:
         await s.execute(text("UPDATE friend_share_envelopes SET state = 'sent', sent_at = now(), "

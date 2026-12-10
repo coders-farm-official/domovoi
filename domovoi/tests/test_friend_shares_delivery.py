@@ -176,6 +176,32 @@ async def test_a_friend_that_never_said_fast_transfer_gets_no_shares(
     assert state == "queued"
 
 
+async def test_a_held_offer_goes_when_the_friends_fast_transfer_caps_arrives(
+        house, monkeypatch) -> None:  # noqa: F811
+    """Testing r25 M1: a share made right after a re-friend waited for the
+    friend's first CAPS and then for the 5-minute pass (317 s to 11.6 min).
+    The CAPS that says fast transfer now starts the delivery."""
+    from domovoi.friend_houses import plugin_mail
+
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = NULL WHERE id = 'fthem'"))
+    woken: list[bytes] = []
+    monkeypatch.setattr(shares, "_flush_soon", woken.append)
+    # Nothing held: a CAPS starts no delivery.
+    await plugin_mail.on_caps(house.them.house_key, 4, (), b"\x07" * 8)
+    assert woken == []
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET peer_proto = NULL WHERE id = 'fthem'"))
+    await _queue_offer(house)
+    woken.clear()  # queuing wakes a delivery of its own
+    assert await shares.queued_envelopes(house.them.house_key) == []  # held
+    # An older house's CAPS doesn't free it.
+    await plugin_mail.on_caps(house.them.house_key, 2, (), b"\x07" * 8)
+    assert woken == []
+    await plugin_mail.on_caps(house.them.house_key, 4, (), b"\x07" * 8)
+    assert woken == [house.them.house_key]
+
+
 async def test_a_flush_asked_for_while_one_runs_is_not_lost(monkeypatch) -> None:
     """Testing r17: an envelope queued while a flush ran sat until the
     five-minute retry pass; the running flush now goes round again."""

@@ -341,7 +341,11 @@ async def deliver_request(row: dict[str, Any]) -> bool:
                                            last_error=str(e)[:200])
         if stop:
             log.warning("Friend Houses: a friend request was broken off partway; not retrying it")
+            _reached(row["id"])
+        else:
+            _unreached(row["id"])
         return False
+    _reached(row["id"])
     async with _db() as s:
         # Sent: the file and our copy of the key we gave them are no longer needed.
         await store.update_request(s, row["id"], state="sent", code=code, friend_file=None,
@@ -544,7 +548,9 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
         async with _db() as s:
             await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
                                        last_error=str(e)[:200])
+        _unreached(row["id"])
         return False
+    _reached(row["id"])
     async with _db() as s:
         await store.delete_request(s, row["id"])  # the gift is gone with it
         friend_row = await store.friend_by_house(s, statement.house_key)
@@ -851,6 +857,47 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
 
 
 _DELIVERING = {"lock": None, "again": False}
+
+#: A request or accept that couldn't reach the other house goes again at
+#: +30 s and +90 s, before the 5-minute pass (Testing r25 M2: Tor reloads
+#: or restarts around an accept, on either house, and the friendship showed
+#: on the other house only ~5.5 min later). Per request row.
+QUICK_RETRY_SEC: tuple[float, ...] = (30.0, 90.0)
+_QUICK_FAILS: dict[str, int] = {}
+_QUICK: dict[str, asyncio.Task] = {}
+
+
+def _reached(row_id: str) -> None:
+    _QUICK_FAILS.pop(row_id, None)
+    task = _QUICK.pop(row_id, None)
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+def _unreached(row_id: str) -> None:
+    """One more failed try for this request or accept: the next pass at
+    the next quick-retry time, while there is one."""
+    n = _QUICK_FAILS.get(row_id, 0)
+    _QUICK_FAILS[row_id] = n + 1
+    if n >= len(QUICK_RETRY_SEC):
+        return
+    old = _QUICK.get(row_id)
+    if old is not None and not old.done():
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(QUICK_RETRY_SEC[n])
+        if _QUICK.get(row_id) is asyncio.current_task():
+            _QUICK.pop(row_id, None)
+        _service().schedule_deliveries()
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = _service().spawn(later(), "friend-houses-deliver-soon")
+    if isinstance(task, asyncio.Task):
+        _QUICK[row_id] = task
 
 
 async def deliver_pending() -> None:
