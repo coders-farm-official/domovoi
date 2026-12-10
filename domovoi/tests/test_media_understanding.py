@@ -1042,3 +1042,19 @@ def test_the_walker_skips_names_that_are_not_utf8(tmp_path, monkeypatch) -> None
 
     monkeypatch.setattr(catalog.os, "scandir", lambda folder: [_E("ok.jpg"), _E("bad\udcff.jpg")])
     assert set(catalog.walk(lib)) == {"ok.jpg"}
+
+
+def test_a_walk_that_reaches_the_cap_in_its_last_folder_is_not_complete(tmp_path) -> None:
+    """The cap reached partway through the last folder left to read (the
+    stack already empty) still makes the walk incomplete: the rest of that
+    folder was never read, so none of it may count as missing (CI on
+    4d057392a, where it depended on the folder order)."""
+    root = tmp_path / "Pictures"
+    root.mkdir()
+    for i in range(3):
+        (root / f"{i}.jpg").write_bytes(b"x" * 100)
+    lib = catalog.Library("core:pictures", root, frozenset({"image", "video"}), "Pictures")
+    w = catalog.walk_full(lib, limit=2)
+    assert not w.complete and len(w.found) == 2
+    assert catalog.walk_full(lib, limit=3).complete is False  # exactly at the cap: not claimed whole
+    assert catalog.walk_full(lib, limit=4).complete

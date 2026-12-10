@@ -286,7 +286,11 @@ def walk_full(lib: Library, excluded: Iterable[str] = (), *, limit: int = MAX_FI
             found[rel] = (int(st.st_size), float(st.st_mtime), kind)
             if len(found) >= limit:
                 break
-    if stack and len(found) >= limit:
+    # At the cap the walk is never complete, stack or not: the cap can land
+    # partway through the last folder, whose remaining files were never
+    # read, and an unread file must not count as missing (CI on 4d057392a:
+    # it depended on the folder order).
+    if len(found) >= limit:
         out.complete = False
     return out
 
