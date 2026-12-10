@@ -160,9 +160,27 @@ public enum AwayStrings {
         }
     }
 
+    // MARK: DAC2 wording (PLACEHOLDERS)
+    //
+    // TODO(wording): these are placeholders until the design note
+    // (PQ-HYBRID.md) wording arrives (sections 2.1-2.3, 5.3, 5.4, 8, 10, 11).
+    // They say only what is true; replace the text, keep the conditions.
+
+    /// PLACEHOLDER. A house pinned as speaking DAC2 now answers like an
+    /// older one (a validly signed v1 status, or a DAC2 call it won't answer).
+    /// There is no override: the phone never falls back to DAC1 for it.
+    public static let houseNeedsUpdate = "[placeholder] Your house needs updating before this phone will chat with it from away."
+    /// PLACEHOLDER. The house's signed commitment isn't the one pinned.
+    public static let houseKeyChanged = "[placeholder] Your house's security key changed. Set up chat from away again at home."
+    /// PLACEHOLDER. The label on the away chat header, shown only while the
+    /// open connection really is a DAC2 one; hidden otherwise.
+    public static let quantumSafe = "[placeholder] Quantum-safe"
+    public static let quantumSafeLabel = "[placeholder] This connection to your house is quantum-safe"
+
     /// The line for a connection that ended (``AwayClosed``).
     public static func line(for closed: AwayClosed) -> String {
         switch closed {
+        case .dac2Unanswered: return houseNeedsUpdate
         case .bye("away_off"): return awayOff
         case .bye("revoked"): return notSetUpAnyMore
         default: return unreachable

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -159,6 +160,10 @@ public final class AwayKeyStore: @unchecked Sendable {
     // are Sendable stores.
 
     static let account = "enrolment"
+    /// What this phone pinned about the house's DAC2 (``AwayPqPin``): its own
+    /// item, so a pin can't make an old enrolment unreadable, and every wipe
+    /// and every new enrolment takes it away.
+    static let pinAccount = "pq-pin"
 
     private let items: any KeychainItems
     private let flags: any SavedState
@@ -204,6 +209,7 @@ public final class AwayKeyStore: @unchecked Sendable {
         let removed: Bool
         do {
             try items.remove(account: Self.account)
+            _ = try? items.remove(account: Self.pinAccount)
             cached = .some(nil)
             removed = true
         } catch {
@@ -251,6 +257,8 @@ public final class AwayKeyStore: @unchecked Sendable {
         let ok: Bool
         lock.lock()
         do {
+            // Enrolling again at home starts over: no pin carries across.
+            _ = try? items.remove(account: Self.pinAccount)
             try items.set(data, account: Self.account)
             cached = .some(enrolment)
             ok = true
@@ -290,6 +298,7 @@ public final class AwayKeyStore: @unchecked Sendable {
         lock.lock()
         wipes &+= 1
         let removed = (try? items.remove(account: Self.account)) != nil
+        _ = try? items.remove(account: Self.pinAccount)
         cached = .some(nil)
         lock.unlock()
         changed?()
@@ -321,6 +330,81 @@ public final class AwayKeyStore: @unchecked Sendable {
             wipe()
         } else if moved {
             bumpWipes()
+        }
+    }
+
+    // MARK: the DAC2 pin
+
+    /// A pin is kept for ONE enrolment: `owner` names it (a hash of the
+    /// phone's Noise private key, never the key). A pin left behind by an
+    /// enrolment that was replaced or wiped, because the Keychain wouldn't
+    /// delete it, is not read: it can't carry a commitment across a new
+    /// enrolment.
+    private struct PinRecord: Codable {
+        var server: String
+        var owner: String
+        var pin: AwayPqPin
+    }
+
+    private static func owner(of enrolment: AwayEnrolment) -> String {
+        Data(SHA256.hash(data: Data("domovoi-away-pin".utf8) + enrolment.noisePrivate)).prefix(16)
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// What is pinned for `server`'s house, or nil. A pin that can't be read
+    /// (a locked phone) is nil for this read only; the next read asks again.
+    public func pqPin(for server: String) -> AwayPqPin? {
+        guard let e = enrolment(for: server) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return readPin(e)
+    }
+
+    private func readPin(_ e: AwayEnrolment) -> AwayPqPin? {
+        guard let data = try? items.get(account: Self.pinAccount),
+              let record = try? JSONDecoder().decode(PinRecord.self, from: data),
+              record.server == e.server, record.owner == Self.owner(of: e) else { return nil }
+        return record.pin
+    }
+
+    /// Pin "this house speaks DAC2" and `commitment`, from a document the
+    /// house signed and this phone verified. Sticky: the commitment of first
+    /// sight stays, another one is refused (``AwaySigned/Failure/commitmentChanged``).
+    /// Only for the server this phone holds keys for. Returns the refusal, or
+    /// nil when it is pinned. A pin the Keychain wouldn't take is logged and
+    /// asked again by the next document.
+    @discardableResult
+    public func pinSeen(commitment: String, server: String) -> AwaySigned.Failure? {
+        guard let e = enrolment(for: server) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        let held = readPin(e) ?? AwayPqPin()
+        let next: AwayPqPin
+        do {
+            next = try held.seeing(commitment: commitment)
+        } catch {
+            return error
+        }
+        writePin(next, for: e)
+        return nil
+    }
+
+    /// A DAC2 handshake with `server`'s house completed: it speaks DAC2, so
+    /// this phone never says DAC1 to it again.
+    public func pinHandshake(server: String) {
+        guard let e = enrolment(for: server) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let held = readPin(e) ?? AwayPqPin()
+        guard !held.speaks else { return }
+        writePin(held.afterHandshake(), for: e)
+    }
+
+    private func writePin(_ pin: AwayPqPin, for e: AwayEnrolment) {
+        guard let data = try? JSONEncoder().encode(PinRecord(server: e.server, owner: Self.owner(of: e), pin: pin)),
+              (try? items.set(data, account: Self.pinAccount)) != nil else {
+            AwayLog.pinNotKept()
+            return
         }
     }
 
@@ -437,8 +521,21 @@ public struct AwayStatus: Equatable, Sendable {
     /// only with this AND `call.listen`'s `"audio": true` (``AwayCallGate``).
     public let calls: Int
 
+    /// The verified status document's `pq_id_commitment` (v2): the house
+    /// speaks DAC2. Nil for a v1 document, an unsigned one or one that
+    /// didn't verify.
+    public let pqCommitment: String?
+
+    /// Why a v2-pinned house's status was refused (``AwaySigned/Failure/downgrade``
+    /// or ``AwaySigned/Failure/commitmentChanged``), when that was why. Settings
+    /// says the house needs updating for the first.
+    public let pqRefusal: AwaySigned.Failure?
+
     public init(house: String, enrolled: Bool, state: String?, secondsLeft: Int? = nil,
-                keys: AwayKeysCheck = .none, calls: Int = 0) {
+                keys: AwayKeysCheck = .none, calls: Int = 0, pqCommitment: String? = nil,
+                pqRefusal: AwaySigned.Failure? = nil) {
+        self.pqCommitment = pqCommitment
+        self.pqRefusal = pqRefusal
         self.house = house
         self.enrolled = enrolled
         self.state = state
@@ -489,8 +586,12 @@ public struct AwayEnrolled: Equatable, Sendable {
     public let state: String?
     /// The answer's `seconds_left` (core-0107), as ``AwayStatus/secondsLeft``.
     public let secondsLeft: Int?
+    /// The signed document's `pq_id_commitment`: the house speaks DAC2 (nil:
+    /// a v1 document). The caller pins it once the enrolment is kept.
+    public let pqCommitment: String?
 
-    public init(enrolment: AwayEnrolment, state: String?, secondsLeft: Int? = nil) {
+    public init(enrolment: AwayEnrolment, state: String?, secondsLeft: Int? = nil, pqCommitment: String? = nil) {
+        self.pqCommitment = pqCommitment
         self.enrolment = enrolment
         self.state = state
         self.secondsLeft = secondsLeft
@@ -701,7 +802,7 @@ public struct AwayEnrolApi: Sendable {
         let enrolment = AwayEnrolment(server: server, torAuthPrivate: tor.privateKey, noisePrivate: noise.privateKey,
                                       onion: doc.onion, port: doc.port, houseNoisePublic: houseKey, proto: doc.proto)
         return AwayEnrolled(enrolment: enrolment, state: object["state"] as? String,
-                            secondsLeft: AwayStatus.secondsLeft(in: object))
+                            secondsLeft: AwayStatus.secondsLeft(in: object), pqCommitment: doc.pqCommitment)
     }
 
     /// A v3 onion address: 56 base32 characters and `.onion`.
@@ -736,7 +837,10 @@ public struct AwayEnrolApi: Sendable {
     /// The house's word on away chat for this phone. With `mine` (the keys
     /// this phone holds for the house), the signed status is checked
     /// (§4): ``AwayStatus/keys`` says whether the house holds exactly those.
-    public func status(mine: AwayEnrolment? = nil) async throws(AwayEnrolRefusal) -> AwayStatus {
+    ///
+    /// `pin` is what this phone pinned about the house's DAC2 (nil: nothing):
+    /// a v1 document from a house pinned as speaking DAC2 is not a pass.
+    public func status(mine: AwayEnrolment? = nil, pin: AwayPqPin? = nil) async throws(AwayEnrolRefusal) -> AwayStatus {
         let nonce = challenge()
         let id = deviceID()
         let answer: Data
@@ -749,32 +853,44 @@ public struct AwayEnrolApi: Sendable {
               let house = object["house"] as? String, let enrolled = object["enrolled"] as? Bool else {
             throw .trouble("the house's answer made no sense")
         }
-        let (keys, calls) = enrolled ? check(object["signed"], mine: mine, id: id, challenge: nonce) : (.none, 0)
+        let checked = enrolled ? check(object["signed"], mine: mine, id: id, challenge: nonce, pin: pin)
+            : StatusCheck(keys: .none, calls: 0, pqCommitment: nil, pqRefusal: nil)
         return AwayStatus(house: house, enrolled: enrolled, state: object["state"] as? String,
-                          secondsLeft: AwayStatus.secondsLeft(in: object), keys: keys, calls: calls)
+                          secondsLeft: AwayStatus.secondsLeft(in: object), keys: checked.keys, calls: checked.calls,
+                          pqCommitment: checked.pqCommitment, pqRefusal: checked.pqRefusal)
+    }
+
+    private struct StatusCheck {
+        let keys: AwayKeysCheck
+        let calls: Int
+        let pqCommitment: String?
+        let pqRefusal: AwaySigned.Failure?
     }
 
     /// What a status's `signed` block proves about `mine`.
-    private func check(_ signed: Any?, mine: AwayEnrolment?, id: String, challenge: String) -> (AwayKeysCheck, Int) {
+    private func check(_ signed: Any?, mine: AwayEnrolment?, id: String, challenge: String, pin: AwayPqPin?) -> StatusCheck {
         guard let mine,
               let noise = try? NoiseKeyPair(privateKey: mine.noisePrivate),
-              let tor = try? NoiseKeyPair(privateKey: mine.torAuthPrivate) else { return (.none, 0) }
+              let tor = try? NoiseKeyPair(privateKey: mine.torAuthPrivate) else { return StatusCheck(keys: .none, calls: 0, pqCommitment: nil, pqRefusal: nil) }
         let doc: AwaySigned.Doc
         do {
             doc = try AwaySigned.verify(signed, context: AwaySigned.statusContext, kind: AwaySigned.statusKind,
-                                        pinned: identity(), challenge: challenge)
+                                        pinned: identity(), challenge: challenge, pin: pin)
         } catch {
             AwayLog.statusNotChecked(error.rawValue)
-            return (.notChecked(error.rawValue), 0)
+            let refusal = (error == .downgrade || error == .commitmentChanged) ? error : nil
+            return StatusCheck(keys: .notChecked(error.rawValue), calls: 0, pqCommitment: nil, pqRefusal: refusal)
         }
         // A document about another device proves nothing about this one.
         guard !id.isEmpty, doc.deviceID == id else {
             AwayLog.statusNotChecked(AwaySigned.Failure.deviceID.rawValue)
-            return (.notChecked(AwaySigned.Failure.deviceID.rawValue), 0)
+            return StatusCheck(keys: .notChecked(AwaySigned.Failure.deviceID.rawValue), calls: 0, pqCommitment: nil,
+                               pqRefusal: nil)
         }
         if AwaySigned.clockFarOff(issuedAt: doc.issuedAt, now: now()) { AwayLog.clockFarOff() }
         let ours = doc.noisePub == AwayKeyCodec.base64url(noise.publicKey)
             && doc.torAuthPub == AwayKeyCodec.base32(tor.publicKey)
-        return ours ? (.ours, doc.calls == 1 ? 1 : 0) : (.notOurs, 0)
+        return StatusCheck(keys: ours ? .ours : .notOurs, calls: ours && doc.calls == 1 ? 1 : 0,
+                           pqCommitment: doc.pqCommitment, pqRefusal: nil)
     }
 }

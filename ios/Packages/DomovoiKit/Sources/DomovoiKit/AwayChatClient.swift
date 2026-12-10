@@ -53,6 +53,12 @@ public actor AwaySession {
     private let clock: AwayClock
     private let handshakeTimeout: Double
     private let closedSink: @Sendable (AwayClosed) -> Void
+    /// What this phone has pinned about the house's DAC2, read at each connect.
+    private let pin: @Sendable () -> AwayPqPin?
+    /// A DAC2 handshake completed (the caller pins the house).
+    private let hybridCompleted: @Sendable () -> Void
+    /// A connection is open; `true` when it is a DAC2 one.
+    private let opened: @Sendable (Bool) -> Void
     /// The previous session's stop (B3): nothing opens before it finished,
     /// so the old session's stop can't reach the engine after this one's
     /// start and kill the new Tor.
@@ -71,8 +77,14 @@ public actor AwaySession {
         clock: AwayClock = .system,
         handshakeTimeout: Double = AwayConnection.handshakeTimeoutSec,
         after: Task<Void, Never>? = nil,
-        closed: @Sendable @escaping (AwayClosed) -> Void = { _ in }
+        closed: @Sendable @escaping (AwayClosed) -> Void = { _ in },
+        pin: @Sendable @escaping () -> AwayPqPin? = { nil },
+        hybridCompleted: @Sendable @escaping () -> Void = {},
+        opened: @Sendable @escaping (Bool) -> Void = { _ in }
     ) {
+        self.pin = pin
+        self.hybridCompleted = hybridCompleted
+        self.opened = opened
         self.after = after
         self.enrolment = enrolment
         self.transport = transport
@@ -98,14 +110,35 @@ public actor AwaySession {
             if stopped { throw AwayClosed.closedHere }
             return connection
         }
-        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after] () throws -> AwayConnection in
+        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after, pin, hybridCompleted, opened] () throws -> AwayConnection in
             await after?.value
             try Task.checkCancellation()
-            let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
-            let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
-                                            housePublicKey: enrolment.houseNoisePublic, version: version, clock: clock)
-            await connection.onClose(closedSink)
-            _ = try await connection.open(timeout: handshakeTimeout)
+            // The preface choice (1.6.0). Pinned: DAC2 only, never DAC1.
+            // Not pinned: DAC2 first, and DAC1 ONLY when the stream closed
+            // before message 2 (``AwayClosed/silent``, which the connection
+            // reports for nothing else). A bad message 2, a timeout or a
+            // failed first message is a failure here, never a fallback.
+            let pinned = pin()?.speaks == true
+            do {
+                let connection = try await Self.attempt(.hybrid, enrolment: enrolment, transport: transport, version: version,
+                                                        clock: clock, timeout: handshakeTimeout,
+                                                        closedSink: closedSink, silentIs: pinned ? .dac2Unanswered : nil)
+                hybridCompleted()
+                opened(true)
+                return connection
+            } catch AwayClosed.silent {
+                // Only an unpinned house gets here (a pinned one's silence
+                // came back as dac2Unanswered).
+                AwayLog.fellBackToClassic()
+            } catch AwayClosed.dac2Unanswered {
+                AwayLog.pinnedHouseSilent()
+                throw AwayClosed.dac2Unanswered
+            }
+            try Task.checkCancellation()
+            let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport, version: version,
+                                                    clock: clock, timeout: handshakeTimeout,
+                                                    closedSink: closedSink, silentIs: nil)
+            opened(false)
             return connection
         }
         opening = task
@@ -118,6 +151,36 @@ public actor AwaySession {
             throw AwayClosed.closedHere
         }
         current = connection
+        return connection
+    }
+
+    /// One handshake attempt on a fresh stream. `silentIs`: for the DAC2
+    /// attempt the session may follow with DAC1 (nil), a closure before
+    /// message 2 isn't reported to the sink (the session decides what it
+    /// was); for a pinned house it is reported as that.
+    private static func attempt(
+        _ preface: AwayPreface, enrolment: AwayEnrolment, transport: any AwayTransport, version: String,
+        clock: AwayClock, timeout: Double, closedSink: @Sendable @escaping (AwayClosed) -> Void,
+        silentIs: AwayClosed?
+    ) async throws -> AwayConnection {
+        let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
+        let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
+                                        housePublicKey: enrolment.houseNoisePublic, version: version, clock: clock,
+                                        preface: preface)
+        let mayFallBack = preface == .hybrid && silentIs == nil
+        await connection.onClose { why in
+            if why == .silent, preface == .hybrid {
+                if mayFallBack { return }
+                if let silentIs { closedSink(silentIs); return }
+            }
+            closedSink(why)
+        }
+        do {
+            _ = try await connection.open(timeout: timeout)
+        } catch AwayClosed.silent where preface == .hybrid {
+            if let silentIs { throw silentIs }
+            throw AwayClosed.silent
+        }
         return connection
     }
 
@@ -395,6 +458,23 @@ enum AwayLog {
     static func setUpRefused(_ code: String) {
         let said = failure(code)
         logger.error("away chat: the enrolment answer was refused (\(said, privacy: .public)); nothing kept")
+    }
+
+    /// The pin couldn't be written (the Keychain refused): the next signed
+    /// document pins again; until then DAC1 isn't ruled out here.
+    static func pinNotKept() {
+        logger.error("away chat: the DAC2 pin couldn't be kept; the next signed document pins again")
+    }
+
+    /// A DAC2 attempt closed before message 2 on a house that isn't pinned:
+    /// the one case that may say DAC1.
+    static func fellBackToClassic() {
+        logger.notice("away chat: the house closed on DAC2 before its answer; trying DAC1 (house not pinned)")
+    }
+
+    /// A pinned house didn't answer DAC2: no DAC1 is ever tried.
+    static func pinnedHouseSilent() {
+        logger.error("away chat: a house pinned to DAC2 didn't answer it; DAC1 is never tried")
     }
 
     /// A status couldn't be checked: not a pass, asked again later.

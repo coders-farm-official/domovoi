@@ -52,6 +52,11 @@ public final class AwayChatController {
     /// Moves whenever ``link`` does, for a view to watch.
     public private(set) var linkEpoch = 0
 
+    /// The open connection is a DAC2 one (hybrid keys). Drives the
+    /// quantum-safe label: shown only while this is true, hidden otherwise
+    /// (never a negative label).
+    public private(set) var hybridLink = false
+
     public private(set) var chatOpen = false
     public private(set) var atHome = true
     public private(set) var active = true
@@ -233,6 +238,14 @@ public final class AwayChatController {
             enrolment: enrolment, transport: transport, version: version, clock: clock, after: lastStop,
             closed: { [weak self] why in
                 Task { @MainActor in self?.connectionClosed(why, server: server, token: token, keys: keys) }
+            },
+            pin: { keys.pqPin(for: server) },
+            hybridCompleted: { keys.pinHandshake(server: server) },
+            opened: { [weak self] hybrid in
+                Task { @MainActor in
+                    guard let self, self.sessionToken == token else { return }
+                    self.hybridLink = hybrid
+                }
             }
         )
         self.session = session
@@ -285,7 +298,7 @@ public final class AwayChatController {
                     self.connect(session, token: token, server: server)
                     return
                 }
-                if error as? AwayClosed == .silent { keys.markRecheck(server) }
+                if error as? AwayClosed == .silent || error as? AwayClosed == .dac2Unanswered { keys.markRecheck(server) }
                 self.phase = .failed(awayFailureLine(error))
             }
         }
@@ -297,7 +310,7 @@ public final class AwayChatController {
         switch error {
         case let closed as AwayClosed:
             if case .bye = closed { return false }
-            return closed != .closedHere && closed != .silent
+            return closed != .closedHere && closed != .silent && closed != .dac2Unanswered
         case let t as AwayTransportError: return t != .notAvailable && t != .stopped
         default: return false
         }
@@ -309,14 +322,15 @@ public final class AwayChatController {
     /// opened again by the next request.
     private func connectionClosed(_ why: AwayClosed, server: String, token: Int, keys: AwayKeyStore) {
         switch why {
-        case .silent, .bye("revoked"), .bye("away_off"):
+        case .silent, .dac2Unanswered, .bye("revoked"), .bye("away_off"):
             keys.markRecheck(server)
         default:
             break
         }
         guard sessionToken == token, session != nil else { return }
+        hybridLink = false
         switch why {
-        case .bye("revoked"), .bye("away_off"), .bye("shutting_down"), .silent:
+        case .bye("revoked"), .bye("away_off"), .bye("shutting_down"), .silent, .dac2Unanswered:
             phase = .failed(AwayStrings.line(for: why))
         default:
             break
@@ -372,6 +386,7 @@ public final class AwayChatController {
         session = nil
         client = nil
         link = nil
+        hybridLink = false
         phase = .off
         let directories = directories
         let keys = keys
@@ -575,6 +590,9 @@ public final class AwayModel {
                 line = AwayStrings.somethingWrong
                 return false
             }
+            // The house's v2 document pins "speaks DAC2" and its commitment
+            // (the keys are new, so any earlier pin went with the old ones).
+            if let commitment = answer.pqCommitment { keys.pinSeen(commitment: commitment, server: enrolment.server) }
             // Ours, signed just now.
             keysChecked = enrolment.server
             // The answer's own state (B1): the first "starting" or
@@ -675,9 +693,12 @@ public final class AwayModel {
         let unchecked = mine != nil && keysChecked != ServerCredentials.normalize(at)
         guard force || keys.needsRecheck(at) || unchecked else { return }
         do {
-            let s = try await api.status(mine: mine)
+            let s = try await api.status(mine: mine, pin: keys.pqPin(for: at))
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
+            if let commitment = s.pqCommitment, let refused = keys.pinSeen(commitment: commitment, server: at) {
+                AwayLog.statusNotChecked(refused.rawValue)
+            }
             keys.clearRecheck()
             if s.enrolled {
                 keys.noteState(s.state, server: at)
@@ -752,6 +773,10 @@ public final class AwayModel {
         case "away_off": return AwayStrings.awayOff
         case "internet_off": return AwayStrings.internetOff
         default:
+            // A house pinned as speaking DAC2 that now answers like an old
+            // one: said plainly, with no way around it.
+            if s.pqRefusal == .downgrade { return AwayStrings.houseNeedsUpdate }
+            if s.pqRefusal == .commitmentChanged { return AwayStrings.houseKeyChanged }
             if !s.enrolled {
                 if maybeLapsed { return AwayStrings.mayNotBeSetUp }
                 return lapsed ? AwayStrings.notSetUpAnyMore : nil
