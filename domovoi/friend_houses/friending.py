@@ -585,32 +585,40 @@ def _caps_soon(friend_id: str, *, delay: float = 0.0) -> None:
 # ─── 5. accepted (house B) ────────────────────────────────────────────────
 
 
-async def on_accepted(event: dict[str, Any]) -> None:
-    """The listener's ``accepted`` event: the house B asked has accepted."""
+async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
+    """The listener's ``accepted`` event: the house B asked has accepted.
+    True when it is settled (made a friend, a repeat, or dropped on
+    purpose, each logged): the listener then sends ACCEPT_OK. An exception
+    means it wasn't, and the accepting house tries again (Testing r26 F2).
+    ``settled`` (async, optional) is awaited once the new friend is
+    committed, before Tor's reconcile, which can take longer than the
+    listener waits for the answer."""
     try:
         statement = fid.AddressStatement.parse(bytes.fromhex(event["statement"]))
         gift = bytes.fromhex(event["reach_private"])
     except (KeyError, ValueError, TypeError):
         log.warning("Friend Houses: a malformed accept event was dropped")
-        return
+        return True
     if statement is None or len(gift) != 32:
-        return
+        log.warning("Friend Houses: an accept with a bad statement or key was dropped")
+        return True
     from domovoi.friend_houses import blocking
 
     if await blocking.is_blocked(statement.house_key):
-        return
+        log.info("Friend Houses: an accept from a blocked house was dropped")
+        return True
     async with _db() as s:
         existing = await store.friend_by_house(s, statement.house_key)
         if existing is not None:
-            return  # a repeat accept (our ACCEPT_OK was lost): already friends
+            return True  # a repeat accept (our ACCEPT_OK was lost): already friends
         row = await store.request_by_house(s, "out", statement.house_key)
         if row is None or row["state"] != "sent" or row["session_key"] != statement.session_key:
             log.info("Friend Houses: an accept that matches no request was dropped")
-            return
+            return True
         name = row["local_name"] or row["their_name"] or "A friend house"
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             log.warning("Friend Houses: an accept naming another friend's address was dropped")
-            return
+            return True
         await store.insert_friend(
             s, id=_new_id("f"), house_key=statement.house_key, session_key=statement.session_key,
             onion_key=statement.onion_key, statement=statement.to_bytes(),
@@ -618,9 +626,12 @@ async def on_accepted(event: dict[str, Any]) -> None:
             reach_private=gift, local_name=name, code=row["code"], added_by="accepted")
         await store.delete_requests_for(s, statement.house_key)  # both directions (R6 FH-11)
         new_id = (await store.friend_by_house(s, statement.house_key)).id
+    if settled is not None:
+        await settled()
     await _new_friend(name)
     await _service().reconcile()
     _caps_soon(new_id)
+    return True
 
 
 # ─── friends ──────────────────────────────────────────────────────────────
@@ -885,6 +896,8 @@ def _unreached(row_id: str) -> None:
     if old is not None and not old.done():
         return
 
+    log.info("Friend Houses: a request or accept will be tried again in %d s", int(QUICK_RETRY_SEC[n]))
+
     async def later() -> None:
         await asyncio.sleep(QUICK_RETRY_SEC[n])
         if _QUICK.get(row_id) is asyncio.current_task():
@@ -941,7 +954,7 @@ async def on_event(event: dict[str, Any]) -> None:
         if kind == "request":
             await on_request(event)
         elif kind == "accepted":
-            await on_accepted(event)
+            await on_accepted(event)  # the service answers these itself (_accept_and_answer)
         elif kind == "invite_closed":
             await on_invite_closed(event)
     except Exception:  # noqa: BLE001 — one bad event never stops the others

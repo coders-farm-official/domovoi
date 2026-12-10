@@ -1438,7 +1438,11 @@ def handle_event(event: dict) -> None:
             house_key, statement = b"", None
         if len(house_key) == 32:
             _event(presence.saw(house_key, statement), "friend-houses-presence")
-    elif kind in ("request", "accepted", "invite_closed"):
+    elif kind == "accepted":
+        # Answered like a message (Testing r26 F2): the listener sends
+        # ACCEPT_OK only once core says the accept is stored.
+        _event(_accept_and_answer(event), "friend-houses-event")
+    elif kind in ("request", "invite_closed"):
         from domovoi.friend_houses import friending
 
         _event(friending.on_event(event), "friend-houses-event")
@@ -1469,6 +1473,31 @@ def handle_event(event: dict) -> None:
                    "friend-houses-flush")
         except ValueError:
             pass
+
+
+async def _accept_and_answer(event: dict) -> None:
+    """An ``accepted`` event: handled, then the listener is told whether to
+    send ACCEPT_OK. Only a failure says no (the accepting house tries
+    again); an accept that is a repeat, or that this house drops on
+    purpose, is answered "stored" so it isn't sent for ever."""
+    from domovoi.friend_houses import friending
+
+    accept_id = str(event.get("id", ""))
+    valid = len(accept_id) == 32 and all(c in "0123456789abcdef" for c in accept_id)
+    answered = False
+
+    async def answer(stored: bool) -> None:
+        nonlocal answered
+        if valid and not answered:
+            answered = True
+            await _answer_listener(f"{'stored' if stored else 'refused'} {accept_id}")
+
+    done = False
+    try:
+        done = await friending.on_accepted(event, settled=lambda: answer(True))
+    except Exception:  # noqa: BLE001 — not acknowledged: the accepting house tries again
+        log.exception("Friend Houses: handling an accept failed")
+    await answer(done)
 
 
 async def _store_and_answer(event: dict, *, share: bool = False, unfriend: bool = False) -> None:
@@ -1624,8 +1653,8 @@ def spawn(coro, name: str) -> asyncio.Task:
 # At most this many listener events are handled at once. Each opens its own
 # database connection (NullPool), so a flood from one house mustn't use up
 # Postgres for the whole core (audit R6 FH-3). One over the limit is
-# dropped: a message isn't acknowledged and is sent again, a request or an
-# accept is retried by the other house, presence is seen next time.
+# dropped: a message or an accept isn't acknowledged and is sent again, a
+# request is retried by the other house, presence is seen next time.
 EVENT_TASKS_MAX = 24
 _EVENT_NAMES = ("friend-houses-presence", "friend-houses-event", "friend-houses-message",
                 "friend-houses-flush")

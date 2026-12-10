@@ -264,7 +264,12 @@ A friend request and an accept that can't reach the other house go again
 after 30 s and 90 s too, before the 5-minute pass (Testing r25: Tor reloads
 or restarts around an accept, and the asking house listed the friendship
 about 5.5 minutes later). A request the other house broke off partway is
-not tried again. Share offers and answers held for a friend whose `CAPS`
+not tried again. The asking house's listener answers an accept's `ACCEPT`
+with `ACCEPT_OK` only once its core says it stored it (a `stored <id>` line
+on the listener's stdin, the id the first 16 bytes of SHA-256 over
+`domovoi-fh-accept `, the accepting house's key and the key it gave), so
+an accept the listener's hourly event cap or the core dropped is tried
+again rather than lost (Testing r26). Share offers and answers held for a friend whose `CAPS`
 hadn't yet said fast transfer go as soon as that `CAPS` is stored, not at
 the next pass (Testing r25: a share made right after a re-friend waited
 5-12 minutes).

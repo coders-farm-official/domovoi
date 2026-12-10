@@ -185,10 +185,11 @@ def _events(capsys) -> list[str]:
     return [json.loads(x)["event"] for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
 
 
-async def test_fh3_a_stream_of_accepts_is_one_event(tmp_path, capsys) -> None:
+async def test_fh3_a_stream_of_accepts_is_one_event(tmp_path, capsys, monkeypatch) -> None:
     # The PoC: a house this one asked opens one session and streams ACCEPT
     # frames; 20,000 reached core as 20,000 tasks. Now: one, and the
     # connection ends.
+    monkeypatch.setattr(fl, "STORE_WAIT_SEC", 0.3)  # nobody answers for core here
     us, our_hello = _house(tmp_path, "us")
     asked, asked_hello = _house(tmp_path, "asked")
     main, pairing, folder, _ = await _listener(tmp_path, us, our_hello)
@@ -203,6 +204,86 @@ async def test_fh3_a_stream_of_accepts_is_one_event(tmp_path, capsys) -> None:
         await asyncio.sleep(0.2)
         await sess.close()
     assert _events(capsys).count("accepted") == 1
+
+
+async def _accept_once(tmp_path, capsys, *, answer: str | None, cap: int | None = None,
+                       monkeypatch=None) -> tuple[list[dict], object]:
+    """A house this one asked delivers its accept; core answers ``answer``
+    (``stored``/``refused``, or nothing). Returns the events and the frame
+    the accepting house got back (None: none before the connection ended)."""
+    if cap is not None:
+        monkeypatch.setattr(fl, "EVENTS_PER_HOUR", cap)
+    monkeypatch.setattr(fl, "STORE_WAIT_SEC", 0.5)
+    us, our_hello = _house(tmp_path, "us")
+    asked, asked_hello = _house(tmp_path, "asked")
+    main, pairing, folder, state = await _listener(tmp_path, us, our_hello)
+    _write_friends(folder, _entry(asked, pending=True))
+    gift = b"\x09" * 32
+    got = None
+    async with main, pairing:
+        sess = await _call(_port(main), asked, asked_hello, fs.Friend(us.house_key, us.session_key))
+        await sess.send(fs.Kind.ACCEPT, gift)
+        if answer is not None:
+            await asyncio.sleep(0.1)
+            state.answer(f"{answer} {fl.accept_event_id(asked.house_key, gift).hex()}")
+        try:
+            got, _ = await sess.recv(timeout=3)
+        except (fs.SessionRefused, ConnectionError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            got = None
+        await sess.close()
+    events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    return [e for e in events if e["event"] == "accepted"], got
+
+
+async def test_r26_f2_accept_ok_only_once_core_stored_the_accept(tmp_path, capsys, monkeypatch) -> None:
+    """Testing r26 F2: ACCEPT_OK went even when core never heard of the
+    accept, and the accepting house dropped its request: lost for good."""
+    events, got = await _accept_once(tmp_path, capsys, answer="stored", monkeypatch=monkeypatch)
+    assert len(events) == 1 and len(events[0]["id"]) == 32 and got is fs.Kind.ACCEPT_OK
+
+
+@pytest.mark.parametrize("answer", ["refused", None], ids=["refused", "no-answer"])
+async def test_r26_f2_no_accept_ok_when_core_refused_or_never_answered(
+        tmp_path, capsys, monkeypatch, answer) -> None:
+    events, got = await _accept_once(tmp_path, capsys, answer=answer, monkeypatch=monkeypatch)
+    assert len(events) == 1 and got is not fs.Kind.ACCEPT_OK
+
+
+async def test_r26_f2_no_accept_ok_past_the_hourly_event_cap(tmp_path, capsys, monkeypatch) -> None:
+    events, got = await _accept_once(tmp_path, capsys, answer=None, cap=0, monkeypatch=monkeypatch)
+    assert events == [] and got is not fs.Kind.ACCEPT_OK
+
+
+async def test_r26_f2_core_answers_an_accept_before_tors_reconcile(monkeypatch) -> None:
+    from domovoi.friend_houses import friending
+
+    lines: list[str] = []
+    order: list[str] = []
+
+    async def answer_listener(line):
+        lines.append(line)
+        order.append("answer")
+
+    async def on_accepted(event, settled=None):
+        await settled()
+        order.append("reconcile")
+        return True
+
+    monkeypatch.setattr(svc, "_answer_listener", answer_listener)
+    monkeypatch.setattr(friending, "on_accepted", on_accepted)
+    await svc._accept_and_answer({"event": "accepted", "id": "ab" * 16})
+    assert lines == ["stored " + "ab" * 16] and order == ["answer", "reconcile"]
+
+    async def broken(event, settled=None):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(friending, "on_accepted", broken)
+    await svc._accept_and_answer({"event": "accepted", "id": "cd" * 16})
+    assert lines[-1] == "refused " + "cd" * 16
+    # An id that isn't 16 bytes of lower-case hex is never echoed to the listener.
+    monkeypatch.setattr(friending, "on_accepted", on_accepted)
+    await svc._accept_and_answer({"event": "accepted", "id": "zz" * 16})
+    assert len(lines) == 2
 
 
 async def test_fh3_im_back_is_once_per_connection_and_capped_per_hour(tmp_path, capsys, monkeypatch) -> None:
@@ -305,7 +386,7 @@ async def test_fh3_core_handles_a_bounded_number_of_events_at_once(monkeypatch) 
 
     monkeypatch.setattr(friending, "on_event", slow)
     for _ in range(svc.EVENT_TASKS_MAX + 50):
-        svc.handle_event({"event": "accepted", "house": "00" * 32})
+        svc.handle_event({"event": "request", "house": "00" * 32})
     await asyncio.sleep(0.05)
     assert len(started) == svc.EVENT_TASKS_MAX
     gate.set()

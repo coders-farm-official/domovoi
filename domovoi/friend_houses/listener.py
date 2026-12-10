@@ -112,6 +112,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -151,6 +152,12 @@ EVENTS_PER_HOUR = 120      # per house: connected / I'm back / accepted (R6 FH-3
 HANDSHAKE_DEADLINE_SEC = 20.0  # preface + handshake, all of it (R6 FH-9)
 PAIRING_DEADLINE_SEC = 90.0    # a whole friend request, round trips over Tor
 STORE_WAIT_SEC = 30.0      # how long a message waits for core to store it
+
+
+def accept_event_id(house_key: bytes, reach_private: bytes) -> bytes:
+    """The id core answers an ``accepted`` event with (``stored <hex>``):
+    16 bytes, from the accepting house and the key it gave."""
+    return hashlib.sha256(b"domovoi-fh-accept\x00" + house_key + reach_private).digest()[:16]
 # A plugin mail waits less than its sender (30 s), so core's "unavailable"
 # reaches the sender before it gives up (L10).
 PLUGIN_STORE_WAIT_SEC = 20.0
@@ -595,10 +602,17 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
             if state.peers().get(caller) != peer:
                 break
             if kind is fs.Kind.ACCEPT:
+                # ACCEPT_OK only once core says it stored the accept (Testing
+                # r26 F2: it went even when the hourly event cap or core's
+                # event pool dropped it, and the accepting house, thinking it
+                # landed, dropped its request: the friendship was lost on
+                # this side). Unanswered, the accepting house tries again.
                 if state.event_allowed(house_key):
+                    accept_id = accept_event_id(house_key, body)
                     emit("accepted", house=house, statement=sess.peer.statement.to_bytes().hex(),
-                         reach_private=body.hex())
-                await sess.send(fs.Kind.ACCEPT_OK)
+                         reach_private=body.hex(), id=accept_id.hex())
+                    if (await state.answer_for(accept_id)).stored:
+                        await sess.send(fs.Kind.ACCEPT_OK)
                 break  # one accept per connection (R6 FH-3)
             elif kind is fs.Kind.BYE:
                 break
