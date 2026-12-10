@@ -148,6 +148,7 @@ inside `DomovoiSetup.exe` under the
 | What | What it's for | Where it comes from | Licence |
 |---|---|---|---|
 | The fast-transfer helper (`domovoi-fh-direct`) | Faster direct connections between friend houses (1.6.0): built from `domovoi/Dockerfile.fh-direct` only while an admin has fast transfer on | Domovoi's own code (MIT) on Node.js, `upnpc` (miniupnpc) and `natpmpc` (libnatpmp) from the Linux distribution, and the JavaScript modules pinned in `domovoi/fh_direct/package-lock.json`, which the release vendors: `udx-native` (Apache-2.0, carrying libudx), `secret-stream` (Apache-2.0), the libsodium bindings (MIT, carrying libsodium under ISC), [libopus](https://opus-codec.org/) 1.5.2 for calls from away, built by Domovoi from xiph's release (pinned by its SHA-256) to plain WebAssembly (`scripts/dev/fh_direct_opus.sh`; no npm package), and about twenty small support modules, each MIT, ISC or Apache-2.0 | Node.js [MIT](https://github.com/nodejs/node/blob/main/LICENSE); miniupnpc and libnatpmp BSD-3-Clause; libopus [BSD-3-Clause](https://github.com/xiph/opus/blob/main/COPYING), with royalty-free patent licences from its contributors; its notice is in the image at `/opt/fh-direct/THIRD_PARTY_NOTICES.txt` (`domovoi/fh_direct/THIRD_PARTY_NOTICES.txt`); the modules as listed. CI checks every licence in the lockfile |
+| The Friend Houses listener (`domovoi-fh-listener`) | Answers friend houses (and phones away) over Tor in its own container, apart from the server (1.5.0; quantum-safe handshakes since 1.6.0) | Domovoi's own code (MIT) on the Linux distribution's Python (Debian trixie-slim, pinned by digest), plus three Python packages pinned by SHA-256 in `domovoi/fh-listener-requirements.txt`: **cryptography** 50.0.2 (its own OpenSSL, which has ML-KEM-768), **cffi** 2.1.0 and **pycparser** 3.0 | Python [PSF-2.0](https://docs.python.org/3/license.html); cryptography Apache-2.0 or BSD-3-Clause (as below); cffi [MIT](https://github.com/python-cffi/cffi/blob/main/LICENSE); pycparser [BSD-3-Clause](https://github.com/eliben/pycparser/blob/main/LICENSE). The licence texts come inside each wheel's `dist-info` |
 | MPD (Music Player Daemon) | Each room's music player: one container per room, built from `domovoi/Dockerfile.mpd`. Rooms in a group hear one room's player | The Linux distribution's own `mpd` package, installed when the server builds the image | [GPL-2.0-or-later](https://github.com/MusicPlayerDaemon/MPD/blob/master/COPYING). It runs as a separate program in its own container; Domovoi talks to it over its network protocol and doesn't include or link it |
 
 ## Plugins
@@ -258,6 +259,22 @@ those voices shaped it; **Synthetic voices only** avoids that.
   licence, which is the MIT licence): the Android app's away chat
   encryption (the Noise handshake's X25519 and ChaCha20-Poly1305). The
   iPhone app uses Apple's CryptoKit for the same.
+- **Calls from away, in both phone apps** (1.6.0): Domovoi's own small
+  connection library `native/domovoi-calls` (MIT), built into
+  `libdomovoi_calls.so` (Android) and `DomovoiCalls.xcframework` (iPhone)
+  as the domovoi-models release `domovoi-calls-1.0.0`; each app's build
+  downloads it and stops on any SHA-256 other than the one the repository
+  records. Built in, each from a pinned git submodule:
+  [libsodium](https://github.com/jedisct1/libsodium) 1.0.21 (ISC),
+  [libopus](https://opus-codec.org/) (BSD-3-Clause, with royalty-free
+  patent licences from its contributors),
+  [libuv](https://github.com/libuv/libuv) 1.51.0 (MIT; its `LICENSE-extra`
+  parts are BSD-2-Clause and ISC) and
+  [libudx](https://github.com/holepunchto/libudx) (Apache-2.0). Their
+  licence texts are in `native/domovoi-calls/THIRD-PARTY-LICENSES.txt`,
+  `android/licences/domovoi-calls/` and
+  `ios/licences/notices/domovoi-calls/`, which the apps' open-source
+  licences screens show.
 - **The dashboard's libraries**, served by the server itself so the
   dashboard makes no outside requests (`web/static/vendor/`): React and
   ReactDOM 18.3.1 (MIT), Babel standalone 7.29.0 (MIT), Lucide 1.22.0
