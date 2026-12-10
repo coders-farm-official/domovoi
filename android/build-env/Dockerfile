@@ -39,13 +39,15 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Acquire::Retries: the snapshot service answers 5xx in bursts (a whole
 # day of them on 2026-12-04); a retry fetches the same pinned files, so
 # nothing about what is installed changes.
+# 20 tries, backing off up to 30 s between them: on 2026-12-09/10 each try
+# lost a few different files to 503s, and 5 quick tries weren't enough.
 RUN set -eu; \
-    apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update -qq; \
-    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends ca-certificates >/dev/null; \
+    apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 -o APT::Update::Error-Mode=any update -qq; \
+    apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 install -y -qq --no-install-recommends ca-certificates >/dev/null; \
     sed -i -E "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/20261030T000000Z/#" \
       /etc/apt/sources.list.d/ubuntu.sources; \
-    apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update -qq; \
-    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends \
+    apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 -o APT::Update::Error-Mode=any update -qq; \
+    apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 install -y -qq --no-install-recommends \
       curl=8.5.0-2ubuntu10.16 \
       unzip=6.0-28ubuntu4.1 \
       git=1:2.43.0-1ubuntu7.4 \
