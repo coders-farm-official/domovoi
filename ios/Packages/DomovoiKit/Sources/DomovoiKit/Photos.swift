@@ -639,6 +639,31 @@ public enum PhotosRules {
         }
     }
 
+    /// Why a look at a photo or video stopped, in words (the runner's
+    /// codes: `domovoi/media_understanding/runner.py`, `photos.py`,
+    /// `videos.py`, `faces.py`), for the "State" line; nil for a code that
+    /// says nothing the state doesn't (`media-failed` is "couldn’t be read"
+    /// already) or one this build doesn't know: a code is never shown as it
+    /// is (Testing). Android's `errorWords`, word for word.
+    public static func errorWords(_ code: String?) -> String? {
+        switch code {
+        case "media-interrupted": return "it was interrupted"
+        case "media-missing": return "the file wasn’t there"
+        case "ai-off": return "AI is off"
+        case "photo-unreadable", "video-unreadable", "faces-photo-unreadable": return "the file couldn’t be opened"
+        case "photo-too-large", "faces-photo-too-large", "video-too-big": return "it’s too large"
+        case "vision-model-missing": return "the picture model isn’t installed"
+        case "vision-model-not-local": return "the picture model isn’t on this server"
+        case "video-no-tools": return "the video tools aren’t installed"
+        case "video-no-picture": return "the video has no picture"
+        case "video-format-unsupported", "faces-format-unsupported": return "its format can’t be read"
+        case "stt-off": return "speech to text is off"
+        case "faces-off": return "faces are off"
+        case "faces-models-missing": return "the faces model isn’t installed"
+        default: return nil
+        }
+    }
+
     public static let mightBeWrongOne = "A description is a computer’s guess at what a picture shows, and is sometimes wrong."
     public static let settingsWhere = "Settings → Chat & AI → Photos and videos, on the dashboard"
     public static let searchHint = "dog at the beach, christmas 2023, snow last winter"

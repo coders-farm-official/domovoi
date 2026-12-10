@@ -158,14 +158,23 @@ struct FileRowView: View {
                 // only such sentence left: `tooBigToSave` used to sit beside
                 // it and there is no ceiling to say any more.
                 // The received badge (1.6.0): who sent it, and its program
-                // flag. Another house's name, so verbatim.
-                if let received = entry.receivedLine {
-                    Text(verbatim: received)
+                // flag on its own line, in bold, wrapping rather than cut
+                // off. Another house's name, so verbatim.
+                if let from = entry.receivedFrom {
+                    Text(verbatim: from)
                         .font(.caption)
                         .foregroundStyle(Color.brandInk)
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.leading)
                         .accessibilityIdentifier("files.received")
+                    if let flag = entry.receivedFlag {
+                        Text(verbatim: flag)
+                            .font(.caption.bold())
+                            .foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                            .accessibilityIdentifier("files.received.flag")
+                    }
                 }
                 if case .pdfFirst(let said) = printOffer {
                     Text(said)

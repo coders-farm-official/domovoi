@@ -108,7 +108,11 @@ struct FhShareCard: View {
                 FhMutedLine(text: FhShareWords.moved(p.done, p.of, files: share.files))
             }
             if share.files, share.incoming, share.canAnswer {
-                FhShareFilesDetail(shares: shares, id: share.id)
+                FhShareFilesDetail(shares: shares, share: share, items: true)
+            } else if share.files, share.incoming, share.state == "done" {
+                // The arrival line says Documents; what Files lists under
+                // Other is said beside it.
+                FhShareFilesDetail(shares: shares, share: share, items: false)
             }
             if let note = share.note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 FhMutedLine(text: FhShareWords.note(note))
@@ -219,30 +223,46 @@ struct FhShareCard: View {
     }
 }
 
-/// A files offer's items with their flags, where they land, the free space
-/// after, and who is responsible (read once, when the card shows).
+/// A files offer's items, each with its plain kind and its flag in bold,
+/// where they land (and which of them Files lists under Other), the free
+/// space after, and who is responsible (read once, when the card shows).
+/// For an arrival, only the Other line.
 struct FhShareFilesDetail: View {
 
     let shares: FhSharesModel
-    let id: String
+    let share: FhShare
+    /// The offer's whole detail; false: an arrival's Other line only.
+    let items: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            switch shares.details[id] {
+            switch shares.details[share.id] {
             case nil:
-                FhLoading()
+                if items { FhLoading() }
             case .problem(let text)?:
-                FhProblemLine(text: text)
+                if items { FhProblemLine(text: text) }
             case .ok(let d)?:
-                ForEach(Array(d.items.enumerated()), id: \.offset) { _, item in
-                    FhPlainText(text: FhShareWords.item(item), font: .footnote)
-                        .accessibilityIdentifier("fh.share.item")
+                if items {
+                    ForEach(Array(d.items.enumerated()), id: \.offset) { _, item in
+                        FhPlainText(text: FhShareWords.item(item), font: .footnote)
+                            .accessibilityIdentifier("fh.share.item")
+                        if let flag = FhShareWords.itemFlag(item) {
+                            FhPlainText(text: flag, font: .footnote, weight: .bold)
+                                .accessibilityIdentifier("fh.share.item.flag")
+                        }
+                    }
+                    if let line = d.savedTo { FhMutedLine(text: line) }
                 }
-                if let line = d.savedTo { FhMutedLine(text: line) }
-                if let line = d.freeAfter { FhMutedLine(text: line) }
-                if let line = d.checks { FhMutedLine(text: line) }
+                if let line = FhShareWords.otherLine(d.items, friend: share.friendName) {
+                    FhMutedLine(text: line)
+                        .accessibilityIdentifier("fh.share.other")
+                }
+                if items {
+                    if let line = d.freeAfter { FhMutedLine(text: line) }
+                    if let line = d.checks { FhMutedLine(text: line) }
+                }
             }
         }
-        .task(id: id) { await shares.loadDetail(id) }
+        .task(id: share.id) { await shares.loadDetail(share.id) }
     }
 }

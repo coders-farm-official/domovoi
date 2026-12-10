@@ -104,10 +104,18 @@ public struct FileLibrary: Equatable, Sendable, Decodable, Identifiable {
     /// file can be **imported from**.
     public var isRemovable: Bool { kind == "removable" }
 
-    /// The line under a library's name in the picker: `"core · read-only"`.
-    /// `FilesScreen.kt:1010`.
+    /// The line under a library's name in the picker: what kind of library
+    /// it is, where that says something ("removable drive", "from a
+    /// plugin"; nothing for the house's own), and "read-only". Never the
+    /// bare `kind` code ("core" under every library, Testing). `""` draws
+    /// no line. Android's `libraryNote`.
     public var pickerDetail: String {
-        kind + (editable ? "" : " · read-only")
+        let what: String? = switch kind {
+        case "removable": "removable drive"
+        case "plugin": "from a plugin"
+        default: nil
+        }
+        return [what, editable ? nil : "read-only"].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -263,6 +271,19 @@ public struct FileEntry: PagedRow, Equatable, Identifiable {
         flagText = (try? values.decodeIfPresent(String.self, forKey: .flagText)).flatMap { $0 }
         flag = (try? values.decodeIfPresent(String.self, forKey: .flag)).flatMap { $0 }
             .flatMap { $0.isEmpty || $0 == "none" ? nil : $0 }
+    }
+
+    /// The received badge's first line, "From The Smiths", or nil for a
+    /// file of this house's own.
+    public var receivedFrom: String? {
+        fromFriend.map(FileStrings.fromFriend)
+    }
+
+    /// The program flag's line under it (drawn in bold), or nil.
+    public var receivedFlag: String? {
+        guard fromFriend != nil, let flag = flagText?.trimmingCharacters(in: .whitespacesAndNewlines), !flag.isEmpty
+        else { return nil }
+        return flag
     }
 
     /// A file received from a friend house (the received mark). The house

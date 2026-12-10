@@ -294,21 +294,39 @@ public struct FhShareEvent: Equatable, Sendable, Decodable {
     public let kind: String
     public let id: String
     public let text: String
+    /// The friend it is from: their alert level decides what a notification
+    /// may say, as for a message.
+    public let friendId: String?
+    /// What this house calls them.
+    public let friendName: String?
+    /// `photos` or `files`.
+    public let purpose: String?
 
-    public init(kind: String, id: String, text: String) {
+    public init(kind: String, id: String, text: String, friendId: String? = nil, friendName: String? = nil,
+                purpose: String? = nil) {
         self.kind = kind
         self.id = id
         self.text = text
+        self.friendId = friendId
+        self.friendName = friendName
+        self.purpose = purpose
     }
 
-    enum CodingKeys: String, CodingKey { case kind, id, text }
+    enum CodingKeys: String, CodingKey {
+        case kind, id, text, purpose, friendId = "friend_id", friendName = "friend_name"
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = c.fhOptional(String.self, .kind) ?? ""
         id = c.fhOptional(String.self, .id) ?? ""
         text = c.fhOptional(String.self, .text) ?? ""
+        friendId = c.fhOptional(String.self, .friendId)
+        friendName = c.fhOptional(String.self, .friendName)
+        purpose = c.fhOptional(String.self, .purpose)
     }
+
+    public var arrived: Bool { kind == "share_arrived" }
 
     /// What the alerts remember it by: the kind's letter and the id, so an
     /// offer that later arrives is news twice.
@@ -458,9 +476,15 @@ struct FhPhotoSendBody: Encodable {
 
 extension FriendHousesApi {
 
-    /// Shares in and out, newest first.
-    public func shares(server: String? = nil) async throws -> [FhShare] {
-        let data = try await client.raw(method: "GET", path: FhPaths.shares, onlyTo: server)
+    /// Shares in and out, newest first; only `friendId`'s when given (a
+    /// friend's conversation).
+    public func shares(server: String? = nil, friendId: String? = nil) async throws -> [FhShare] {
+        var path = FhPaths.shares
+        if let friendId {
+            guard FhPaths.isFriendId(friendId) else { throw FhRefusal.notAFriendId }
+            path += "?friend_id=\(friendId)"
+        }
+        let data = try await client.raw(method: "GET", path: path, onlyTo: server)
         return try DomovoiClient.decode(data, as: FhSharesBody.self).shares
     }
 
@@ -546,6 +570,8 @@ public enum FhShareWords {
     public static let sub = "Photos and files between this house and friend houses, over fast transfer."
     public static let waitingHeading = "waiting for an answer"
     public static let inAndOutHeading = "in and out"
+    /// Above a friend's share cards in their conversation.
+    public static let inConversationHeading = "shares"
     public static let none = "nothing shared yet"
     public static let accept = "Accept"
     public static let decline = "Decline"
@@ -563,12 +589,33 @@ public enum FhShareWords {
     /// Where an album that arrived is: Photos, Albums.
     public static let openPhotos = "open Photos"
 
-    /// "From The Smiths · Camping" or "To The Smiths".
+    /// An album's name without a leading "From <friend>" (the name this
+    /// house gives an arrived album: "From The Smiths" or "From The Smiths:
+    /// Beach"), so a line that already says who it is from doesn't say it
+    /// twice: "" when nothing else is left, the name itself when it doesn't
+    /// start so. Android's `albumTail`.
+    public static func albumTail(_ albumName: String, friend: String?) -> String {
+        let name = albumName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let head = "From \(FhWords.friendName(friend))"
+        guard name.lowercased().hasPrefix(head.lowercased()) else { return name }
+        let rest = name.dropFirst(head.count)
+        // "From The Smiths: Beach" / "From The Smiths · Beach", never
+        // "From The Smithsons".
+        if let first = rest.first, first.isLetter || first.isNumber { return name }
+        let marks = CharacterSet(charactersIn: ":\u{00B7}-\u{2013}\u{2014} ")
+        return String(String.UnicodeScalarView(rest.unicodeScalars.drop(while: { marks.contains($0) })))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// "From The Smiths · Camping" or "To The Smiths"; an arrived album
+    /// named "From The Smiths" says it once, "From The Smiths: Beach" reads
+    /// "From The Smiths · Beach" (Testing).
     public static func heading(_ s: FhShare) -> String {
         let who = FhWords.friendName(s.friendName)
         let head = s.incoming ? "From \(who)" : "To \(who)"
-        guard let album = s.albumName, !fhBlank(album) else { return head }
-        return "\(head) \u{00B7} \(album)"
+        guard let raw = s.albumName, !fhBlank(raw) else { return head }
+        let album = s.incoming ? albumTail(raw, friend: s.friendName) : raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return album.isEmpty ? head : "\(head) \u{00B7} \(album)"
     }
 
     /// The note the sender wrote, in quotes.
@@ -579,17 +626,97 @@ public enum FhShareWords {
         "\(done) of \(of) \(files ? (of == 1 ? "file" : "files") : (of == 1 ? "photo" : "photos")) moved"
     }
 
-    /// A files offer's item: "report.pdf · pdf · 1.2 MB · flag".
+    /// A files offer's item: "run.sh · script · 2 KB", a plain kind
+    /// (``fhPlainKind(name:type:)``), never a MIME type. Its flag is its own
+    /// line, in bold (``itemFlag(_:)``). Android's `fileLine`.
     public static func item(_ i: FhShareItem) -> String {
-        var parts = [i.name]
-        if let type = i.type, !fhBlank(type) { parts.append(type) }
-        if let size = i.size { parts.append(fhShareSize(size)) }
-        if let flag = i.flagText, !fhBlank(flag) { parts.append(flag) }
-        return parts.joined(separator: " \u{00B7} ")
+        [i.name, fhPlainKind(name: i.name, type: i.type), i.size.map(fhShareSize)].compactMap { $0 }
+            .joined(separator: " \u{00B7} ")
+    }
+
+    /// An item's flag ("Program: only open it if you expected it"), or nil.
+    public static func itemFlag(_ i: FhShareItem) -> String? {
+        guard let flag = i.flagText?.trimmingCharacters(in: .whitespacesAndNewlines), !flag.isEmpty else { return nil }
+        return flag
+    }
+
+    /// Where Files lists what isn't a document (Testing W-2). The server
+    /// puts every received file in the shared Documents folder (its "Saved
+    /// to: Documents → From <friend>"), and Files shows only documents in
+    /// Documents: a picture, a program or an archive there is listed in
+    /// Other, in the same "From <friend>" folder. Nil when every file is a
+    /// document (``FileKinds/isDocument(_:)``, the server's list). Android's
+    /// `otherLine`, word for word.
+    public static func otherLine(_ items: [FhShareItem], friend: String?) -> String? {
+        let names = items.map(\.name)
+        let others = names.filter { !FileKinds.isDocument($0) }
+        guard !others.isEmpty else { return nil }
+        let place = "Other \u{2192} From \(FhWords.friendName(friend))"
+        if others.count == names.count {
+            return "In Files, \(others.count == 1 ? "it is" : "they are") in \(place)."
+        }
+        return "In Files, what isn\u{2019}t a document is in \(place)."
     }
 
     /// The chip's words with the count of shares to look at.
     public static func tabLabel(_ count: Int) -> String { count > 0 ? "\(tab) \(count)" : tab }
+}
+
+private let fhPictureExts: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "avif", "ico", "svg", "raw", "dng"]
+private let fhVideoExts: Set<String> = ["mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "3gp"]
+private let fhAudioExts: Set<String> = ["mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "wav", "wma"]
+private let fhSheetExts: Set<String> = ["xlsx", "xls", "xlsm", "ods", "csv", "tsv", "numbers"]
+private let fhDocExts: Set<String> = ["docx", "doc", "odt", "rtf", "pages"]
+private let fhSlidesExts: Set<String> = ["pptx", "ppt", "odp", "key"]
+private let fhWebExts: Set<String> = ["html", "htm"]
+private let fhScriptExts: Set<String> = ["sh", "bash", "zsh", "ps1", "bat", "cmd", "vbs", "py", "js", "jsx", "ts", "tsx", "rb", "pl", "php"]
+private let fhProgramExts: Set<String> = ["exe", "msi", "apk", "aab", "dmg", "pkg", "app", "deb", "rpm", "appimage", "jar", "com", "scr", "dll", "so", "bin", "elf"]
+private let fhArchiveExts: Set<String> = ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso"]
+private let fhTextExts: Set<String> = ["txt", "md", "rst", "log", "json", "yaml", "yml", "ini", "toml", "conf", "cfg", "xml", "css", "sql", "c", "h", "cpp", "java", "go", "rs", "kt", "swift"]
+
+/// A file's kind in plain words, for a files offer (Testing: "text/x-sh"
+/// was shown as it came): picture, video, audio, PDF, document,
+/// spreadsheet, slides, web page, script, program, archive, text, or file.
+/// By the name's extension first, then the server's MIME `type`; never the
+/// MIME type itself. Android's `fhPlainKind`, word for word.
+public func fhPlainKind(name: String, type: String?) -> String {
+    let dot = name.lastIndex(of: ".")
+    var ext = ""
+    if let dot, dot != name.startIndex, name.index(after: dot) != name.endIndex {
+        ext = String(name[name.index(after: dot)...]).lowercased()
+    }
+    switch ext {
+    case _ where fhPictureExts.contains(ext): return "picture"
+    case _ where fhVideoExts.contains(ext): return "video"
+    case _ where fhAudioExts.contains(ext): return "audio"
+    case "pdf": return "PDF"
+    case _ where fhSheetExts.contains(ext): return "spreadsheet"
+    case _ where fhDocExts.contains(ext): return "document"
+    case _ where fhSlidesExts.contains(ext): return "slides"
+    case _ where fhWebExts.contains(ext): return "web page"
+    case _ where fhScriptExts.contains(ext): return "script"
+    case _ where fhProgramExts.contains(ext): return "program"
+    case _ where fhArchiveExts.contains(ext): return "archive"
+    case _ where fhTextExts.contains(ext): return "text"
+    default: break
+    }
+    let mime = (type ?? "").lowercased().split(separator: ";", omittingEmptySubsequences: false).first
+        .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+    func has(_ words: String...) -> Bool { words.contains { mime.contains($0) } }
+    if mime.hasPrefix("image/") { return "picture" }
+    if mime.hasPrefix("video/") { return "video" }
+    if mime.hasPrefix("audio/") { return "audio" }
+    if mime == "application/pdf" { return "PDF" }
+    if has("spreadsheet", "excel") || mime == "text/csv" { return "spreadsheet" }
+    if has("presentation", "powerpoint") { return "slides" }
+    if has("wordprocessing", "msword") || mime == "application/rtf" { return "document" }
+    if mime == "text/html" { return "web page" }
+    if has("x-sh", "shellscript", "python", "javascript", "x-bat", "powershell") { return "script" }
+    if has("executable", "x-msdownload", "x-msi", "android.package", "x-apple-diskimage", "x-mach", "x-elf",
+           "java-archive") { return "program" }
+    if has("zip", "x-7z", "x-rar", "x-tar", "gzip", "x-xz", "x-bzip") { return "archive" }
+    if mime.hasPrefix("text/") { return "text" }
+    return "file"
 }
 
 /// A size the dashboard's way (`fhShareSize`).
@@ -638,10 +765,13 @@ public final class FhSharesModel {
     @ObservationIgnored private var seenKey: String?
     private let api: FriendHousesApi
     private let active: @MainActor () -> String
+    /// One friend's shares only (their conversation), or nil for all.
+    public let friendId: String?
 
-    public init(api: FriendHousesApi, active: @MainActor @escaping () -> String) {
+    public init(api: FriendHousesApi, active: @MainActor @escaping () -> String, friendId: String? = nil) {
         self.api = api
         self.active = active
+        self.friendId = friendId
     }
 
     private func still(_ asked: String) -> Bool {
@@ -651,6 +781,15 @@ public final class FhSharesModel {
     /// Offers first, then everything else, in the server's order.
     public var waiting: [FhShare] { list?.value?.filter(\.canAnswer) ?? [] }
     public var rest: [FhShare] { list?.value?.filter { !$0.canAnswer } ?? [] }
+
+    /// The cards a friend's conversation shows (the web's
+    /// `FhShareOffersFor`): that friend's shares that wait for an answer,
+    /// are still moving, or arrived and nobody has looked yet, in the
+    /// server's order. The rest stay in the Shares tab.
+    public func forFriend(_ friendId: String?) -> [FhShare] {
+        guard let friendId, !friendId.isEmpty else { return [] }
+        return (list?.value ?? []).filter { s in s.friendId == friendId && (s.canAnswer || s.live || s.new) }
+    }
 
     /// The phone moved house: nothing of the last one stays.
     public func reset() {
@@ -665,28 +804,35 @@ public final class FhSharesModel {
 
     /// Read the list for `asked`; `look`: the person is looking at it now,
     /// so arrivals shown as new are seen.
-    public func read(_ asked: String, look: Bool) async {
+    /// True when arrivals were marked seen (the badge can read again).
+    @discardableResult
+    public func read(_ asked: String, look: Bool) async -> Bool {
         let api = self.api
-        let next = await fhRead("load shares") { try await api.shares(server: asked) }
-        guard still(asked) else { return }
+        let friend = friendId
+        let next = await fhRead("load shares") { try await api.shares(server: asked, friendId: friend) }
+        guard still(asked) else { return false }
         list = next
         server = asked
-        if look { await markSeen() }
+        return look ? await markSeen() : false
     }
 
     /// The arrivals shown as new were seen: once per set of them (the
     /// dashboard's `useFhShareSeen`). A failure is quiet; the next read tries
     /// again.
-    public func markSeen() async {
-        guard let asked = server, still(asked) else { return }
+    /// True when it told the server (the badge can read again).
+    @discardableResult
+    public func markSeen() async -> Bool {
+        guard let asked = server, still(asked) else { return false }
         let ids = (list?.value ?? []).filter { $0.new && $0.incoming }.map(\.id).sorted()
         let key = ids.joined(separator: ",")
-        guard !ids.isEmpty, key != seenKey else { return }
+        guard !ids.isEmpty, key != seenKey else { return false }
         seenKey = key
         do {
             try await api.sharesSeen(ids, server: asked)
+            return true
         } catch {
             if still(asked) { seenKey = nil }
+            return false
         }
     }
 
