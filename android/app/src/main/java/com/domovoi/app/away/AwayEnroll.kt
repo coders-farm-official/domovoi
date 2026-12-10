@@ -43,6 +43,10 @@ interface AwayKeyBook {
      *  with another; the callers check that first). */
     fun rememberAwayPin(server: String, pin: AwayPin): Boolean
 
+    /** Forget the pin: a fresh enrolment at home starts it over (every wipe
+     *  of the enrolment does too, in the real book). */
+    fun clearAwayPin(server: String)
+
     /** Keep [e] for [server] (null: wipe it). True once it is on disk. */
     fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean
 
@@ -278,7 +282,7 @@ object AwayEnroll {
             val code = codeOf(e.body)
             return EnrollResult.Refused(e.status, code, refusalLine(e.status, code))
         } ?: return EnrollResult.Refused(200, null, AwayText.WRONG)
-        val (e, unsafe, learned) = checkEnrolment(answer, keys, trust, challenge, clock() / 1000, log, book.awayPinFor(server))
+        val (e, unsafe, learned) = checkEnrolment(answer, keys, trust, challenge, clock() / 1000, log, null)
         if (e == null) {
             val why = unsafe ?: Unsafe("unknown")
             log("away chat: the house's enrolment answer was refused (${why.code}); nothing kept")
@@ -297,7 +301,11 @@ object AwayEnroll {
             }
             return EnrollResult.Refused(200, "storage", AwayText.WRONG)
         }
-        // After the keys are kept (a wipe in flight kept nothing, and no pin).
+        // A fresh enrolment at home starts the pin over (an admin's new
+        // commitment is a legitimate change, as pairing again would be); what
+        // its verified document says is pinned. Away and status checks keep
+        // refusing a downgrade or a changed commitment.
+        book.clearAwayPin(server)
         if (learned != null && !book.rememberAwayPin(server, learned)) log("away chat: the DAC2 pin couldn't be kept")
         return EnrollResult.Ok(e, secondsLeftOf(answer))
     }

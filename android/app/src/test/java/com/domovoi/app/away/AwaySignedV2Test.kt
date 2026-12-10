@@ -121,32 +121,39 @@ class AwaySignedV2Test {
         assertNull(book.pins[server])
     }
 
-    @Test fun aPinnedHouseThatSignsV1IsRefusedWithTheNeedsUpdateLineAndNothingIsKept() {
+    @Test fun aFreshEnrolmentAtHomeStartsThePinOver() {
+        // A pinned phone enrolling again: a v1 document is a fresh start (the pin goes) ...
         val book = AwayEnrollTest.Book().also { it.pins[server] = AwayPin(commit) }
-        val r = enrol(book, false) as EnrollResult.Refused
-        assertEquals("pq_downgrade", r.code)
-        assertEquals(AwayText.HOUSE_NEEDS_UPDATE, r.line)
-        assertTrue(book.map.isEmpty())
-        assertEquals("no override: the pin stays", AwayPin(commit), book.pins[server])
+        assertTrue(enrol(book, false) is EnrollResult.Ok)
+        assertNull(book.pins[server])
     }
 
-    @Test fun aDifferentCommitmentIsRefusedAndTheOldOneStays() {
+    @Test fun aReenrolmentWithANewCommitmentIsAccepted() {
+        // ... and an admin's new commitment is accepted and pinned.
         val book = AwayEnrollTest.Book().also { it.pins[server] = AwayPin(commit) }
-        val r = enrol(book, true, otherCommit) as EnrollResult.Refused
-        assertEquals("pq_commitment", r.code)
-        assertTrue(book.map.isEmpty())
-        assertEquals(AwayPin(commit), book.pins[server])
+        assertTrue(enrol(book, true, otherCommit) is EnrollResult.Ok)
+        assertEquals(AwayPin(otherCommit), book.pins[server])
     }
 
-    @Test fun enrollingAgainKeepsThePinAndAHandshakeOnlyPinTakesTheFirstCommitment() {
-        val book = AwayEnrollTest.Book().also { it.pins[server] = AwayPin(null) }
+    @Test fun theEnrolmentCheckItselfStillRefusesADowngradeOrAChangeWhenGivenAPin() {
+        val keys = AwayKeyPairs.generate()
+        val answer = JsonObject(Json.parseToJsonElement(house.also { it.proto = 1 }.enrollAnswer(
+            JsonObject(mapOf("noise_pub" to JsonPrimitive(keys.noisePub), "tor_auth_pub" to JsonPrimitive(keys.torAuthPub), "challenge" to JsonPrimitive(challenge))),
+            SignedHouse.DEVICE,
+        )).let { it as JsonObject })
+        val r = AwayEnroll.checkEnrolment(answer, keys, trust, challenge, System.currentTimeMillis() / 1000, {}, kept = AwayPin(commit))
+        assertEquals("pq_downgrade", r.unsafe!!.code)
+        assertTrue(r.unsafe!!.houseNeedsUpdate)
+    }
+
+    @Test fun chatOffThenOnResetsThePin() {
+        val book = AwayEnrollTest.Book()
         assertTrue(enrol(book, true) is EnrollResult.Ok)
         assertEquals(AwayPin(commit), book.pins[server])
-        // Turning chat from away off and on again is not pairing again.
         runBlocking { AwayEnroll.unenroll(Http { _, _, _ -> """{"ok":true}""" }, book, server) }
-        assertEquals(AwayPin(commit), book.pins[server])
-        assertTrue(enrol(book, true) is EnrollResult.Ok)
-        assertEquals(AwayPin(commit), book.pins[server])
+        assertNull("a wipe resets the pin", book.pins[server])
+        assertTrue(enrol(book, true, otherCommit) is EnrollResult.Ok)
+        assertEquals(AwayPin(otherCommit), book.pins[server])
     }
 
     private fun statusAnswer(keys: AwayKeyPairs, c: String, v2Doc: Boolean, commitment: String = commit, proto: Int = if (v2Doc) 2 else 1): String {

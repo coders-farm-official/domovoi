@@ -1317,6 +1317,15 @@ class Prefs(
     }
 
     @Synchronized
+    override fun clearAwayPin(server: String) {
+        val clean = ServerCredentials.normalize(server)
+        if (clean !in _awayPins.value) return
+        val next = ServerCredentials.withOwner(_awayPins.value, clean, null)
+        _awayPins.value = next
+        scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+    }
+
+    @Synchronized
     override fun rememberAwayPin(server: String, pin: com.domovoi.app.away.AwayPin): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return false
@@ -1350,6 +1359,8 @@ class Prefs(
     override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (e == null) awayWipes++
+        // Any wipe of the enrolment (chat off, unpair, ...) resets the DAC2 pin.
+        if (e == null) clearAwayPin(clean)
         if (clean.isBlank()) return false
         val gone = if (e == null) awayEnrolmentFor(clean) else null
         // An enrolment that lands after the token went (an unpair, a forget)
