@@ -165,9 +165,28 @@ signature, before it runs it.
    models, less without them); **Stop Setup** stops waiting, and after four hours Setup asks
    whether to keep waiting. When `provision.sh` asks for a restart of the
    distro, the service does it and runs the script once more to confirm.
-   If you stop Setup and don't remove what it did, the service is set to
-   Manual and left stopped, so it doesn't carry on at every boot; running
-   Setup again picks up where it stopped.
+   If a first install stops or fails, Setup asks whether to remove what it
+   changed so far; **No**, keep it, is the default. Kept, the service is
+   set to Manual and left stopped, so it doesn't carry on at every boot;
+   running Setup again picks up where it stopped. (Data brought back from
+   the last install is never offered for removal.)
+
+   **Run again over an existing Domovoi** (a repair or an upgrade by hand,
+   such as after a Windows update that didn't finish), a failure never
+   offers to remove anything and never parks the service: your Domovoi
+   and its data (the database, settings and the house's identity) are
+   kept as they were, and Setup puts DomovoiHost back as it found it: if
+   it was running, back to Automatic and started again; if it was
+   stopped, left stopped with its start type (stopped and Manual, as a
+   half-finished install that was kept, stays Manual, so it doesn't carry
+   on at every boot). Not when Windows is about to restart: nothing
+   changed it yet, and it starts by itself after the restart, as the
+   Preparing page says. The last page says what failed
+   and has **Copy logs**; run Setup again to carry on. Setup decides
+   this before it changes anything, from the helper's `existing-house`:
+   the distro's disk in `C:\ProgramData\Domovoi\distro`, or DomovoiHost's
+   record of an import or a finished setup (`host-state.json`). A first
+   install that carries on after a restart is still a first install.
 
    **The ports are checked again** where it matters: the downloads take
    most of the install, and a program can take a port meanwhile (a Docker
@@ -216,6 +235,33 @@ signature, before it runs it.
    fetch it, or that you can upload it in Settings. Domovoi's icon appears
    beside the clock for the account that ran Setup, and starts at every
    account's sign-in from then on ([The tray icon](#the-tray-icon)).
+
+**A silent install** (`/VERYSILENT` or `/SILENT`, usually with
+`/SUPPRESSMSGBOXES`) needs the internet answer on its command line:
+`/internet=always`, `/internet=sometimes` or `/internet=never` (without
+it, Setup stops at that question and its log says so). `/ai=`,
+`/mediaroot=` and `/kit=` work the same way. `/DIR=` is refused:
+Domovoi always installs in `C:\Program Files\Domovoi`, which only
+administrators can change (a folder elsewhere, such as one at a drive's
+root, may belong to someone else), and Setup stops before changing
+anything; so does a Setup run over a Domovoi installed elsewhere. When Windows has to restart
+partway, Setup comes back the way it was started: the switches above,
+`/SUPPRESSMSGBOXES`, `/NORESTART`, `/NOCANCEL` and `/LOG` carry over (a
+`/LOG=file` log goes on in `file-resume.log` beside it, written by the
+elevated Setup after the restart, so point `/LOG=` only at a folder that
+only administrators can change, such as one under `C:\Program Files` or an
+administrator's own profile, never `C:\Users\Public` or a folder at a
+drive's root; Windows runs the
+entry only up to 260 characters, so a long one logs to
+`C:\Program Files\Domovoi\setup-logs\resume.log` (administrators
+only; it goes with the program, also when Setup removes what it did)
+instead, or not at all;
+a command that still doesn't fit stops Setup before the restart, saying
+so. The tray's update comes back as the update it was, without running
+its Linux part a second time). With message
+boxes suppressed, every question takes its safe answer: a step that
+failed stops Setup (as **Stop Setup** would), a check that failed
+cancels, and a failed first install keeps what it did.
 
 ## Installing without internet
 
@@ -316,7 +362,7 @@ from the internet, if the house allows it, or from a newer kit.
 | Its profile, made by Windows when the service first signs in: `C:\Users\domovoi-svc`, or `C:\Users\domovoi-svc.<PC name>` if a folder of that name is already there (the service writes its `.wslconfig` into whichever it is, and the uninstaller finds it by the account's SID); it holds the account's `.wslconfig` (mirrored networking, `instanceIdleTimeout=-1`, memory cap, swap in `C:\ProgramData\Domovoi\wsl`) and its WSL registration. | Deleted. Right after unregistering the distro the service ends that account's own WSL session (`wsl --shutdown` run as `domovoi-svc`, see below), then the uninstaller waits up to two minutes for Windows to let go of the profile. This comes after the account is deleted; if Windows still holds the profile then, a one-time startup task, **`DomovoiRemoveProfile`** (runs as SYSTEM), deletes it at the next restart and then deletes itself. It touches only that profile, only once its account is gone, and if it can't tell (or the profile is in use) it waits for the next boot. |
 | Service **`DomovoiHost`** (Automatic, runs as `.\domovoi-svc`, depends on no other service: it waits for WSL itself, see *Windows updated WSL* under [When something goes wrong](#when-something-goes-wrong); restarted by Windows after any failure, after 10 s, 30 s, then every 60 s), binary `C:\Program Files\Domovoi\DomovoiHost.exe`. | Stopped (it stops Domovoi's units in the distro first), then deleted. |
 | WSL distro **`domovoi`** of `domovoi-svc` (Ubuntu 26.04.1 plus everything `provision.sh` installs), disk in `C:\ProgramData\Domovoi\distro`. Once imported, the service never deletes or re-imports over that disk, even if WSL stops listing it. Your own distros and `.wslconfig` are not touched. | **Keep my data** (the default): stopped by the service, not unregistered, and its disk moved to an administrators-only `C:\ProgramData\Domovoi-kept-<time>` for the next Setup ([Uninstalling](#uninstalling)). **Remove everything**: unregistered by the service, as its owner, first. Either way, until that has worked (or the disk is gone), nothing else that could strand it is touched: not the service, the account, its profile or rights, nor ProgramData. If it fails, the uninstaller stops, says why, and stays installed for another try. A disk WSL no longer lists is deleted or kept aside, see [Uninstalling](#uninstalling). |
-| Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467`. They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so). |
+| Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467`. They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so, lists them for removal by hand, and leaves a one-time startup task, `DomovoiRemoveFirewallRules`, that tries again at the next restart). |
 | Windows Defender Firewall rule **`Domovoi-mDNS-5353`**: inbound UDP 5353 for `C:\Program Files\Domovoi\DomovoiHost.exe` only, from the local subnet, on **Private and Domain** networks (not Public), so other devices on your home network find this PC as `domovoi.local` ([The network name](#the-network-name)). Not added when the PC has no private address. | Removed with the Hyper-V rules (`Remove-NetFirewallRule -Name 'Domovoi-mDNS-5353'`); DomovoiHost's goodbye went out when the service stopped. |
 | Only while an admin has fast transfer on (faster direct connections between friend houses, 1.6.0): one more Hyper-V firewall rule for WSL's VM creator, **`Domovoi-FastTransfer-<port>`** ("Domovoi: fast transfer (UDP 6372)" with the default port): inbound **UDP**, that one port only, from **any address** (a friend house is on the internet, not your home network), on **Private and Domain** networks. It applies to every WSL VM on the PC, like the rules above. See [Fast transfer's firewall rule](#fast-transfers-firewall-rule). | Removed with the other `Domovoi-` rules; also removed at the next update or Setup run after fast transfer is turned off. |
 | `C:\ProgramData\Domovoi` (`distro`, `wsl`, `backups`, `logs`, `state`, `host`): SYSTEM and Administrators only, with `domovoi-svc` allowed where it needs it. Household accounts can't open it. Setup only uses this folder if it made it. | Made administrators-only again, then deleted, only if Setup made it (files still in use are deleted at the next restart). |
@@ -420,20 +466,112 @@ what is already gone.
     data, and removes the program; the command or setting that removes
     each by hand is in its log (and in the list of steps). The service
     goes at the next restart by itself.
+  - Domovoi's firewall rules, when they can't be removed or listed again
+    (1.5.1): the uninstall finishes and removes the program, and says in
+    plain words that the rules hold none of your data but still let
+    devices on your home network reach those ports, so remove them by hand
+    (the command is in its log). Another run of the uninstaller would do no
+    better, but it sets up one more try at the next restart: a one-time
+    startup task, **`DomovoiRemoveFirewallRules`** (runs as SYSTEM),
+    removes Domovoi's rules two minutes after Windows starts (trying up to five times, 30 seconds apart, while the firewall service comes up), unless Domovoi has been installed again
+    by then (its own Setup looks after its rules), and deletes itself
+    whatever happened. A Windows without the Hyper-V firewall cmdlets, or a rule that
+    is already gone, counts as removed, not as a failure.
   - Left over and still active (the account itself, its rights, a
-    program running as it, a firewall rule): the uninstall keeps Domovoi
+    program running as it): the uninstall keeps Domovoi
     in Installed apps and asks you to restart Windows and uninstall again.
     The **third** run finishes whatever is left and lists it the same way,
     so Domovoi never stays in Installed apps for good.
+- **A silent uninstall:** every message also goes to the uninstaller's
+  log. `/VERYSILENT` or `/SUPPRESSMSGBOXES` hides the ones that need
+  nothing from you (data kept, removed at the next restart); plain
+  `/SILENT`, as Setup's own undo runs it, shows them. An uninstall that
+  stopped or isn't finished, or that left Domovoi's firewall rules, says
+  so under `/SILENT` and `/VERYSILENT` too. Under `/SUPPRESSMSGBOXES`
+  (an unattended uninstall) nothing is shown: an uninstall that stopped
+  or isn't finished keeps Domovoi in Installed apps, and one that
+  finished leaves its exit code at 0 even with firewall rules left (the
+  `DomovoiRemoveFirewallRules` task above tries again at the next
+  restart), so check the helper's record,
+  `%TEMP%\domovoi-uninstall-<time>.log`, for `leftover:` lines (it lists
+  each with the command that removes it).
 - **The distro's disk, when WSL no longer lists the distro**
   (`C:\ProgramData\Domovoi\distro\ext4.vhdx` is there, but the service says
-  there is nothing to unregister): if DomovoiHost never recorded an import
-  as finished, it is a half-finished import and is deleted with
-  `C:\ProgramData\Domovoi`. If it did record one, the disk holds your
-  database and the server's identity, so it is neither deleted nor left in
-  the way: it is moved to `C:\ProgramData\Domovoi-kept-<date>-<time>\ext4.vhdx`
-  (administrators only), the uninstall carries on, and its last message
-  names that folder. Delete it when you no longer need it.
+  there is nothing to unregister), or when the data is kept: the disk may
+  hold your database and the server's identity, so it is neither deleted
+  nor left in the way: it is moved to
+  `C:\ProgramData\Domovoi-kept-<date>-<time>\ext4.vhdx` (administrators
+  only), the uninstall carries on, and its last message names that
+  folder. Delete it when you no longer need it. That holds even when
+  DomovoiHost never recorded the import as finished, and with **Remove
+  everything** too (1.5.1). Only Setup's own undo of a first install that
+  failed may let such a disk go with `C:\ProgramData\Domovoi`, and only
+  when that install brought nothing back and **Keep my data** wasn't
+  asked. A Setup that brought back data kept from the last install
+  records it in the install record (`adopted_kept`) before it moves the
+  disk; from then on, while WSL no longer lists the distro (its import
+  failed, say), every uninstall keeps that disk. Once DomovoiHost has
+  recorded the disk imported, the next Setup step that looks (when
+  Domovoi is ready, or Setup run again) clears `adopted_kept`: the disk is
+  then an imported house like any other. On a working install,
+  **Remove everything** still removes it with the distro, as you asked.
+  Setup's undo of such an install runs as **Keep my data** (and so does an
+  undo that finds no readable install record).
+- **A disk DomovoiHost set aside** (`ext4.vhdx.unregistered-<time>` in
+  `C:\ProgramData\Domovoi\distro`: a disk no import finished, moved out of
+  the way before a fresh import) is moved to a `Domovoi-kept-*` folder of
+  its own by every uninstall, before `C:\ProgramData\Domovoi` is deleted:
+  it may hold a house. Its folder's `kept.json` says whether it is known
+  to (brought back from kept data, and set aside after that) or may be a
+  half-finished import (a disk set aside before the data came back is
+  only a maybe); Setup
+  offers kept folders that hold a known house first (a set-aside house
+  before one imported after it), newest first, then the rest. When the
+  best one is only a maybe, Setup offers it as "a Domovoi disk that may be
+  a half-finished install", not picked: **Start fresh** stays the choice,
+  a silent Setup's too. One case it
+  can't tell: a house brought back by the 1.5.0 Setup, whose import
+  failed and which the 1.5.0 or 1.5.1 Setup, run again, then set aside
+  (later Setups carry on with it instead, below). 1.5.0 didn't record that
+  it brought the data back, so that disk's folder is marked as a possible
+  half-finished import and offered **after** the folder of the
+  empty house imported in its place, and Setup offers only that one.
+  (Under **Remove everything** the empty house goes with its distro, so
+  the set-aside folder is the only one, and Setup offers it.) On
+  such a PC, find the house's folder by its `kept.json` (`why` says "set
+  aside by DomovoiHost") and run Setup with
+  `/usekept="C:\ProgramData\Domovoi-kept-<time>"` to bring it back.
+- **A brought-back disk whose import failed** (1.5.1): run Setup again and
+  it imports that same disk in place again (the install record says it
+  was brought back, so Setup doesn't need the kept folder, which is gone
+  by then). A disk the 1.5.0 Setup brought back has no such record; Setup
+  knows it by its last job (an import in place, the disk still there and
+  never imported), records it as brought back and carries on the same
+  way. While such a disk waits, **Your house's identity** offers no kept
+  folder over it, only carrying on with it, and a silent Setup carries on
+  by itself, even with `/usekept=` naming another folder (that folder is
+  left as it is) or `/identity=` naming a house identity backup (not used:
+  the brought-back disk keeps its own identity, the one its rooms trust). DomovoiHost never sets such a disk aside for a new, empty
+  Domovoi: if it can't be loaded, Setup stops saying the data is kept,
+  untouched, in `C:\ProgramData\Domovoi\distro\ext4.vhdx`. **If it keeps
+  failing** (a damaged disk, or a WSL that can't take it): uninstall
+  Domovoi choosing **Keep my data** (the data moves to a kept folder),
+  then run Setup and don't bring the kept data back (on **Your house's
+  identity**, pick **Start fresh**; a silent Setup picks the kept data by
+  itself, so run this one by hand). The kept folder stays for a later
+  try. **Remove everything** keeps this disk too, on purpose: while it
+  has never loaded, Domovoi can't tell it from your house.
+- **Setup's own undo can leave a kept folder:** a disk DomovoiHost set
+  aside during that install (its own fresh import, killed midway) is kept
+  like any set-aside disk, in a `Domovoi-kept-*` folder whose `kept.json`
+  says it may be a half-finished import, a few GB. Delete the folder if
+  you don't need it; Setup offers it only after any folder that holds a
+  known house.
+- **Remove everything and a disk WSL no longer lists:** if WSL no longer
+  lists the distro but its disk is still there, a disk that was never
+  imported, or that came back from kept data, is moved to a
+  `Domovoi-kept-*` folder even under **Remove everything**, and the
+  uninstall says where.
 
 **Keep my data, or remove everything** (1.5.0). The uninstaller asks first:
 
@@ -450,8 +588,10 @@ what is already gone.
 - **Remove everything** deletes the database, history, voice profiles and
   the house's identity with the distro (`wsl --unregister`), after a second
   confirmation; every room must then be set up again after a new install.
-  Setup's own undo of a failed first install removes everything
-  (`/KEEPDATA=0`); a silent uninstall otherwise keeps the data.
+  Setup's own undo of a failed first install, when you answer Yes,
+  removes everything (`/KEEPDATA=0 /SETUPUNDO=1`; Setup never offers it
+  over an existing Domovoi). Any other silent uninstall keeps the data,
+  `/KEEPDATA=0` included.
 
 To see what uninstall would do: add `--keep-data` to the dry run below for
 the default.
@@ -470,10 +610,12 @@ Setup repairs or updates an install) brings the old one back:
 
 - **Use the data kept from the last install (recommended)**, picked when
   Setup finds a `C:\ProgramData\Domovoi-kept-<time>` a keep-data uninstall
-  left (administrators only, owned by Administrators, not a link; the newest
-  one). Setup moves its disk into `C:\ProgramData\Domovoi\distro` (its
-  access rules reset to that folder's, for the new hidden account), and
-  DomovoiHost imports it in place (`wsl --import-in-place`) instead of the
+  left (administrators only, owned by Administrators, not a link; the best
+  one: known houses first, newest first). Setup moves its disk into
+  `C:\ProgramData\Domovoi\distro` (its access rules reset to that folder's,
+  for the new hidden account), removes the emptied kept folder (its
+  `kept.json` is all that is left; anything else in it and the folder
+  stays), and DomovoiHost imports it in place (`wsl --import-in-place`) instead of the
   Ubuntu image; `provision.sh` then repairs and updates it like any
   existing install. The database, settings and identity come back, and the
   rooms reconnect by themselves. Its checkout is the earlier install's, so
@@ -487,7 +629,9 @@ Setup repairs or updates an install) brings the old one back:
   database starts fresh. Setup keeps a copy in `C:\ProgramData\Domovoi\host\in`
   (administrators and the hidden account only) until the install is
   uninstalled; keep or delete your own copy as you would a private key.
-- **Start fresh**, the default when nothing was kept.
+- **Start fresh**, the default when nothing was kept, or when the only kept
+  folder may be a half-finished install (then offered in those words, not
+  picked).
 
 After a restart in the middle of Setup the choice carries on (`/usekept=`,
 `/identity=`).
@@ -1043,8 +1187,10 @@ That is a pattern match, not a guarantee: look through the copies before
 you share them.
 
 - **Setup stopped partway:** run Setup again; it carries on, and
-  `provision.sh` resumes where it stopped. Or uninstall, which undoes a
-  half-finished setup too. On a Domovoi that was already running, the tray
+  `provision.sh` resumes where it stopped. Over an existing Domovoi, a
+  Setup that stops keeps Domovoi and its data as they were, and starts it
+  again if it was running. A first install that stopped can also be uninstalled, which
+  undoes a half-finished setup too. On a Domovoi that was already running, the tray
   icon's menu and the dashboard's Version card say a Setup didn't finish,
   where and why, until one does.
 - **Setup run again "didn't update Linux":** by design. Setup over an

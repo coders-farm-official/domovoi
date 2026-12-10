@@ -132,6 +132,12 @@ def ask_for(app: Any, target_room: str) -> dict[str, Any] | None:
     return _asks(app).get(target_room)
 
 
+#: Extra seconds a drop-in ask stays answerable beyond the ring timeout:
+#: the prompt may wait for another announcement and takes time to speak, and
+#: the caller's ring clock starts only after it is spoken.
+DROPIN_ASK_PROMPT_ALLOWANCE_SEC = 20.0
+
+
 def ask_open(app: Any, target_room: str, ask_id: Any, timeout: float, now: float | None = None) -> bool:
     """Whether the ask ``ask_id`` in ``target_room`` may still be answered:
     it is the room's current one, nobody answered it, and it isn't older

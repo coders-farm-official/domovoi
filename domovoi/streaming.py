@@ -10072,6 +10072,11 @@ class StreamSession:
 _ASK_WATCHERS: set[asyncio.Task[None]] = set()
 
 
+# The prompt allowance a drop-in ask gets beyond the ring timeout lives in
+# dropin_common (the handler shares it).
+from domovoi.dropin_common import DROPIN_ASK_PROMPT_ALLOWANCE_SEC  # noqa: E402,F401
+
+
 def pretty_room_name(room_id: str) -> str:
     from domovoi.dropin_common import pretty_room
 
@@ -10130,6 +10135,16 @@ async def ring_target_for_dropin(
                     "caller_label": who,
                     "phone": is_phone_room(initiator_room),
                     "ask_id": ask_id,
+                    # The ask runs out with the caller's ring (F-2): a "yes"
+                    # after this opens nothing (DropInHandler). Stamped
+                    # before the prompt waits for the announce lock and is
+                    # spoken, while a phone's own ring timer starts after
+                    # this returns: DROPIN_ASK_PROMPT_ALLOWANCE_SEC covers
+                    # that, so the room is never told "ended" while the
+                    # caller still rings.
+                    "expires_at": time.time() + float(
+                        getattr(settings, "dropin_ring_timeout_sec", 30.0))
+                    + DROPIN_ASK_PROMPT_ALLOWANCE_SEC,
                 },
             )
         # Keep the target's in-memory session_id aligned so its followup

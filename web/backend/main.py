@@ -18,8 +18,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from domovoi import admin_auth
 from domovoi.config import settings
@@ -403,6 +406,17 @@ app = FastAPI(
     description="Management UI for the local-first voice domovoi.",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_body(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's own 422, minus what the caller sent (R8-MAIN151-1), as the
+    core's handler does (domovoi/main.py). Its default body carries each
+    error's ``input`` (and ``ctx``), so a too-short new admin password came
+    straight back in the refusal, and so would any other secret posted in
+    the wrong shape. Where (``loc``) and why (``msg``, ``type``) stay."""
+    errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 # ─── Transport guards ─────────────────────────────────────────────────────

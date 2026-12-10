@@ -929,19 +929,20 @@ def test_the_update_mode_asks_nothing_and_never_uninstalls():
     ports = _pascal_block(s, "function ResolvePorts")
     assert ports.index("if UpdateMode then") < ports.index("TaskDialogMsgBox")
     pre = _pascal_block(s, "function RunPreflight")
-    assert pre.index("if UpdateMode then") < pre.index("if MsgBox(")
+    assert pre.index("if UpdateMode then") < pre.index("if SuppressibleMsgBox(")
     wait = _pascal_block(s, "function WaitForHost")
-    assert wait.index("if UpdateMode then") < wait.index("if MsgBox(")
+    assert wait.index("if UpdateMode then") < wait.index("if SuppressibleMsgBox(")
     # The undo question is never asked in update mode, and UndoOnExit is
     # only ever set by it.
     step = _pascal_block(s, "procedure CurStepChanged")
-    assert step.index("if not InstallOk and UpdateMode then") < step.index("UndoOnExit := MsgBox(")
+    assert step.index("if not InstallOk and UpdateMode then") < step.index("UndoOnExit := SuppressibleMsgBox(")
     assert "else if not InstallOk then" in step
-    assert s.count("UndoOnExit := MsgBox(") == 1
+    assert s.count("UndoOnExit := SuppressibleMsgBox(") == 1
     assert [line.strip() for line in s.splitlines() if "UndoOnExit :=" in line] == [
-        "UndoOnExit := MsgBox(FailureText + #13#10#13#10 + 'Remove what Setup has changed so far? "
-        "(Recommended unless you want to run Setup again later to carry on. Either way, the last page has a "
-        "Copy logs button.)',",
+        "UndoOnExit := SuppressibleMsgBox(FailureText + #13#10#13#10 + 'Remove what Setup has changed so far? "
+        "If you keep it, you can run Setup again later to carry on. Either way, the last page has a "
+        "Copy logs button.',",
+        "UndoOnExit := False;",
         "UndoOnExit := False;",
     ]
     deinit = _pascal_block(s, "procedure DeinitializeSetup")
@@ -957,6 +958,405 @@ def test_the_update_mode_asks_nothing_and_never_uninstalls():
     assert "GetCustomSetupExitCode" in s and "Result := 10;" in _pascal_block(s, "function GetCustomSetupExitCode")
     result = _pascal_block(s, "procedure WriteUpdateResult")
     assert "CompareText(ExtractFileName(Path), 'result.txt') <> 0" in result
+
+
+def test_a_failed_setup_over_an_existing_domovoi_keeps_it():
+    """A hand-run Setup over an existing Domovoi (a repair or an upgrade:
+    the documented repair path, and what a household does when the tray's
+    update breaks) isn't update mode. When it failed, it offered "Remove
+    what Setup has changed so far? (Recommended ...)", whose Yes ran the
+    uninstaller with /KEEPDATA=0 and deleted the database and the house
+    identity; No parked DomovoiHost (stopped, Manual). Now: whether a
+    Domovoi with data is here is decided before anything changes, and its
+    failure never offers the undo, never parks, and starts DomovoiHost
+    again; a first install's question has No as its default."""
+    s = SCRIPT.read_text(encoding="ascii")
+    # Decided once, in InitializeSetup, before anything changes (and so
+    # again after a first install's restart, still before any disk).
+    init = _pascal_block(s, "function InitializeSetup")
+    assert "ExistingHouse := FindExistingHouse;" in init
+    assert s.count("ExistingHouse := ") == 1
+    find = _pascal_block(s, "function FindExistingHouse")
+    assert "RunHelper(TmpHelper, 'existing-house'" in find
+    assert "Result := KvValue(Lines, 'house') <> 'no';" in find
+    assert r"FileExists(ExpandConstant('{commonappdata}\Domovoi\distro\ext4.vhdx'))" in find
+    assert init.index("ExistingHouse := FindExistingHouse;") < init.index("Result := True;")
+    # The helper's verb: read-only, from Setup's temporary folder.
+    program = (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
+    assert '"existing-house", "help" }' in program
+    assert 'case "existing-house": Steps.ExistingHouse(o); return 0;' in program
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    verb = steps[steps.index("public static void ExistingHouse"):]
+    verb_all = verb[: verb.index("\n        }\n\n")]
+    verb = verb[: verb.index("\n        }\n")]
+    assert "File.Exists(Paths.DistroDisk)" in verb
+    assert 'Json.Bool(st, "imported") == true' in verb and 'Json.Str(st, "result") == "ok"' in verb
+    assert 'o.Kv("house", disk || imported || provisioned ? "yes" : "no");' in verb
+    # The failure over an existing Domovoi: no question, no host-park.
+    step = _pascal_block(s, "procedure CurStepChanged")
+    existing = step[step.index("else if not InstallOk and ExistingHouse then"): step.index("else if not InstallOk then")]
+    assert "UndoOnExit" not in existing and "host-park" not in existing and "MsgBox" not in existing
+    assert step.index("if not InstallOk and UpdateMode then") < step.index("else if not InstallOk and ExistingHouse then") \
+        < step.index("UndoOnExit := SuppressibleMsgBox(") < step.index("'host-park'")
+    # The first install's question: No is the default (also when message
+    # boxes are suppressed), and nothing calls it recommended.
+    assert "mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;" in step
+    assert "(Recommended" not in step and "Recommended unless" not in s
+    # Data brought back from the last install is never offered for removal.
+    assert step.index("if UseKeptDir = '' then") < step.index("UndoOnExit := SuppressibleMsgBox(")
+    # DomovoiHost put back as Setup found it, not before a restart.
+    prep = _pascal_block(s, "function PrepareToInstall")
+    assert prep.index("RunHelper(AppHelper, 'host-status'") < prep.index("HostStopped := True;") < prep.index("'host-stop'")
+    assert prep.count("RestartPending := True;") == prep.count("NeedsRestart := True;") == 2
+    deinit = _pascal_block(s, "procedure DeinitializeSetup")
+    branch = deinit[deinit.index("else if ExistingHouse then"):]
+    branch = branch[: branch.index("\n  end;")]
+    assert "UndoOnExit := False;" in branch and "UndoOnExit := True" not in branch
+    assert "if HostStopped and not InstallOk and not RestartPending and FileExists(AppHelper) then" in branch
+    # Running: started again; stopped and Manual or Disabled (a parked
+    # half-install that now counts as existing, or the owner's choice):
+    # parked again, never left Automatic by the account step; stopped and
+    # Automatic: stopped, start type kept.
+    assert ("      if HostWasRunning then\n        HostVerb := 'host-start'\n"
+            "      else if (HostStartType = 'manual') or (HostStartType = 'disabled') then\n        HostVerb := 'host-park'\n"
+            "      else\n        HostVerb := 'host-stop';\n"
+            "      if RunHelper(AppHelper, HostVerb, Lines, Code) and (Code = 0) then") in branch
+    assert "StartTray;" in branch
+    # The start type comes from the probe, before anything changes.
+    assert "HostStartType := KvValue(Lines, 'start');" in find
+    assert s.count("HostStartType := ") == 1
+    assert 'o.Kv("start", start);' in verb_all and "s.StartType == ServiceStartMode.Manual" in verb_all
+    assert deinit.index("else if ExistingHouse then") < deinit.index("if UndoOnExit and FileExists(ExpandConstant('{uninstallexe}'))")
+    host_start = steps[steps.index("public static void HostStart"):]
+    assert host_start.index("HostService.SetAutomatic(true);") < host_start.index("HostService.Start(")
+    # host-park: the first install's No, and the existing house that was
+    # parked (stopped, Manual) before Setup.
+    assert s.count("'host-park'") == 2
+    # The fallback counts a linked distro folder, as the helper does.
+    assert "not IsPlainDir(ExpandConstant('{commonappdata}" in find
+    # A Preparing-page failure over an existing Domovoi says it is kept,
+    # and, before a restart, that Domovoi starts again after it.
+    wrap = _pascal_block(s, "function PrepareToInstall(var NeedsRestart: Boolean): String;\nbegin")
+    assert "Result := PrepareToInstallSteps(NeedsRestart);" in wrap
+    assert "if (Result = '') or UpdateMode or not ExistingHouse then" in wrap
+    assert "'Your Domovoi and its data are kept as they were.'" in wrap
+    assert "if RestartPending and HostStopped and HostWasRunning then" in wrap and "starts again after the restart" in wrap
+    # The finish page: what failed, Copy logs, and the house kept.
+    finish = _pascal_block(s, "procedure ShowFinish")
+    assert "CopyLogsButton.Visible := not InstallOk and FileExists(AppHelper);" in finish
+    assert finish.index("if ExistingHouse then") < finish.index("else if UndoOnExit then")
+    assert "FailureText + #13#10#13#10 + 'Your Domovoi and its data are kept as they were. Run Setup again to carry on.'" in finish
+    stop = _pascal_block(s, "function StopConfirmed")
+    assert "Your Domovoi and its data are kept as they were" in stop
+    # The uninstaller: a silent /KEEPDATA=0 removes the data only for
+    # Setup's own undo of a first install (/SETUPUNDO=1); the interactive
+    # "Remove everything" is unchanged.
+    assert "'/SILENT /NORESTART /KEEPDATA=0 /SETUPUNDO=1'" in deinit
+    assert [line.strip() for line in s.splitlines() if "{uninstallexe}'), '" in line] == [
+        "Exec(ExpandConstant('{uninstallexe}'), '/SILENT /NORESTART /KEEPDATA=0 /SETUPUNDO=1', '', SW_SHOWNORMAL, ewNoWait, Code);"
+    ]
+    uninit = _pascal_block(s, "function InitializeUninstall")
+    silent = uninit[uninit.index("if UninstallSilent then"): uninit.index("Choice := TaskDialogMsgBox(")]
+    assert "if not UninstallKeepData and (ExpandConstant('{param:setupundo|0}') <> '1') then" in silent
+    assert "UninstallKeepData := True;" in silent
+    assert "UninstallKeepData := Choice = IDYES;" in uninit
+
+
+def test_a_silent_setup_runs_through_and_comes_back_silent():
+    """The 2026-12-07 VM test: a /VERYSILENT /SUPPRESSMSGBOXES
+    /internet=always first install stopped at the internet page ("Failed to
+    proceed to next wizard page": its Next waited for a click), came back
+    after the restart as the full wizard, and stood at the Linux system's
+    Retry / Copy logs / Stop and at the uninstaller's notice."""
+    s = SCRIPT.read_text(encoding="ascii")
+    code = s.split("[Code]", 1)[1]
+    # /internet= picks the radio (so Next is enabled), only a valid answer.
+    param = _pascal_block(s, "function InternetParam")
+    assert "(Result <> 'always') and (Result <> 'sometimes') and (Result <> 'never')" in param
+    assert "Result := InternetParam;" in _pascal_block(s, "function InternetAnswer")
+    page = _pascal_block(s, "procedure CurPageChanged")
+    internet = page[page.index("else if CurPageID = InternetPage.ID then"):]
+    internet = internet[: internet.index("WizardForm.NextButton.Enabled :=")]
+    for radio, word in (("RadioAlways", "always"), ("RadioSometimes", "sometimes"), ("RadioNever", "never")):
+        assert f"InternetParam = '{word}' then\n      {radio}.Checked := True" in internet
+    # The resume after a restart runs the way this Setup was started.
+    switches = _pascal_block(s, "function ResumeSwitches")
+    for flag in ("/SILENT", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG"):
+        assert f"'{flag}'" in switches
+    assert "'-resume'" in switches and "AddQuotes(" in switches
+    # A relative /LOG= is made full first (the run after the restart starts
+    # elsewhere); the update comes back as the update it was.
+    assert switches.index("LogPath := ExpandFileName(LogPath);") < switches.index("'-resume'")
+    assert "Result := Result + ' /update=1';" in switches
+    assert "' /updateresult=' + AddQuotes(ExpandConstant('{param:updateresult|}'))" in switches
+    # ... but never runs the Linux part again: no /linuxfirst=1, and what
+    # the first run's Linux part did comes along for the result's linux=.
+    assert "/linuxfirst" not in switches.split("{ Never /linuxfirst=1")[0] and "' /linuxfirst=1'" not in switches
+    assert "if IsLinuxOutcome(LinuxOutcome) then\n      Result := Result + ' /linuxoutcome=' + LinuxOutcome;" in switches
+    init = _pascal_block(s, "function InitializeSetup")
+    assert "if UpdateMode and IsLinuxOutcome(ExpandConstant('{param:linuxoutcome|}')) then\n    LinuxOutcome := ExpandConstant('{param:linuxoutcome|}');" in init
+    assert "Text := Text + 'linux=' + LinuxOutcome" in _pascal_block(s, "procedure WriteUpdateResult")
+    line = _pascal_block(s, "function ResumeLine")
+    assert "Result := AddQuotes(ResumeExe) + ResumeSwitches(LogMode) + ' /resume=1';" in line
+    assert line.index("if not UpdateMode then") < line.index("' /internet=' + InternetAnswer")
+    entry = _pascal_block(s, "function CreateRunOnceEntry")
+    assert ("Data := ResumeLine(ResumeExe, 0);\n  if (Length(Data) > ResumeLineMax) and PrepareResumeLogDir then\n    Data := ResumeLine(ResumeExe, 1);\n"
+            "  if Length(Data) > ResumeLineMax then\n    Data := ResumeLine(ResumeExe, 2);") in entry
+    # Still too long: stop before the restart, in plain words, at once.
+    assert entry.index("if Length(Data) > 260 then") < entry.index("ResumeTooLong := True;") < entry.index("RegWriteStringValue(")
+    assert "and Windows runs only 260" in entry
+    assert "Stop := UpdateMode or WizardSilent or ResumeTooLong;" in _pascal_block(s, "function ArrangeResume")
+    assert "Log('Resume: the entry is ' + IntToStr(Length(Data))" in entry
+    # On a resume, only a valid /internet= skips the page.
+    assert "if Resumed and (InternetParam <> '') then" in _pascal_block(s, "function ShouldSkipPage")
+    # Shown, the page's radio wins over /internet=.
+    assert "if (Result <> '') and not InternetPageShown then" in _pascal_block(s, "function InternetAnswer")
+    # Every question an install can stop at takes its safe answer when
+    # message boxes are suppressed: Stop, Cancel, No.
+    retry = _pascal_block(s, "function RetryOrStop")
+    assert "SuppressibleTaskDialogMsgBox(Instruction, Text + #13#10#13#10 + LogsHint, mbError, MB_ABORTRETRYIGNORE, ['Retry', 'Copy logs', 'Stop Setup'], 0, IDABORT)" in retry
+    assert "MB_RETRYCANCEL, ['Retry', CancelLabel], 0, IDCANCEL)" in _pascal_block(s, "function ResolvePorts")
+    pre = _pascal_block(s, "function RunPreflight")
+    assert "mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY then" in pre
+    assert pre.count("0, IDABORT);") == 2 and "['Check again', 'Cancel Setup'], 0, IDCANCEL)" in pre
+    assert "mbConfirmation, MB_YESNO, IDNO) <> IDYES then" in _pascal_block(s, "function WaitForHost")
+    install = code[: code.index("function InitializeUninstall")]
+    for line in install.splitlines():
+        t = line.strip()
+        if "MsgBox(" in t and "Suppressible" not in t:
+            # Only what the household clicked for (Copy logs, Stop Setup),
+            # and the resume copy's question, which a silent run never asks
+            # (ArrangeResume: Stop := UpdateMode or WizardSilent).
+            assert ("logs" in t) or t.startswith("Stop := MsgBox('Stop Setup now?") or t.startswith("Stop := TaskDialogMsgBox('Setup couldn''t copy itself"), t
+    # The uninstaller's notices: always logged; hidden only under
+    # /VERYSILENT or /SUPPRESSMSGBOXES (the Suppressible box), never when
+    # it stopped, isn't finished or left Domovoi's firewall rules open.
+    notice = _pascal_block(s, "procedure UninstallNotice")
+    assert notice.index("Log('Uninstall notice: '") < notice.index("if Always then") < notice.index("if UninstallVerySilent then") \
+        < notice.rindex("SuppressibleTaskDialogMsgBox(")
+    # Always: shown under /SILENT and /VERYSILENT, but /SUPPRESSMSGBOXES
+    # (an unattended uninstall) never blocks on it (owner, 2026-12-07).
+    always = notice[notice.index("if Always then"): notice.index("if UninstallVerySilent then")]
+    assert "SuppressibleTaskDialogMsgBox(Instruction, Text, Typ, MB_YESNO, ['OK', 'Copy logs'], 0, IDYES)" in always
+    assert "UninstallVerySilent" not in always
+    assert "if UninstallSilent then" not in notice
+    step = _pascal_block(s, "procedure CurUninstallStepChanged")
+    assert "mbInformation, HelperExe, LogFile,\n      KvValue(UninstLines, 'left_byhand') = '1');" in step
+    assert step.count("HelperExe, LogFile, True);") == 2 and step.count("HelperExe, LogFile, False);") == 2
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    assert 'if (UninstallRunner.IsByHand(l.Step.Kind)) { o.Kv("left_byhand", "1"); break; }' in uninstall
+
+
+def test_the_resume_entry_fits_what_windows_runs():
+    """A RunOnce value is "a command line no longer than 260 characters"
+    (MS Learn, "Run and RunOnce Registry Keys"). The tray's update, which
+    carries the most switches, rebuilt here the way ResumeSwitches and
+    ResumeLine build it, fits once the log is left out; a plain install
+    with a long /LOG= fits once its log is the short fixed one."""
+    s = SCRIPT.read_text(encoding="ascii")
+    m = re.search(r"^\s*ResumeLineMax = (\d+);", s, re.M)
+    assert m and int(m.group(1)) <= 260
+    limit = int(m.group(1))
+    exe = '"C:\\Program Files\\Domovoi\\resume\\DomovoiSetup-5.exe"'
+    run = "C:\\ProgramData\\Domovoi\\updates\\20261207-235959-0123abcd"
+    update_switches = " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP-"
+    update = exe + update_switches + " /update=1" + ' /updateresult="' + run + '\\result.txt"' + " /linuxoutcome=nothing_new" + " /resume=1"
+    assert len(update) <= limit, len(update)
+    short_log = ' /LOG="C:\\Program Files\\Domovoi\\setup-logs\\resume.log"'
+    install = (exe + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" + short_log + " /resume=1 /internet=sometimes /ai=yes"
+               + ' /mediaroot="C:\\Users\\Public\\Domovoi"' + " /nodenylogon=1")
+    assert len(install) <= limit, len(install)
+    # The short log is under {app} (C:\Program Files\Domovoi: only
+    # administrators can make or change anything there), never in a
+    # folder ordinary users can make first (review 2026-12-08), and it
+    # goes with the program.
+    assert "Result := ExpandConstant('{app}\\setup-logs\\resume.log');" in _pascal_block(s, "function ResumeLogPath")
+    assert "MakeResumeDir(ExtractFileDir(ResumeLogPath), Code)" in _pascal_block(s, "function PrepareResumeLogDir")
+    code = s.split("[Code]", 1)[1]
+    assert "Domovoi-setup" not in s and "{commonappdata}\\Domovoi-setup" not in code
+    assert "icacls" not in _pascal_block(s, "function PrepareResumeLogDir")
+    assert 'Type: filesandordirs; Name: "{app}\\setup-logs"' in s.split("[UninstallDelete]")[1].split("[Messages]")[0]
+    assert len(short_log) - len(' /LOG=""') == len("C:\\Program Files\\Domovoi\\setup-logs\\resume.log")
+
+
+def test_kept_data_brought_back_is_never_deleted():
+    """The 2026-12-07 VM test: a keep-data uninstall kept the disk, a
+    silent install brought it back (adopt-kept), its import failed, and the
+    next uninstall deleted the disk as "never recorded as imported". Now
+    adopt-kept records the adoption in the install record before the disk
+    moves, the uninstall keeps any disk unless it is a first install's own
+    never-imported disk in Setup's own undo (UninstallDisk, unit-tested in
+    windows/tests/Tests.cs), and the undo of an adopting install keeps the
+    data."""
+    s = SCRIPT.read_text(encoding="ascii")
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    adopt = kept[kept.index("public static void Adopt("):]
+    assert adopt.index("l.AdoptedKept = true;") < adopt.index("Steps.SaveLedger(l);") < adopt.index("MoveDisk(kept, distro, full);")
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    assert "public static int Run(Output o, bool dry, bool keep, bool setupUndo)" in uninstall
+    assert "keep = UninstallDisk.KeepData(keep, adopted, setupUndo);" in uninstall
+    # No install record, or an unreadable one: counts as brought back.
+    assert "bool adopted = UninstallDisk.Adopted(ledger);" in uninstall
+    adopted = (WIN / "common" / "UninstallPlan.cs").read_text(encoding="ascii")
+    assert "return record == null || record.AdoptedKept;" in adopted
+    disk = uninstall[uninstall.index("static string KeepOrDropDisk("):]
+    disk = disk[: disk.index("\n        }\n")]
+    assert "UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo, keep)" in disk
+    assert 'Json.Bool(st, "imported") != true' not in disk
+    program = (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
+    assert 'Uninstall.Run(o, dry, a.Flag("--keep-data"), a.Flag("--setup-undo"))' in program
+    plan = (WIN / "common" / "UninstallPlan.cs").read_text(encoding="ascii")
+    decide = plan[plan.index("public static DiskFate Decide("):]
+    decide = decide[: decide.index("\n        }\n")]
+    assert "if (imported || adopted || keepAsked) return DiskFate.Keep;" in decide and "return setupUndo ? DiskFate.Drop : DiskFate.Keep;" in decide
+    # The uninstaller passes --setup-undo only for Setup's own undo.
+    step = _pascal_block(s, "procedure CurUninstallStepChanged")
+    assert "if ExpandConstant('{param:setupundo|0}') = '1' then\n      Params := Params + ' --setup-undo';" in step
+
+
+def test_a_brought_back_disk_is_never_replaced_or_deleted():
+    """Security review 2026-12-08: a brought-back disk whose import failed;
+    Setup run again wrote the job without --import-in-place (its kept
+    folder was gone), DomovoiHost set the disk aside as a half-finished
+    import and imported a fresh, empty house, and any uninstall then
+    deleted the set-aside disk with C:\\ProgramData\\Domovoi. The decisions
+    (KeptImport, UninstallDisk) are unit-tested in windows/tests/Tests.cs;
+    this checks they are the ones used."""
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    job = steps[steps.index("public static void WriteJob("):]
+    assert "bool inPlace = KeptImport.InPlace(importInPlace, l.AdoptedKept, File.Exists(Paths.DistroDisk), hostImported);" in job
+    assert job.index("importInPlace = inPlace;") < job.index("job.ImportInPlace = importInPlace;")
+    assert "job.KeptDisk = l.AdoptedKept;" in job and "old.KeptDisk == job.KeptDisk" in job
+    host = (WIN / "host" / "Host.cs").read_text(encoding="ascii")
+    imp = host[host.index("        bool Import(HostJob job)"):]
+    imp = imp[: imp.index("\n        }\n")]
+    assert "LeftDisk what = KeptImport.WithDisk(exists, before, job.ImportInPlace, kept);" in imp
+    assert "bool kept = job.KeptDisk || (exists && !before && !job.ImportInPlace && Ledger.RecordSaysAdoptedKept());" in imp
+    # The disk is set aside only on SetAside, and Refuse comes before it.
+    assert imp.index("if (what == LeftDisk.Refuse)") < imp.index("if (what == LeftDisk.SetAside)") < imp.index("File.Move(vhd, aside)")
+    assert "UninstallDisk.SetAsidePrefix" in imp and '".unregistered-"' not in host
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    assert ("return KeepSetAsideDisks(notes, o) ?? KeepOrDropDisk(notes, o, keep) ?? DeleteProgramData(" in uninstall)
+    assert "UninstallDisk.Decide(true, imported, UninstallKeptDisk.Adopted, UninstallKeptDisk.SetupUndo, keep)" in uninstall
+    aside = uninstall[uninstall.index("static string KeepSetAsideDisks("):]
+    aside = aside[: aside.index("\n        }\n")]
+    assert "UninstallDisk.IsSetAside(Path.GetFileName(f))" in aside and "MoveToKept(f," in aside
+    # Setup counts a set-aside disk as a house too, and offers known houses first.
+    assert "UninstallDisk.IsSetAside(Path.GetFileName(f))) disk = true;" in steps
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    assert "return KeptName.Order(ranked);" in kept and "KeptName.Rank(ReadNote(d))" in kept
+    # The refusals say the way out, so "run Setup again" can't loop.
+    assert host.count("+ KeptWayOut, null);") == 2
+    assert "uninstall Domovoi choosing Keep my data" in host and "don't bring the kept data back" in host
+    assert "If it keeps" in DOC.read_text(encoding="utf-8")
+
+
+def test_every_helper_switch_setup_passes_parses():
+    """The 2026-12-08 VM test: Setup's own undo passed `uninstall
+    --setup-undo`, but the helper's parser didn't list --setup-undo among
+    the switches without a value, so it stopped with "--setup-undo needs a
+    value" and the undo never ran. Every --switch the helper reads that
+    DomovoiSetup.iss passes it is either in Args.ValueLess or followed by
+    a value: more text in the same string, or a `' + ...` that isn't
+    another ' --switch'."""
+    s = SCRIPT.read_text(encoding="ascii")
+    code = s.split("[Code]", 1)[1]
+    program = (WIN / "helper" / "Program.cs").read_text(encoding="ascii")
+    block = program[program.index("public static readonly string[] ValueLess"):]
+    block = block[: block.index("};")]
+    value_less = set(re.findall(r'"(--[a-z0-9-]+)"', block))
+    assert "--setup-undo" in value_less and "--keep-data" in value_less
+    helper = "".join(p.read_text(encoding="ascii") for p in (WIN / "helper").glob("*.cs"))
+    known = set(re.findall(r'a\.(?:Flag|Opt|Req)\("(--[a-z0-9-]+)"\)', helper))
+    # Every value-less switch the helper reads with Flag, and every Flag is listed.
+    flags = set(re.findall(r'a\.Flag\("(--[a-z0-9-]+)"\)', helper))
+    assert flags <= value_less, flags - value_less
+    values = set(re.findall(r'a\.(?:Opt|Req)\("(--[a-z0-9-]+)"\)', helper))
+    assert not (values & value_less), values & value_less
+    # The code without its comments ({ ... } and // outside strings).
+    out, i, in_str = [], 0, False
+    while i < len(code):
+        c = code[i]
+        if in_str:
+            out.append(c)
+            if c == "'":
+                in_str = False
+            elif c == "\n":
+                in_str = False
+            i += 1
+        elif c == "'":
+            in_str = True
+            out.append(c)
+            i += 1
+        elif c == "{" and not code.startswith("{#", i):
+            i = code.index("}", i) + 1
+        elif code.startswith("//", i):
+            i = code.index("\n", i)
+        else:
+            out.append(c)
+            i += 1
+    code = "".join(out)
+    checked = set()
+    for m in re.finditer(r"--([a-z0-9][a-z0-9-]*)", code):
+        name = "--" + m.group(1)
+        if name not in known:
+            continue
+        line_start = code.rfind("\n", 0, m.start()) + 1
+        if code[line_start: m.start()].count("'") % 2 == 0:
+            continue  # not inside a string
+        checked.add(name)
+        rest = code[m.end():]
+        if name in value_less:
+            continue
+        where = code[max(0, m.start() - 60): m.end() + 40].replace("\n", " ")
+        if rest.startswith(" ") and not rest.startswith(" '") and not rest.startswith(" -"):
+            continue  # a value in the same string: '--kind ' + ... has a space then a quote
+        after = rest.lstrip(" ")
+        assert after.startswith("'"), f"{name} has no value: {where}"
+        after = after[1:].lstrip(" ")
+        assert after.startswith("+"), f"{name} ends a string with nothing after it: {where}"
+        nxt = after[1:].lstrip(" ")
+        assert not nxt.startswith("' --"), f"{name} is followed by another switch, not a value: {where}"
+    # The undo's switch, and the others the helper reads, were all seen.
+    assert {"--setup-undo", "--keep-data", "--offline", "--kind", "--dest", "--internet"} <= checked
+
+
+def test_setup_installs_only_in_program_files():
+    """Inno's /DIR= still works with the folder page off (review
+    2026-12-08): a folder at a drive's root that a standard user made and
+    owns would hold DomovoiHost.exe, the elevated helper and the resume
+    copy. Setup refuses any folder but {autopf}\\Domovoi, before it changes
+    anything, and an install recorded elsewhere too."""
+    s = SCRIPT.read_text(encoding="ascii")
+    setup = s.split("[Code]")[0]
+    assert "DefaultDirName={autopf}\\Domovoi" in setup and "DisableDirPage=yes" in setup and "UsePreviousAppDir=no" in setup
+    check = _pascal_block(s, "function AppDirProblem")
+    assert "Want := ExpandConstant('{autopf}\\Domovoi');" in check
+    assert "if CompareText(Got, RemoveBackslash(Want)) <> 0 then" in check and "Got := RemoveBackslash(WizardDirValue);" in check
+    assert "/DIR= isn''t supported" in check and "Nothing was changed." in check
+    assert "'Inno Setup: App Path', Prev)" in check and "CompareText(RemoveBackslash(Prev), RemoveBackslash(Want)) <> 0" in check
+    # Before the preflight on the first page, and first in PrepareToInstall.
+    nxt = _pascal_block(s, "function NextButtonClick")
+    welcome = nxt[nxt.index("if CurPageID = wpWelcome then"):]
+    assert welcome.index("Problem := AppDirProblem;") < welcome.index("Result := RunPreflight;")
+    assert "if not WizardSilent then\n        SuppressibleMsgBox(Problem, mbCriticalError, MB_OK, IDOK);" in welcome
+    prep = _pascal_block(s, "function PrepareToInstall(var NeedsRestart: Boolean): String;\nbegin")
+    assert prep.index("Result := AppDirProblem;") < prep.index("PrepareToInstallSteps(NeedsRestart)")
+
+
+def test_a_failed_finish_page_shows_all_its_text():
+    """The finish page after a failure (2026-12-07 VM test): the setup
+    code's hidden controls still took their room, so the logs' note ran
+    off the page under Copy logs. A failure lays out the note, then the
+    button, kept inside the page."""
+    s = SCRIPT.read_text(encoding="ascii")
+    lay = _pascal_block(s, "procedure LayoutFinishControls")
+    fail = lay[lay.index("if not CodeTitle.Visible and not OpenButton.Visible then"): lay.index("  { Tight:")]
+    assert fail.index("LanText.SetBounds(") < fail.index("LanText.AdjustHeight;") < fail.index("CopyLogsButton.SetBounds(")
+    assert "if Y + ScaleY(25) > WizardForm.FinishedPage.ClientHeight then" in fail
+    assert "Exit;" in fail
+    show = _pascal_block(s, "procedure ShowFinish")
+    assert show.index("CodeTitle.Visible := HasCode;") < show.index("OpenButton.Visible := InstallOk;") < show.index("LayoutFinishControls;")
 
 
 def test_the_update_mode_after_review_round_1():
@@ -1031,7 +1431,7 @@ def test_the_resume_copy_reports_windows_error_and_never_dead_ends():
     assert "'Setup couldn''t copy itself to carry on after the restart'" in arrange
     assert "['Try again', 'Stop Setup']" in arrange
     assert "'Setup''s log: ' + ExpandConstant('{log}')" in arrange
-    assert "Stop := UpdateMode or WizardSilent;\n    if not Stop then\n      Stop := TaskDialogMsgBox(" in arrange
+    assert "Stop := UpdateMode or WizardSilent or ResumeTooLong;\n    if not Stop then\n      Stop := TaskDialogMsgBox(" in arrange
     assert "and run Setup again." in arrange
     # PrepareToInstall stops with that message (no restart, no entry) when it fails.
     prep = _pascal_block(s, "function PrepareToInstall")
@@ -1112,3 +1512,237 @@ def test_nothing_on_windows_runs_wsl_shutdown_but_the_host():
         text = path.read_text(encoding="ascii")
         assert '"--shutdown"' not in text, path.name
     assert '"--shutdown"' in (WIN / "host" / "Host.cs").read_text(encoding="ascii")
+
+
+def test_setup_carries_on_from_a_waiting_brought_back_disk():
+    """Security review 2026-12-08 (the f13eef620 read), notes 1, 3 and 4.
+    A disk the 1.5.0 Setup brought back has no adopted_kept: the job step
+    knows it by the last job (import_in_place, the disk there, never
+    imported), records it and carries on. While such a disk waits, the
+    identity page offers no other kept folder over it, and adopt-kept
+    carries on instead of stopping at "already there", so a silent Setup
+    does too. adopted_kept goes once DomovoiHost has recorded the import.
+    The decisions (KeptImport.Waiting, ClearAdopted) are unit-tested in
+    windows/tests/Tests.cs; this checks they are the ones used."""
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    job = steps[steps.index("public static void WriteJob("):]
+    job = job[: job.index("\n        }\n")]
+    assert "bool previousInPlace = PreviousJobInPlace();" in job
+    assert "bool waiting = KeptImport.Waiting(l.AdoptedKept, previousInPlace, File.Exists(Paths.DistroDisk), hostImported);" in job
+    # Recorded as brought back before the job is written (KeptDisk follows it).
+    assert job.index("if (waiting && !l.AdoptedKept)") < job.index("l.AdoptedKept = true;") < job.index("job.KeptDisk = l.AdoptedKept;")
+    assert job.index("if (ClearAdoptedIfImported(l, o)) SaveLedger(l);") < job.index("bool waiting = ")
+    # The previous job is read before this one is written.
+    assert job.index("PreviousJobInPlace()") < job.index("Json.WriteFile(Paths.Job, job.ToJson());")
+    prev = steps[steps.index("public static bool PreviousJobInPlace()"):]
+    prev = prev[: prev.index("\n        }\n")]
+    assert "Json.ReadFile(Paths.Job)" in prev and "HostJob.FromJson(d).ImportInPlace" in prev
+    clear = steps[steps.index("public static bool ClearAdoptedIfImported("):]
+    clear = clear[: clear.index("\n        }\n")]
+    assert "KeptImport.ClearAdopted(l.AdoptedKept, HostImported())" in clear and "l.AdoptedAt = null;" in clear
+    imported = steps[steps.index("public static bool HostImported()"):]
+    imported = imported[: imported.index("\n        }\n")]
+    assert 'Json.Bool(hs, "imported") == true' in imported
+    record_ai = steps[steps.index("public static void RecordAi("):]
+    record_ai = record_ai[: record_ai.index("\n        }\n")]
+    assert "bool changed = ClearAdoptedIfImported(l, o);" in record_ai and "if (changed) SaveLedger(l);" in record_ai
+    # Setup runs record-ai every time Domovoi is ready, not only with an AI report.
+    s = SCRIPT.read_text(encoding="ascii")
+    wait = _pascal_block(s, "function WaitForHost")
+    ready = wait[wait.index("if State = 'ready' then"):]
+    ready = ready[: ready.index("Result := True;")]
+    assert "if not RunHelper(AppHelper, 'record-ai', Ignored, Code) or (Code <> 0) then" in ready
+    assert "if AiReported <> '' then" not in ready
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    adopt = kept[kept.index("public static void Adopt("):]
+    # Carrying on comes first, before the "already there" refusal and before
+    # anything is recorded or moved.
+    assert adopt.index("if (File.Exists(Paths.DistroDisk) && Steps.KeptWaiting(RecordOrNull()))") \
+        < adopt.index("is already there; Setup won't replace a disk") < adopt.index("l.AdoptedKept = true;")
+    assert adopt.index("if (Steps.HostImported())") < adopt.index("l.AdoptedKept = true;")
+    assert 'o.Kv("carry_on", "yes");' in adopt
+    assert "l.AdoptedAt = DateTime.UtcNow.ToString(UninstallDisk.TimeFormat, CultureInfo.InvariantCulture);" in adopt
+    find = kept[kept.index("public static void Find(Output o)"):]
+    find = find[: find.index("\n        }\n")]
+    assert "bool waiting = Steps.KeptWaiting(RecordOrNull());" in find
+    assert find.index('o.Kv("carry_on"') < find.index("if (waiting || all.Count == 0) return;") < find.index('o.Kv("kept_dir", d);')
+    # Setup: no kept folder offered over a waiting disk; the other choices off.
+    look = _pascal_block(s, "procedure FindKeptData")
+    assert "KeptCarryOn := KvValue(Lines, 'carry_on') = 'yes';" in look
+    assert "if not KeptCarryOn then\n      KeptDir := KvValue(Lines, 'kept_dir');" in look
+    carry = look[look.index("if KeptCarryOn then\n  begin"): look.index("else if (KeptDir <> '')")]
+    assert "RadioIdentityBackup.Enabled := False;" in carry and "RadioIdentityFresh.Enabled := False;" in carry
+    # With KeptDir empty there is no adopt-kept and no --import-in-place from
+    # Setup: the job step decides (KeptImport.InPlace).
+    assert "if (not UpdateMode) and (KeptDir <> '') and RadioIdentityKept.Checked then" in _pascal_block(s, "function UseKeptDir")
+    host = (WIN / "host" / "Host.cs").read_text(encoding="ascii")
+    kept_import = host[host.index("        bool ImportKept()"):]
+    kept_import = kept_import[: kept_import.index("\n        }\n")]
+    # DomovoiHost records "imported" only after the import finished and WSL lists it.
+    assert kept_import.index("if (r.ExitCode != 0 || reg != true)") < kept_import.index('UpdateState("imported", true);')
+
+
+def test_a_maybe_kept_folder_is_offered_honestly():
+    """Security review 2026-12-08, note 2: a lone kept folder whose
+    kept.json says it may be a half-finished install was offered as "the
+    data kept from the last install" and picked. kept-data now prints the
+    mark (kept_household), and Setup offers such a disk in those words, not
+    picked: Start fresh stays the choice, a silent Setup's too."""
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    find = kept[kept.index("public static void Find(Output o)"):]
+    find = find[: find.index("\n        }\n")]
+    assert 'o.Kv("kept_household", KeptName.HouseholdRank(ranks[d]) ? "yes" : "no");' in find
+    s = SCRIPT.read_text(encoding="ascii")
+    look = _pascal_block(s, "procedure FindKeptData")
+    maybe = look[look.index("else if (KeptDir <> '') and (KvValue(Lines, 'kept_household') = 'no') then"):]
+    maybe = maybe[: maybe.index("  end\n  else if KeptDir <> '' then")]
+    assert "may be a half-finished install" in maybe and "RadioIdentityKept.Enabled := True;" in maybe
+    assert "RadioIdentityKept.Checked := True;" not in maybe and "(recommended)" not in maybe
+    house = look[look.index("  end\n  else if KeptDir <> '' then"):]
+    assert "RadioIdentityKept.Checked := True;" in house
+    # Start fresh is the page's own default.
+    page = _pascal_block(s, "procedure CreateIdentityPage")
+    assert "RadioIdentityFresh.Checked := True;" in page
+    # The text under the kept choice can grow: the controls below move.
+    assert look.index("LayoutIdentityPage;") < look.index("IdentityChoiceClick(nil);")
+    layout = _pascal_block(s, "procedure LayoutIdentityPage")
+    assert "IdentityKeptText.AdjustHeight;" in layout and "RadioIdentityFresh.Top := Y;" in layout
+
+
+def test_an_adopted_kept_folder_left_empty_goes():
+    """Item 7 (post-1.5.1): after adopt-kept moved the disk out, the kept
+    folder stayed, holding only kept.json. It goes now: kept.json opened in
+    the held folder (a plain file, never by path) only when it is all that
+    is left, then the folder if empty; anything else and both stay."""
+    kept = (WIN / "helper" / "KeptData.cs").read_text(encoding="ascii")
+    adopt = kept[kept.index("public static void Adopt("):]
+    adopt = adopt[: adopt.index("\n        }\n")]
+    # The check and the delete both go through the held folder (review of
+    # 262015c01, nit 3): no listing by path.
+    assert adopt.index("MoveDisk(kept, distro, full);") < adopt.index("if (KeptName.OnlyNote(HeldFolder.ListNames(kept).ToArray()))") \
+        < adopt.index("HeldFolder.OpenFileIn(kept, KeptName.NoteName)") < adopt.index("HeldFolder.DeleteOnClose(note);") \
+        < adopt.index("if (HeldFolder.DeleteIfEmpty(kept))")
+    assert "OnlyNoteLeft" not in kept and "GetFileSystemEntries" not in kept
+    held = (WIN / "helper" / "HeldFolder.cs").read_text(encoding="ascii")
+    assert "public static void DeleteOnClose(SafeFileHandle h)" in held
+    assert "public static List<string> ListNames(SafeFileHandle h)" in held and "GetFileInformationByHandleEx(h, cls, buf, size)" in held
+
+
+def test_set_aside_disks_are_houses_only_after_the_adoption():
+    """Security review 2026-12-08, note 5: rank 0 (a set-aside house) went
+    to any set-aside disk of an install whose record said brought back, an
+    earlier half-import of the same install included. Only a disk set aside
+    at or after the adoption counts now (UninstallDisk.SetAsideHouse,
+    unit-tested); adopt-kept records the time."""
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    aside = uninstall[uninstall.index("static string KeepSetAsideDisks("):]
+    aside = aside[: aside.index("\n        }\n")]
+    assert "bool house = UninstallDisk.SetAsideHouse(UninstallKeptDisk.Adopted, UninstallKeptDisk.AdoptedAt, Path.GetFileName(f));" in aside
+    assert "MoveToKept(f, house," in aside
+    assert "new KeptDiskFacts(adopted, ledger != null ? ledger.AdoptedAt : null, setupUndo)" in uninstall
+    host = (WIN / "host" / "Host.cs").read_text(encoding="ascii")
+    assert "UninstallDisk.SetAsidePrefix) + DateTime.UtcNow.ToString(UninstallDisk.TimeFormat, CultureInfo.InvariantCulture)" in host
+    ledger = (WIN / "common" / "Ledger.cs").read_text(encoding="ascii")
+    assert 'd["adopted_at"] = AdoptedAt;' in ledger and 'l.AdoptedAt = Json.Str(d, "adopted_at");' in ledger
+
+
+def test_the_program_folder_goes_with_the_uninstall():
+    """Item 8 (post-1.5.1): every uninstall left an empty
+    C:\\Program Files\\Domovoi. Inno Setup removes {app} only if it made it,
+    and a first install that has to restart Windows makes it itself first
+    (MakeResumeCopy, in PrepareToInstall, before Inno's own steps); after
+    that, every install found it there. [Dirs] now lists {app} with
+    uninsalwaysuninstall, and the uninstaller's last step removes it if
+    empty."""
+    s = SCRIPT.read_text(encoding="ascii")
+    dirs = s.split("\n[Dirs]\n", 1)[1].split("\n[", 1)[0]
+    assert 'Name: "{app}"; Flags: uninsalwaysuninstall' in dirs
+    assert "uninsneveruninstall" not in s
+    # The cause: the resume copy makes {app} before Inno's file step.
+    copy = _pascal_block(s, "function MakeResumeCopy(")
+    assert "MakeResumeDir(ExpandConstant('{app}'), Code)" in copy
+    step = _pascal_block(s, "procedure CurUninstallStepChanged")
+    post = step[step.index("if CurUninstallStep = usPostUninstall then"): step.index("if CurUninstallStep <> usUninstall then")]
+    assert "if RemoveDir(ExpandConstant('{app}')) then" in post
+    assert "DelTree(ExpandConstant('{app}')" not in s
+
+
+def test_firewall_rules_left_get_one_more_try_at_restart():
+    """Security review 2026-12-08 (the 98fee41e2 read), note 2: an
+    unattended uninstall that leaves Domovoi's firewall rules exits 0 and
+    only a log says so. The helper now schedules a one-time startup task
+    (FirewallTask, like ProfileTask) that removes them at the next restart
+    unless Domovoi is installed again, then deletes itself. The comment in
+    UninstallNotice no longer says the exit code tells."""
+    uninstall = (WIN / "helper" / "Uninstall.cs").read_text(encoding="ascii")
+    case = uninstall[uninstall.index("case UninstallKind.RemoveFirewallRules:"):]
+    case = case[: case.index("case UninstallKind.RemoveMediaAccess:")]
+    assert "return leftRules == null ? null : leftRules + FirewallRetryAtRestart(o);" in case
+    retry = uninstall[uninstall.index("static string FirewallRetryAtRestart("):]
+    retry = retry[: retry.index("\n        }\n\n")]
+    assert "FirewallTask.RegisterScript(Environment.SystemDirectory)" in retry
+    firewall = (WIN / "common" / "Firewall.cs").read_text(encoding="ascii")
+    script = firewall[firewall.index("public static string RemoveAtStartupScript()"):]
+    script = script[: script.index("\n        }\n")]
+    assert script.index("Get-Service -Name") < script.index("RemoveBody()") < script.index("} finally {") < script.index("Unregister-ScheduledTask")
+    s = SCRIPT.read_text(encoding="ascii")
+    notice = s[s.index("{ A message with a Copy logs button"): s.index("procedure UninstallNotice(")]
+    assert "the log and the exit code say" not in notice and "the exit code doesn't" in notice
+    doc = DOC.read_text(encoding="utf-8")
+    assert "DomovoiRemoveFirewallRules" in doc
+
+
+def test_the_doc_follow_ups_after_1_5_1():
+    """Security's notes on the 1.5.1 docs: the empty house's folder in the
+    usual keep-data uninstall has the OLDER name (so not "the newer
+    folder"), and a carried /LOG= makes the elevated resumed run write
+    <file>-resume.log beside it, so /LOG= belongs in an admin-only folder."""
+    doc = DOC.read_text(encoding="utf-8")
+    assert "the newer folder of the" not in doc
+    assert "the set-aside folder is the only one" in doc
+    log = doc[doc.index("`/LOG=file` log goes on in `file-resume.log`"):]
+    log = log[: log.index("Windows runs the")]
+    assert "point `/LOG=` only at a folder that\nonly administrators can change" in log
+
+
+def test_a_backup_identity_never_goes_over_a_waiting_disk():
+    """Review of 262015c01 (should-fix): a silent /identity=<backup> while
+    an adopted disk waited still passed --restore-identity, and DomovoiHost
+    would import the brought-back disk, then replace its identity with the
+    backup's (the rooms would no longer trust the house). Setup ignores the
+    backup then, as it ignores /usekept=, and says why in its log; the job
+    step drops it too whenever the import is in place
+    (KeptImport.DropRestore, unit-tested)."""
+    s = SCRIPT.read_text(encoding="ascii")
+    args = _pascal_block(s, "function IdentityJobArgs")
+    assert args.index("if UseKeptDir <> '' then") < args.index("else if IdentityBackupFile <> '' then") \
+        < args.index("if KeptWaitingNow then") < args.index("Log('House identity backup ") < args.index("' --restore-identity '")
+    waiting = _pascal_block(s, "function KeptWaitingNow")
+    assert "if KeptLooked then\n    Result := KeptCarryOn" in waiting
+    assert "RunHelper(AppHelper, 'kept-data', Lines, Code) and (Code = 0) and (KvValue(Lines, 'carry_on') = 'yes')" in waiting
+    steps = (WIN / "helper" / "Steps.cs").read_text(encoding="ascii")
+    job = steps[steps.index("public static void WriteJob("):]
+    job = job[: job.index("\n        }\n")]
+    assert job.index("importInPlace = inPlace;") < job.index("if (KeptImport.DropRestore(restoreIdentity != null, importInPlace))") \
+        < job.index("restoreIdentity = null;") < job.index("if (restoreIdentity != null)") < job.index("KeptData.ReadBackup(restoreIdentity)")
+    assert job.index("byte[] doc = KeptData.ReadBackup(restoreIdentity);") < job.index("job.RestoreIdentity = Paths.RestoreIdentityFile;")
+    common = (WIN / "common" / "KeepIdentity.cs").read_text(encoding="ascii")
+    assert "return restoreAsked && inPlace;" in common
+
+
+def test_the_firewall_task_waits_for_the_firewall_service():
+    """Review of 262015c01 (nit): an -AtStartup task can run before the
+    firewall service answers; the listing throws, the finally unregisters
+    the task, and the one try is wasted. It now starts two minutes after
+    startup and tries up to five times, 30 s apart, before it gives up (the
+    script is run against stand-ins in windows/tests/Tests.cs)."""
+    tasks = (WIN / "common" / "ProfileTask.cs").read_text(encoding="ascii")
+    reg = tasks[tasks.index("public static class FirewallTask"):]
+    assert reg.index("New-ScheduledTaskTrigger -AtStartup") < reg.index("$trigger.Delay = '\").Append(Firewall.StartupDelay)") < reg.index("Register-ScheduledTask")
+    firewall = (WIN / "common" / "Firewall.cs").read_text(encoding="ascii")
+    assert 'public const string StartupDelay = "PT2M";' in firewall
+    assert "public const int StartupTries = 5, StartupRetrySeconds = 30;" in firewall
+    script = firewall[firewall.index("public static string RemoveAtStartupScript()"):]
+    script = script[: script.index("\n        }\n")]
+    assert script.index("Get-Service -Name") < script.index('"for ($try = 1; ; $try++) {\\n"') < script.index("RemoveBody()") \
+        < script.index('"break\\n"') < script.index('") { throw }\\n"') < script.index('"Start-Sleep -Seconds "') < script.index("} finally {")

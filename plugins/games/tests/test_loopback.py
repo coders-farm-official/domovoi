@@ -136,7 +136,7 @@ async def test_a_friends_table_reaches_our_player_over_the_wire(house, tmp_path,
                 await send_until_acked(pair, env, unavailable)
                 await settle()
 
-            await mail({"t": "hello", "proto": [1], "games": {"countdown": 1, "gofish": 1, "spades": 1}})
+            await mail({"t": "hello", "proto": [c.PROTO], "games": {"countdown": 1, "gofish": 1, "spades": 1}})
             assert fid in link.peers and link.peers[fid]["games"]["countdown"] == 1
 
             sam = hub.connect()
@@ -206,7 +206,7 @@ async def test_our_table_leaves_through_cores_sender_and_the_friends_listener_ta
         fid = pair.a.plugin_house_id("games", pair.b.house_key)
         await link.refresh_friends()                                   # says hello
         assert [f["house_id"] for f in link.friends] == [fid]
-        link.peers[fid] = {"proto": [1], "games": {"countdown": 1, "gofish": 1, "spades": 1}, "at": 0.0}
+        link.peers[fid] = {"proto": [c.PROTO], "games": {"countdown": 1, "gofish": 1, "spades": 1}, "at": 0.0}
 
         alex = hub.connect()
         hub.receive(alex, {"t": "hello", "profile": {"id": "p-alex-0001", "name": "Alex"}})

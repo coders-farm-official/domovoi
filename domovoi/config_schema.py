@@ -851,8 +851,9 @@ EDITABLE_FIELDS: list[FieldSpec] = [
     ),
     FieldSpec(
         "dropin_ring_timeout_sec", "Ring timeout", "Drop-in",
-        "How long a phone waits for a rung room to answer before giving "
-        "up. Ring mode only.",
+        "How long a call waits for the asked room to answer. A phone "
+        "stops ringing after this, and the room's yes to that ask stops "
+        "connecting soon after (confirm and ring modes).",
         "float", min=5.0, max=300.0, unit="sec", step=5, widget="slider",
         slider_labels=("gives up sooner", "rings longer"),
     ),

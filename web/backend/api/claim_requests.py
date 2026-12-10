@@ -65,7 +65,9 @@ from sqlalchemy import text
 
 from domovoi import chat_access
 from domovoi.admin_auth import (
+    SlidingWindowLimiter,
     check_admin_request,
+    request_source,
     require_admin_mutation,
     require_admin_read,
     require_device,
@@ -93,6 +95,23 @@ COLLECT_WINDOW_SEC = 10 * 60
 #: At most RATE_MAX new requests per asking device in RATE_WINDOW_SEC.
 RATE_WINDOW_SEC = 10 * 60
 RATE_MAX = 3
+#: "Someone new" asks waiting for an admin, house-wide, at most
+#: (R8-MAIN151-3). They wait up to 7 days, and the per-device limit above
+#: doesn't bound them: a script holding the household token can register
+#: any number of fresh device ids, each with its own key and its own ask.
+#: One over this is refused with "too many are waiting" until an admin
+#: answers some or they run out.
+NEW_PERSON_PENDING_MAX = 20
+#: ... and per asking address: at most this many "Someone new" asks (the
+#: self-add kind included) from one address in this window, whatever device
+#: ids it uses. In memory: a restart forgets it, which only ever lets more
+#: through, and the house-wide cap still holds.
+NEW_PERSON_PER_SOURCE_MAX = 5
+NEW_PERSON_SOURCE_WINDOW_SEC = 60 * 60
+NEW_PERSON_SOURCE_LIMITER = SlidingWindowLimiter(NEW_PERSON_PER_SOURCE_MAX, NEW_PERSON_SOURCE_WINDOW_SEC)
+#: The admin's list shows at most this many waiting asks (oldest first),
+#: with ``total`` saying how many there are.
+ADMIN_LIST_MAX = 100
 #: A "No" blocks that (person, device) pair this long.
 BLOCK_SEC = 60 * 60
 #: Unanswered, refused and cancelled asks are deleted after this many days.
@@ -500,6 +519,31 @@ def _too_many() -> ClaimRefused:
     })
 
 
+def _too_many_from_here() -> ClaimRefused:
+    return ClaimRefused(429, {
+        "detail": ("too many asks to add someone new from this network address: "
+                   "wait an hour and try again, or ask an admin"),
+        "code": "too_many_requests",
+    })
+
+
+def _too_many_waiting() -> ClaimRefused:
+    return ClaimRefused(429, {
+        "detail": "too many people are already waiting for an admin to add them: ask an admin to answer those first",
+        "code": "too_many_waiting",
+    })
+
+
+async def _new_person_waiting(s: Any) -> int:
+    """How many "Someone new" asks wait for an admin now, house-wide."""
+    return int((await s.execute(
+        text(
+            "SELECT COUNT(*) FROM claim_requests WHERE kind = 'new_person' "
+            "AND status = 'pending' AND expires_at > now()"
+        ),
+    )).scalar_one())
+
+
 def _blocked_refusal(name: str) -> ClaimRefused:
     return ClaimRefused(403, {
         "detail": (
@@ -710,9 +754,14 @@ async def _ask_new_person(
         })
     if await _rate_limited(s, ident):
         raise _too_many()
+    # Per asking address, whatever device id it asks under (R8-MAIN151-3).
+    source = request_source(request)
+    if not NEW_PERSON_SOURCE_LIMITER.has_room(source):
+        raise _too_many_from_here()
     if await self_add_on(s):
         # Self-add: the person now, and the device theirs, as a claim of an
         # unclaimed person would be.
+        NEW_PERSON_SOURCE_LIMITER.allow(source)
         pid = await people.create(name=name)
         key = await devices_api.apply_claim(s, ident, pid, devices_api.ClaimDecision(None, mint=True))
         # Its chats from while it was nobody's are the new person's.
@@ -736,10 +785,15 @@ async def _ask_new_person(
             view["device"] = out.model_dump(mode="json")
         log.info("new person %s added by device %s itself (self-add is on)", pid, ident)
         return view, 201, [("device_owner_changed", {"device_id": ident, "owner_person_id": pid})]
+    # House-wide (R8-MAIN151-3). Counted under the name lock above, which
+    # every "Someone new" ask holds, so two asks can't both take the last place.
+    if await _new_person_waiting(s) >= NEW_PERSON_PENDING_MAX:
+        raise _too_many_waiting()
     row = await _insert(s, kind="new_person", person_id=None, device_id=ident, name=dev[1],
                         platform=dev[2], key_hash=None, proposed_name=name)
     if row is None:  # pragma: no cover — a racing ask won
         raise _closed()
+    NEW_PERSON_SOURCE_LIMITER.allow(source)
     log.info("claim request %s: device %s asks to add someone new", row[0], ident)
     return _asker_view(row), 201, [_asked(None, row[0])]
 
@@ -749,7 +803,8 @@ async def _ask_new_person(
     responses={200: {"description": "a request for the same person is already waiting: that one"},
                403: {"description": '{"detail", "code"}: claim_needs_admin, claim_blocked, claim_key_required'},
                409: {"description": '{"detail", "code"}: claim_not_needed, shared_screen, claim_request_pending'},
-               429: {"description": '{"detail", "code": "too_many_requests"}'}},
+               429: {"description": '{"detail", "code"}: too_many_requests (this device, or this address '
+                                    'for "Someone new"), too_many_waiting ("Someone new" asks, house-wide)'}},
 )
 async def ask(device_id: str, body: ClaimAsk, request: Request, response: Response) -> dict[str, Any]:
     """Ask the person's devices (CLAIM-APPROVAL.md §2.2): ``{person_id}``
@@ -1247,16 +1302,25 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
 
 @admin_router.get("/claim-requests", dependencies=[Depends(require_admin_read)])
 async def admin_list(request: Request) -> dict[str, Any]:
-    """Every waiting request and every block still running (§3)."""
+    """The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`
+    of them (``total`` says how many wait; R8-MAIN151-3), and every block
+    still running (§3)."""
     await _expire_now(request)
     async with session_scope() as s:
         await _require_tables(s)
         rows = (await s.execute(
             text(
                 f"SELECT {_COLUMNS}, (SELECT name FROM people p WHERE p.id = claim_requests.person_id) "
-                "FROM claim_requests WHERE status = 'pending' AND expires_at > now() ORDER BY created_at"
+                "FROM claim_requests WHERE status = 'pending' AND expires_at > now() ORDER BY created_at "
+                "LIMIT :lim"
             ),
+            {"lim": ADMIN_LIST_MAX},
         )).all()
+        total = len(rows)
+        if total >= ADMIN_LIST_MAX:
+            total = int((await s.execute(
+                text("SELECT COUNT(*) FROM claim_requests WHERE status = 'pending' AND expires_at > now()"),
+            )).scalar_one())
         blocks = (await s.execute(
             text(
                 "SELECT b.person_id, p.name, b.device_id, d.name, b.until FROM claim_blocks b "
@@ -1266,6 +1330,7 @@ async def admin_list(request: Request) -> dict[str, Any]:
         )).all()
     return {
         "requests": [{**_approver_view(r), "person_name": r[16]} for r in rows],
+        "total": total,
         "blocks": [
             {"person_id": b[0], "person_name": b[1], "device_id": b[2], "device_name": b[3], "until": _iso(b[4])}
             for b in blocks

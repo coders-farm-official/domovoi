@@ -678,11 +678,13 @@ def start_fetch(manifest: dict[str, Any]) -> bool:
 # (_fallback) and, where the household allows it, fetches the new one by
 # itself: the app was put on this server (at install, or by an admin), and
 # this keeps it current. Never the first download (that is the install's,
-# scripts/linux/provision.sh phone-app, or an admin's), never under "sometimes" (big automatic downloads stay off,
-# docs/INTERNET.md) or "never", never before the question is answered
-# (every default stays as it was), and never while the container guard's
-# freeze is on. Once per start: a first try after AUTO_DELAYS[0], then a
-# retry after each later delay while it fails.
+# scripts/linux/provision.sh phone-app, or an admin's), never under "never",
+# and never while the container guard's freeze is on. Under "always",
+# "sometimes" and an unanswered question alike (owner decision 2026-12-07,
+# "D": a phone that joins gets the app this server's code was released
+# with); every check stays: the release's pinned size, SHA-256 and release
+# key signature (fetch, check_apk). Once per start: a first try after
+# AUTO_DELAYS[0], then a retry after each later delay while it fails.
 
 AUTO_DELAYS = (120.0, 600.0, 3600.0, 6 * 3600.0, 24 * 3600.0)
 
@@ -703,12 +705,6 @@ def auto_fetch_decision(manifest: dict[str, Any], policy: str | None = None) -> 
     pol = egress.policy() if policy is None else policy
     if pol == "never":
         return False, "internet access is turned off for this box (Settings → Privacy → Internet): upload the APKs instead"
-    if pol == "sometimes":
-        return False, ("internet access is “sometimes”, so big downloads wait for an admin: press "
-                       "“Download the app to this server”")
-    if pol != "always":
-        return False, ("internet access hasn't been answered yet (Settings → Privacy → Internet), so downloads wait "
-                       "for an admin: press “Download the app to this server”")
     fb = _fallback(manifest)
     if fb is None:
         return False, ("the app isn't on this server yet: it needs the internet once to download it "

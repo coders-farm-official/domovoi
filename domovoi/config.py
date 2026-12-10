@@ -1659,9 +1659,11 @@ class Settings(BaseSettings):
     #               Nothing is bridged until someone in the target room
     #               says yes to their own satellite.
     dropin_accept_mode: str = "auto"
-    # How long a phone waits for a rung room to answer before giving up
-    # (ring mode only). The room's prompt is a normal pending confirmation,
-    # so a late "yeah" after this simply finds no caller waiting.
+    # How long a call waits for the asked room to answer (confirm and ring
+    # modes). A phone gives up after this; the room's ask carries an
+    # expires_at of this plus a short prompt allowance, and a "yeah" after
+    # it connects nothing (F-2: a late yes used to pair two rooms that were
+    # both still connected).
     dropin_ring_timeout_sec: float = 30.0
     # Auto-end a call after this many seconds of two-way silence.
     dropin_silence_timeout_sec: float = 20.0

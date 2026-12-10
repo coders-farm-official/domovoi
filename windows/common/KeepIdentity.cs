@@ -16,6 +16,73 @@ using System.Text.RegularExpressions;
 
 namespace Domovoi.Windows
 {
+    // A brought-back disk (Setup's "use the kept data") whose import failed
+    // (2026-12-08 security review): Setup run again must carry on from it,
+    // and DomovoiHost must never set it aside for a fresh, empty house.
+    public enum LeftDisk { Import, ImportInPlace, Refuse, SetAside }
+
+    public static class KeptImport
+    {
+        // The job step: import in place when asked, or when the install
+        // record says kept data was brought back and its disk is still
+        // there, not imported yet (Setup run again, its kept folder gone).
+        public static bool InPlace(bool asked, bool adopted, bool diskExists, bool imported)
+        {
+            return asked || Waiting(adopted, false, diskExists, imported);
+        }
+
+        // A brought-back disk waits in the distro folder for its import:
+        // the install record says brought back (adopted), or, for a disk
+        // the 1.5.0 Setup brought back (it wrote no adopted_kept), the job
+        // Setup wrote last asked for an import in place (previousInPlace,
+        // job.json: administrators write it); and the disk is there and
+        // DomovoiHost has not recorded it imported. Setup run again then
+        // carries on with that disk: imported in place, never set aside,
+        // and no other kept folder is brought back over it (2026-12-08
+        // security review, notes 1 and 3).
+        public static bool Waiting(bool adopted, bool previousInPlace, bool diskExists, bool imported)
+        {
+            return (adopted || previousInPlace) && diskExists && !imported;
+        }
+
+        // adopted_kept goes once DomovoiHost has recorded the brought-back
+        // disk imported (host-state.json's "imported", which it writes only
+        // after wsl --import-in-place finished and WSL lists the distro):
+        // from then on the disk is an imported house like any other, and a
+        // later uninstall goes by that. Never before: while the import
+        // hasn't finished, adopted_kept is what keeps the disk. adopt-kept
+        // refuses when DomovoiHost had already recorded an import (KeptData),
+        // so "imported" can't be a leftover from before the adoption.
+        // The job step: a house identity backup is dropped whenever the disk
+        // is imported in place (asked, or brought-back data waiting): that
+        // disk keeps its own identity, the one its rooms trust, and the
+        // backup's would replace it (2026-12-08 review of 262015c01: a
+        // silent /identity= while an adopted disk waited passed both).
+        public static bool DropRestore(bool restoreAsked, bool inPlace)
+        {
+            return restoreAsked && inPlace;
+        }
+
+        public static bool ClearAdopted(bool adopted, bool imported)
+        {
+            return adopted && imported;
+        }
+
+        // DomovoiHost's import with a disk already in the distro folder:
+        // imported before, it is the household's (refuse); brought back
+        // (the job, or the install record, says so; a record it can't read
+        // counts as yes), it is imported in place or refused, never set
+        // aside; only a disk of the fresh import itself, killed midway, is
+        // set aside (and the uninstaller keeps that too).
+        public static LeftDisk WithDisk(bool diskExists, bool importedBefore, bool importInPlace, bool keptDisk)
+        {
+            if (importInPlace && !importedBefore) return LeftDisk.ImportInPlace;
+            if (!diskExists) return LeftDisk.Import;
+            if (importedBefore || keptDisk) return LeftDisk.Refuse;
+            return LeftDisk.SetAside;
+        }
+    }
+
     public static class KeptName
     {
         static readonly Regex Name = new Regex(@"^Domovoi-kept-(\d{8}-\d{6})\z");
@@ -23,6 +90,77 @@ namespace Domovoi.Windows
         public static bool IsKept(string folderName)
         {
             return folderName != null && Name.IsMatch(folderName);
+        }
+
+        // kept.json in a kept folder: whether its disk is known to hold a
+        // house (imported, or brought back) or may be a half-finished
+        // import. A folder without it is from before 1.5.1, when only an
+        // imported disk was ever kept: a house.
+        public const string NoteName = "kept.json";
+
+        // setAside: a disk DomovoiHost had set aside (ext4.vhdx.unregistered-*).
+        public static string Note(bool household, string why, bool setAside)
+        {
+            var d = new Dictionary<string, object>();
+            d["v"] = 1;
+            d["household"] = household;
+            d["set_aside"] = setAside;
+            d["why"] = why;
+            return Json.Serialize(d);
+        }
+
+        public static bool Household(string noteText)
+        {
+            return HouseholdRank(Rank(noteText));
+        }
+
+        // A rank (Rank) that is known to hold a house: Setup offers such a
+        // folder as "the data kept from the last install", preselected; a
+        // maybe only as a disk that may be a half-finished install, with
+        // Start fresh still the choice (2026-12-08 security review, note 2).
+        public static bool HouseholdRank(int rank)
+        {
+            return rank < 2;
+        }
+
+        // What is left in a kept folder after Setup took its disk: only
+        // kept.json (any case), so the folder can go. Anything else, or
+        // nothing at all (no note to delete), is not this.
+        public static bool OnlyNote(string[] names)
+        {
+            return names != null && names.Length == 1 && string.Equals(names[0], NoteName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 0: a house DomovoiHost had set aside (on a PC the old fault hit, the
+        // brought-back house it set aside, which beats the empty house it
+        // imported right after, whose folder is newer: 2026-12-08 review);
+        // 1: a house (or a folder from before 1.5.1, or a note that can't be
+        // read); 2: maybe a half-finished import.
+        public static int Rank(string noteText)
+        {
+            if (noteText == null) return 1;
+            Dictionary<string, object> d;
+            try { d = Json.ParseObject(noteText); }
+            catch (FormatException) { return 1; }
+            if (Json.Bool(d, "household") == false) return 2;
+            return Json.Bool(d, "set_aside") == true ? 0 : 1;
+        }
+
+        // The kept folders Setup offers, best first: by Rank (a set-aside
+        // house, then a house, then a maybe), each newest first: never a
+        // half-finished import ahead of an older real house.
+        public static List<string> Order(IEnumerable<KeyValuePair<string, int>> folders)
+        {
+            var byRank = new List<string>[] { new List<string>(), new List<string>(), new List<string>() };
+            foreach (var f in folders) byRank[Math.Max(0, Math.Min(2, f.Value))].Add(f.Key);
+            var all = new List<string>();
+            foreach (var l in byRank)
+            {
+                l.Sort(StringComparer.Ordinal);
+                l.Reverse();
+                all.AddRange(l);
+            }
+            return all;
         }
 
         // "2026-11-22 21:05" for a kept folder's name, or null.

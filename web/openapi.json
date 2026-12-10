@@ -9030,7 +9030,7 @@
             "description": "{\"detail\", \"code\"}: claim_not_needed, shared_screen, claim_request_pending"
           },
           "429": {
-            "description": "{\"detail\", \"code\": \"too_many_requests\"}"
+            "description": "{\"detail\", \"code\"}: too_many_requests (this device, or this address for \"Someone new\"), too_many_waiting (\"Someone new\" asks, house-wide)"
           },
           "422": {
             "description": "Validation Error",
@@ -9457,7 +9457,7 @@
           "devices"
         ],
         "summary": "Admin List",
-        "description": "Every waiting request and every block still running (\u00a73).",
+        "description": "The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`\nof them (``total`` says how many wait; R8-MAIN151-3), and every block\nstill running (\u00a73).",
         "operationId": "admin_list_api_admin_claim_requests_get",
         "responses": {
           "200": {

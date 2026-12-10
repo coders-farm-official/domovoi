@@ -193,6 +193,9 @@ namespace Domovoi.Windows.Helper
         // final line's "ai"; the record keeps that (AiReport). Prints
         // ai=yes|no, or ai= when the host didn't say.
 
+        // Run by Setup once Domovoi is ready: also clears adopted_kept
+        // when DomovoiHost has recorded the brought-back disk imported
+        // (ClearAdoptedIfImported).
         public static void RecordAi(Output o)
         {
             Ledger l = NeedLedger();
@@ -202,12 +205,67 @@ namespace Domovoi.Windows.Helper
             catch (IOException) { }
             HostStatus st = d == null ? null : HostStatus.FromJson(d);
             bool? ai = AiReport.Reported(st);
+            bool changed = ClearAdoptedIfImported(l, o);
             if (AiReport.Apply(l, st))
             {
-                SaveLedger(l);
+                changed = true;
                 o.Say("recorded what provision.sh reported: AI chat and questions " + (ai.Value ? "on" : "off"));
             }
+            if (changed) SaveLedger(l);
             o.Kv("ai", ai == null ? "" : (ai.Value ? "yes" : "no"));
+        }
+
+        // -- kept data brought back (S3-4) --------------------------------
+
+        // host-state.json's "imported": DomovoiHost writes it only after an
+        // import finished and WSL lists the distro. False when it is missing
+        // or can't be read.
+        public static bool HostImported()
+        {
+            try
+            {
+                var hs = ReadHostFile(Path.Combine(Paths.HostOut, "host-state.json"));
+                return hs != null && Json.Bool(hs, "imported") == true;
+            }
+            catch (FormatException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidOperationException) { }
+            return false;
+        }
+
+        // The job Setup wrote last (job.json in host\in: administrators write
+        // it, the account only reads) asked for an import in place.
+        public static bool PreviousJobInPlace()
+        {
+            try
+            {
+                var d = Json.ReadFile(Paths.Job);
+                return d != null && HostJob.FromJson(d).ImportInPlace;
+            }
+            catch (FormatException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return false;
+        }
+
+        // Kept data brought back waits in the distro folder for its import
+        // (KeptImport.Waiting): Setup run again carries on with it.
+        public static bool KeptWaiting(Ledger l)
+        {
+            return KeptImport.Waiting(l != null && l.AdoptedKept, PreviousJobInPlace(), File.Exists(Paths.DistroDisk), HostImported());
+        }
+
+        // adopted_kept (and its time) cleared once DomovoiHost has recorded
+        // the brought-back disk imported (KeptImport.ClearAdopted). True when
+        // it changed l (the caller saves it).
+        public static bool ClearAdoptedIfImported(Ledger l, Output o)
+        {
+            if (l == null || !KeptImport.ClearAdopted(l.AdoptedKept, HostImported())) return false;
+            l.AdoptedKept = false;
+            l.AdoptedAt = null;
+            o.Say("DomovoiHost has imported the data Setup brought back: the install record no longer marks it as brought back (adopted_kept cleared)");
+            return true;
         }
 
         // -- the account and the service --------------------------------
@@ -297,13 +355,20 @@ namespace Domovoi.Windows.Helper
                 var err = new StringBuilder();
                 p.ErrorDataReceived += delegate (object s, DataReceivedEventArgs e) { if (e.Data != null) lock (err) err.AppendLine(e.Data); };
                 p.BeginErrorReadLine();
-                string text = p.StandardOutput.ReadToEnd();
-                if (!p.WaitForExit(180000)) { p.Kill(); throw new System.TimeoutException("PowerShell did not finish"); }
+                // Read while waiting, so a powershell.exe that hangs is
+                // ended after 3 minutes instead of blocking the read.
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                if (!p.WaitForExit(180000))
+                {
+                    try { p.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+                    throw new System.TimeoutException("PowerShell did not finish in 3 minutes; ended it");
+                }
                 p.WaitForExit();
+                string text = outTask.Result;
                 if (p.ExitCode != 0)
                 {
                     string e;
-                    lock (err) e = err.ToString().Trim();
+                    lock (err) e = PsErrorText.Plain(err.ToString());
                     throw new InvalidOperationException("PowerShell failed (exit " + Inv.S(p.ExitCode) + "): " + (e.Length > 600 ? e.Substring(0, 600) : e));
                 }
                 return text;
@@ -470,6 +535,40 @@ namespace Domovoi.Windows.Helper
                 opts.OfflineKit = OfflineKit.MountPoint;
                 opts.ScriptHasOfflineKit = ProvisionScript.SupportsOfflineKit(scriptText);
             }
+            if (importInPlace && !File.Exists(Paths.DistroDisk))
+                throw new InvalidOperationException("--import-in-place: there is no kept disk in " + Paths.Distro + " (adopt-kept first)");
+            // Setup run again after a brought-back disk's import failed: its
+            // kept folder is gone, so Setup doesn't ask; the install record
+            // does (2026-12-08 security review), or, for a disk the 1.5.0
+            // Setup brought back (no adopted_kept), the job it wrote last
+            // (import_in_place): that disk is then recorded as brought back
+            // too, so DomovoiHost never sets it aside and no uninstall
+            // treats it as a throwaway.
+            bool hostImported = HostImported();
+            if (ClearAdoptedIfImported(l, o)) SaveLedger(l);
+            bool previousInPlace = PreviousJobInPlace();
+            bool waiting = KeptImport.Waiting(l.AdoptedKept, previousInPlace, File.Exists(Paths.DistroDisk), hostImported);
+            if (waiting && !l.AdoptedKept)
+            {
+                l.AdoptedKept = true;
+                l.AdoptedAt = DateTime.UtcNow.ToString(UninstallDisk.TimeFormat, CultureInfo.InvariantCulture);
+                SaveLedger(l);
+                o.Say("the last job brought kept data back (import in place) and its disk was never imported: recorded in the install record as brought back (adopted_kept)");
+            }
+            bool inPlace = KeptImport.InPlace(importInPlace, l.AdoptedKept, File.Exists(Paths.DistroDisk), hostImported);
+            if (inPlace && !importInPlace)
+                o.Say("the data brought back from the last install is still waiting in " + Paths.Distro + ": DomovoiHost imports it in place again");
+            importInPlace = inPlace;
+            // A house identity backup never goes over a disk imported in
+            // place: that disk has its own identity, the one the rooms trust,
+            // and provision.sh would replace it with the backup's. A silent
+            // Setup run again with /identity= while brought-back data waits
+            // (2026-12-08 review of 262015c01) used to pass both.
+            if (KeptImport.DropRestore(restoreIdentity != null, importInPlace))
+            {
+                o.Say("the house identity backup is not used: the data brought back from the last install is imported in place with its own identity");
+                restoreIdentity = null;
+            }
             // S3-4: a house identity backup, copied into host\in (the account
             // reads, can't change it). Only its shape is looked at here; the
             // service user's python in the distro checks the key pair before
@@ -484,8 +583,6 @@ namespace Domovoi.Windows.Helper
                 opts.ScriptHasRestoreIdentity = ProvisionScript.SupportsRestoreIdentity(scriptText);
                 o.Say("the house identity backup goes to the new install (checked inside before it is used)");
             }
-            if (importInPlace && !File.Exists(Paths.DistroDisk))
-                throw new InvalidOperationException("--import-in-place: there is no kept disk in " + Paths.Distro + " (adopt-kept first)");
             if (lanIp == "auto")
             {
                 Preflight.LanInfo lan = Preflight.Lan();
@@ -523,6 +620,7 @@ namespace Domovoi.Windows.Helper
                 job.MemoryChoiceGb = gb;
                 job.MemoryChoiceId = Guid.NewGuid().ToString("N");
             }
+            job.KeptDisk = l.AdoptedKept;
 
             // Same inputs, same generation: the host then skips work it did.
             HostJob old = null;
@@ -532,7 +630,7 @@ namespace Domovoi.Windows.Helper
                 && old.Image == job.Image && old.Provision == job.Provision
                 && string.Join("\n", old.ProvisionArgs.ToArray()) == string.Join("\n", job.ProvisionArgs.ToArray())
                 && old.WslConfig == job.WslConfig && old.Kit == job.Kit
-                && old.RestoreIdentitySha256 == job.RestoreIdentitySha256 && old.ImportInPlace == job.ImportInPlace;
+                && old.RestoreIdentitySha256 == job.RestoreIdentitySha256 && old.ImportInPlace == job.ImportInPlace && old.KeptDisk == job.KeptDisk;
             if (!same) l.JobGeneration++;
             if (l.JobGeneration == 0) l.JobGeneration = 1;
             job.Generation = l.JobGeneration;
@@ -563,6 +661,70 @@ namespace Domovoi.Windows.Helper
             HostService.Stop(240, o.Say);
             HostService.SetAutomatic(false);
             o.Say("set " + Paths.ServiceName + " to Manual and left it stopped");
+        }
+
+        // -- existing-house: is there a Domovoi with data here already? --
+        // Setup asks before it changes anything, so a hand-run Setup over
+        // an install (a repair or an upgrade) never offers to remove it if
+        // it fails, and never parks it. house=yes when the distro's disk
+        // (the database, settings and the house identity) is in
+        // Paths.Distro, or DomovoiHost recorded an import or a finished
+        // provision (host-state.json). It errs towards yes: a wrong yes
+        // only means a failed first install isn't offered the undo, a
+        // wrong no would offer to delete a house. A folder that is a link
+        // counts as a disk: nothing is guessed through it.
+        public static void ExistingHouse(Output o)
+        {
+            bool disk = false, imported = false, provisioned = false;
+            try
+            {
+                disk = File.Exists(Paths.DistroDisk) || (Directory.Exists(Paths.Distro) && Folders.IsReparse(Paths.Distro));
+                // A disk DomovoiHost set aside (UninstallDisk.IsSetAside) may hold a house too.
+                if (!disk && Directory.Exists(Paths.Distro))
+                    foreach (string f in Directory.GetFiles(Paths.Distro))
+                        if (UninstallDisk.IsSetAside(Path.GetFileName(f))) disk = true;
+            }
+            catch (IOException) { disk = true; }
+            catch (UnauthorizedAccessException) { disk = true; }
+            Dictionary<string, object> st = null;
+            try { st = ReadHostFile(Path.Combine(Paths.HostOut, "host-state.json")); }
+            catch (FormatException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidOperationException) { }
+            if (st != null)
+            {
+                imported = Json.Bool(st, "imported") == true;
+                provisioned = Json.Str(st, "result") == "ok";
+            }
+            o.Kv("disk", disk ? "yes" : "no");
+            o.Kv("imported", imported ? "yes" : "no");
+            o.Kv("provisioned", provisioned ? "yes" : "no");
+            o.Kv("house", disk || imported || provisioned ? "yes" : "no");
+            // DomovoiHost as Setup found it, before it changes anything: a
+            // failure puts it back so (running: started again; stopped and
+            // Automatic: stopped, Automatic; stopped and Manual, a parked
+            // half-install or an owner's choice: parked again).
+            string svc = "missing", start = "";
+            try
+            {
+                using (var s = HostService.Find())
+                {
+                    if (s != null)
+                    {
+                        s.Refresh();
+                        svc = s.Status == ServiceControllerStatus.Running ? "running"
+                            : s.Status == ServiceControllerStatus.Stopped ? "stopped" : "pending";
+                        start = s.StartType == ServiceStartMode.Automatic ? "auto"
+                            : s.StartType == ServiceStartMode.Manual ? "manual"
+                            : s.StartType == ServiceStartMode.Disabled ? "disabled" : "";
+                    }
+                }
+            }
+            catch (InvalidOperationException) { svc = ""; start = ""; }
+            catch (System.ComponentModel.Win32Exception) { svc = ""; start = ""; }
+            o.Kv("service", svc);
+            o.Kv("start", start);
         }
 
         public static void HostRetry(Output o)

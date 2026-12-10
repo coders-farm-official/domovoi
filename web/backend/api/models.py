@@ -29,6 +29,16 @@ The pull task runs in THIS (web) process: Ollama is local, and keeping the
 transfer here means the Domovoi server's single-process voice pipeline is never
 tied up by a multi-GB download.
 
+Who may read what (R8-MAIN151-7): the installed models (with which are
+loaded and the Ollama server's exact version), the pull jobs and the
+catalog (which Whisper models this host has cached) are the household's,
+``require_device_read``: a stranger on the Wi-Fi learned which models the
+house runs, which were warm, and which Ollama advisories might apply. The
+role slots, the hardware and "Answers at once" forward the caller's
+credentials to the core, which decides (an admin read, a device read and a
+device read there). ``GET /ai`` answers its switch to anyone and its detail
+to an admin.
+
 Pulling, cancelling and deleting are admin-tier (``Authorization: Bearer``):
 a pull writes multi-GB files to the host from a registry named in the
 request, and a delete removes a model the household depends on. A model
@@ -50,7 +60,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import admin_auth, ai_features, egress, net_safety, whisper_cache
-from domovoi.admin_auth import require_admin_mutation, require_admin_read, require_admin_security
+from domovoi.admin_auth import (
+    require_admin_mutation,
+    require_admin_read,
+    require_admin_security,
+    require_device_read,
+)
 from domovoi.clients import ollama as ollama_client
 from domovoi.config import settings as core_settings
 from domovoi.config_schema import EDITABLE_FIELDS
@@ -109,7 +124,9 @@ def _load_catalog() -> dict[str, Any]:
         return {"version": 0, "ollama": [], "whisper": []}
 
 
-@router.get("/catalog")
+# A household read: the catalog itself is the static file, but each
+# Whisper row says whether THIS host has the model cached (R8-MAIN151-7).
+@router.get("/catalog", dependencies=[Depends(require_device_read)])
 async def get_catalog() -> dict[str, Any]:
     """The curated model catalog (static JSON). Works offline — powers the
     browse-and-install cards, the STT list, and every fit badge's VRAM
@@ -130,7 +147,9 @@ async def get_catalog() -> dict[str, Any]:
 # ─── Installed / loaded ──────────────────────────────────────────────────────
 
 
-@router.get("/installed")
+# A household read (R8-MAIN151-7): every model, which are loaded now, and
+# the Ollama server's exact version, which says which advisories apply.
+@router.get("/installed", dependencies=[Depends(require_device_read)])
 async def get_installed() -> dict[str, Any]:
     """Installed-on-disk Ollama models (``/api/tags``) joined with which are
     loaded in VRAM right now (``/api/ps``). ``ollama_reachable`` is false when
@@ -171,6 +190,10 @@ async def get_installed() -> dict[str, Any]:
 # ─── Active role slots ───────────────────────────────────────────────────────
 
 
+# No gate at this hop on purpose: the answer is the core's config read,
+# which is an admin read there on the credentials forwarded below; a
+# refused caller gets the core's 401 and nothing else (Ollama's list is
+# only compared, never returned, unless the core answered 200).
 @router.get("/active")
 async def get_active(request: Request) -> Any:
     """The role slots (Q&A / tool / vision / STT) with their LIVE current
@@ -358,6 +381,8 @@ async def set_stt_engine(body: SttEngineBody, request: Request):
     )
 
 
+# The core decides (a device read on /v1/admin/hardware, on the forwarded
+# credentials): nothing of this process's goes into the answer.
 @router.get("/hardware")
 async def get_hardware(request: Request):
     """Live host hardware (GPUs + CPU/RAM/disk), proxied from the Domovoi server
@@ -367,6 +392,7 @@ async def get_hardware(request: Request):
     )
 
 
+# The core decides, as for /hardware (/v1/admin/model-slots).
 @router.get("/slots")
 async def get_model_slots(request: Request):
     """How many requests the AI models answer at once, and why (the Models
@@ -495,7 +521,8 @@ def _ollama_reason(resp: Any) -> str:
 # ─── Pull jobs ───────────────────────────────────────────────────────────────
 
 
-@router.get("/jobs")
+# A household read (R8-MAIN151-7): it names every model being pulled.
+@router.get("/jobs", dependencies=[Depends(require_device_read)])
 async def get_jobs() -> dict[str, Any]:
     """Active + recently-finished pull jobs (``model_jobs``). The page shows a
     progress bar for pending/running and reconciles a just-completed one."""

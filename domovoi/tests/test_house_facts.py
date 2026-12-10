@@ -117,7 +117,8 @@ MATRIX = [
      f"Yes. This house is set to use the internet when something needs it. {INET_CHANGE}"),
     ("internet", R(BASE, internet="sometimes"),
      "Sometimes. This house uses the internet for small things when the connection is up, and skips "
-     f"the big downloads. {INET_CHANGE}"),
+     "the big downloads, except keeping the phone app up to date after an update. "
+     f"{INET_CHANGE}"),
     ("internet", R(BASE, internet="never"),
      f"No. This house is set to never use the internet, so everything stays home. {INET_CHANGE}"),
     ("internet", R(BASE, internet=""),

@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from domovoi_plugin_games.link import contract as c
+from domovoi_plugin_games.hub import SEED_BITS
 from domovoi_plugin_games.link import pictures as pix
 
 log = logging.getLogger(__name__)
@@ -89,10 +90,22 @@ def split_remote(rid: str) -> tuple[str, str]:
     return house, pid
 
 
-def derive_seed(host_secret: bytes, guest_secrets: list[bytes]) -> int:
+# How a friend table's seed is derived. 1: the first 4 bytes of the hash
+# mod 2**30 (Games 0.1.14 and before); 2: all 128 bits (0.1.15). A guest
+# checks a deal with the formula it was dealt with (GuestTable.seed_v).
+SEED_V = 2
+SEED_VERSIONS = (1, 2)
+
+
+def derive_seed(host_secret: bytes, guest_secrets: list[bytes], version: int = SEED_V) -> int:
     """The deal's seed from the host's secret and every guest house's."""
     h = hashlib.sha256(host_secret + b"".join(sorted(guest_secrets))).digest()
-    return int.from_bytes(h[:4], "big") % (1 << 30)
+    if version == 1:
+        # Only to check a deal made before 0.1.15: never to deal one.
+        return int.from_bytes(h[:4], "big") % (1 << 30)
+    # All 128 bits, never reduced: a 30-bit seed let a player try every one
+    # against their own hand and read the others' (R8-MAIN151-2).
+    return int.from_bytes(h[:SEED_BITS // 8], "big")
 
 
 def _key(*parts: str) -> str:
@@ -116,12 +129,13 @@ class GuestTable:
     heard: float = 0.0                                # last mail from the host about it
     quiet_told: bool = False
     game: str | None = None                           # the game our player was invited to
+    seed_v: int = SEED_V                              # the seed formula its deal was made with
 
     def to_store(self) -> dict:
         return {"mode": self.mode, "players": sorted(self.players), "info": self.info,
                 "views": self.views, "first": self.first, "commit": self.commit,
                 "secret": self.secret.hex() if self.secret else None, "heard": self.heard,
-                "game": self.game}
+                "game": self.game, "seed_v": self.seed_v}
 
     @classmethod
     def from_store(cls, house: str, code: str, d: dict) -> "GuestTable":
@@ -136,7 +150,9 @@ class GuestTable:
         return cls(house, code, d.get("mode") or "mail", set(d.get("players") or []), info,
                    _views_ok(d.get("views")), _views_ok(d.get("first")), d.get("commit"),
                    bytes.fromhex(d["secret"]) if d.get("secret") else None, float(d.get("heard") or 0),
-                   game=game)
+                   game=game,
+                   # Saved before 0.1.15 (no field): dealt with the old formula.
+                   seed_v=d.get("seed_v") if d.get("seed_v") in SEED_VERSIONS else 1)
 
 
 def _views_ok(raw: Any) -> dict:
@@ -271,7 +287,7 @@ class Link:
 
     def _hello(self, house: str) -> None:
         self._hello_sent[house] = self.clock()
-        self.send(house, {"t": "hello", "proto": [c.V], "games": self.my_games()},
+        self.send(house, {"t": "hello", "proto": [c.PROTO], "games": self.my_games()},
                   ttl=TTL_HELLO, key=_key("hello"))
 
     def house_name(self, house: str) -> str:
@@ -287,7 +303,7 @@ class Link:
         peer = self.peers.get(house)
         if peer is None:
             return "still checking which games their house has"
-        if c.V not in peer["proto"]:
+        if c.PROTO not in peer["proto"]:
             return "their games plugin is a different version — one of you needs to update"
         mine = self.my_games().get(game_id)
         if mine is None:
@@ -952,6 +968,10 @@ class Link:
         elif t == "seed_commit":
             table.commit = m["hash"]
             table.secret = secrets.token_bytes(32)
+            # The host deals with the formula its version has: a house still
+            # on proto 1 (a rematch at a table from before the update) uses 1.
+            peer = self.peers.get(house)
+            table.seed_v = 1 if peer is not None and c.PROTO not in peer["proto"] else SEED_V
             self._save(table)
             self.send(house, {"t": "seed_reveal", "room": m["room"], "secret": table.secret.hex()},
                       ttl=TTL_MAIL if table.mode == "mail" else TTL_MOVE)
@@ -977,7 +997,7 @@ class Link:
         elif hashlib.sha256(host_secret).hexdigest() != commit or mine not in theirs:
             verdict = False
         else:
-            verdict = self._replay_deal(table, derive_seed(host_secret, theirs))
+            verdict = self._replay_deal(table, derive_seed(host_secret, theirs, table.seed_v))
         self._save(table)
         if verdict is None:
             return

@@ -24,7 +24,9 @@ exempts ``"no"`` handlers).
 from __future__ import annotations
 
 import logging
+import math
 import re
+import time
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -248,6 +250,18 @@ def _pick_person(said: str, options: list[tuple[int, str]]) -> list[tuple[int, s
 CALLS_FROM_A_ROOM = "Calls start from a room or from the app's Rooms screen."
 
 
+def _invite_expired(data: dict) -> bool:
+    """Whether a drop-in ask is too old to accept: past its ``expires_at``
+    (the caller's ring window, ``dropin_ring_timeout_sec``). An ask parked
+    without one (before this rule) counts as expired: opening two rooms'
+    microphones is never the safe guess."""
+    try:
+        deadline = float(data["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return not math.isfinite(deadline) or time.time() > deadline
+
+
 class DropInHandler(Handler):
     name = "dropin"
     # band rationale: immediately before intercom (210) so "drop in on X" / "connect me
@@ -360,7 +374,10 @@ class DropInHandler(Handler):
             from domovoi import dropin_common
 
             ask_id = data.get("ask_id")
-            timeout = float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+            # The ring clock starts after the prompt is spoken, so the ask
+            # gets the same allowance the invite's ``expires_at`` does.
+            timeout = (float(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30.0)
+                       + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC)
             if ctx.app is None or not dropin_common.ask_open(ctx.app, ctx.room_id or "", ask_id, timeout):
                 # The caller gave up, the question timed out, or it was
                 # answered already: nothing opens (testing F-2, F-4).
@@ -374,7 +391,6 @@ class DropInHandler(Handler):
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                 )
-            dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_ACCEPTED)
             initiator_room = data.get("initiator_room")
             who = data.get("caller_label")
             if data.get("phone") or is_phone_room(initiator_room or ""):
@@ -384,6 +400,19 @@ class DropInHandler(Handler):
             else:
                 label = pretty_room(initiator_room or "")
                 said = f"the {label}"
+            if _invite_expired(data):
+                # Testing F-2: a "yes" long after the ask opened both rooms'
+                # microphones. The ask lasts as long as the caller's ring
+                # (plus the prompt's allowance); after that a yes connects
+                # nothing.
+                dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_EXPIRED)
+                return Response(
+                    text=(f"That call from {said} has ended. "
+                          f"If you want to talk, call {said} back."),
+                    session_id=ctx.session_id,
+                    matched_handler=self.name,
+                )
+            dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_ACCEPTED)
             return Response(
                 text=f"Okay, connecting you with {said}.",
                 session_id=ctx.session_id,

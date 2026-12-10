@@ -505,6 +505,19 @@ Programs are named by the kernel's `comm` only (`/proc/<pid>/comm`, at most
 an argument can carry a password or a token. Nothing in it changes
 anything on the host.
 
+**Which AI models the house runs is a household read (R8-MAIN151-7).**
+The Models page's reads named every installed model, which were loaded
+right now, the Ollama server's exact version (which tells someone which
+Ollama advisories apply) and every model being pulled, to anyone on the
+network. `GET /api/models/installed`, `/api/models/jobs` and
+`/api/models/catalog` (whose Whisper rows say which models this host has
+cached) take `require_device_read` now, as `GET /api/models/ai` already
+answered only its on/off switch to anyone else. The role slots, the
+hardware and "Answers at once" (`/api/models/active`, `/hardware`, `/slots`)
+were never answered by this process alone: it forwards the caller's
+credentials and the core decides (an admin read and two device reads), so
+a refused caller gets the core's `401` and nothing else.
+
 **So is who is home, and the calendar (2026-10-08).** The `/ws/state`
 push needed a household credential because it carries presence, calendar
 titles and satellite details — but the same state answered any LAN host
@@ -1309,6 +1322,15 @@ Podcast subscribe/poll, news feed attach/re-test and the radio plugin's
 station writes (favorite, play, a stream-URL edit, the simulcast lookup)
 sit on the device tier; model pull, cancel and delete on the admin tier.
 
+A podcast subscribe by feed URL reads the feed once before storing it (to
+refuse a web page). That read is paced by the same per-source limit (an
+admin passes; anyone else gets the 10-a-minute budget, `429` past it, with
+no allowlist: the address is checked by the rules below first), at most
+**3 run at once** house-wide (one more is `503` "busy, try again"), and the
+fetch itself has the 6-second budget the subscribe waits, so a slow server
+can't hold one of the web process's shared threads after the answer went
+back.
+
 **Where the server will go** (`domovoi/net_safety.py`, used by every
 fetcher — the podcast poller, the news fetcher, the radio stream relays
 (the browser's, and the core's player relay for any plugin's room play) and sampler, the model pull):
@@ -1630,7 +1652,14 @@ object or a graft. Said plainly:
   (the core, the dashboard, a plugin) can choose what the update runs as
   root. An edited, hidden (`skip-worktree`) or symlinked file in the
   working tree changes nothing; an unsigned commit is refused before any of
-  it runs.
+  it runs as root. A refusal does not move the checkout back, though: a
+  pull that skipped the core's check (a bare `git pull` by hand) leaves the
+  unsigned commit's files on disk, and the core and the dashboard, which run
+  from them as the service user, start from them at their next restart (a
+  reboot or a crash as much as a Restart). The refusal says so when HEAD is
+  not the commit last installed, with the command that moves the files back
+  (R7F-UPDATE-1). The dashboard's own pull checks the signature, and on
+  `stable` the signed release, before it moves the tree.
 - **Without them** (the default until signing is switched on), the copy is
   simply the commit HEAD names. Edits that aren't committed still change
   nothing root runs, but anyone who can write the checkout (code running as
@@ -1645,7 +1674,8 @@ object or a graft. Said plainly:
   the release's manifest, signed with Domovoi's release key (the one
   `install.sh` pins), must name that commit. The core checks it before the
   pull moves the tree, and root's verifier checks it again, with its own
-  copy of the key, before anything of the commit runs; the manifest
+  copy of the key, before anything of the commit runs as root (a checkout
+  moved there some other way keeps its files, as above); the manifest
   reaches root as two refs fetched with HEAD, and only its signature is
   trusted. So a stolen GitHub token or a compromised maintainer session
   that moves `stable` to a commit no release signed gets nothing onto a
@@ -2794,7 +2824,14 @@ admin; the first answer wins (one conditional update), a "no" blocks the
 pair for an hour, a request lives 5 minutes (a "Someone new" one, which
 only an admin answers, until an admin answers or the asker cancels, at
 most 7 days, and its yes is collected within as long) and an approved one is
-collected within 10. The asker's first read after the yes links it and
+collected within 10. Because a "Someone new" ask waits so long, and a script
+holding the household token can register fresh device ids that each pass
+the per-device limit, those asks are also capped (R8-MAIN151-3): at most
+**20 wait house-wide** (one more is `429 too_many_waiting`, "too many people
+are already waiting for an admin to add them", until an admin answers some
+or they run out) and at most **5 an hour from one network address** (`429
+too_many_requests`), whatever device ids it uses. The admin's list shows
+the oldest 100 waiting asks with a `total`. The asker's first read after the yes links it and
 mints its claim key through the claim route's own write, returned once,
 to the asker alone (anyone else reading the request gets 404). Every
 route is device tier, so a LAN stranger sees nothing; the realtime events
@@ -5788,13 +5825,13 @@ watch the server's traffic under **No**.
 | **Radio streams** — fetched by the core, for a room's music player (MPD container) or the dashboard's browser player | While you're listening to an internet station (bundled radio plugin, or a plugin that plays a URL through `sdk.playback`). MPD also resumes whatever it had queued after its container restarts | Don't play internet radio; FM/SDR paths in the same plugin are local RF. Under `never` no internet URL is handed to MPD, a room playing one is stopped and internet entries are removed from every queue (at the switch and at every core start), and an open relay is cut off. Since 1.5.0 a room's player never fetches an internet station itself: the radio plugin hands it a one-use relay URL on the core (`/v1/player-relay/<token>`, the core's player relay any plugin can use, SDK 1.17), and the core makes the only request to the station, through the outbound-URL check with every redirect hop checked and pinned to the address its check judged, and passes the audio on. A station that answers the core's first look with audio and a later request with a redirect into the house is refused at the relay, and nothing plays (M11, review of 2026-11-22; before 1.5.0 the player made its own request and followed its own redirects). The token is random, good for one connection, opened within 30 seconds, bound to one room and one station, and served only to the address that room's player calls from; a new play in the room ends the old relay. The relay passes audio only (no playlist, which the player would open entry by entry), judged by the bytes and not the type the server claims (R7-MEDIA-1, round 7): the start must be an audio container or stream it recognises (MPEG audio or ADTS frames, ID3 and what follows the tags, Ogg, FLAC, WAV, MP4/M4A, Matroska, AIFF, ASF and a few more; for a plugin's file also video containers), and the player's probe window must carry no manifest, playlist, XML or HTML marker (HLS, DASH, IMF, SDP, ffconcat, PLS, XSPF, ASX, SMIL), since the player's decoder would open the URLs written in one from the player's container; a seek into a file whose start the relay hasn't seen looks at the start first. A downloaded podcast episode is held to the same check before it is kept under its audio name, and a plugin's local file before it is served. The room players' own inputs for other protocols (ffmpeg's, mms, smb, nfs) and their playlist readers for remote lists (m3u, pls, xspf, asx, rss) are off in `mpd.conf`. The relay reads no faster than 512 KiB/s after an 8 MiB start, ends after 24 hours, and passes the station's ICY title blocks through unchanged so "now playing" still names the song. **No raw internet URL sits in a room's queue** (L20, review of 2026-11-23): every add to a player's queue, whatever asks for it, refuses an internet address that is not a relay URL the core minted (the tuner's stream and anything else on this network still go in), and `sdk.playback.play_url` puts a raw internet URL through the relay first. At core start, after every start of a room's player and when a player is seen to have restarted, each room's queue is checked: an internet entry that isn't relayed is rewritten to a fresh relay URL for that room when the core can tell what it was (its relay record, or the room's play history: a station or a plugin-played file), else removed; a relay URL with no record (it can never play) is removed, and one made for another room is made again for this one. The log names a hash of an address, never the address. A group hand-off makes each relay entry again for the receiving room (tokens are bound to one room and never copied) and refuses a raw internet URL. A relay URL stays in a queue longer than a token lives, so each minted token leaves a record core-side (room, station or file address, kind; in memory and in an owner-only file under `~/.domovoi/player_relay/`, keyed by a hash of the token): when the token's grant is gone (its one connection spent, a file's hours up, a core restart), the request is admitted again only from that room's player's address while that player has this very entry as its current song, playing or paused. So a station resumed after a restart, or after a long pause, plays through the relay again, and a stop still ends the stream at once. The open reads (the status snapshot, the dashboard's now-playing, the room queue a guest can read) show a relay entry with the token replaced by a hash of it (L23), and the play history records the station's own address, not the token. FM is not relayed: the player reads the tuner's own listener on this machine. On a development box running the core natively on Windows or macOS (Docker Desktop) the player's connection arrives from loopback, so there the token alone binds it. A plugin playing a finite file through the same relay (`kind="file"`) gets a token good for byte-range requests (a seek, a resume) for 6 hours from minting rather than one connection, the first within 30 seconds; every request re-checks the room's token, the caller's address and the internet answer, a newer request ends the token's earlier stream, and no ICY is asked for. A request from another address, or one carrying a forwarding header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`; a local process could otherwise claim the player's address through the server's loopback-trusting rewrite), is answered 404 and changes nothing (L23, L24 of the review of 2026-11-23: the token is readable on the open now-playing reads, so a stranger presenting it no longer ends the room's stream; the access log blanks it). The relay asks for identity and refuses any `Content-Encoding`, reading the station's raw bytes in chunks of at most 16 KiB, so a few kilobytes of nested gzip can't become hundreds of megabytes in the core (H2). The station has 15 seconds to answer with its headers and first bytes (else 504), a running stream ends after 30 seconds without bytes, and a stop or internet set to No ends a stalled read within 2 seconds (M4). A relay is minted only for a room that has a music player, after the outbound check (L25). |
 | **Radio detectors and lookups** — ICY "now playing" polls of favorited internet stations, short clips of them to Shazam, station-directory searches (radio-browser.info), an FM favorite's call sign to find its simulcast, the FCC import | While favorited internet stations exist (detectors), and when you search, favorite FM or import | `RADIO_SAMPLER_ENABLED=false` / `RADIO_ICY_POLLER_ENABLED=false` in `~/.domovoi/plugins/radio.env`. Offline the sampler samples only house-network streams, against your own library. |
 | **Video-satellite kiosk browser** — Chromium's own background traffic | Never: the kiosk is launched with `--disable-background-networking`, `--disable-component-update`, `--no-pings` and `--disable-domain-reliability` | Nothing to do. The page itself talks only to the Domovoi server. |
-| **Wake-word base models** — one-time openWakeWord model download (GitHub release assets) | Refreshing the satellite media cache on the server; on the Pi only for a card prepared with offline off | One-time. Every file is checked against pinned SHA-256 digests on the server and again on the Pi; a mismatch is deleted, never loaded. Under `never` the server refuses the refresh. |
-| **Domovoi's published wake word** — `domovoi_v1.onnx` from the `domovoi-v1` release of github.com/coders-farm-official/domovoi-wake-word-models (a tag that never moves), held to its pinned size and SHA-256 (`domovoi/wake_default.py`) | When the core starts while it is the household's wake word and isn't here yet (a new install), when an admin picks it or presses **Download now** (Settings → Voice → Wake words), and when a room waiting for it connects (at most every 15 minutes after a failure) | Set the household's wake word to Hey Jarvis or a trained word. Under `never` nothing is requested: new rooms wake on Hey Jarvis and the card says why. A copy that doesn't match the pin is deleted at start and never served to rooms. |
+| **Wake-word base models** — one-time openWakeWord model download (GitHub release assets) | At install, with the other install-time downloads (`scripts/linux/provision.sh`, its `piper` step, which the Windows and Mac installers run too), whatever the internet answer; never fatal. Else when an admin refreshes the satellite media cache on the server; on the Pi only for a card prepared with offline off | One-time. Every file is checked against pinned SHA-256 digests on the server and again on the Pi; a mismatch is deleted, never loaded. Under `never` the server refuses the refresh (the install still fetches them: that answer is for later, and a box with no internet at all is set up from the offline kit). |
+| **Domovoi's published wake word** — `domovoi_v1.onnx` from the `domovoi-v1` release of github.com/coders-farm-official/domovoi-wake-word-models (a tag that never moves), held to its pinned size and SHA-256 (`domovoi/wake_default.py`) | At install, with the other install-time downloads (the `piper` step), whatever the internet answer; never fatal. When the core starts while it is the household's wake word and isn't here yet (an install that couldn't fetch it), when an admin picks it or presses **Download now** (Settings → Voice → Wake words), and when a room waiting for it connects (at most every 15 minutes after a failure) | Set the household's wake word to Hey Jarvis or a trained word. Under `never` the core requests nothing (the install still fetches it): without it new rooms wake on Hey Jarvis and the card says why. A copy that doesn't match the pin is deleted at start and never served to rooms. |
 | **Wake-word training** — the trainer image's build (Docker Hub's base image, two GitHub repositories, PyPI packages, GitHub release assets, Ubuntu's package archive) and its training data (Hugging Face `davidscripka/openwakeword_features` and `MIT_environmental_impulse_responses`, openWakeWord's background-clip zips on Backblaze B2): about 22 GB, once | Only after an admin turns training on in Settings → Voice → Wake words: the build and the data download then, a rebuild by the Linux update unit when `scripts/wake_word/docker` changes, and a training that finds its data missing. All of it from inside containers, outside the core's outbound-URL check ([details](#wake-word-training-the-gpu-runtime-the-trainer-image-and-what-it-downloads)) | Don't turn it on. Under `never` the card refuses, every training is refused before it starts, and the update unit doesn't rebuild; answering `never` stops a setup job's build or download and the update unit's rebuild that are already running. |
 | **NVIDIA Container Toolkit** — NVIDIA's apt repository (`nvidia.github.io`) | Only on a Linux server (or the Windows install's distro) where an NVIDIA GPU is visible: at install, and at an update or Restart while it is missing; `apt upgrade` afterwards, like any package | `DOMOVOI_MANAGE_GPU_RUNTIME=0` in `/etc/default/domovoi-update`. Under `never` the update unit downloads nothing (the install itself still does, as for every package it installs). |
 | **Debian's installer image** — the amd64 netinst (793 MB) from `cdimage.debian.org`, kept only if its size and SHA-256 are the pinned ones, for old computers' room sticks; and `xorriso` from Ubuntu's archive on a server installed before it (the update unit) | Only when an admin presses **Prepare the stick** and the image isn't on the server yet (it is kept for the next stick). The old computer itself then downloads Debian's packages and the satellite's libraries while it sets up, as a Linux laptop does | Don't prepare a stick. Under `never` it is refused unless the image is already here, and the update unit installs nothing. |
 | **The offline kit** — a USB stick image of everything an install would download (Settings → System → Offline kit): the release's files from GitHub, Ollama, the pinned AI models (Ollama's registry), Whisper and the voices (Hugging Face), the Python packages (PyPI), Ubuntu's and Docker's packages and images (a package-mirror container and Docker Hub), the WSL and Mac parts, each held to its pin ([below](#the-offline-kit)) | Only when an admin presses **Make the kit**, and only for what the server doesn't hold yet | Don't make a kit. Under `never` nothing is fetched: a kit is made only from what the server already holds, else the card says what is missing. |
-| **The Android app for phones** — the APKs `android/release.json` names, from this project's GitHub release, each held to its pinned size, SHA-256 and signing certificate (`domovoi/android_app.py`; [below](#the-app-from-your-own-server-the-join-page)) | At install, with the other install-time downloads (`scripts/linux/provision.sh`, the `phone-app` step, which the Windows installer runs in its distro too), whatever the internet answer; never fatal (owner decision 2026-11-15). Else when an admin presses **Download the app to this server**; afterwards, under **Yes, always** only, the newer release an update names, once per start | Installing needs the internet (an install without it finishes without the app and says so). After that, don't press it, or drop the APKs in by hand. Under `never` the dashboard's download and the refresh are refused. |
+| **The Android app for phones** — the APKs `android/release.json` names, from this project's GitHub release, each held to its pinned size, SHA-256 and signing certificate (`domovoi/android_app.py`; [below](#the-app-from-your-own-server-the-join-page)) | At install, with the other install-time downloads (`scripts/linux/provision.sh`, the `phone-app` step, which the Windows installer runs in its distro too), whatever the internet answer; never fatal (owner decision 2026-11-15). Else when an admin presses **Download the app to this server**; afterwards, under any answer but **No**, the newer release an update names, once per start, held to the same pins and signature | Installing needs the internet (an install without it finishes without the app and says so). After that, don't press it, or drop the APKs in by hand. Under `never` the dashboard's download and the refresh are refused. |
 | **Admin downloads** — Ollama model installs (the Ollama registry), plugin installs (GitHub, PyPI), **Refresh caches** for satellite media (PyPI, Docker Hub, Debian's mirrors, GitHub), and the spare-device card's **get the Windows files** (python.org, PyPI) and **get the Linux Python** (python-build-standalone's GitHub releases), each file held to its pinned SHA-256 | Only when an admin starts one | Don't start them. Under `never` they are refused. |
 | **Plugins** — a plugin's own requests | Whatever the plugin does; its install screen says | Requests made through the SDK's HTTP client (`sdk.http`, or the web host's `http()`) and streams played through `sdk.playback` are refused under `never`; a plugin that opens its own connections (raw HTTP, its own downloads, `docker pull`) is outside the switch. Settings → Privacy → Internet lists every enabled plugin whose manifest asks for the network. |
 | **Satellite plugin payloads** — a plugin's `[satellite]` system packages, installed by the satellite's root helper | When an enabled plugin declares `apt_packages` (none of the bundled ones do) | Under `never` the payload manifest marks each plugin `offline` and the helper installs from the satellite's local package caches only (`apt-get --no-download`); a satellite whose helper predates that leaves the apt work for later. |
@@ -7777,10 +7814,12 @@ devices, so:
   once to download it, or an admin uploads it.
   One more exception keeps the app current: after an update
   brings a newer release, a server that already holds an older one and
-  whose internet answer is `always` fetches the new one by itself, once
-  per start with backoff (`android_app.auto_refresh`; never under
-  `sometimes`, `never` or no answer, never during a container-guard
-  freeze). Until it is here the older release keeps serving: its files are
+  whose internet answer is `always`, `sometimes` or not given yet fetches
+  the new one by itself, once per start with backoff
+  (`android_app.auto_refresh`, owner decision 2026-12-07; never under
+  `never`, never during a container-guard freeze), through the same
+  `fetch` and `check_apk`: each file's pinned size, SHA-256 and release-key
+  signature. Until it is here the older release keeps serving: its files are
   held to the pinned release key's signature and their ABI (their folder
   and names say which release; nothing else in it is trusted), and
   `min_served_version_code` in `release.json` rules out releases that must
@@ -7909,6 +7948,18 @@ allowance and could read this API with the dashboard's cookie attached.
 The plugin-install proxy also refuses a body over 64 MB (`413`) rather than
 buffering it, since the core — not this process — is what decides whether
 the caller may install anything.
+
+**A wrongly shaped request never comes back.** On both processes a `422`
+for a body or query in the wrong shape keeps where and why (`loc`, `msg`,
+`type`) and leaves out the value itself (pydantic's `input`, and its
+`ctx`): a too-short new admin password, or a secret posted in the wrong
+shape, does not come back in the answer, and so never reaches a toast, the
+browser console or a proxy that logs bodies. These hand-written refusals
+say what is wrong in words, without the value sent or a server folder: a
+document path outside the Documents folder, a podcast file outside the
+Podcasts folder, an unknown board or microphone on a satellite card; the
+log keeps the detail. Other hand-written refusals may still quote back an
+id or a name the caller sent (an unknown room, plugin or list, say).
 
 ## HARDENING BACKLOG — deferred in v1, on purpose
 

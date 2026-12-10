@@ -111,7 +111,7 @@ async def test_a_friends_hello_and_invite_reach_the_hub_and_we_join(house, games
     await link.drain()
     assert any(m["t"] == "hello" for m in await outbox())     # we said hello through core
 
-    await receive(house, friend, {"t": "hello", "proto": [1],
+    await receive(house, friend, {"t": "hello", "proto": [c.PROTO],
                                   "games": {"countdown": 1, "gofish": 1, "spades": 1}}, 1, link)
     assert link.can_play(fid, "countdown") is None
 

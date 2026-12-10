@@ -233,21 +233,23 @@ def forget_validators(feed_url: str | None = None) -> None:
             _FETCHED.pop(feed_url, None)
 
 
-def fetch_feed(feed_url: str, *, conditional: bool = True) -> FeedDocument:
+def fetch_feed(feed_url: str, *, conditional: bool = True, timeout: float = 30.0) -> FeedDocument:
     """The feed document, fetched through the outbound-URL check (http(s)
     only, public addresses only, redirects re-checked). At most
     :data:`MAX_FEED_BYTES` are read; a longer feed comes back cut after its
     last complete item (``truncated``), or raises :class:`FeedUnreadable`
     ('too_large') when not even one item fits. With ``conditional``, the
     validators of the last committed poll are sent and an unchanged feed
-    comes back ``not_modified``. Blocking: call it in a thread."""
+    comes back ``not_modified``. ``timeout`` is per read; the whole fetch
+    may take :data:`net_safety.FETCH_DEADLINE_TIMEOUTS` times it. Blocking:
+    call it in a thread."""
     headers = {"User-Agent": "Domovoi-podcasts/1.0"}
     if conditional:
         headers.update(_conditional_headers(feed_url))
     result = net_safety.fetch_bytes_sync(
         feed_url,
         max_bytes=MAX_FEED_BYTES,
-        timeout=30.0,
+        timeout=timeout,
         headers=headers,
         truncate=True,
     )
@@ -305,7 +307,7 @@ def _lists_oldest_first(entries: list[Any]) -> bool:
     return len(dated) >= 2 and dated[0] < dated[-1]
 
 
-def _parse_feed_blocking(feed_url: str) -> Any:
+def _parse_feed_blocking(feed_url: str, *, timeout: float = 30.0) -> Any:
     """Fetch the feed ourselves, then parse the BYTES. feedparser would
     otherwise open the URL itself, and it accepts local paths and
     non-http schemes — this keeps every podcast fetch on the one checked
@@ -318,7 +320,7 @@ def _parse_feed_blocking(feed_url: str) -> Any:
     keep-N), the recent ones are missing, and the log says so."""
     import feedparser  # local import — optional dep
 
-    doc = fetch_feed(feed_url)
+    doc = fetch_feed(feed_url, timeout=timeout)
     if doc.not_modified:
         return NOT_MODIFIED
     parsed = feedparser.parse(doc.content)

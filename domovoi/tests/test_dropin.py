@@ -260,21 +260,144 @@ async def test_end_not_in_call():
 
 
 async def test_confirmation_accept():
+    import time
+
     from domovoi import dropin_common
 
     app = make_app()
     ask = dropin_common.note_ask(app, "kitchen", "office")
     r = await DropInHandler().handle_confirmation(
-        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True, ctx_for("kitchen", app), None
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 30},
+        True, ctx_for("kitchen", app), None
     )
     assert r.dropin_action == "accept"
     assert r.dropin_room == "office"
     assert r.text == "Okay, connecting you with the office."
     # Answered once: a second yes is a call that has ended.
     r = await DropInHandler().handle_confirmation(
-        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True, ctx_for("kitchen", app), None
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 30},
+        True, ctx_for("kitchen", app), None
     )
     assert r.dropin_action is None and r.text == "That call has ended."
+
+
+async def test_a_late_yes_opens_nothing():
+    """Testing F-2: a "yes" 50 s after the ask opened both rooms' mics.
+    Past the ring window, and for an ask with no expiry at all, a yes
+    connects nothing and says so."""
+    import time
+
+    from domovoi import dropin_common
+
+    app = make_app()
+    for extra in ({"expires_at": time.time() - 1},
+                  {},
+                  {"expires_at": "soon"},
+                  {"expires_at": "nan"},
+                  {"expires_at": float("inf")}):
+        ask = dropin_common.note_ask(app, "kitchen", "office")
+        data = {"initiator_room": "office", "ask_id": ask, **extra}
+        r = await DropInHandler().handle_confirmation(
+            "core.dropin_invite", data, True, ctx_for("kitchen", app), None)
+        assert r.dropin_action is None
+        assert r.dropin_room is None
+        assert r.text == ("That call from the office has ended. "
+                          "If you want to talk, call the office back.")
+        assert dropin_common.ask_for(app, "kitchen")["outcome"] == dropin_common.ASK_EXPIRED
+
+
+async def test_a_late_yes_to_a_phone_names_its_person_never_its_id():
+    """The late-yes wording says the phone's person ("Mom", or "a phone"),
+    never its id (testing F-3)."""
+    import time
+
+    from domovoi import dropin_common
+
+    app = make_app()
+    for label, said in (("Mom", "Mom"), (None, "a phone")):
+        ask = dropin_common.note_ask(app, "kitchen", "phone-android-moma0001")
+        r = await DropInHandler().handle_confirmation(
+            "core.dropin_invite",
+            {"initiator_room": "phone-android-moma0001", "ask_id": ask, "phone": True, "caller_label": label,
+             "expires_at": time.time() - 1},
+            True, ctx_for("kitchen", app), None)
+        assert r.dropin_action is None
+        assert r.text == f"That call from {said} has ended. If you want to talk, call {said} back."
+        assert "moma0001" not in r.text
+
+
+async def test_the_ask_outlives_the_ring_by_the_prompt_allowance(monkeypatch):
+    """The ring clock starts after the prompt is spoken: an ask older than
+    the ring timeout is still answerable inside the allowance, and ended
+    past it."""
+    import time
+
+    from domovoi import dropin_common
+
+    monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+    allowance = dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC
+    h = DropInHandler()
+    app = make_app()
+    ask = dropin_common.note_ask(app, "kitchen", "office")
+    app.state.dropin_asks["kitchen"]["at"] -= 30.0 + allowance - 5
+    r = await h.handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 5},
+        True, ctx_for("kitchen", app), None)
+    assert r.dropin_action == "accept"
+    ask = dropin_common.note_ask(app, "kitchen", "office")
+    app.state.dropin_asks["kitchen"]["at"] -= 30.0 + allowance + 5
+    r = await h.handle_confirmation(
+        "core.dropin_invite", {"initiator_room": "office", "ask_id": ask, "expires_at": time.time() + 5},
+        True, ctx_for("kitchen", app), None)
+    assert r.dropin_action is None and r.text == "That call has ended."
+
+
+async def test_the_ask_carries_the_ring_window(monkeypatch):
+    """ring_target_for_dropin parks the ask with an expiry the length of
+    the caller's ring (dropin_ring_timeout_sec)."""
+    import time
+    from domovoi import confirmations, streaming
+
+    parked = {}
+
+    async def _park(s, session_id, *, kind, handler, data, **kw):
+        parked.update(kind=kind, data=data)
+
+    class _Repo:
+        def __init__(self, s):
+            pass
+
+        async def get_or_create(self, sid, room):
+            return "sid-1"
+
+    class _Scope:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(confirmations, "request_confirmation", _park)
+    monkeypatch.setattr("domovoi.db.repositories.SessionRepository", _Repo)
+    monkeypatch.setattr(streaming, "session_scope", lambda: _Scope())
+    monkeypatch.setattr(streaming.settings, "dropin_ring_timeout_sec", 30.0, raising=False)
+
+    class _Target:
+        session_id = None
+        room_id = "kitchen"
+        ws = SimpleNamespace(app=make_app())
+
+        def __getattr__(self, name):
+            raise RuntimeError("stop after parking")
+
+    before = time.time()
+    try:
+        await streaming.ring_target_for_dropin("office", _Target())
+    except RuntimeError:
+        pass
+    assert parked["kind"] == "core.dropin_invite"
+    allowance = streaming.DROPIN_ASK_PROMPT_ALLOWANCE_SEC
+    assert before + 30 + allowance - 1 <= parked["data"]["expires_at"] <= time.time() + 30 + allowance + 1
 
 
 async def test_confirmation_decline():
@@ -303,7 +426,7 @@ async def test_a_yes_to_an_ask_that_ended_opens_nothing(monkeypatch):
     assert r.dropin_action is None and r.text == "That call has ended."
     # Timed out.
     ask = dropin_common.note_ask(app, "kitchen", "office")
-    app.state.dropin_asks["kitchen"]["at"] -= 31.0
+    app.state.dropin_asks["kitchen"]["at"] -= 31.0 + dropin_common.DROPIN_ASK_PROMPT_ALLOWANCE_SEC
     monkeypatch.setattr(settings, "dropin_ring_timeout_sec", 30.0, raising=False)
     r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "office", "ask_id": ask}, True,
                                     ctx_for("kitchen", app), None)
@@ -318,6 +441,8 @@ async def test_a_yes_to_an_ask_that_ended_opens_nothing(monkeypatch):
 
 async def test_a_phone_is_named_by_its_person_never_its_id():
     """Testing F-3."""
+    import time
+
     from domovoi import dropin_common
 
     app = make_app()
@@ -326,7 +451,7 @@ async def test_a_phone_is_named_by_its_person_never_its_id():
         ask = dropin_common.note_ask(app, "kitchen", "phone-android-moma0001")
         r = await h.handle_confirmation(
             "core.dropin_invite", {"initiator_room": "phone-android-moma0001", "ask_id": ask, "phone": True,
-                                   "caller_label": label}, True, ctx_for("kitchen", app), None)
+                                   "caller_label": label, "expires_at": time.time() + 30}, True, ctx_for("kitchen", app), None)
         assert r.text == said and "moma0001" not in r.text and "moma0001" not in (r.dropin_peer_label or "")
 
 

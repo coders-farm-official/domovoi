@@ -26,6 +26,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -1347,7 +1348,8 @@ async def test_a_phone_call_into_a_room_is_logged_the_right_way_round_and_a_no_e
 
     ask = dropin_common.note_ask(app, "office", "phone-android-x9")
     r = await h.handle_confirmation("core.dropin_invite", {"initiator_room": "phone-android-x9", "ask_id": ask,
-                                    "phone": True, "caller_label": None}, True, _ctx(app, "office"), None)
+                                    "phone": True, "caller_label": None, "expires_at": time.time() + 30},
+                                    True, _ctx(app, "office"), None)
     assert r.text == "Okay, connecting you with a phone."
 
 

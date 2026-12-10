@@ -17,7 +17,19 @@
 //     DACL), so only they can ask for it.
 //
 // The elevated helper only reads host\out; it never writes, moves or
-// deletes anything in a folder the account can write.
+// deletes anything in a folder the account can write, with these
+// exceptions in distro\ (where the account's WSL keeps the disk):
+// adopt-kept moves a kept disk in through held folder handles
+// (KeptData.MoveDisk), and the uninstall, once the account's service
+// and processes are stopped, moves ext4.vhdx and any
+// ext4.vhdx.unregistered-* out into a new administrators-only
+// Domovoi-kept-<time> folder (Uninstall.KeepOrDropDisk,
+// KeepSetAsideDisks). That is acceptable: it only renames a file matching
+// those names (a link is skipped), opens nothing through it and writes
+// nothing into the account's folder; the account could at most have
+// swapped in a different file of its own, which then sits in an
+// admin-only folder. The uninstall then deletes C:\ProgramData\Domovoi
+// without following links.
 //
 // The setup code never touches the disk in clear: the request carries a
 // one-time RSA public key the installer holds the private half of in
@@ -123,6 +135,10 @@ namespace Domovoi.Windows
         // provisions again.
         public int? MemoryChoiceGb;
         public string MemoryChoiceId;
+        // The install record says Setup brought kept data back (Ledger
+        // AdoptedKept): a disk in Paths.Distro that no import finished is
+        // the household's, never set aside for a fresh import (KeptImport).
+        public bool KeptDisk;
 
         public Dictionary<string, object> ToJson()
         {
@@ -150,6 +166,7 @@ namespace Domovoi.Windows
                 d["memory_choice_gb"] = MemoryChoiceGb.Value;
                 d["memory_choice_id"] = MemoryChoiceId;
             }
+            if (KeptDisk) d["kept_disk"] = true;
             return d;
         }
 
@@ -185,6 +202,7 @@ namespace Domovoi.Windows
                     || j.MemoryChoiceId == null || !System.Text.RegularExpressions.Regex.IsMatch(j.MemoryChoiceId, "^[0-9a-f]{32}\\z"))
                     throw new FormatException("job.json: memory_choice_gb needs a size and a memory_choice_id of 32 hex digits");
             }
+            j.KeptDisk = Json.Bool(d, "kept_disk") == true;
             if (string.IsNullOrEmpty(j.Image) || string.IsNullOrEmpty(j.Provision) || string.IsNullOrEmpty(j.WslConfig))
                 throw new FormatException("job.json: missing image, provision or wslconfig");
             if (!Sha256.IsHex(j.ImageSha256) || !Sha256.IsHex(j.ProvisionSha256))

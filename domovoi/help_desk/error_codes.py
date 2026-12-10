@@ -154,6 +154,12 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "nickname so voice ID can tell you apart.",
         "people",
     ),
+    "too_many_waiting": _e(
+        "Too many people waiting",
+        "Too many people are already waiting for an admin to add them. Ask an admin to answer "
+        "the waiting asks in Settings, Phones & browsers, then try again.",
+        "people",
+    ),
     "too_many_requests": _e(
         "Too many asks",
         "This phone or browser asked three times in 10 minutes. Wait 10 minutes and try again, or "
