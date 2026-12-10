@@ -261,7 +261,14 @@ def test_person_questions() -> None:
 @pytest.mark.parametrize("said", ["what time is it in the kitchen", "What's the time in the living room?",
                                   "what time is it in here", "what time is it in Sam's room",
                                   "what time is it in the snug"])
-async def test_a_room_in_a_time_question_is_the_houses_time(db_session, open_gate, said) -> None:
+async def test_a_room_in_a_time_question_is_the_houses_time(db_session, open_gate, said, monkeypatch) -> None:
+    from datetime import datetime
+
+    from domovoi.handlers import clock
+
+    # One fixed time for both asks: the spoken and typed answers are compared
+    # word for word, and a minute can turn over between them (CI saw 7:50 / 7:51).
+    monkeypatch.setattr(clock, "_now", lambda: datetime(2026, 12, 10, 19, 50))
     house_names.remember([("snug", "The Snug")], [])
     voice = await _say(said)
     assert voice.matched_handler == "clock", (said, voice.text)
@@ -269,7 +276,7 @@ async def test_a_room_in_a_time_question_is_the_houses_time(db_session, open_gat
     tid = await _thread()
     async with _client() as c:
         typed = await _text(c, tid, said)
-    assert typed["matched_handler"] == "clock" and typed["reply"] == voice.text
+    assert typed["matched_handler"] == "clock" and typed["reply"] == voice.text == "It's 7:50 PM."
 
 
 def test_a_city_in_a_time_question_is_still_a_question() -> None:
