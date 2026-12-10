@@ -57,6 +57,11 @@ public enum DeviceKeyRoutes {
         "/api/away",
         // Claim approval (1.5.0): an approver's answer is proven by its key.
         "/api/claim-requests",
+        // Calls (1.6.0): the ring key and the person's own choices are proven
+        // by the device key, and so are the core's call sockets (the ringing
+        // line and a call's audio; ``DomovoiClient/webSocketUpgrade(_:)``).
+        "/api/calls",
+        "/v1/calls",
         // Kids' room listen-in (1.6.0): which kids' rooms this phone may
         // listen to, and whether its person may read the listen log
         // (kids_room.py `listener_from`, `log_reader`).

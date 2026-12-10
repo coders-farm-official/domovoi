@@ -280,6 +280,16 @@ public enum AwayRequest: Equatable, Sendable {
     /// This phone turns away chat off for itself, from away (§4.7): no other
     /// fields; RESP `{}` and then BYE `revoked`.
     case leave
+    // Calls from away (1.6.0, C2): the house answers them in the core
+    // (`domovoi/calls_away.py`); an older house says `ERR bad_request`.
+    // `call.listen` here is never ring-only (that link is Android's).
+    case callListen
+    case callStart(roomID: String, clientID: String)
+    case callAnswer(callID: String)
+    case callDecline(callID: String, busy: Bool)
+    case callMedia(AwayCallMedia)
+    case callResult(callID: String, result: AwayCallResult)
+    case callHangup(callID: String)
 
     public var op: String {
         switch self {
@@ -290,6 +300,13 @@ public enum AwayRequest: Equatable, Sendable {
         case .cancel: return "chat.cancel"
         case .lookup: return "chat.lookup"
         case .leave: return "away.leave"
+        case .callListen: return "call.listen"
+        case .callStart: return "call.start"
+        case .callAnswer: return "call.answer"
+        case .callDecline: return "call.decline"
+        case .callMedia: return "call.media"
+        case .callResult: return "call.result"
+        case .callHangup: return "call.hangup"
         }
     }
 
@@ -335,8 +352,29 @@ public enum AwayRequest: Equatable, Sendable {
             guard AwayRequest.lookupDecisions.contains(decision) else {
                 throw AwayWireError("decision is once, chat or no")
             }
-        case .leave:
+        case .leave, .callListen:
             break
+        case .callStart(let room, let clientID):
+            guard AwayRequest.isRoomID(room) else { throw AwayWireError("room_id is a room id") }
+            guard AwayRequest.isClientID(clientID) else { throw AwayWireError("client_id is a lower-case UUID") }
+        case .callAnswer(let id), .callDecline(let id, _), .callHangup(let id):
+            guard isCallID(id) else { throw AwayWireError("call_id is 43 characters of base64url") }
+        case .callResult(let id, let result):
+            guard isCallID(id) else { throw AwayWireError("call_id is 43 characters of base64url") }
+            switch result {
+            case .connected(let step):
+                guard AwayCallResult.steps.contains(step) else { throw AwayWireError("a connected result names its step") }
+            case .failed(let reason):
+                guard AwayCallResult.reasons.contains(reason) else { throw AwayWireError("a failed result names its reason") }
+            }
+        case .callMedia(let media):
+            guard isCallID(media.callID) else { throw AwayWireError("call_id is 43 characters of base64url") }
+            for (key, value) in [("pub", media.pub), ("token_half", media.tokenHalf), ("pq_half", media.pqHalf)] {
+                guard AwayKeyCodec.unbase64url(value, size: 32) != nil else {
+                    throw AwayWireError("\(key) is 32 bytes of unpadded base64url")
+                }
+            }
+            guard media.candidates.count <= AwayCallCandidates.max else { throw AwayWireError("too many candidates") }
         case .send(let c, let clientID, let text, let picture, let grant):
             if let c { try id(c) }
             guard AwayRequest.isClientID(clientID) else { throw AwayWireError("client_id is a lower-case UUID") }
@@ -361,6 +399,14 @@ public enum AwayRequest: Equatable, Sendable {
     }
 
     static let tooLongReason = "the message is too long"
+
+    /// `wire._ROOM_ID`: `[a-z0-9][a-z0-9_-]{0,63}`.
+    static func isRoomID(_ s: String) -> Bool {
+        guard let first = s.unicodeScalars.first, (1...64).contains(s.unicodeScalars.count) else { return false }
+        let lower = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789")
+        let rest = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_-")
+        return lower.contains(first) && s.unicodeScalars.allSatisfy { rest.contains($0) }
+    }
 
     static func isClientID(_ s: String) -> Bool {
         let parts = s.split(separator: "-", omittingEmptySubsequences: false)
@@ -395,8 +441,32 @@ public enum AwayRequest: Equatable, Sendable {
             out["chat_id"] = chatID
             out["message_id"] = messageID
             out["decision"] = decision
-        case .leave:
+        case .leave, .callListen:
             break
+        case .callStart(let room, let clientID):
+            out["room_id"] = room
+            out["client_id"] = clientID
+        case .callAnswer(let id), .callHangup(let id):
+            out["call_id"] = id
+        case .callDecline(let id, let busy):
+            out["call_id"] = id
+            out["reason"] = busy ? "busy" : "declined"
+        case .callMedia(let media):
+            out["call_id"] = media.callID
+            out["pub"] = media.pub
+            out["token_half"] = media.tokenHalf
+            out["pq_half"] = media.pqHalf
+            out["candidates"] = media.candidates.map(\.json)
+        case .callResult(let id, let result):
+            out["call_id"] = id
+            switch result {
+            case .connected(let step):
+                out["connected"] = true
+                out["step"] = step
+            case .failed(let reason):
+                out["connected"] = false
+                out["reason"] = reason
+            }
         }
         return try AwayWire.json(out)
     }

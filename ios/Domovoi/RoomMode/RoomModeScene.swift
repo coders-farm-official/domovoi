@@ -18,6 +18,8 @@ final class HouseholdRoot {
     /// "Share this phone's calendars with the house" (1.3.0): off until the
     /// person turns it on in Settings, and asking for nothing until then.
     let calendars: PhoneCalendarsBridge
+    /// Calls (1.6.0, C1): this iPhone rung at home while the app runs.
+    let calls: CallsAppWiring
     /// Phone backup (1.6.0): off until the person starts it.
     let backup: PhoneBackupController
 
@@ -125,6 +127,15 @@ final class HouseholdRoot {
             container: container,
             phoneName: DeviceRegistry.suggestedDeviceName(model: deviceModel)
         )
+        // Calls: its ring keys go with a forgotten server, after the
+        // calendars' own hook (one closure, so it is chained, not replaced).
+        let calls = CallsAppWiring(container: container)
+        self.calls = calls
+        let forgotten = model.onServerForgotten
+        model.onServerForgotten = { [weak calls] server in
+            forgotten?(server)
+            calls?.forget(server: server)
+        }
         // Friend Houses (Android 394473e2): the gate reads now and on every
         // trigger from here on; its notifications go through the same system
         // centre as the alerts', after the alerts set its delegate. While
@@ -176,6 +187,8 @@ final class HouseholdRoot {
         // A room is no admin phone: its mark and "Someone is waiting…" go.
         model.claimsQuietForRoomMode()
         container.socket.stop()
+        // A room isn't a person's phone: the ringing line closes.
+        calls.roomMode(active: true)
         if model.playerIsBuilt, let player = model.player, player.target.roomID == nil {
             player.stop()
         }
@@ -188,6 +201,7 @@ final class HouseholdRoot {
         container.socket.start()
         alerts.centre.resume()
         model.resumeFriendHousesAfterRoomMode()
+        calls.roomMode(active: false)
     }
 }
 

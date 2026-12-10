@@ -65,6 +65,10 @@ public enum Licences {
         "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Apache-2.0",
         // A choice of two permissive licences (Arti's, and most Rust crates').
         "MIT OR Apache-2.0",
+        // Several permissive licences together: calls from away's native
+        // library, Domovoi's own MIT code with libsodium (ISC), libopus
+        // (BSD-3-Clause), libuv (MIT) and libudx (Apache-2.0) built in.
+        "MIT AND ISC AND BSD-3-Clause AND Apache-2.0",
     ]
 
     /// Never in this app, whatever its licence: the privacy card says the app
@@ -130,6 +134,21 @@ public enum Licences {
                 + "(async_executors 0.7.0), and one under MPL-2.0, unmodified (option-ext). Each crate's own "
                 + "licence files are in the notice.",
             notices: ["domovoi-tor/THIRD-PARTY-LICENSES.txt"]
+        ),
+        // Linked since 1.6.0 (calls from away): ios/Vendor/domovoi-calls, the
+        // static library native/domovoi-calls/build-ios.sh builds. Its notice
+        // is native/domovoi-calls/THIRD-PARTY-LICENSES.txt (written by its
+        // third_party_licences.sh from each library's own licence files at
+        // its pin), copied unchanged.
+        LicenceRule(
+            title: "domovoi-calls 1.0.0 (libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0, libudx)",
+            identities: ["domovoi-calls"],
+            licence: "MIT AND ISC AND BSD-3-Clause AND Apache-2.0",
+            source: "native/domovoi-calls (github.com/coders-farm-official/domovoi)",
+            note: "Calls from away: the direct link to your house and the call's sound. Domovoi's own code (MIT) "
+                + "with libsodium (ISC), libopus (BSD-3-Clause), libuv (MIT) and libudx (Apache-2.0) built in, "
+                + "unmodified. Each library's own licence files are in the notice.",
+            notices: ["domovoi-calls/THIRD-PARTY-LICENSES.txt"]
         ),
         LicenceRule(
             title: "ZIPFoundation (.docx and .xlsx are ZIP files)",

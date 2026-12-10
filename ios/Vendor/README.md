@@ -91,7 +91,8 @@ variable is set, and fails it unless a linked `libdomovoi_calls.a` hashes to
 its slice's line in `SHA256SUMS`; `ios/scripts/release.sh` refuses the
 variable before it archives. The header and module map are in
 `Headers/DomovoiCallsFFI/`, so they never collide with DomovoiTor's in the
-app's `include/` folder. Its licence notice is
-`native/domovoi-calls/THIRD-PARTY-LICENSES.txt`, which goes to
-`ios/licences/notices/domovoi-calls/` with its `LicenceRule` when the app
-links the library.
+app's `include/` folder. DomovoiKit depends on it (iOS only) and binds it in
+`DirectCallNative.swift` where `canImport(DomovoiCallsFFI)`. Its licence
+notice is `native/domovoi-calls/THIRD-PARTY-LICENSES.txt`, copied to
+`ios/licences/notices/domovoi-calls/` with its `LicenceRule`; copy it again
+whenever a pin moves.

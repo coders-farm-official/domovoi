@@ -287,6 +287,12 @@ public final class AwayChatClient: ChatAwayLink {
         try await resp(.cancel(chatID: chatID))["cancelled"] as? Bool ?? false
     }
 
+    /// One of the calls' requests (``AwayCallSignalling``): its `RESP` and
+    /// the `EVENT`s after it, as they come.
+    public func callRequest(_ request: AwayRequest) async throws -> AsyncThrowingStream<AwayAnswer, Error> {
+        try await noting { try await answers(request) }
+    }
+
     public func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
         let (body, events) = try await noting {
             try await Self.split(try await answers(.lookup(chatID: chatID, messageID: messageID, decision: decision)))

@@ -305,19 +305,26 @@ public final class DomovoiClient: Sendable {
     /// scheme, host and port: never the drop-in socket's other port), only a
     /// key route, and the key THAT server issued. Nil: none goes.
     ///
-    /// The one exception is the kids' room listen-in socket (1.6.0,
-    /// `WS /v1/kids-listen/{room}`): the core decides who listens from the
-    /// device key, and it listens on the core's port of the same host, as the
-    /// drop-in socket does. Only for an upgrade this app built (`wsUpgrade`),
-    /// only that path, only the active server's own host.
+    /// Two exceptions, both for an upgrade this app built (`wsUpgrade`), to
+    /// the active server's own HOST on another port — the token's own rule
+    /// for an upgrade (``TokenScope/admits(_:_:wsUpgrade:)``), narrowed to
+    /// these paths:
+    /// - calls (1.6.0): the call sockets (`/v1/calls/…`), which the core
+    ///   serves on its own port and refuses without the device key;
+    /// - the kids' room listen-in socket (1.6.0, `WS /v1/kids-listen/{room}`):
+    ///   the core decides who listens from the device key, and it listens on
+    ///   the core's port of the same host, as the drop-in socket does.
     func deviceKeyCandidate(for url: ServerURL, path: String, wsUpgrade: Bool = false) -> String? {
         if lock.roomModeActive { return nil }
         let raw = book.activeServer()
+        let callSocket = wsUpgrade && (path == "/v1/calls" || path.hasPrefix("/v1/calls/"))
         guard let base = TokenScope.baseOf(raw) else { return nil }
         if TokenScope.sameServer(base, url) {
             guard DeviceKeyRoutes.carries(path) || DeviceKeyRoutes.kidsListenSocket(path) else { return nil }
         } else {
-            guard wsUpgrade, TokenScope.sameHost(base, url), DeviceKeyRoutes.kidsListenSocket(path) else { return nil }
+            guard wsUpgrade, TokenScope.sameHost(base, url),
+                  (callSocket && DeviceKeyRoutes.carries(path)) || DeviceKeyRoutes.kidsListenSocket(path)
+            else { return nil }
         }
         // A claim ask's own calls present the INACTIVE key it was handed
         // (``presenting(pendingKey:under:_:)``), in place of the active one,

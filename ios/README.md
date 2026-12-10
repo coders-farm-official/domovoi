@@ -102,7 +102,8 @@ yet:
   Chat); everything else works on your home network only.
 - **No chat on the phone itself.** Chat is always answered by your server.
 - **Notifications only while the app is open.** There is no push and no
-  background check.
+  background check. Calls ring the iPhone only while the app is open or was
+  just used (see "Calls" below).
 - **Room mode needs the app on screen**, because iOS doesn't let an app
   keep the microphone in the background.
 - **iPad layouts** have been tried in the Simulator only, and the app has
@@ -457,6 +458,90 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   Tor on a Simulator (`xcodebuild test` with
   `TEST_RUNNER_AWAY_TOR_E2E_HOUSE`), against a maintainer's house behind a C
   tor onion with client authorization; it says what it needs.
+
+## Calls
+
+"Domovoi, call Mom" rings Mom's phones (1.6.0, phase C1; the contract is
+`docs/API_REFERENCE.md` §3.13d). `Calls*.swift` in DomovoiKit,
+`Domovoi/Calls/` in the app.
+
+- **Turned on per phone**: Settings → Household → Phones & browsers → Calls,
+  "Ring this phone at home". It makes an Ed25519 ring key (CryptoKit
+  `Curve25519.Signing`), keeps the private half in the Keychain next to the
+  device key (this-device-only, never synchronised), and registers the
+  public half with `POST /api/calls/ring-key`, at home and only after the
+  house proved the identity this phone pinned. The answer's fingerprint must
+  be that pin, and the pin is what is signed, never an answer's.
+- **The ringing line** (`WS /v1/calls/listen` on the core's port) opens only
+  after the same proof, with an upgrade that carries both the household
+  token and the device key (``CallsModel/mintedRequest``). The phone signs
+  the house's challenge within 10 seconds. A failed proof is never retried
+  with the same key: `4401 ring_key_proof` registers a fresh key once,
+  `4401 too_many_tries` (five bad signatures in ten minutes) says so and
+  waits the ten minutes. A phone in room mode closes its line.
+- **When it rings**: while the app is open, and for the short time iOS lets
+  it run after it leaves the screen (about half a minute,
+  `beginBackgroundTask`). Never when it is closed: there is no push server,
+  ever (owner decision). The system's call screen (CallKit) shows the call
+  while the app runs; where CallKit won't, the app's own card rings, and a
+  notification says who is calling. A missed call is a notification. The
+  app never answers by itself: Answer goes only from a person's tap.
+- **An answered call** opens `WS /v1/calls/{call_id}/audio` (its own proof,
+  over the call id) and then speaks the drop-in's PCM wire through the
+  drop-in audio layer; nothing goes up before the house says the call
+  started.
+- **No ringing while away.** Android's "Ring this phone when I'm away" (C2b)
+  keeps the away link open in a foreground service; iOS has no such thing.
+- **Calls from away (C2/C3).** The signalling (`AwayCalls.swift`: the
+  seven `call.*` requests on the away link, their answers and events, the
+  house's candidate filter, the direct link's psk, the packet format), the
+  engine (`AwayCallsModel.swift`: calling a room from the open app with
+  `call.start`, answering a room's ring while the app runs with
+  `call.listen`, `call.media`, `call.result`, hang-up, every error's
+  `detail` shown as written, "Future-proof" only when the house says so
+  and the link mixed the psk in, CallKit shared with C1), the audio
+  (`AwayCallSession.swift`: `call.js`'s rules, 20 ms Opus frames up, a
+  jitter buffer with FEC and concealment down) and the screens (a Call
+  button per room on the away screen, remembered from home; the in-call
+  screen with mute, speaker and hang up). The direct link and the codec are
+  `native/domovoi-calls` (`ios/Vendor/domovoi-calls`, module
+  `DomovoiCallsFFI`) behind `DirectCallMedia`, bound in
+  `DirectCallNative.swift`. **Shown only in a build that links it:**
+  `AwayCallGate.phoneCarriesAudio` is `DirectCallNative.available`. A normal
+  build links it: SwiftPM fetches the published `domovoi-calls-1.0.0`
+  release and checks its checksum. A local build instead (Debug only):
+  `export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip`
+  after `native/domovoi-calls/build-ios.sh` (`ios/Vendor/README.md`). With
+  it, the Tor engine also runs while the app is on screen away from home and
+  the house's signed status says `"calls": 1` (for `call.listen`), not only
+  while chat is open, and stays up in the background during a call. STUN is
+  asked only of a server the same house listed in an answer that allowed
+  outside lookups: `call.listen`'s, so even the first call carries the
+  phone's internet address, or else an earlier `call.media`'s. The lookups
+  run from the call's own socket as the call starts, since that socket's
+  mapping is the address the house needs.
+- **No `voip` background mode.** Without PushKit it buys nothing on current
+  iOS, and App Review asks why an app declares it. The one background mode
+  stays `audio`, which carries an answered call off the screen.
+
+### What ringing with the app closed would take
+
+Apple's **Local Push Connectivity** (`NEAppPushProvider`) is the one way an
+iPhone app may hold a line on a named Wi-Fi network while it is closed, and
+ring through CallKit from it, with no push server. It isn't built, because it
+needs:
+
+1. Apple's `com.apple.developer.networking.networkextension` entitlement with
+   the `app-push-provider` value, requested from Apple by the team that owns
+   `com.domovoi.app` (the Coders Farm team, which doesn't exist yet) and
+   granted case by case; a personal team can't have it.
+2. A new app extension target (an `NEAppPushProvider` subclass) and an app
+   group the two share, for the ring key and the device key.
+3. An `NEAppPushManager` the app configures with the home Wi-Fi's name
+   (`matchSSIDs`), which needs the location permission to read the SSID.
+4. The extension holds the line and signs the proof itself; a ring is
+   handed to the app with `reportIncomingCall(userInfo:)`, which wakes it
+   for CallKit.
 
 ## Building and testing
 
