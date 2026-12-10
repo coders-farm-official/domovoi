@@ -74,6 +74,21 @@ struct PhoneMessage: Equatable, Sendable {
     var json: [String: Any] { (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:] }
 }
 
+/// How a fake house answers `DAC2`.
+enum FakeDac2 {
+    /// Doesn't speak it: closes on the preface, as a 1.5.x house does.
+    case off
+    /// Answers properly (the real library's ML-KEM and combiner).
+    case on
+    /// Sends a frame that isn't a Noise message 2.
+    case badMessage2
+    /// A good Noise message 2 whose ciphertext isn't the one for this `ek`
+    /// (the phone derives other keys).
+    case wrongCiphertext
+    /// A good Noise message 2 whose payload is one byte short.
+    case shortPayload
+}
+
 /// A house on the other end of a byte stream: the Noise responder, the
 /// hellos, then every phone message handed to `answer`, which says what to
 /// send back (a list of `(kind, req, json body, more)`).
@@ -89,6 +104,15 @@ actor FakeAwayHouse {
     private var answer: @Sendable (PhoneMessage) -> [Reply]
     /// Close without a word after the first message (a refused phone).
     var silent = false
+    var dac2: FakeDac2 = .on
+    func setDac2(_ mode: FakeDac2) { dac2 = mode }
+    /// Every preface a stream began with, in order.
+    private(set) var prefaces: [Data] = []
+    /// Phone REKEYs read (each switched the receiving key).
+    private(set) var rekeysReceived = 0
+    /// The transport's hybrid handshake hash, once a DAC2 handshake completed.
+    private(set) var hybridHash: Data?
+    private(set) var handshakeEk: Data?
     /// HOUSE_HELLO's max_picture.
     var maxPicture: UInt32 = 1_048_576
     func setMaxPicture(_ m: UInt32) { maxPicture = m }
@@ -126,6 +150,7 @@ actor FakeAwayHouse {
 
     private func run() async {
         guard let stream else { return }
+        reader = AwayFrameReader()
         var buffer = Data()
         // The preface.
         while buffer.count < 4 {
@@ -133,7 +158,14 @@ actor FakeAwayHouse {
             if chunk.isEmpty { return }
             buffer.append(chunk)
         }
-        guard buffer.prefix(4) == AwayWire.preface else { await stream.close(); return }
+        let preface = Data(buffer.prefix(4))
+        prefaces.append(preface)
+        if preface == AwayWire.prefaceHybrid {
+            reader.feed(Data([UInt8](buffer)[4...]))
+            await runHybrid(stream)
+            return
+        }
+        guard preface == AwayWire.preface else { await stream.close(); return }
         reader.feed(Data([UInt8](buffer)[4...]))
         guard let first = await frame() else { return }
         if silent { await stream.close(); return }
@@ -157,6 +189,65 @@ actor FakeAwayHouse {
             if m.kind == AwayKind.bye.rawValue { await stream.close(); return }
             for r in answer(m) { await send(r.kind, r.req, r.body, more: r.more) }
         }
+    }
+
+    private func runHybrid(_ stream: any AwayByteStream) async {
+        guard dac2 != .off else { await stream.close(); return }
+        guard let first = await frame() else { return }
+        if silent { await stream.close(); return }
+        var hs = try! NoiseIK(initiator: false, prologue: AwayWire.prologueHybrid, staticKey: key, hybrid: true)
+        guard let payload = try? hs.readMessage(first),
+              payload.count > AwayPq.ekLength + 1 else { await stream.close(); return }
+        let ek = Data([UInt8](payload).suffix(AwayPq.ekLength))
+        hello = Data([UInt8](payload).dropLast(AwayPq.ekLength + 1))
+        phoneStatic = hs.remoteStatic
+        handshakeEk = ek
+        guard let (ct, secret) = try? AwayPq.encapsulate(ek: ek) else { await stream.close(); return }
+        let m = maxPicture
+        var body = Data([0, 2, UInt8(m >> 24), UInt8((m >> 16) & 0xFF), UInt8((m >> 8) & 0xFF), UInt8(m & 0xFF)])
+        var sent = ct
+        if dac2 == .wrongCiphertext { var b = [UInt8](ct); b[0] ^= 1; sent = Data(b) }
+        body += sent
+        if dac2 == .shortPayload { body.removeLast() }
+        let second = try! hs.writeMessage(body)
+        if dac2 == .badMessage2 {
+            try? await stream.write(try! AwayWire.frame(Data(repeating: 0x5A, count: second.count)))
+        } else {
+            try? await stream.write(try! AwayWire.frame(second))
+        }
+        guard let t = try? hs.hybridTransport(secret: secret, ek: ek, ct: ct) else { await stream.close(); return }
+        secret.wipe()
+        transport = t
+        hybridHash = t.handshakeHash
+        while let f = await frame() {
+            guard var t = transport, let plain = try? t.decrypt(f) else { await stream.close(); return }
+            let b = [UInt8](plain)
+            if b[0] == AwayKind.rekey.rawValue {
+                try! t.rekeyReceive()
+                transport = t
+                rekeysReceived += 1
+                continue
+            }
+            transport = t
+            let m = PhoneMessage(kind: b[0], req: UInt32(b[1]) << 24 | UInt32(b[2]) << 16 | UInt32(b[3]) << 8 | UInt32(b[4]),
+                                 more: b[5] & 1 != 0, body: Data(b[6...]))
+            received.append(m)
+            let ready = waiters.filter { $0.0 <= received.count }
+            waiters.removeAll { $0.0 <= received.count }
+            for w in ready { w.1.resume() }
+            if m.kind == AwayKind.bye.rawValue { await stream.close(); return }
+            for r in answer(m) { await send(r.kind, r.req, r.body, more: r.more) }
+        }
+    }
+
+    /// HOUSE_REKEY: the last message under the house's old sending key, then
+    /// its sending key changes.
+    func sendHouseRekey() async {
+        guard var t = transport, let stream else { return }
+        let c = try! t.encrypt(try! AwayWire.message(.houseRekey, req: 0))
+        try! t.rekeySend()
+        transport = t
+        try? await stream.write(try! AwayWire.frame(c))
     }
 
     /// Send one message to the phone.
