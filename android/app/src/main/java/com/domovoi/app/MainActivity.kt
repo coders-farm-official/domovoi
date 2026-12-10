@@ -163,6 +163,12 @@ class MainActivity : ComponentActivity() {
             }
             intent.removeExtra(EXTRA_CHAT_THREAD)
         }
+        if (route == FRIEND_HOUSES_ROUTE) {
+            // A share's notification opens on "photos & files", not the last-used tab.
+            container.pendingFriendHouseTab.value =
+                com.domovoi.app.ui.screens.friendhouses.fhTabForRequest(intent.getStringExtra(com.domovoi.app.friendhouses.EXTRA_FH_TAB))
+            intent.removeExtra(com.domovoi.app.friendhouses.EXTRA_FH_TAB)
+        }
         if (route in ROUTES_FROM_OUTSIDE) container.pendingRoute.value = route
         // Consumed: a later recreation must not navigate again.
         intent.removeExtra(EXTRA_ROUTE)

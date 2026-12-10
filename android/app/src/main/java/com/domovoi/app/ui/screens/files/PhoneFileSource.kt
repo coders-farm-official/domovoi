@@ -382,6 +382,8 @@ internal class PhoneFileSource(
             true
         } catch (_: ActivityNotFoundException) {
             false
+        } catch (_: SecurityException) {
+            false
         }
     }
 

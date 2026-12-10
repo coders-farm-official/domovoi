@@ -178,6 +178,8 @@ class AppContainer(context: Context) {
      *  alert's tap, "containers" from a container incident's); AppShell
      *  navigates there and clears it. */
     val pendingRoute = MutableStateFlow<String?>(null)
+    /** The Friend houses tab a notification asked for (a share's: "photos & files"), taken once by the screen. */
+    val pendingFriendHouseTab = MutableStateFlow<com.domovoi.app.ui.screens.friendhouses.FhTab?>(null)
 
     /** The full player asked for from outside the UI (the Now Playing
      *  widget's tap, widget/NowPlayingWidgets.kt): DockedPlayer opens its

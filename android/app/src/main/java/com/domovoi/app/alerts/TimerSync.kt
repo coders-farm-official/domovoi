@@ -218,7 +218,7 @@ class TimerSync(
     private val hasServer: () -> Boolean,
     private val canPost: () -> Boolean,
     /** The phone is on Wi-Fi or Ethernet (see the top of this file). */
-    private val onLan: () -> Boolean = { true },
+    private val onLan: suspend () -> Boolean = { true },
     /** When the mirrored timer alarms ring (wall-clock ms). */
     private val mirrorTimes: suspend () -> List<Long>,
     private val wall: () -> Long,
