@@ -276,16 +276,22 @@ whose `CAPS` hadn't yet said fast transfer go as soon as that `CAPS` is
 stored, not at the next pass (Testing r25: a share made right after a
 re-friend waited 5-12 minutes).
 
-Removing and re-friending the same house many times in a row can make
-deliveries between the two stall for up to about 15 minutes (Testing r27:
-after an hour of re-friending one pair, Tor logged "Client authorization
-for requested onion address is invalid"). Each re-friend changes the keys
+Removing and re-friending the same house many times in a row can delay
+requests and accepts between the two by up to about an hour. Every
+re-friend's connects and accept count against that house's hourly event
+cap, so a few dozen re-friends in minutes fill it, and the next accept
+goes only once the hour frees a place (Testing r28: 37 re-friends in 11
+minutes hit the cap; the waiting accept arrived about an hour later).
+Tor can add a shorter stall of its own: each re-friend changes the keys
 on both onions, and a house that looks up its friend's onion before the
 friend's new descriptor has reached the directories gets the old one,
-which it can't decrypt. Tor then won't ask those directories for that
-onion again for 15 minutes. Domovoi has no Tor control port to clear
-this, and restarting Tor for it would cut every other friend off, so
-the retries simply deliver once Tor asks again. Nothing is lost.
+which it can't decrypt ("Client authorization for requested onion
+address is invalid"). Tor then won't ask those directories for that
+onion again for up to 15 minutes. Domovoi has no Tor control port to
+clear this, and restarting Tor for it would cut every other friend off.
+In both cases the retries deliver afterwards and nothing is lost.
+Re-friending at a normal pace (Testing r28: one every 150 s for 45
+minutes) meets neither.
 
 Pairing changes an admin makes (a friend file made or withdrawn, a file
 imported, a request accepted or taken back) return at once: the listener's
