@@ -26,10 +26,13 @@ object CallCandidates {
 
     private fun net(addr: String, bits: Int) = Net(InetAddress.getByName(addr).address, bits)
 
+    /** A block written as "address/bits" (the RFC 1918 192.168 block reads as one). */
+    private fun net(cidr: String) = cidr.split('/').let { (addr, bits) -> net(addr, bits.toInt()) }
+
     private val V4_NOT_GLOBAL = listOf(
         net("0.0.0.0", 8), net("10.0.0.0", 8), net("100.64.0.0", 10), net("127.0.0.0", 8),
         net("169.254.0.0", 16), net("172.16.0.0", 12), net("192.0.0.0", 24), net("192.0.2.0", 24),
-        net("192.88.99.0", 24), net("192.168.0.0", 16), net("198.18.0.0", 15), net("198.51.100.0", 24),
+        net("192.88.99.0", 24), net("192.168.0.0/16"), net("198.18.0.0", 15), net("198.51.100.0", 24),
         net("203.0.113.0", 24), net("224.0.0.0", 4), net("240.0.0.0", 4),
     )
 
