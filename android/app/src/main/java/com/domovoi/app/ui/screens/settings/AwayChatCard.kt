@@ -318,6 +318,7 @@ internal fun AwayHomeHost(atHome: Boolean) {
             }
             when (val r = AwayEnroll.checkAtHome(app.awayHttp(), app.prefs, clean, app.awayTrust(clean), enrolAgain = { enrollAway(app) })) {
                 is HomeCheck.Fine -> {
+                    if (app.prefs.awayNoteFor(clean) == AwayText.HOUSE_NEEDS_UPDATE) app.prefs.setAwayNote(clean, null)
                     awayKeysChecked += clean
                     // Calls from away (1.6.0): whether the house's signed status says it can carry them.
                     app.calls.noteHouseCalls(clean, r.houseCalls)
@@ -331,6 +332,12 @@ internal fun AwayHomeHost(atHome: Boolean) {
                     return@LaunchedEffect
                 }
                 is HomeCheck.NotChecked -> kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
+                // A pinned DAC2 house that answers only DAC1: said, with no
+                // way around it here; asked again later in case it was updated.
+                is HomeCheck.HouseNeedsUpdate -> {
+                    app.prefs.setAwayNote(clean, AwayText.HOUSE_NEEDS_UPDATE)
+                    kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
+                }
             }
         }
     }

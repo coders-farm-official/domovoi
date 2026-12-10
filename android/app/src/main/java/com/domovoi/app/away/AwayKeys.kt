@@ -51,6 +51,19 @@ data class AwayEnrolment(
     override fun toString(): String = "AwayEnrolment(port $port, proto $proto, state $state)"
 }
 
+/**
+ * "This house speaks DAC2", pinned (docs/FRIEND_HOUSES_WIRE.md "Away chat:
+ * DAC2"): from a verified v2 document or a completed DAC2 handshake, and
+ * sticky: it is only ever cleared by what wipes away chat for the server
+ * (unpairing, a new household token, forgetting the server: pairing again
+ * at home), never by a re-check or by turning chat from away off and on.
+ * [commit]: the document's `pq_id_commitment`, once one was seen; from then
+ * on a different one is refused.
+ */
+data class AwayPin(val commit: String? = null) {
+    override fun toString(): String = "AwayPin"
+}
+
 /** A fresh pair of key pairs, before the house has answered. */
 class AwayKeyPairs(val torPrivate: ByteArray, val noisePrivate: ByteArray) {
     val torPublic: ByteArray = Curve25519.publicOf(torPrivate)

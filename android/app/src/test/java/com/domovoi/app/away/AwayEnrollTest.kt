@@ -23,6 +23,9 @@ class AwayEnrollTest {
     class Book : AwayKeyBook {
         val map = mutableMapOf<String, AwayEnrolment>()
         var writable = true
+        val pins = mutableMapOf<String, AwayPin>()
+        override fun awayPinFor(server: String) = pins[server]
+        override fun rememberAwayPin(server: String, pin: AwayPin): Boolean { pins[server] = pin; return true }
         override var awayWipes = 0L
 
         /** What Prefs does on unpairing or starting over: wipe, and count it. */

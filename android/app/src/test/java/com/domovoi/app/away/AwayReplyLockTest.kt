@@ -366,6 +366,8 @@ class AwayReplyLockTest {
     private class Book(var e: AwayEnrolment?) : AwayKeyBook {
         override fun awayEnrolmentFor(server: String) = e
         override fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean { this.e = e; return true }
+        override fun awayPinFor(server: String): AwayPin? = null
+        override fun rememberAwayPin(server: String, pin: AwayPin) = true
     }
 
     private fun leaveWith(answer: (FakeHouse.Conn, FakeHouse.Msg) -> Unit, check: (LeaveResult, Book, String) -> Unit) = runBlocking {

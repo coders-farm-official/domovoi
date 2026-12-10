@@ -735,6 +735,9 @@ class AppContainer(context: Context) {
                 }
             },
             onReady = { prefs.setAwayState(prefs.serverUrl.value, "ready") },
+            pinned = { prefs.awayPinFor(prefs.serverUrl.value) != null },
+            // A DAC2 handshake completed with a house not pinned yet: pinned now.
+            onHybrid = { prefs.rememberAwayPin(prefs.serverUrl.value, com.domovoi.app.away.AwayPin()) },
         )
     }
 

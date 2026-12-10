@@ -77,6 +77,9 @@ class AwayLoopbackE2ETest {
 
     private class Book : AwayKeyBook {
         var e: AwayEnrolment? = null
+        val pins = mutableMapOf<String, AwayPin>()
+        override fun awayPinFor(server: String) = pins[server]
+        override fun rememberAwayPin(server: String, pin: AwayPin): Boolean { pins[server] = pin; return true }
         override fun awayEnrolmentFor(server: String) = e
         override fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean { this.e = e; return true }
     }

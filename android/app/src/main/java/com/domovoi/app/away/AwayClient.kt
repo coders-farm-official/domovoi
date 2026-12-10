@@ -22,6 +22,19 @@ object AwayText {
     const val PICTURE = "That picture couldn't be sent."
     const val WRONG = "Something went wrong."
 
+    // PLACEHOLDER wording for DAC2 (1.6.0): the final lines come from the
+    // design note PQ-HYBRID.md (sections 8, 10, 11). Do not ship these as they are.
+
+    /** A house pinned to DAC2 that now answers only DAC1. No override. */
+    const val HOUSE_NEEDS_UPDATE = "[PLACEHOLDER] Your house needs updating before this phone can chat with it from away."
+
+    /** The label for a connection that really is DAC2; see [quantumLabel]. */
+    const val QUANTUM_SAFE_LABEL = "[PLACEHOLDER] quantum-safe"
+
+    /** The quantum-safe label, only while the connection in use is DAC2:
+     *  nothing at all otherwise (a label that can't be true is not shown). */
+    fun quantumLabel(hybrid: Boolean): String? = if (hybrid) QUANTUM_SAFE_LABEL else null
+
     /** The house's enrolment answer didn't hold up (R7-TOR-1): nothing kept. */
     const val NOT_SAFE = "Away chat couldn't be set up safely. Try again at home."
 

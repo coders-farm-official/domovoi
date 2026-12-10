@@ -269,6 +269,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val link by session.link.collectAsState()
+    val hybrid by session.hybrid.collectAsState()
     var chatId by remember { mutableStateOf(thread?.id) }
     var title by remember { mutableStateOf(thread?.title ?: NEW_CHAT) }
     var writable by remember { mutableStateOf(thread?.can_write != false) }
@@ -587,7 +588,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = { Pill(AWAY_MARKER, Tone.Brand) })
+        ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = {
+            Pill(AWAY_MARKER, Tone.Brand)
+            // Only while the connection in use really is DAC2.
+            AwayText.quantumLabel(hybrid && link == AwayLink.Connected)?.let { Pill(it, Tone.Ok) }
+        })
         com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
         val failedLast = entries.lastOrNull()?.let { it.failed != null || it.note != null } == true
         AwayText.withCountdown(awayTopLine(link, line, failedLast), secondsLeft)?.let {
