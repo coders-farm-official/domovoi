@@ -289,6 +289,16 @@ class AwaySignedTest {
         assertEquals(before, book.map[server])
     }
 
+    /** Calls from away (1.6.0): the signed status's `"calls": 1` reaches
+     *  the check's answer only once the document verified. */
+    @Test fun theSignedStatusSaysWhetherTheHouseCarriesCallsFromAway() {
+        val (book, keys) = enrolled()
+        val (r, _) = home(book) { c -> house.statusAnswer(SignedHouse.DEVICE, keys.noisePub, keys.torAuthPub, c, calls = 1) }
+        assertEquals(1, (r as HomeCheck.Fine).houseCalls)
+        val (r0, _) = home(book) { c -> house.statusAnswer(SignedHouse.DEVICE, keys.noisePub, keys.torAuthPub, c) }
+        assertEquals(0, (r0 as HomeCheck.Fine).houseCalls)
+    }
+
     @Test fun anImpostorsKeysAreRemovedAndThePhoneEnrolsAgain() {
         val (book, keys) = enrolled()
         val impostor = AwayKeyPairs.generate()

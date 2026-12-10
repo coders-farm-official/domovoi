@@ -129,6 +129,8 @@ class MainActivity : ComponentActivity() {
         // Up next's picks still waiting, read again: the server may have
         // taken some back while the app was away (player/PhoneUpNext.kt).
         (application as DomovoiApplication).container.player.upNext?.reread()
+        // "Ring this phone at home" (calls/): its service runs while it's on.
+        (application as DomovoiApplication).container.calls.ensureRunning()
     }
 
     /** True (and on its way to the room screen) while room mode is on.

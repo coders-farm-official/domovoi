@@ -101,6 +101,14 @@ internal val OPEN_SOURCE_PARTS: List<OpenSourcePart> = listOf(
             "licence files are in the notice.",
         listOf(OpenSourceLicences.DOMOVOI_TOR_NOTICE),
     ),
+    OpenSourcePart(
+        "libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0 and libudx", "ISC AND BSD-3-Clause AND MIT AND Apache-2.0",
+        "github.com/jedisct1/libsodium · opus-codec.org · github.com/libuv/libuv · github.com/holepunchto/libudx",
+        "Calls from away: the direct link to your house and the call's sound " +
+            "(native/domovoi-calls). libuv carries parts under BSD-2-Clause and ISC. Each library's own licence " +
+            "files are in the notice.",
+        listOf(OpenSourceLicences.DOMOVOI_CALLS_NOTICE),
+    ),
     OpenSourcePart(LITERT_LM, "Apache-2.0", "github.com/google-ai-edge/LiteRT-LM", "Runs the on-device language model."),
     OpenSourcePart(
         "CameraX and ZXing", "Apache-2.0", "android.googlesource.com/platform/frameworks/support · github.com/zxing/zxing",

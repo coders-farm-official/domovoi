@@ -81,6 +81,70 @@ class AwayConnectionTest {
         }
     }
 
+    /** Calls from away (1.6.0): a `call.listen` stays open after its RESP
+     *  (the rings come as EVENTs) until its `listen_ended`, over the real
+     *  wire, and its slot is free again after. */
+    @Test fun aCallListenStaysOpenAfterItsRespUntilListenEnded() = runBlocking {
+        val callId = "A".repeat(43)
+        FakeHouse { c ->
+            val m = c.next()!!
+            assertTrue(m.text.contains("\"ring_only\":true"))
+            c.send(AwayWire.RESP, m.req, """{"calls":1,"audio":true,"ring_timeout_sec":30}""")
+            c.send(AwayWire.EVENT, m.req, """{"type":"ring","call_id":"$callId","from":{"kind":"room","room_id":"kitchen","label":"Kitchen"},"ring_until":"x"}""")
+            c.send(AwayWire.EVENT, m.req, """{"type":"listen_ended","reason":"replaced"}""")
+            c.next()
+        }.use { house ->
+            val conn = connect(house)
+            val events = mutableListOf<com.domovoi.app.calls.AwayCallEvent>()
+            val end = withTimeout(10_000) {
+                com.domovoi.app.calls.AwayCallClient { com.domovoi.app.calls.AwayConnectionLink(conn) }
+                    .listen(ringOnly = true, onAnswer = { true }) { events += it }
+            }
+            assertEquals(com.domovoi.app.calls.StreamEnd.Ended("replaced"), end)
+            assertEquals("Kitchen is calling", (events.single() as com.domovoi.app.calls.AwayCallEvent.Rang).ring.title)
+            withTimeout(5_000) { while (conn.openRequests != 0) kotlinx.coroutines.delay(10) }
+            conn.close()
+        }
+    }
+
+    /** A call's media request ends at its `ended` EVENT; the house's BYE
+     *  `max_age` reaches an open listen as the close's code. */
+    @Test fun aCallMediaEndsAtEndedAndMaxAgeClosesAListen() = runBlocking {
+        FakeHouse { c ->
+            val m = c.next()!!
+            c.send(AwayWire.RESP, m.req, """{"calls":1,"audio":true,"ring_timeout_sec":30}""")
+            c.send(AwayWire.HOUSE_BYE, 0, """{"code":"max_age"}""")
+            c.next()
+        }.use { house ->
+            val conn = connect(house)
+            val end = withTimeout(10_000) {
+                com.domovoi.app.calls.AwayCallClient { com.domovoi.app.calls.AwayConnectionLink(conn) }
+                    .listen(ringOnly = true, onAnswer = { true }) {}
+            }
+            assertEquals(com.domovoi.app.calls.StreamEnd.Dropped("max_age"), end)
+        }
+        FakeHouse { c ->
+            val m = c.next()!!
+            val key = "A".repeat(43)
+            c.send(AwayWire.RESP, m.req, """{"pub":"$key","token_half":"$key","pq_half":"$key","candidates":[],"stun":[],"outside_lookups":false,"go_delay_ms":250,"step":"dial"}""")
+            c.send(AwayWire.EVENT, m.req, """{"type":"connected","future_proof":false}""")
+            c.send(AwayWire.EVENT, m.req, """{"type":"ended","reason":"link_lost"}""")
+            c.next()
+        }.use { house ->
+            val conn = connect(house)
+            val k = ByteArray(32)
+            val events = mutableListOf<com.domovoi.app.calls.AwayCallEvent>()
+            val end = withTimeout(10_000) {
+                com.domovoi.app.calls.AwayCallClient { com.domovoi.app.calls.AwayConnectionLink(conn) }
+                    .media(com.domovoi.app.calls.AwayCallWire.media("B".repeat(43), k, k, k, emptyList()), { it != null }) { events += it }
+            }
+            assertEquals(com.domovoi.app.calls.StreamEnd.Ended("link_lost"), end)
+            assertEquals(com.domovoi.app.calls.AwayCallEvent.Connected(false), events.first())
+            withTimeout(5_000) { while (conn.openRequests != 0) kotlinx.coroutines.delay(10) }
+            conn.close()
+        }
+    }
+
     @Test fun aSendStreamsDeltasThenDone() = runBlocking {
         FakeHouse { c ->
             val m = c.next()!!

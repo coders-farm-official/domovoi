@@ -151,6 +151,11 @@ internal enum class SettingsSection(
     PhoneCalendars("phone-calendars", "Phone calendars", SettingsGroup.Household,
         "Show this phone's calendars on the household calendar, read-only. Off until you turn it on.",
         "calendar calendars share sharing events google microsoft outlook samsung agenda"),
+    // Calls (1.6.0): "Ring this phone at home" and the person's own
+    // ringing choices (CallsPanel). A person's, so not on a shared screen.
+    Calls("calls", "Calls", SettingsGroup.Household,
+        "Let the rooms ring this phone at home, and say when they may ring you.",
+        "call calls ring ringing rung phone answer decline incoming don't do not disturb dnd quiet rooms can ring me"),
     AdminOnPhone("admin-on-phone", "Admin on this phone", SettingsGroup.Household,
         "Sign in as the admin here, for an hour or for the rest of the day behind your fingerprint or face.",
         "admin administrator sign in signin password fingerprint face biometric approve approvals day"),
@@ -212,7 +217,7 @@ internal enum class SettingsSection(
  *  things, as ui/shell/Routes.kt SharedScreenHidden leaves People off every
  *  launcher. Presentational, like the rest of the shared view. */
 internal val SharedScreenHiddenSections: Set<SettingsSection> =
-    setOf(SettingsSection.People, SettingsSection.PhoneCalendars, SettingsSection.AdminOnPhone)
+    setOf(SettingsSection.People, SettingsSection.PhoneCalendars, SettingsSection.Calls, SettingsSection.AdminOnPhone)
 
 internal fun SettingsSection.shownOn(shared: Boolean): Boolean = !(shared && this in SharedScreenHiddenSections)
 
@@ -328,6 +333,7 @@ fun SettingsScreen(navigate: (Route) -> Unit) {
                     SettingsSection.MusicMix -> MusicMixPanel()
                     SettingsSection.Printers -> PrintersPanel()
                     SettingsSection.PhoneCalendars -> PhoneCalendarsPanel()
+                    SettingsSection.Calls -> CallsPanel()
                     SettingsSection.AdminOnPhone -> AdminPanel()
                     SettingsSection.AppLayout -> PhoneBarPanel()
                     SettingsSection.Voices -> VoicePanel()

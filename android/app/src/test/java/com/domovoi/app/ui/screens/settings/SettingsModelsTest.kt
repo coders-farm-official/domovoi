@@ -23,7 +23,7 @@ class SettingsModelsTest {
         assertEquals(
             listOf(
                 listOf("Rooms", "People", "Phones & browsers", "Guest Wi-Fi", "Music mix", "Printers & scanners",
-                    "Phone calendars", "Admin on this phone"),
+                    "Phone calendars", "Calls", "Admin on this phone"),
                 listOf("Wake words", "Voices", "Greetings"),
                 listOf("Models", "Chat"),
                 listOf("Internet", "Keep voice history", "Command recordings"),

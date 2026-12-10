@@ -70,7 +70,12 @@ class VoicePanelTest {
         ModelCatalog.assistant.forEach { m -> assertTrue(m.name, parts.any { it.name == m.name && it.licence == m.license }) }
         // OFL-1.1: the fonts the phone's PDFs embed (owner-approved for fonts, plan Q3).
         // "MIT OR Apache-2.0": Arti, chat from away's Tor (1.5.0), either at the user's choice.
-        val allowed = setOf("MIT", "Apache-2.0", "MIT OR Apache-2.0", "BSD-2-Clause style", "public domain", "OFL-1.1")
+        // The four libraries in calls from away's native library (1.6.0), each
+        // permissive (OpenSourceLicences.PERMISSIVE), on one row.
+        val allowed = setOf(
+            "MIT", "Apache-2.0", "MIT OR Apache-2.0", "BSD-2-Clause style", "public domain", "OFL-1.1",
+            "ISC AND BSD-3-Clause AND MIT AND Apache-2.0",
+        )
         parts.forEach { assertTrue("${it.name}: ${it.licence}", it.licence in allowed) }
     }
 }

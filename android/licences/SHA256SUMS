@@ -14,8 +14,15 @@
 #                   licence files, written by
 #                   native/domovoi-tor/third_party_licences.py from Cargo.lock
 #                   (2026-11-27; write it again with any Cargo.lock change)
+#   domovoi-calls/THIRD-PARTY-LICENSES.txt  the libraries built into calls
+#                   from away's libdomovoi_calls.so (native/domovoi-calls:
+#                   libsodium, libopus, libuv, libudx) with their own licence
+#                   files at their pins, copied from
+#                   native/domovoi-calls/THIRD-PARTY-LICENSES.txt (2026-12-09;
+#                   copy it again whenever a pin moves)
 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  Apache-2.0.txt
 2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c  onnxruntime/LICENSE
 0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2  onnxruntime/ThirdPartyNotices.txt
 2b2cc1180c7e6988328ad2033b04b80117419db9c4c584918bbb3cfec7e9364f  libyuv/LICENSE
 5fc7402db17c0bd7cdc7aba57d31599442e1975e710873efe62f937c44010fc6  domovoi-tor/THIRD-PARTY-LICENSES.txt
+8525ff485d923779deb9aba289f81404b9b16db7fe89b0244de65b079b8bb880  domovoi-calls/THIRD-PARTY-LICENSES.txt

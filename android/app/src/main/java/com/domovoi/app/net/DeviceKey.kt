@@ -85,6 +85,9 @@ object DeviceKeyRoutes {
         // decides who may answer an offer, cancel, see a share or send
         // (friend_shares.py forwards the key to the core).
         "/api/friend-houses/shares",
+        // Calls (1.6.0): the ring key, the person's own ringing choices and
+        // their calls, each proven by the key (web/backend/api/calls.py).
+        "/api/calls",
     )
 
     /** The room plays that replace a room's queue (music.py `_note_room_start`). */
@@ -131,6 +134,23 @@ object DeviceKeyRoutes {
         if (MUSIC_MIX.matches(p)) return true
         if (PERSON_CLAIMS.matches(p)) return true
         return PREFIXES.any { p == it || p.startsWith("$it/") }
+    }
+}
+
+/**
+ * The two calls sockets on the core's port (1.6.0, docs/API_REFERENCE.md
+ * §3.13d): the ringing line and the answering phone's audio. The house
+ * admits them only with the device key, so the interceptor sends it to
+ * these two paths on the active server's HOST (the core's port, like the
+ * household token on the drop-in socket), on a WebSocket upgrade only.
+ * Nothing else on that port gets the key.
+ */
+object CallSocketRoutes {
+    private val AUDIO = Regex("^/v1/calls/[A-Za-z0-9_-]{43}/audio$")
+
+    fun carries(path: String): Boolean {
+        val p = path.substringBefore('?')
+        return p == "/v1/calls/listen" || AUDIO.matches(p)
     }
 }
 

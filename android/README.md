@@ -1392,6 +1392,53 @@ handshake against the phone's key.
   `enrolled: false` (a new household token, or the phone was removed)
   offers setting up again.
 
+## Calls from away
+
+Calls between this phone and the house's rooms while the phone is away
+(1.6.0, C2/C2b/C3; the house side is `domovoi/calls_away.py` and
+`domovoi/calls_away_media.py`, the wire is docs/API_REFERENCE.md "Calls
+from away"). The audio needs `libdomovoi_calls.so` (`native/domovoi-calls`:
+UDX + secret-stream + libopus 1.5.2 with in-band FEC and DTX). Its release
+isn't published yet, so a build carries it only with
+`-Pdomovoi.calls.fromSource` (or `-Pdomovoi.calls.url`); without it
+`DirectCallMedia.available` is false and no call control shows.
+
+- **The binding** is `calls/NativeDirectMedia.kt`, the only file that uses
+  the JNI calls (`calls/direct/NativeCalls.kt`), behind the interfaces in
+  `calls/DirectMedia.kt`: prepare (the call's key pair, token half and
+  `pq_half`, its UDP socket and that socket's addresses, and one STUN lookup
+  through the call's own socket, the next server when one doesn't answer,
+  at most two at 1.5 s each, only through servers the same house listed
+  while allowing outside lookups: its `call.listen` answer keeps its list,
+  `"outside_lookups": false` clears it, and a listen that says nothing
+  leaves the list an earlier `call.media` answer kept; so even a house's
+  first call carries its "stun" candidate, and nothing is asked when a
+  listen comes), open (`dc_link_connect`, a thread
+  waiting for CONNECTED or FAILED, a reader thread on the messages), the
+  codec (PCM as 640-byte little-endian frames; DTX's silence is a 1- or
+  2-byte packet, sent as it is). Away calling shows wherever the library
+  loads, the house's `call.listen` answers `"audio": true` and its signed
+  away status says `"calls": 1` (`AwayCallGate`).
+- **The engine** (`calls/AwayCallEngine.kt`): `call.start` (only from the
+  app's open screen: the Call buttons above Chat away) or `call.answer` (a
+  ring on the ring-only link, or on Chat's own `call.listen`), then
+  `call.media` with the phone's half (a fresh key pair and token half from
+  the native side, a fresh `pq_half`, only globally routable candidates),
+  the link run with the call's psk and attempt id, `call.result`, and the
+  audio: 20 ms frames of 16 kHz mono in, encoded and sent; back through a
+  jitter buffer, decoded, a lost frame recovered from the next packet's
+  FEC or concealed (`calls/CallMediaSession.kt`, the helper's
+  `fh_direct/src/call.js` rule for rule). Every `ERR`'s `detail` is shown
+  as written; "Future-proof" shows only when `connected` said
+  `future_proof`.
+- **While a call is on**, the ring service (`calls/CallRingService.kt`)
+  runs with the microphone type too and its notification says "Domovoi
+  call", and the call holds transient audio focus in
+  `MODE_IN_COMMUNICATION` (`calls/CallAudio.kt`); the earpiece unless the
+  person picks Speaker. The rooms a phone away can call are read at home
+  (`GET /api/satellites`, rooms with an echo-cancelling microphone) and
+  kept per server.
+
 ## Room mode
 
 

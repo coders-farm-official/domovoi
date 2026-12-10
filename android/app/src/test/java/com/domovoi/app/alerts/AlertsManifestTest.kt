@@ -78,7 +78,7 @@ class AlertsManifestTest {
         val workManager = "androidx.work.impl.foreground.SystemForegroundService"
         val services = elements("service")
         assertEquals(
-            setOf(".player.PlaybackService", ".roommode.RoomService", ".dropin.KidsListenService"),
+            setOf(".player.PlaybackService", ".roommode.RoomService", ".dropin.KidsListenService", ".calls.CallRingService"),
             services.map { it.attr("name") }.filter { it != workManager }.toSet(),
         )
         val room = services.single { it.attr("name") == ".roommode.RoomService" }
@@ -87,6 +87,11 @@ class AlertsManifestTest {
         val listen = services.single { it.attr("name") == ".dropin.KidsListenService" }
         assertEquals("false", listen.attr("exported"))
         assertEquals("microphone|mediaPlayback", listen.attr("foregroundServiceType"))
+        // Calls (1.6.0): the opt-in ringing line, specialUse (and the
+        // microphone during a call), not exported.
+        val ring = services.single { it.attr("name") == ".calls.CallRingService" }
+        assertEquals("false", ring.attr("exported"))
+        assertEquals("specialUse|microphone", ring.attr("foregroundServiceType"))
         val dataSync = services.filter { it.attr("foregroundServiceType")?.contains("dataSync") == true }
         assertEquals(listOf(workManager), dataSync.map { it.attr("name") })
     }

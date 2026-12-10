@@ -317,7 +317,12 @@ internal fun AwayHomeHost(atHome: Boolean) {
                 return@LaunchedEffect
             }
             when (val r = AwayEnroll.checkAtHome(app.awayHttp(), app.prefs, clean, app.awayTrust(clean), enrolAgain = { enrollAway(app) })) {
-                is HomeCheck.Fine -> { awayKeysChecked += clean; return@LaunchedEffect }
+                is HomeCheck.Fine -> {
+                    awayKeysChecked += clean
+                    // Calls from away (1.6.0): whether the house's signed status says it can carry them.
+                    app.calls.noteHouseCalls(clean, r.houseCalls)
+                    return@LaunchedEffect
+                }
                 is HomeCheck.SetUpAgain -> {
                     awayKeysChecked += clean
                     val res = r.result

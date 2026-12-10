@@ -43,6 +43,9 @@ object AwaySigned {
         val houseNoisePub: String,
         val proto: Int,
         val issuedAt: Long,
+        /** Calls from away (1.6.0): 1 while the house can carry them (the
+         *  status document only; the enrolment document never says it). */
+        val calls: Int = 0,
     ) {
         /** Never the keys or the onion (logs). */
         override fun toString(): String = "AwaySigned.Doc(port $port, proto $proto)"
@@ -98,6 +101,7 @@ object AwaySigned {
             houseNoisePub = str(doc, "house_noise_pub") ?: return Verdict.Invalid("doc_fields"),
             proto = int(doc, "proto")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: return Verdict.Invalid("doc_fields"),
             issuedAt = int(doc, "issued_at") ?: return Verdict.Invalid("doc_fields"),
+            calls = int(doc, "calls")?.takeIf { it in 0..1 }?.toInt() ?: 0,
         )
         return Verdict.Valid(parsed)
     }

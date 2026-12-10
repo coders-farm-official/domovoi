@@ -390,6 +390,72 @@ class DeviceKeyTest {
         }
     }
 
+    /** Calls (1.6.0): the ringing line and the call's audio, on the core's
+     *  port of the same host, carry the key on the upgrade; nothing else on
+     *  that port does, and never another host. */
+    @Test fun theCallsSocketsOnTheCorePortCarryItAndNothingElseThere() {
+        val w = plain()
+        val api = keyedApi()
+        val core = MockWebServer().also { it.start() }
+        val other = MockWebServer().also { it.start() }
+        try {
+            val audio = "/v1/calls/${"A".repeat(43)}/audio"
+            listOf("/v1/calls/listen", audio).forEach { p ->
+                core.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {}))
+                val ws = api.http.newWebSocket(api.wsRequest("ws://${w.hostName}:${core.port}$p"), object : okhttp3.WebSocketListener() {})
+                val r = core.next()
+                assertEquals(p, "dk-active-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", r.getHeader(DEVICE_KEY_HEADER))
+                assertEquals(p, "household-abc", r.getHeader(DEVICE_TOKEN_HEADER))
+                ws.cancel()
+            }
+            // The drop-in socket on the same port: the token, never the key.
+            core.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {}))
+            val d = api.http.newWebSocket(api.wsRequest("ws://${w.hostName}:${core.port}/v1/dropin/kitchen"), object : okhttp3.WebSocketListener() {})
+            assertNull(core.next().getHeader(DEVICE_KEY_HEADER))
+            d.cancel()
+            // A plain request to the calls path (not the app's upgrade): none.
+            core.enqueue(MockResponse().setBody("{}"))
+            api.http.newCall(okhttp3.Request.Builder().url("http://${w.hostName}:${core.port}/v1/calls/listen").build()).execute().close()
+            assertNull(core.next().getHeader(DEVICE_KEY_HEADER))
+            // A malformed call id: none.
+            core.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {}))
+            val bad = api.http.newWebSocket(api.wsRequest("ws://${w.hostName}:${core.port}/v1/calls/short/audio"), object : okhttp3.WebSocketListener() {})
+            assertNull(core.next().getHeader(DEVICE_KEY_HEADER))
+            bad.cancel()
+            // Another host name: nothing at all.
+            other.enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {}))
+            val o = api.http.newWebSocket(api.wsRequest("ws://127.0.0.2:${other.port}/v1/calls/listen"), object : okhttp3.WebSocketListener() {})
+            runCatching { other.takeRequest(2, TimeUnit.SECONDS) }.getOrNull()?.let {
+                assertNull(it.getHeader(DEVICE_KEY_HEADER))
+                assertNull(it.getHeader(DEVICE_TOKEN_HEADER))
+            }
+            o.cancel()
+        } finally {
+            core.shutdown()
+            other.shutdown()
+        }
+    }
+
+    /** The IdentityGate before ANY token goes on the ringing line: a house
+     *  that hasn't proved itself gets no upgrade at all. */
+    @Test fun theRingingLineWaitsForTheHouseToProveItself() {
+        val w = plain()
+        val gate = TokenGate { throw IOException("server identity unproven") }
+        val api = keyedApi(gate)
+        val core = MockWebServer().also { it.start() }
+        try {
+            val failed = java.util.concurrent.CountDownLatch(1)
+            val ws = api.http.newWebSocket(api.wsRequest("ws://${w.hostName}:${core.port}/v1/calls/listen"), object : okhttp3.WebSocketListener() {
+                override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) = failed.countDown()
+            })
+            assertTrue(failed.await(5, TimeUnit.SECONDS))
+            assertEquals("nothing left the phone", 0, core.requestCount)
+            ws.cancel()
+        } finally {
+            core.shutdown()
+        }
+    }
+
     @Test fun aRedirectOffTheServerDropsIt() = runBlocking {
         val w = plain()
         val api = keyedApi()

@@ -81,6 +81,8 @@ class AppContainer(context: Context) {
             booksReconnected(context)
             // ...and the listening-history outbox goes (listens/ListenLog.kt).
             listens.flushSoon(3_000)
+            // ...and a ringing line waiting for home tries now (calls/).
+            runCatching { calls.networkChanged() }
         },
         log = { Log.i("NetworkWatch", it) },
     )
@@ -194,6 +196,15 @@ class AppContainer(context: Context) {
      *  the notifications the background sync's tick posts
      *  (friendhouses/FriendHouses.kt). Started by DomovoiApplication. */
     val friendHouses = com.domovoi.app.friendhouses.FriendHouses(context, api, bus, prefs)
+
+    /** Calls (1.6.0, calls/CallsController.kt): "Ring this phone at home",
+     *  the incoming call and its audio. Opt-in; nothing runs until the
+     *  person turns it on. */
+    val calls = com.domovoi.app.calls.CallsController(
+        context.applicationContext, api, prefs, identity,
+        com.domovoi.app.dropin.DropinCallClient(context.applicationContext, api, prefs),
+        awaySession = { away },
+    )
 
     /** The home-server chat a help notification's tap asked for (thread
      *  id, title); Chat opens it and clears it. */
@@ -511,6 +522,8 @@ class AppContainer(context: Context) {
             personRefresh.onIdentityChange(old, new)
         }
         com.domovoi.app.net.HouseholdLock.onChange { prefs.identityTouched() }
+        // A room phone closes its ringing line (calls/).
+        com.domovoi.app.net.HouseholdLock.onChange { calls.roomModeChanged() }
         // The house says whose this phone is changed (an admin, another
         // device's claim): `{type, device_id, owner_person_id}`, the fields
         // at the frame's top level (ev.payload, StateBus). A frame naming
