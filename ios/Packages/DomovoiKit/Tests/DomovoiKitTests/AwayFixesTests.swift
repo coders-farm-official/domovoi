@@ -1369,6 +1369,10 @@ final class AwayStopDeltaTests: XCTestCase {
         let transport = FakeAwayTransport(house: house)
         let held = AwayTestGate()
         let release = DispatchSemaphore(value: 0)
+        // Whatever way this test ends, the sink's thread is let go: a sink
+        // blocked for good ties up a thread of the cooperative pool, and a
+        // few of those hang every test after (CI's small runners).
+        defer { release.signal() }
         // The connection's close sink runs on its actor: holding it there
         // keeps the connection busy, so a caller asking `isOpen` waits.
         let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: transport,

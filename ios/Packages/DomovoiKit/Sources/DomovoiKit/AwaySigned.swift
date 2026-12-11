@@ -59,6 +59,16 @@ public enum AwaySigned {
         /// The signed onion, port or house key has the wrong shape, or the
         /// protocol isn't this build's.
         case badValue = "bad_value"
+        /// A v2 document whose `pq` isn't 1 or whose `pq_id_commitment`
+        /// isn't the base64 of 32 bytes.
+        case pqShape = "pq_shape"
+        /// This phone pinned the house as speaking DAC2, and this (validly
+        /// signed) document is a v1 one: the house went back, or something
+        /// is replaying an old answer. Never accepted.
+        case downgrade = "pq_downgrade"
+        /// A v2 document with a commitment other than the one pinned
+        /// (sticky from first sight; only enrolling again at home changes it).
+        case commitmentChanged = "pq_commitment_changed"
     }
 
     /// A verified document's fields.
@@ -76,6 +86,9 @@ public enum AwaySigned {
         /// `"calls": 1` while the house carries calls from away (1.6.0, the
         /// status document only; 0 when absent, as on an older house).
         public var calls: Int = 0
+        /// `pq_id_commitment` of a verified v2 document (`"pq": 1`): the
+        /// house speaks DAC2. Nil for a v1 document.
+        public var pqCommitment: String?
     }
 
     // MARK: canonical JSON
@@ -147,8 +160,19 @@ public enum AwaySigned {
     /// `context` and the document, a document of `kind`, carrying exactly
     /// `challenge`. Returns the document's fields; throws the first thing
     /// that doesn't hold.
+    ///
+    /// **v2 documents (1.6.0).** `context` is the route's v1 context. A
+    /// document carrying `pq` or `pq_id_commitment` (either) is a v2 one and
+    /// is checked under the `-v2` context only; one carrying neither under
+    /// the v1 context only. So stripping the fields from a v2 document, or
+    /// adding them to a v1 one, or signing either under the other's context,
+    /// breaks the signature. A v2 document must carry both: `"pq": 1` and a
+    /// `pq_id_commitment` that is the base64 of 32 bytes. With `pin` (what
+    /// this phone pinned from an earlier verified document), a v1 document
+    /// is refused once the house is pinned as speaking DAC2, and a v2 one
+    /// with another commitment is refused.
     public static func verify(_ signed: Any?, context: String, kind: String, pinned: Data?,
-                              challenge: String) throws(Failure) -> Doc {
+                              challenge: String, pin: AwayPqPin? = nil) throws(Failure) -> Doc {
         guard let signed else { throw .unsigned }
         if signed is NSNull { throw .unsigned }
         guard let envelope = signed as? [String: Any],
@@ -157,7 +181,8 @@ public enum AwaySigned {
         guard let doc = envelope["doc"] as? [String: Any],
               let signatureText = envelope["signature"] as? String,
               let signature = Data(base64Encoded: signatureText), signature.count == Ed25519Verify.signatureSize,
-              let message = message(context: context, doc: doc) else { throw .shape }
+              let used = signingContext(context, doc: doc),
+              let message = message(context: used, doc: doc) else { throw .shape }
         // The pinned key, never `envelope["public_key"]`.
         guard Ed25519Verify.verify(publicKey: pinned, message: message, signature: signature) else {
             throw .signature
@@ -175,7 +200,29 @@ public enum AwaySigned {
         var verified = Doc(kind: kind, deviceID: deviceID, noisePub: noisePub, torAuthPub: torAuthPub, onion: onion,
                            port: port, houseNoisePub: houseNoisePub, proto: proto, issuedAt: issuedAt, challenge: echoed)
         verified.calls = integer(doc["calls"]) ?? 0
+        if doc["pq"] != nil || doc["pq_id_commitment"] != nil {
+            guard integer(doc["pq"]) == 1, let commitment = doc["pq_id_commitment"] as? String,
+                  let raw = Data(base64Encoded: commitment), raw.count == 32, raw.base64EncodedString() == commitment else {
+                throw .pqShape
+            }
+            // A v2 document is about DAC2: proto 2 (the house's `PROTO_PQ`).
+            guard proto == Int(AwayWire.protoHybrid) else { throw .badValue }
+            verified.pqCommitment = commitment
+        }
+        if let pin, pin.speaks {
+            guard let seen = verified.pqCommitment else { throw .downgrade }
+            if let held = pin.commitment, held != seen { throw .commitmentChanged }
+        }
         return verified
+    }
+
+    /// The context a document is signed under: the route's v1 context, or its
+    /// `-v2` twin when the document carries either pq field. Nil when the
+    /// context isn't a `-v1` one (then there is no v2 to ask for).
+    static func signingContext(_ v1: String, doc: [String: Any]) -> String? {
+        guard doc["pq"] != nil || doc["pq_id_commitment"] != nil else { return v1 }
+        guard v1.hasSuffix("-v1") else { return nil }
+        return String(v1.dropLast(3)) + "-v2"
     }
 
     /// A JSON integer (not a boolean, not a fraction).
@@ -189,5 +236,37 @@ public enum AwaySigned {
     /// Whether `issuedAt` is further from `now` than ``clockSkewSec``.
     public static func clockFarOff(issuedAt: Int, now: Date = Date()) -> Bool {
         abs(now.timeIntervalSince1970 - Double(issuedAt)) > clockSkewSec
+    }
+}
+
+
+/// What this phone has pinned about a house's away chat, from documents the
+/// house signed (docs/FRIEND_HOUSES_WIRE.md "Away chat: DAC2", "Signed
+/// documents v2"). Sticky: once `speaks`, never cleared except by enrolling
+/// again at home (the keys are new, so is the pin); the commitment is kept
+/// from first sight and a different one is refused.
+public struct AwayPqPin: Equatable, Sendable, Codable {
+    /// The house speaks DAC2: this phone says DAC2 only, never DAC1.
+    public private(set) var speaks: Bool
+    /// `pq_id_commitment` from first sight, when a document gave one.
+    public private(set) var commitment: String?
+
+    public init(speaks: Bool = false, commitment: String? = nil) {
+        self.speaks = speaks
+        self.commitment = commitment
+    }
+
+    /// The pin after a verified v2 document with `commitment`. Throws
+    /// ``AwaySigned/Failure/commitmentChanged`` for another commitment.
+    public func seeing(commitment seen: String) throws(AwaySigned.Failure) -> AwayPqPin {
+        if let held = commitment, held != seen { throw .commitmentChanged }
+        return AwayPqPin(speaks: true, commitment: seen)
+    }
+
+    /// The pin after a DAC2 handshake completed with this house (it is
+    /// authenticated by the house's own key): it speaks DAC2. The commitment
+    /// stays what it was.
+    public func afterHandshake() -> AwayPqPin {
+        AwayPqPin(speaks: true, commitment: commitment)
     }
 }

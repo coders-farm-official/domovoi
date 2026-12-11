@@ -33,12 +33,16 @@ public enum AwayKind: UInt8, Sendable, Equatable {
     case blob = 0x02
     case ping = 0x03
     case bye = 0x04
+    /// DAC2 only: this phone's last message under its old sending key.
+    case rekey = 0x05
     // House -> phone.
     case resp = 0x81
     case event = 0x82
     case err = 0x83
     case pong = 0x84
     case houseBye = 0x85
+    /// DAC2 only: the house's last message under its old sending key.
+    case houseRekey = 0x86
 
     var fromHouse: Bool { rawValue & 0x80 != 0 }
 }
@@ -62,6 +66,23 @@ public enum AwayWire {
     public static let preface = Data("DAC1".utf8)
     public static let prologue = Data("domovoi-away-v1".utf8)
     public static let proto: UInt16 = 1
+
+    // MARK: DAC2 (1.6.0, docs/FRIEND_HOUSES_WIRE.md "Away chat: DAC2")
+
+    public static let prefaceHybrid = Data("DAC2".utf8)
+    public static let prologueHybrid = Data("domovoi-away-v2-pq".utf8)
+    public static let protoHybrid: UInt16 = 2
+    /// Each side rekeys its sending direction after this many messages or
+    /// this many seconds, whichever comes first. The house's numbers
+    /// (`domovoi/friend_houses/pq.py` `REKEY_FRAMES`, `REKEY_SECONDS`).
+    /// DAC2's Noise message 2, exactly: `e` (32), HOUSE_HELLO (6) and the
+    /// 1,088-byte ciphertext, and the payload's tag (16).
+    static let hybridMessage2Size = 32 + 6 + AwayPq.ctLength + NoiseSizes.tag
+    /// A hybrid connection older than this is closed and dialled again
+    /// (`pq.MAX_CONNECTION_SECONDS`).
+    public static let hybridMaxAgeSeconds: Double = 24 * 3600
+    public static let rekeyFrames = 65_536
+    public static let rekeySeconds: Double = 600
     /// PHONE_HELLO's `platform`: 1 Android, 2 iPhone.
     public static let platformIPhone: UInt8 = 2
 
@@ -111,6 +132,10 @@ public enum AwayWire {
     /// PHONE_HELLO (§2.2, §8 item 1: 4..36 bytes): `proto u16 BE` 1,
     /// `platform u8` 2, `ver_len u8`, then the version.
     public static func phoneHello(version: String) throws(AwayWireError) -> Data {
+        try phoneHello(version: version, proto: proto)
+    }
+
+    static func phoneHello(version: String, proto: UInt16) throws(AwayWireError) -> Data {
         let v = safeVersion(version)
         guard v == version else { throw AwayWireError("the version has characters PHONE_HELLO can't carry") }
         var out = Data([UInt8(proto >> 8), UInt8(proto & 0xFF), platformIPhone, UInt8(v.utf8.count)])
@@ -118,14 +143,34 @@ public enum AwayWire {
         return out
     }
 
+    /// DAC2 message 1's payload: PHONE_HELLO (proto 2), the ML-KEM version
+    /// byte (1) and the 1,184-byte `ek`.
+    static func phoneHelloHybrid(version: String, ek: Data) throws(AwayWireError) -> Data {
+        guard ek.count == AwayPq.ekLength else { throw AwayWireError("the ML-KEM key has the wrong size") }
+        return try phoneHello(version: version, proto: protoHybrid) + Data([AwayPq.version]) + ek
+    }
+
+    /// DAC2 message 2's payload: HOUSE_HELLO (proto 2, `max_picture`) then
+    /// the 1,088-byte ciphertext, exactly.
+    static func houseHelloHybrid(_ data: Data) throws(AwayWireError) -> (hello: AwayHouseHello, ct: Data) {
+        guard data.count == 6 + AwayPq.ctLength else { throw AwayWireError("house hello has the wrong size") }
+        let bytes = [UInt8](data)
+        let hello = try houseHello(Data(bytes[..<6]), proto: protoHybrid)
+        return (hello, Data(bytes[6...]))
+    }
+
     /// HOUSE_HELLO: exactly 6 bytes, `proto u16 BE`, `max_picture u32 BE`.
     /// A proto this phone doesn't speak is a refusal like any other.
     public static func houseHello(_ data: Data) throws(AwayWireError) -> AwayHouseHello {
+        try houseHello(data, proto: proto)
+    }
+
+    static func houseHello(_ data: Data, proto expected: UInt16) throws(AwayWireError) -> AwayHouseHello {
         let b = [UInt8](data)
         guard b.count == 6 else { throw AwayWireError("house hello has the wrong size") }
         let p = UInt16(b[0]) << 8 | UInt16(b[1])
         let max = UInt32(b[2]) << 24 | UInt32(b[3]) << 16 | UInt32(b[4]) << 8 | UInt32(b[5])
-        guard p == proto else { throw AwayWireError("a proto this phone doesn't speak") }
+        guard p == expected else { throw AwayWireError("a proto this phone doesn't speak") }
         return AwayHouseHello(proto: p, maxPicture: max)
     }
 
@@ -143,10 +188,12 @@ public enum AwayWire {
     /// One message from the house, its header checked: a house kind, flags
     /// with only MORE, MORE only on a RESP (an EVENT, an ERR and a BYE are
     /// never split), `req` 0 exactly for PONG and BYE, and PONG empty.
-    public static func houseMessage(_ plain: Data) throws(AwayWireError) -> AwayMessage {
+    public static func houseMessage(_ plain: Data, hybrid: Bool = false) throws(AwayWireError) -> AwayMessage {
         let b = [UInt8](plain)
         guard b.count >= headerSize else { throw AwayWireError("short message") }
         guard let kind = AwayKind(rawValue: b[0]), kind.fromHouse else { throw AwayWireError("unknown message kind") }
+        // HOUSE_REKEY exists on DAC2 only.
+        if kind == .houseRekey && !hybrid { throw AwayWireError("unknown message kind") }
         let req = UInt32(b[1]) << 24 | UInt32(b[2]) << 16 | UInt32(b[3]) << 8 | UInt32(b[4])
         let flags = b[5]
         guard flags & ~flagMore == 0 else { throw AwayWireError("unknown flags") }
@@ -156,6 +203,8 @@ public enum AwayWire {
         switch kind {
         case .pong:
             guard req == 0, body.isEmpty else { throw AwayWireError("malformed pong") }
+        case .houseRekey:
+            guard req == 0, body.isEmpty, !more else { throw AwayWireError("malformed rekey") }
         case .houseBye:
             guard req == 0 else { throw AwayWireError("malformed bye") }
         default:

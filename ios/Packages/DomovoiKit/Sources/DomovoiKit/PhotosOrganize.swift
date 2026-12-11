@@ -466,7 +466,7 @@ public enum PhotosOrganizeRules {
 
     /// Under an album shared with friend houses.
     public static func sharedWithLine(_ names: [String]) -> String {
-        "This album is shared with \(names.joined(separator: ", ")). Photos you add go to their house."
+        "This album is shared with \(names.joined(separator: ", ")). Photos you add go to their house. Edits made after sharing go to friends only when you add them again."
     }
 
     public static let ownCopyLabel = "Make my own copy"

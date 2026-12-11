@@ -160,9 +160,38 @@ public enum AwayStrings {
         }
     }
 
+    // MARK: Future-proof chat from away (DAC2)
+    //
+    // The owner's final wording, all in this one place. The phone never uses
+    // the other q-word anywhere the person can read. The house's own lines are
+    // in domovoi/friend_houses/pq_labels.py; these are the phone's.
+
+    /// Pinned, and the current or last connection used DAC2.
+    public static let futureProofChat = "Chat from away is future-proof."
+    /// Not pinned, and DAC1 was used (no v2 document seen: an older house).
+    public static let futureProofNeedsUpdate = "Your house needs a Domovoi update for future-proof chat from away. Chat still works and is still encrypted."
+    /// A pinned house no longer speaks DAC2 or refuses it. No override.
+    public static let futureProofLost = "Your house used to have future-proof protection and now doesn't. Connect on your home Wi-Fi to check it."
+
+    /// The one line the away chat card shows for the DAC2 state, or nil.
+    /// `broken` (a signed v1 document from a pinned house, `.dac2Unanswered`,
+    /// a changed commitment) wins over everything. "Future-proof" is said
+    /// only for a pinned house whose current or last connection used DAC2,
+    /// never for a DAC1 one. `lastConnectionDAC2` is nil until a connection
+    /// has opened.
+    public static func futureProofLine(pinned: Bool, lastConnectionDAC2: Bool?, broken: Bool) -> String? {
+        if broken { return futureProofLost }
+        switch lastConnectionDAC2 {
+        case true?: return pinned ? futureProofChat : nil
+        case false?: return pinned ? nil : futureProofNeedsUpdate
+        case nil: return nil
+        }
+    }
+
     /// The line for a connection that ended (``AwayClosed``).
     public static func line(for closed: AwayClosed) -> String {
         switch closed {
+        case .dac2Unanswered: return futureProofLost
         case .bye("away_off"): return awayOff
         case .bye("revoked"): return notSetUpAnyMore
         default: return unreachable
