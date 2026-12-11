@@ -137,6 +137,14 @@ lands.
   Remove a friend to add another.", and a house asking to be friends is
   told the same. A house that already has more keeps them all. Why 150:
   see SECURITY_PRIVACY, Friend Houses.
+* **Plugins and friends who aren't close friends (SDK 1.28):** a plugin
+  still sees every friend with its "Apps with this friend" on: a friend
+  that isn't a close friend keeps `has_plugin` from the last time its house
+  said which apps it has, however long ago, and each `friends()` entry has
+  a new `recent` (that word is under 6 hours old). `refresh(house_id)` asks
+  that friend's house again now (at most once every 10 minutes per friend).
+  Mail to such a friend makes the house call it then and send once its
+  house answers; close friends are refreshed on a timer as before.
 * **Photos with friend houses:** share an album with a friend house and
   their copy follows yours (one way), or send a few selected photos. Each
   photo is rebuilt from its pixels with only the date taken: no location,
