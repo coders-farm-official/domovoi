@@ -27,6 +27,9 @@ class AwayEnrollTest {
         override fun awayPinFor(server: String) = pins[server]
         override fun rememberAwayPin(server: String, pin: AwayPin): Boolean { pins[server] = pin; return true }
         override fun clearAwayPin(server: String) { pins.remove(server) }
+        val pq = mutableMapOf<String, AwayPqState>()
+        override fun awayPqStateFor(server: String) = pq[server]
+        override fun setAwayPqState(server: String, state: AwayPqState?) { if (state == null) pq.remove(server) else pq[server] = state }
         override var awayWipes = 0L
 
         /** What Prefs does on unpairing or starting over: wipe, and count it. */

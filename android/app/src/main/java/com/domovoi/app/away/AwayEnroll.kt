@@ -47,6 +47,13 @@ interface AwayKeyBook {
      *  of the enrolment does too, in the real book). */
     fun clearAwayPin(server: String)
 
+    /** How away chat last reached this house (for the Settings line); null:
+     *  nothing yet. Defaults keep older books working. */
+    fun awayPqStateFor(server: String): AwayPqState? = null
+
+    /** Keep [state] for [server] (null: forget it). */
+    fun setAwayPqState(server: String, state: AwayPqState?) {}
+
     /** Keep [e] for [server] (null: wipe it). True once it is on disk. */
     fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean
 
@@ -100,7 +107,7 @@ data class AwayStatusCheck(
     /** A verified v2 document's pin, when [keys] is [AwayKeyCheck.OURS]. */
     val pin: AwayPin? = null,
     /** The house signed a v1 document to a phone that pinned DAC2: it
-     *  answers only DAC1 now. No override ([AwayText.HOUSE_NEEDS_UPDATE]). */
+     *  answers only DAC1 now. No override ([AwayText.FUTURE_PROOF_LOST_LINE]). */
     val houseNeedsUpdate: Boolean = false,
 )
 
@@ -113,9 +120,10 @@ sealed interface HomeCheck {
     /** Couldn't be checked now: ask again later. [code] for the log. */
     data class NotChecked(val code: String) : HomeCheck
 
-    /** A pinned DAC2 house now signs v1 documents only: it needs updating
-     *  ([AwayText.HOUSE_NEEDS_UPDATE]); nothing is changed, ask again later. */
-    data object HouseNeedsUpdate : HomeCheck
+    /** A pinned DAC2 house now signs v1 documents only, or signs another
+     *  commitment: its pin is broken
+     *  ([AwayText.FUTURE_PROOF_LOST_LINE]); nothing is changed, ask again later. */
+    data object PinBroken : HomeCheck
 
     /** The house held keys that aren't this phone's: they were removed and
      *  away chat was set up again ([result]). */
@@ -291,7 +299,7 @@ object AwayEnroll {
                 val told = runCatching { http.delete(ENROLL) }.isSuccess
                 log("away chat: asked the house to drop the keys it enrolled for this phone (${if (told) "done" else "no answer"})")
             }
-            if (why.houseNeedsUpdate) return EnrollResult.Refused(200, why.code, AwayText.HOUSE_NEEDS_UPDATE)
+            if (why.houseNeedsUpdate) return EnrollResult.Refused(200, why.code, AwayText.FUTURE_PROOF_LOST_LINE)
             return EnrollResult.Refused(200, why.code, AwayText.NOT_SAFE, retry = why.notOurKeys)
         }
         if (!book.keepAwayEnrolmentUnlessWiped(server, e, wipesSeen)) {
@@ -306,6 +314,7 @@ object AwayEnroll {
         // its verified document says is pinned. Away and status checks keep
         // refusing a downgrade or a changed commitment.
         book.clearAwayPin(server)
+        book.setAwayPqState(server, null)
         if (learned != null && !book.rememberAwayPin(server, learned)) log("away chat: the DAC2 pin couldn't be kept")
         return EnrollResult.Ok(e, secondsLeftOf(answer))
     }
@@ -416,14 +425,17 @@ object AwayEnroll {
         enrolAgain: suspend () -> EnrollResult = { enroll(http, book, server, trust, log = log) },
     ): HomeCheck {
         val c = checkStatus(http, book.awayEnrolmentFor(server), trust, pinned = book.awayPinFor(server))
-        if (c.houseNeedsUpdate) {
-            log("away chat: a house pinned to DAC2 answered with a v1 document; it needs updating")
-            return HomeCheck.HouseNeedsUpdate
+        if (c.houseNeedsUpdate || c.code == "pq_commitment") {
+            log("away chat: a house pinned to DAC2 answered with a v1 document or a changed commitment; the pin is broken")
+            book.setAwayPqState(server, AwayPqState.PinBroken)
+            return HomeCheck.PinBroken
         }
         return when (c.keys) {
             AwayKeyCheck.OURS -> {
                 // The verified v2 document teaches the pin (sticky).
                 c.pin?.let { if (!book.rememberAwayPin(server, it)) log("away chat: the DAC2 pin couldn't be kept") }
+                // The check at home passed: a broken pin is mended, said by nothing until a DAC2 connection.
+                if (c.pin != null && book.awayPqStateFor(server) == AwayPqState.PinBroken) book.setAwayPqState(server, null)
                 HomeCheck.Fine(c.status!!, c.houseCalls)
             }
             AwayKeyCheck.NOT_CHECKED -> {

@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -190,18 +191,19 @@ class AwaySignedV2Test {
         val keys = AwayKeyPairs.generate()
         assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
         val kept = book.map[server]
-        assertEquals(HomeCheck.HouseNeedsUpdate, home(book, keys, v2Doc = false))
+        assertEquals(HomeCheck.PinBroken, home(book, keys, v2Doc = false))
         assertEquals(kept, book.map[server])
         assertEquals(AwayPin(commit), book.pins[server])
     }
 
-    @Test fun aChangedCommitmentInTheStatusIsNotChecked() {
+    @Test fun aChangedCommitmentInTheStatusBreaksThePin() {
         val book = AwayEnrollTest.Book()
         val keys = AwayKeyPairs.generate()
         assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
         val r = home(book, keys, v2Doc = true, commitment = otherCommit)
-        assertTrue("$r", r is HomeCheck.NotChecked)
+        assertEquals(HomeCheck.PinBroken, r)
         assertEquals(AwayPin(commit), book.pins[server])
+        assertEquals(AwayPqState.PinBroken, book.pq[server])
     }
 
     @Test fun pairingAgainAtHomeResetsThePin() {
@@ -213,11 +215,11 @@ class AwaySignedV2Test {
         assertNull(book.pins[server])
     }
 
-    @Test fun theHousesPlaceholderLinesAreMarkedAndTheLabelNeedsARealDac2Connection() {
-        assertTrue(AwayText.HOUSE_NEEDS_UPDATE.startsWith("[PLACEHOLDER]"))
-        assertTrue(AwayText.QUANTUM_SAFE_LABEL.startsWith("[PLACEHOLDER]"))
-        assertNull(AwayText.quantumLabel(false))
-        assertEquals(AwayText.QUANTUM_SAFE_LABEL, AwayText.quantumLabel(true))
+    @Test fun theFinalLinesAreKnownAndNoneSaysQuantum() {
+        for (line in listOf(AwayText.FUTURE_PROOF_LINE, AwayText.FUTURE_PROOF_NEEDS_UPDATE_LINE, AwayText.FUTURE_PROOF_LOST_LINE)) {
+            assertFalse(line.contains("quantum", ignoreCase = true))
+            assertFalse(line.contains("PLACEHOLDER"))
+        }
         assertEquals(1, JsonPrimitive(1).jsonPrimitive.content.toInt())
     }
 }

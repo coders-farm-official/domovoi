@@ -59,12 +59,16 @@ class AwaySession(
     private val pinned: () -> Boolean = { false },
     /** A DAC2 connection completed with a house not pinned yet: pin it. */
     private val onHybrid: () -> Unit = {},
+    /** How a connection went: true DAC2, false DAC1 (for the Settings line). */
+    private val onConnected: (Boolean) -> Unit = {},
+    /** A pinned house closed before message 2 of DAC2: its pin is broken. */
+    private val onPinBroken: () -> Unit = {},
 ) {
     private val _hybrid = MutableStateFlow(false)
 
     /** Whether the chat's connection now is DAC2 (hybrid keys). For the
-     *  quantum-safe label: [AwayText.quantumLabel]. False whenever there is
-     *  no open connection. */
+     *  tests; the chat shows no mark for it (Settings' line comes from
+     *  [onConnected]). False whenever there is no open connection. */
     val hybrid: StateFlow<Boolean> = _hybrid
 
     private val _link = MutableStateFlow<AwayLink>(AwayLink.Idle)
@@ -342,9 +346,14 @@ class AwaySession(
     private suspend fun dial(e: AwayEnrolment, mayRetry: () -> Boolean = { true }): AwayConnection {
         val open: suspend () -> AwayStream = { transport.open(e) }
         val isPinned = pinned()
-        val conn = opener?.invoke(open, e, isPinned)
-            ?: AwayDial.dial(open, e, version, isPinned, mayRetry)
+        val conn = try {
+            opener?.invoke(open, e, isPinned) ?: AwayDial.dial(open, e, version, isPinned, mayRetry)
+        } catch (x: Dac2Closed) {
+            if (isPinned) runCatching { onPinBroken() }
+            throw x
+        }
         if (conn.hybrid && !isPinned) runCatching { onHybrid() }
+        runCatching { onConnected(conn.hybrid) }
         return conn
     }
 

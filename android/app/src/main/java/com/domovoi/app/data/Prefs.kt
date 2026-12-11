@@ -163,6 +163,7 @@ class Prefs(
     private val kAwayNotes = stringPreferencesKey("away_notes")
     private val kAwayOffered = stringPreferencesKey("away_offered")
     private val kAwayPins = stringPreferencesKey("away_pq_pins")
+    private val kAwayPqStates = stringPreferencesKey("away_pq_states")
     /** Servers (by normalised address) whose registration last answered
      *  `device_key_ok: false` (core-0131): this phone needs an admin to
      *  reconnect it to its chats there. No key in it. */
@@ -274,6 +275,36 @@ class Prefs(
      *  a secret. Cleared only by [forgetAway] (what wipes away chat's keys
      *  for good), never by turning chat from away off. */
     private val _awayPins = MutableStateFlow<Map<String, String>>(emptyMap())
+    val awayPins: StateFlow<Map<String, String>> = _awayPins
+
+    /** How away chat last reached each house ("dac2", "dac1", "broken"): for
+     *  the Settings line only. Not a secret. */
+    private val _awayPqStates = MutableStateFlow<Map<String, String>>(emptyMap())
+    val awayPqStates: StateFlow<Map<String, String>> = _awayPqStates
+
+    override fun awayPqStateFor(server: String): com.domovoi.app.away.AwayPqState? =
+        when (_awayPqStates.value[ServerCredentials.normalize(server)]) {
+            "dac2" -> com.domovoi.app.away.AwayPqState.Dac2
+            "dac1" -> com.domovoi.app.away.AwayPqState.Dac1
+            "broken" -> com.domovoi.app.away.AwayPqState.PinBroken
+            else -> null
+        }
+
+    @Synchronized
+    override fun setAwayPqState(server: String, state: com.domovoi.app.away.AwayPqState?) {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return
+        val raw = when (state) {
+            com.domovoi.app.away.AwayPqState.Dac2 -> "dac2"
+            com.domovoi.app.away.AwayPqState.Dac1 -> "dac1"
+            com.domovoi.app.away.AwayPqState.PinBroken -> "broken"
+            null -> null
+        }
+        val next = ServerCredentials.withOwner(_awayPqStates.value, clean, raw)
+        if (next == _awayPqStates.value) return
+        _awayPqStates.value = next
+        scope.launch { context.dataStore.edit { it[kAwayPqStates] = ServerCredentials.encodeOwners(next) } }
+    }
 
     private val _awayOffered = MutableStateFlow<Set<String>>(emptySet())
     val awayOffered: StateFlow<Set<String>> = _awayOffered
@@ -476,6 +507,7 @@ class Prefs(
             _awayNotes.value = ServerCredentials.decodeOwners(p[kAwayNotes])
             _awayOffered.value = ServerCredentials.decodeTrusted(p[kAwayOffered])
             _awayPins.value = ServerCredentials.decodeOwners(p[kAwayPins])
+            _awayPqStates.value = ServerCredentials.decodeOwners(p[kAwayPqStates])
             _reconnectNeeded.value = ServerCredentials.decodeTrusted(p[kReconnectNeeded])
             _whoSnooze.value = ServerCredentials.decodeOwners(p[kWhoSnooze])
             _claimNotified.value = ServerCredentials.decodeOwners(p[kClaimNotified])
@@ -1403,6 +1435,7 @@ class Prefs(
         awayWipes++
         if (clean.isBlank()) return
         // Pairing again starts over: the DAC2 pin goes with the keys.
+        setAwayPqState(clean, null)
         if (clean in _awayPins.value) {
             val next = ServerCredentials.withOwner(_awayPins.value, clean, null)
             _awayPins.value = next

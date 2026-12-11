@@ -12,6 +12,18 @@ import kotlinx.serialization.json.longOrNull
 /**
  * The plain lines away chat shows (the same words on the iPhone).
  */
+/** What the phone knows of how away chat reached a house: null is nothing yet. */
+enum class AwayPqState {
+    /** The current or last connection was DAC2. */
+    Dac2,
+
+    /** The last connection was DAC1 (no v2 document seen: an older house). */
+    Dac1,
+
+    /** A pinned house no longer speaks DAC2 or refuses it. */
+    PinBroken,
+}
+
 object AwayText {
     const val CONNECTING = "Connecting to your house…"
     const val UNREACHABLE = "Can't reach your house."
@@ -22,18 +34,32 @@ object AwayText {
     const val PICTURE = "That picture couldn't be sent."
     const val WRONG = "Something went wrong."
 
-    // PLACEHOLDER wording for DAC2 (1.6.0): the final lines come from the
-    // design note PQ-HYBRID.md (sections 8, 10, 11). Do not ship these as they are.
+    // The owner's final DAC2 lines for the phone's own away chat card in
+    // Settings (never the word "quantum" in anything shown). Exactly one
+    // shows, by [AwayPqState]; see [pqLine].
 
-    /** A house pinned to DAC2 that now answers only DAC1. No override. */
-    const val HOUSE_NEEDS_UPDATE = "[PLACEHOLDER] Your house needs updating before this phone can chat with it from away."
+    /** Pinned, and the current or last connection used DAC2. */
+    const val FUTURE_PROOF_LINE = "Chat from away is future-proof."
 
-    /** The label for a connection that really is DAC2; see [quantumLabel]. */
-    const val QUANTUM_SAFE_LABEL = "[PLACEHOLDER] quantum-safe"
+    /** Not pinned and DAC1 was used: an older house. Chat still works. */
+    const val FUTURE_PROOF_NEEDS_UPDATE_LINE =
+        "Your house needs a Domovoi update for future-proof chat from away. Chat still works and is still encrypted."
 
-    /** The quantum-safe label, only while the connection in use is DAC2:
-     *  nothing at all otherwise (a label that can't be true is not shown). */
-    fun quantumLabel(hybrid: Boolean): String? = if (hybrid) QUANTUM_SAFE_LABEL else null
+    /** A pinned house no longer speaks DAC2 or refuses it (a signed v1
+     *  document, DAC2 closed before message 2, a changed commitment). No
+     *  override. */
+    const val FUTURE_PROOF_LOST_LINE =
+        "Your house used to have future-proof protection and now doesn't. Connect on your home Wi-Fi to check it."
+
+    /** The one DAC2 line for [pinned] and [state], or null for none (nothing
+     *  known yet, or a state that doesn't fit the pin). "Future-proof" is
+     *  never said for a connection that didn't use DAC2. */
+    fun pqLine(pinned: Boolean, state: AwayPqState?): String? = when {
+        state == AwayPqState.PinBroken -> FUTURE_PROOF_LOST_LINE
+        state == AwayPqState.Dac2 && pinned -> FUTURE_PROOF_LINE
+        state == AwayPqState.Dac1 && !pinned -> FUTURE_PROOF_NEEDS_UPDATE_LINE
+        else -> null
+    }
 
     /** The house's enrolment answer didn't hold up (R7-TOR-1): nothing kept. */
     const val NOT_SAFE = "Away chat couldn't be set up safely. Try again at home."

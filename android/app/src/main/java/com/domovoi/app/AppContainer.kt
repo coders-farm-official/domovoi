@@ -738,6 +738,13 @@ class AppContainer(context: Context) {
             pinned = { prefs.awayPinFor(prefs.serverUrl.value) != null },
             // A DAC2 handshake completed with a house not pinned yet: pinned now.
             onHybrid = { prefs.rememberAwayPin(prefs.serverUrl.value, com.domovoi.app.away.AwayPin()) },
+            onConnected = { hybrid ->
+                prefs.setAwayPqState(
+                    prefs.serverUrl.value,
+                    if (hybrid) com.domovoi.app.away.AwayPqState.Dac2 else com.domovoi.app.away.AwayPqState.Dac1,
+                )
+            },
+            onPinBroken = { prefs.setAwayPqState(prefs.serverUrl.value, com.domovoi.app.away.AwayPqState.PinBroken) },
         )
     }
 
