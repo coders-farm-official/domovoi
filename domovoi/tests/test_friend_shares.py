@@ -692,6 +692,98 @@ def test_r8_share_1_the_helper_gets_no_more_than_the_biggest_accepted_size() -> 
     assert st._item_ceiling([{"sizes": {}}], 10 ** 9) == 1
 
 
+# ─── adding to an album that is shared (R8-SHARE-2) ──────────────────────
+
+
+async def _shared_album(fh) -> int:
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [fh.ids["trip/a.jpg"]])
+    await shares.share_album(fh.admin, aid, "fthem")
+    return aid
+
+
+async def _out_shares_for(item_id: int):
+    return await _q("SELECT sh.person_name, sh.person_id FROM friend_shares sh JOIN friend_share_items i "
+                    "ON i.share_id = sh.id WHERE sh.direction = 'out' AND i.media_item_id = :i", i=item_id)
+
+
+async def test_r8_share_2_only_admins_on_a_non_admin_cant_add_to_a_shared_album(fh) -> None:
+    aid = await _shared_album(fh)
+    await shares.write_settings({"who_may_share": "admins"})
+    b = fh.ids["trip/b.jpg"]
+    with pytest.raises(shares.ShareError) as e:
+        await shares.add_to_album(fh.adult, aid, [b], accept_notice_now=True)
+    assert e.value.code == 403 and "can't share photos" in str(e.value)
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b) == []
+    assert await _out_shares_for(b) == []
+    # An admin can, and the record is theirs.
+    assert await shares.add_to_album(fh.admin, aid, [b]) == 1
+    assert [tuple(r) for r in await _out_shares_for(b)] == [("admin", None)]
+
+
+async def test_r8_share_2_with_the_setting_off_an_adult_adds_and_is_named(fh) -> None:
+    aid = await _shared_album(fh)
+    b = fh.ids["trip/b.jpg"]
+    # The responsibility notice is asked for first, like a share.
+    with pytest.raises(shares.ShareError) as e:
+        await shares.add_to_album(fh.adult, aid, [b])
+    assert e.value.reason == "notice"
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b) == []
+    assert await shares.add_to_album(fh.adult, aid, [b], accept_notice_now=True) == 1
+    assert [tuple(r) for r in await _out_shares_for(b)] == [("Sam", fh.adult.person_id)]
+    # The first sharer isn't named for it, and the sync doesn't offer it twice.
+    from domovoi.friend_houses import shared_albums as sa
+    await sa.sync_local()
+    assert len(await _out_shares_for(b)) == 1
+
+
+async def test_r8_share_2_a_child_is_still_refused_and_the_web_gate_says_so(fh) -> None:
+    aid = await _shared_album(fh)
+    async with session_scope() as s:
+        a = await org.album(s, org.Viewer(person_id=fh.kid.person_id, child=True), aid)
+    assert a["can_change_items"] is False
+    with pytest.raises(shares.ShareError) as e:
+        await shares.add_to_album(fh.kid, aid, [fh.ids["trip/b.jpg"]], accept_notice_now=True)
+    assert e.value.code == 403
+
+
+async def test_r8_share_2_the_albums_add_route_goes_through_the_share_check(fh, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    from web.backend.api import photos_organize as po
+
+    aid = await _shared_album(fh)
+    await shares.write_settings({"who_may_share": "admins"})
+    who = {"v": org.Viewer(person_id=fh.adult.person_id), "a": fh.adult}
+
+    async def viewer(request, s):
+        return who["v"]
+
+    async def actor(request):
+        return who["a"]
+
+    monkeypatch.setattr(po, "viewer", viewer)
+    monkeypatch.setattr(shares, "actor_from_request", actor)
+    b, c = fh.ids["trip/b.jpg"], fh.ids["trip/c.jpg"]
+    with pytest.raises(HTTPException) as e:
+        await po.add_to_album(aid, None, {"item_ids": [b]})
+    assert e.value.status_code == 403 and "can't share" in e.value.detail
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b) == []
+    who.update(v=org.Viewer(admin=True), a=fh.admin)
+    out = await po.add_to_album(aid, None, {"item_ids": [b]})
+    assert out["added"] == 1 and out["album"]["count"] == 2
+    # Setting off: the notice comes first (409), then the add with it accepted.
+    await shares.write_settings({"who_may_share": "people"})
+    who.update(v=org.Viewer(person_id=fh.adult.person_id), a=fh.adult)
+    with pytest.raises(HTTPException) as e:
+        await po.add_to_album(aid, None, {"item_ids": [c]})
+    assert e.value.status_code == 409 and "responsible" in e.value.detail
+    out = await po.add_to_album(aid, None, {"item_ids": [c], "accept_notice": True})
+    assert out["added"] == 1
+    assert [tuple(r) for r in await _out_shares_for(c)] == [("Sam", fh.adult.person_id)]
+
+
 # ─── events, the unread count, the data-cap line ─────────────────────────
 
 

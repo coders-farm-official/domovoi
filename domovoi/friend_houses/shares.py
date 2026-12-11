@@ -616,6 +616,33 @@ async def share_album(actor: Actor, album_id: int, friend_id: str, *, resize: bo
             "left_out": left_out_lines(p), "checking": len(p.children)}
 
 
+async def add_to_album(actor: Actor, album_id: int, ids: list[int], *, accept_notice_now: bool = False) -> int:
+    """Photos added to an album that is shared with a friend house go to
+    that house, so the person adding needs the same right as sharing
+    (FRIEND-SHARES section 6; R8-SHARE-2): "Only admins may share" applies,
+    the responsibility notice is asked for, and the photos are offered here,
+    as this person, so the record names who added them. Returns how many
+    were added."""
+    from domovoi.friend_houses import shared_albums
+    from domovoi.media_understanding import organize as org
+
+    async with _LOCK, _db() as s:
+        spaces = (await s.execute(text(
+            "SELECT id, house_key, friend_id, their_title FROM friend_houses_spaces "
+            "WHERE local_album_id = :a AND kind = 'album' AND origin = 'us' AND state = 'active'"),
+            {"a": album_id})).all()
+        for fid_ in sorted({r[2] for r in spaces if r[2]}):
+            await _gate_send(s, actor, fid_, accept_notice_now=accept_notice_now)
+        added = await org.add_items(s, album_id, ids)
+        if added:
+            for sid, house, fid_, title in spaces:
+                await shared_albums.sync_space(s, bytes(sid), bytes(house), fid_, album_id, title,
+                                               by=actor, only=set(ids))
+    if spaces and added:
+        kick()
+    return added
+
+
 async def stop_album_share(actor: Actor, album_id: int, friend_id: str) -> dict[str, Any]:
     from domovoi.friend_houses import shared_albums
 
