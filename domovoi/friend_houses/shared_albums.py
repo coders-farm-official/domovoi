@@ -346,7 +346,12 @@ async def on_batch(friend: Any, batch: sp.Batch) -> bool:
             if state == "invited" and op.op != "leave":
                 # Nobody here accepted it: keep only what shows the invite,
                 # and only so many (a list's offer is capped the same way).
-                if op.op not in ("share", "title") or stored >= MAX_INVITED_OPS:
+                # A remove is kept only for a photo of one of this house's
+                # offers for the album (it may not be taken in), so a photo
+                # taken out before the invite is answered never arrives.
+                if stored >= MAX_INVITED_OPS or not (
+                        op.op in ("share", "title")
+                        or (op.op == "remove" and await _offered_here(s, batch.space_id, op.item_uid))):
                     continue
             if not sp.clock_allowed(int(clock), op.lamport):
                 continue
@@ -399,6 +404,14 @@ async def _prune_ops(s: Any, space_id: bytes) -> None:
         "ORDER BY lamport DESC, id DESC LIMIT :k)"), {"s": space_id, "k": OPS_KEPT})
 
 
+async def _offered_here(s: Any, space_id: bytes, photo_id: bytes) -> bool:
+    """Whether a pending offer here for this album lists that photo id."""
+    return (await s.execute(text(
+        "SELECT 1 FROM friend_share_items i JOIN friend_shares sh ON sh.id = i.share_id "
+        "WHERE sh.direction = 'in' AND sh.space_id = :sp AND i.photo_id = :p LIMIT 1"),
+        {"sp": space_id, "p": photo_id})).first() is not None
+
+
 async def _remove_received(s: Any, space_id: bytes, friend: Any, photo_id: bytes, album_id: int | None) -> None:
     """A photo taken out at the source: it leaves the copy here, final. Its
     file goes too, unless someone here hearted it or put it in another
@@ -414,7 +427,7 @@ async def _remove_received(s: Any, space_id: bytes, friend: Any, photo_id: bytes
             "SELECT 1 FROM friend_houses_space_ops WHERE space_id = :sp AND direction = 'in' "
             "AND author = :a AND op = 'add' AND item_uid = :p LIMIT 1"),
             {"sp": space_id, "a": friend.house_key, "p": photo_id})).first()
-        if announced is None:
+        if announced is None and not await _offered_here(s, space_id, photo_id):
             return
         kept = (await s.execute(text(
             "SELECT count(*) FROM friend_shared_photos WHERE direction = 'in' AND space_id = :sp"),

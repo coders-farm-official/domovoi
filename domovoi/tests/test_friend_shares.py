@@ -882,6 +882,76 @@ async def test_r8_share_3_album_sync_waits_for_the_scan_then_offers(fh, models_r
     assert len(await _out_shares_for(b)) == 1
 
 
+# ─── a photo taken out before the friend has it never reaches them (R8F-FHCORE-2a) ──
+
+
+async def test_r8f_the_sender_doesnt_serve_a_photo_taken_out_of_the_album(fh, monkeypatch) -> None:
+    import asyncio
+
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a, b])
+    await shares.share_album(fh.admin, aid, "fthem")
+    sid = (await _q("SELECT id FROM friend_shares WHERE direction = 'out'"))[0][0]
+    outbox, _in = shares.ensure_staging()
+    rows = await _q("SELECT idx FROM friend_share_items WHERE share_id = :i ORDER BY idx", i=sid)
+    for (idx,) in rows:
+        name = f"{bytes(sid).hex()}-{idx}.jpg"
+        (outbox / name).write_bytes(b"x" * 10)
+        await _q("UPDATE friend_share_items SET staged = :n, size_bytes = 10 WHERE share_id = :i AND idx = :x",
+                 n=name, i=sid, x=idx)
+    await _q("UPDATE friend_share_items SET photo_id = decode(md5(random()::text), 'hex') WHERE share_id = :i", i=sid)
+    async with session_scope() as s:
+        await shared_albums.note_photo_ids(s, bytes(sid))
+    # The photo is taken out here; the album pass hasn't run yet.
+    await _q("DELETE FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b)
+    called = []
+
+    async def run_initiator(f, purpose, total, work):
+        called.append(1)
+        return {"ok": True}
+
+    async def friend(**_k):
+        return SimpleNamespace(id="fthem", name="The Smiths")
+
+    async def usage(_f):
+        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+
+    with monkeypatch.context() as m:
+        m.setattr(ds, "friend", friend)
+        m.setattr(ds, "usage_today", usage)
+        m.setattr(ds, "run_initiator", run_initiator)
+        await asyncio.wait_for(st._run_out(bytes(sid), "fthem"), 10)
+    assert called == []                      # nothing was sent, not even the rest
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=sid))[0][0] == "cancelled"
+    state = {r[0]: r[1] for r in await _q("SELECT item_id, state FROM friend_shared_photos WHERE direction = 'out'")}
+    assert state == {b: "removed"}           # the other was forgotten: the next pass offers it again
+    from domovoi.friend_houses import shared_albums as sa
+    await sa.sync_local()
+    assert len(await _out_shares_for(a)) == 2 and len(await _out_shares_for(b)) == 1   # a again; b only the old one
+    live = await _q("SELECT count(*) FROM friend_shares sh JOIN friend_share_items i ON i.share_id = sh.id "
+                    "WHERE sh.direction = 'out' AND sh.state <> 'cancelled' AND i.media_item_id = :b", b=b)
+    assert live[0][0] == 0
+
+
+async def test_r8f_a_remove_for_an_offered_photo_is_kept_while_invited_and_it_never_lands(fh) -> None:
+    space_id, offer, datas, items = await _album_share(fh, photos=2)
+    friend = await _friend_row()
+    await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, (
+        sp.Op("remove", 2, items[0][0]), sp.Op("remove", 3, secrets.token_bytes(16)))))
+    rows = await _q("SELECT photo_id, state FROM friend_shared_photos WHERE space_id = :s AND direction = 'in'",
+                    s=space_id)
+    assert [(bytes(r[0]), r[1]) for r in rows] == [(items[0][0], "removed")]   # the unoffered id is dropped
+    assert await _ops_in(space_id) == 2                                      # the share and the kept remove
+    got = await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    await _land(fh, offer, datas)
+    arrived = await _q("SELECT photo_id FROM friend_shared_photos WHERE space_id = :s AND direction = 'in' "
+                       "AND state = 'here'", s=space_id)
+    assert [bytes(r[0]) for r in arrived] == [items[1][0]]
+    assert got["album_id"]
+
+
 # ─── events, the unread count, the data-cap line ─────────────────────────
 
 
