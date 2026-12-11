@@ -24,6 +24,7 @@ is followed: its first connection to each friend brings the new address.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -151,14 +152,49 @@ def view(last_seen_at: datetime | None) -> dict[str, Any]:
             "last_seen_at": last_seen_at.isoformat() if last_seen_at else None}
 
 
-async def check_all() -> int:
-    """Ping every friend not heard from in :data:`CHECK_EVERY_SEC` (and tell
-    any still waiting for this house's new address). Returns how many
-    answered."""
+CHECK_AT_ONCE = 4
+CHECK_ONE_EVERY_SEC = 10 * 60
+_CHECKED_ONE: dict[str, float] = {}
+
+
+async def _dial(f, keys, hello, stale: bool) -> bool:
+    """One friend's presence dial: connect, an optional CAPS, a ping, close.
+    True when the friend answered. Each call uses its own sessions."""
     from domovoi.friend_houses import connect as fc
     from domovoi.friend_houses import session as fs
-    from domovoi.friend_houses import store
 
+    try:
+        sess = await fc.open_session(_service().socks_path(), onion=fid.onion_address(f.onion_key),
+                                     keys=keys, me=hello, friend=fs.Friend(f.house_key, f.session_key))
+    except (fc.Unreachable, fs.SessionRefused):
+        return False
+    caps = await _caps_to_carry(f.id)
+    try:
+        if caps is not None:
+            # A carrier of this house's CAPS (§6.8): only to a friend
+            # with apps on that speaks plugin mail, at most hourly.
+            await sess.send(fs.Kind.CAPS, caps[1])
+        await sess.ping(timeout=45)
+    except (fs.SessionRefused, ConnectionError, OSError):
+        return False
+    finally:
+        await sess.close()
+    if caps is not None:
+        await _caps_carried(f.id, caps[0])
+    await saw(f.house_key, sess.peer.statement)
+    if stale:
+        async with _db() as s:
+            await s.execute(text(
+                "UPDATE friend_houses_friends SET announce_needed = FALSE WHERE house_key = :h"),
+                {"h": f.house_key})
+    return True
+
+
+async def check_all() -> int:
+    """Ping every close friend not heard from in :data:`CHECK_EVERY_SEC`,
+    and tell any friend still waiting for this house's new address (close
+    or not). Other friends are never polled. Up to :data:`CHECK_AT_ONCE`
+    at a time. Returns how many answered."""
     keys = fid.load()
     hello = await _service().my_hello()
     if keys is None or hello is None:
@@ -168,34 +204,43 @@ async def check_all() -> int:
         friends = await store.active_friends(s)
         stale = {bytes(r[0]): bool(r[1]) for r in await s.execute(text(
             "SELECT house_key, announce_needed FROM friend_houses_friends WHERE state = 'active' "
+            "AND (close OR announce_needed) "
             "AND (last_seen_at IS NULL OR last_seen_at < :c OR announce_needed)"), {"c": cutoff})}
-    answered = 0
-    for f in friends:
-        if f.house_key not in stale:
-            continue
-        try:
-            sess = await fc.open_session(_service().socks_path(), onion=fid.onion_address(f.onion_key),
-                                         keys=keys, me=hello, friend=fs.Friend(f.house_key, f.session_key))
-        except (fc.Unreachable, fs.SessionRefused):
-            continue
-        caps = await _caps_to_carry(f.id)
-        try:
-            if caps is not None:
-                # A carrier of this house's CAPS (§6.8): only to a friend
-                # with apps on that speaks plugin mail, at most hourly.
-                await sess.send(fs.Kind.CAPS, caps[1])
-            await sess.ping(timeout=45)
-            answered += 1
-        except (fs.SessionRefused, ConnectionError, OSError):
-            continue
-        finally:
-            await sess.close()
-        if caps is not None:
-            await _caps_carried(f.id, caps[0])
-        await saw(f.house_key, sess.peer.statement)
-        if stale[f.house_key]:
-            async with _db() as s:
-                await s.execute(text(
-                    "UPDATE friend_houses_friends SET announce_needed = FALSE WHERE house_key = :h"),
-                    {"h": f.house_key})
-    return answered
+    gate = asyncio.Semaphore(CHECK_AT_ONCE)
+
+    async def one(f) -> bool:
+        async with gate:
+            return await _dial(f, keys, hello, stale[f.house_key])
+
+    results = await asyncio.gather(*(one(f) for f in friends if f.house_key in stale),
+                                   return_exceptions=True)
+    return sum(1 for r in results if r is True)
+
+
+async def check_one(friend_id: str) -> dict[str, Any] | None:
+    """An on-demand check of one friend (opening their card): the same
+    connect and ping as one step of :func:`check_all`, at most once per
+    friend per :data:`CHECK_ONE_EVERY_SEC`; inside that, nothing is dialled
+    and the current view is returned. ``{"online", "last_seen_at",
+    "checked"}``, or None for no such active friend."""
+    async with _db() as s:
+        f = await store.friend(s, friend_id)
+        if f is None or f.state != "active":
+            return None
+        announce = bool((await s.execute(text(
+            "SELECT announce_needed FROM friend_houses_friends WHERE id = :i"), {"i": friend_id})).scalar())
+    now = time.monotonic()
+    if now - _CHECKED_ONE.get(friend_id, -1e9) < CHECK_ONE_EVERY_SEC:
+        return {**view(f.last_seen_at), "checked": False}
+    keys = fid.load()
+    hello = await _service().my_hello()
+    if keys is None or hello is None:
+        return {**view(f.last_seen_at), "checked": False}
+    _CHECKED_ONE[friend_id] = now
+    try:
+        await _dial(f, keys, hello, announce)
+    except Exception:  # noqa: BLE001 — a check never fails the card
+        log.debug("Friend Houses: the on-demand check failed", exc_info=True)
+    async with _db() as s:
+        f = await store.friend(s, friend_id)
+    return {**view(f.last_seen_at if f else None), "checked": True}

@@ -437,9 +437,27 @@ FLUSH_AT_ONCE = 4
 FLUSH_DEADLINE_SEC = 300.0
 
 
+IM_BACK_AT_ONCE = 4
+
+# The friends "I'm back" goes to: close friends, a friend still waiting for
+# this house's new address, and a friend with anything queued to it (a
+# message, a shared-list or album change, a share envelope, plugin mail).
+# Everyone else learns this house is back when it next sends them something.
+_IM_BACK_WHO = (
+    "SELECT id FROM friend_houses_friends f WHERE f.state = 'active' AND ("
+    "f.close OR f.announce_needed "
+    "OR EXISTS (SELECT 1 FROM friend_houses_messages m WHERE m.house_key = f.house_key "
+    "AND m.direction = 'out' AND m.state = 'queued') "
+    "OR EXISTS (SELECT 1 FROM friend_houses_space_ops o JOIN friend_houses_spaces sp ON sp.id = o.space_id "
+    "WHERE sp.house_key = f.house_key AND o.direction = 'out' AND o.state = 'queued') "
+    "OR EXISTS (SELECT 1 FROM friend_share_envelopes e WHERE e.house_key = f.house_key AND e.state = 'queued') "
+    "OR EXISTS (SELECT 1 FROM friend_houses_plugin_outbox po WHERE po.friend_id = f.id))")
+
+
 async def say_im_back() -> None:
-    """Tell every friend this house is online again, so their outboxes
-    flush to it now instead of on their next retry (REVIEW 2.2)."""
+    """Tell the close friends, and any friend this house owes something,
+    that it is online again, so their outboxes flush to it now instead of
+    on their next retry (REVIEW 2.2). Four at a time."""
     from domovoi.friend_houses import store
 
     keys = fid.load()
@@ -447,9 +465,15 @@ async def say_im_back() -> None:
     if keys is None or hello is None:
         return
     async with _db() as s:
-        friends = await store.active_friends(s)
+        wanted = {str(r[0]) for r in await s.execute(text(_IM_BACK_WHO))}
+        friends = [f for f in await store.active_friends(s) if f.id in wanted]
+    gate = asyncio.Semaphore(IM_BACK_AT_ONCE)
 
     async def one(f) -> None:
+        async with gate:
+            await tell(f)
+
+    async def tell(f) -> None:
         try:
             sess = await fc.open_session(
                 _service().socks_path(), onion=fid.onion_address(f.onion_key), keys=keys,
