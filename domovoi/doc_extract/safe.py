@@ -188,51 +188,43 @@ def check_member(name: str, data: bytes, what: str = "document") -> None:
 #: 46-byte header plus a name, extra field and comment (a name is at most
 #: NAME_MAX characters; 1,024 leaves room for the rest).
 CD_BYTES_PER_ENTRY = 1024
-_EOCD_TAIL = 65535 + 22
 
 
 def precheck_zip(path: Path | str, what: str = "document", *, max_members: int | None = None) -> tuple[int, int]:
-    """Read only the END of the file at ``path`` (the End Of Central
-    Directory record, and the ZIP64 record and locator when present) and
-    return ``(entry_count, central_directory_size)``, refusing, BEFORE
-    anything parses the directory, a zip that claims more than
-    ``max_members`` entries (default :data:`MAX_MEMBERS`), a directory
-    over ``max_members * CD_BYTES_PER_ENTRY`` bytes, a directory the file
-    can't hold, fewer bytes than its own entries need (46 each), or no
-    readable end record. Python's zipfile reads the whole directory into
-    memory, so a few bytes of forged count would otherwise cost gigabytes."""
+    """Read only the END of the file at ``path`` and return
+    ``(entry_count, central_directory_size)``, refusing, BEFORE anything
+    parses the directory, a zip that claims more than ``max_members``
+    entries (default :data:`MAX_MEMBERS`), a directory over
+    ``max_members * CD_BYTES_PER_ENTRY`` bytes, a directory the file can't
+    hold, fewer bytes than its own entries need (46 each), or no readable
+    end record. Python's zipfile reads the whole directory into memory, so
+    a few bytes of forged count would otherwise cost gigabytes.
+
+    The figures come from zipfile's own end-record reader (the classic end
+    record, and a ZIP64 record and locator whenever they are present, with
+    or without a marker in the classic record), so what is checked is what
+    the parser will use (R8F-FILES-1a)."""
     cap = MAX_MEMBERS if max_members is None else max_members
     damaged = Refused(f"That {what} is damaged and couldn't be read.")
+    reader = getattr(zipfile, "_EndRecData", None)
+    if reader is None:  # a Python whose zipfile changed: refuse, never guess
+        raise damaged
     try:
         with open(path, "rb") as f:
             f.seek(0, 2)
             size = f.tell()
-            n = min(size, _EOCD_TAIL)
-            f.seek(size - n)
-            tail = f.read(n)
-            at = tail.rfind(b"PK\x05\x06")
-            if at < 0 or at + 22 > len(tail):
-                raise damaged
-            count, cd_size = struct.unpack_from("<HI", tail, at + 10)
-            if count == 0xFFFF or cd_size == 0xFFFFFFFF or struct.unpack_from("<I", tail, at + 16)[0] == 0xFFFFFFFF:
-                # zipfile reads the 56-byte ZIP64 record straight before the
-                # 20-byte locator; read exactly that, so both see the same figures.
-                eocd_pos = size - len(tail) + at
-                if eocd_pos < 76:
-                    raise damaged
-                f.seek(eocd_pos - 76)
-                rec = f.read(76)
-                if len(rec) < 76 or rec[:4] != b"PK\x06\x06" or rec[56:60] != b"PK\x06\x07":
-                    raise damaged
-                count, cd_size = struct.unpack_from("<QQ", rec, 32)
-            size_cap = cap * CD_BYTES_PER_ENTRY
-            if count > cap or cd_size > size_cap:
-                raise TooManyParts(f"That {what} has too many parts inside it to be read safely.")
-            if cd_size > size or count * 46 > cd_size:
-                raise damaged
-            return count, cd_size
-    except (OSError, struct.error) as e:
-        raise Refused(f"That {what} is damaged and couldn't be read.") from e
+            endrec = reader(f)
+    except (OSError, struct.error, zipfile.BadZipFile) as e:
+        raise damaged from e
+    if endrec is None:
+        raise damaged
+    count = int(endrec[zipfile._ECD_ENTRIES_TOTAL])
+    cd_size = int(endrec[zipfile._ECD_SIZE])
+    if count > cap or cd_size > cap * CD_BYTES_PER_ENTRY:
+        raise TooManyParts(f"That {what} has too many parts inside it to be read safely.")
+    if cd_size > size or count * 46 > cd_size:
+        raise damaged
+    return count, cd_size
 
 
 class SafeZip:

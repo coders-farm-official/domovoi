@@ -418,6 +418,33 @@ def test_forged_zip64_record_is_refused_before_the_directory_is_read(tmp_path, n
         safe.precheck_zip(p)
 
 
+def test_a_zip64_record_behind_a_small_classic_record_is_what_is_checked(tmp_path):
+    """R8F-FILES-1a: zipfile takes the ZIP64 figures whenever the locator is
+    there, even with no marker in the classic end record. A zip whose classic
+    record says 1 entry / 46 bytes, with a ZIP64 record naming the real
+    directory, is checked by the ZIP64 figures."""
+    real = tmp_path / "real.zip"
+    with zipfile.ZipFile(real, "w") as z:
+        for i in range(60):
+            z.writestr(f"f{i}.txt", b"")
+    data = real.read_bytes()
+    at = data.rfind(b"PK\x05\x06")
+    _sig, _d, _dcd, _nh, n, cd_size, cd_off, _c = struct.unpack_from("<4sHHHHIIH", data, at)
+    body = data[:at]
+    rec = struct.pack("<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, n, n, cd_size, cd_off)
+    loc = struct.pack("<4sIQI", b"PK\x06\x07", 0, len(body), 1)
+    classic = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 46, cd_off, 0)
+    forged = tmp_path / "forged.zip"
+    forged.write_bytes(body + rec + loc + classic)
+    # The parser sees all 60 entries in this shape...
+    with zipfile.ZipFile(forged) as z:
+        assert len(z.infolist()) == 60
+    # ...so the check must too: 60 over a limit of 50 is refused.
+    with pytest.raises(safe.TooManyParts):
+        safe.precheck_zip(forged, "zip", max_members=50)
+    assert safe.precheck_zip(forged, "zip", max_members=100)[0] == 60
+
+
 def test_forged_directory_size_is_refused_before_the_directory_is_read(tmp_path, no_zipfile):
     p = tmp_path / "bigcd.zip"
     p.write_bytes(b"x" * 100 + _eocd(3, 4_000_000_000))
@@ -437,7 +464,9 @@ def test_garbage_and_truncated_files_get_the_normal_refusal(tmp_path):
     with pytest.raises(safe.Refused, match="damaged"):
         safe.SafeZip(tmp_path / "missing.zip", "zip")
     p.write_bytes(b"x" * 10 + _zip64_tail(5, 230)[-22:])          # ZIP64 marker, no record
-    with pytest.raises(safe.Refused, match="damaged"):
+    # zipfile then takes the marker itself (65,535) as the count: refused
+    # before any parse, as too many parts.
+    with pytest.raises(safe.Refused):
         safe.precheck_zip(p)
 
 
