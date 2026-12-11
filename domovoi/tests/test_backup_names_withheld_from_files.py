@@ -26,6 +26,8 @@ from web.backend.main import app
 XRW = {"X-Requested-With": "XMLHttpRequest"}
 
 BACKUP_NAMES = [
+    "domovoi-house-identity.json",
+    "domovoi-house-identity (1).json",
     "domovoi-backup-20261201-101500.tar",
     "domovoi-backup-20261201-101500.tar.enc",
     "DOMOVOI-BACKUP-20261201-101500.TAR",

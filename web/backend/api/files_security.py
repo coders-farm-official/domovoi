@@ -116,6 +116,10 @@ DENY_NAMES: frozenset[str] = frozenset(
 DENY_PREFIXES: tuple[str, ...] = (
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".env.",
     "domovoi-backup-", ".domovoi-backup-",
+    # The house identity backup (server_identity.BACKUP_FILENAME): plain JSON
+    # with the house's private key, as downloaded; a prefix also covers the
+    # "(1)" a browser adds to a second copy (R8F-BACKUP-1a).
+    "domovoi-house-identity",
 )
 DENY_SUFFIXES: frozenset[str] = frozenset(
     {".env", ".key", ".pem", ".crt", ".p12", ".pfx", ".kdbx", ".gpg", ".ovpn"}
