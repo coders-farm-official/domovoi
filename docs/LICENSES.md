@@ -265,7 +265,8 @@ those voices shaped it; **Synthetic voices only** avoids that.
   as the domovoi-models release `domovoi-calls-1.0.0`; each app's build
   downloads it and stops on any SHA-256 other than the one the repository
   records. Built in, each from a pinned git submodule:
-  [libsodium](https://github.com/jedisct1/libsodium) 1.0.21 (ISC),
+  [libsodium](https://github.com/jedisct1/libsodium) at commit 79a59b7a0, 37 commits after the
+  1.0.21-RELEASE tag (the commit sodium-native 5.2.2 builds) (ISC),
   [libopus](https://opus-codec.org/) (BSD-3-Clause, with royalty-free
   patent licences from its contributors),
   [libuv](https://github.com/libuv/libuv) 1.51.0 (MIT; its `LICENSE-extra`
