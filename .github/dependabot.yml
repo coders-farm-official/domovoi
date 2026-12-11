@@ -16,6 +16,16 @@
 # can't, so pip gets security alerts only (no version-update PRs). Gradle
 # bumps also need android/gradle/verification-metadata.xml regenerated
 # once that lands.
+#
+# npm (the fast-transfer helper, domovoi/fh_direct, 1.6.0) and gitsubmodule
+# (only the calls library's four C libraries, native/domovoi-calls/
+# third_party; the sherpa-onnx submodules are pinned to what the shipped
+# JNI libraries were built from and move only with a sherpa rebuild) are
+# notices as much as updates: a helper bump also needs its vendored tar and
+# vendor.json pin regenerated (scripts/dev/fh_direct_vendor.sh), and a
+# C library bump needs the calls library rebuilt and both apps'
+# SHA256SUMS updated (native/domovoi-calls). Neither merges as the bot
+# opens it. Both folders arrive with 1.6.0.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -69,3 +79,27 @@ updates:
       android:
         patterns: ["*"]
     open-pull-requests-limit: 3
+
+  - package-ecosystem: npm
+    directory: /domovoi/fh_direct
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      fh-direct:
+        patterns: ["*"]
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    allow:
+      - dependency-name: "native/domovoi-calls/third_party/*"
+    open-pull-requests-limit: 4
