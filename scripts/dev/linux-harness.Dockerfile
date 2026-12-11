@@ -32,14 +32,16 @@ FROM ${BASE} AS ca
 # answered 5xx instead of a later "Unable to locate package".
 # Acquire::Retries: snapshot.ubuntu.com answers 5xx in bursts (all of
 # 2026-12-04); a retry fetches the same pinned files.
-RUN apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any update \
- && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates
+# 20 tries, backing off up to 30 s between them: on 2026-12-09/10 each try
+# lost a few different files to 503s, and 5 quick tries weren't enough.
+RUN apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 -o APT::Update::Error-Mode=any update \
+ && apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 install -y --no-install-recommends ca-certificates
 
 FROM ${BASE}
 ARG SNAPSHOT=20261012T000000Z
 COPY --from=ca /etc/ssl/certs/ca-certificates.crt /tmp/snapshot-ca.crt
-RUN apt-get -o Acquire::Retries=5 -o APT::Update::Error-Mode=any -o Acquire::https::CaInfo=/tmp/snapshot-ca.crt update --snapshot "$SNAPSHOT" \
- && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 -o Acquire::https::CaInfo=/tmp/snapshot-ca.crt \
+RUN apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 -o APT::Update::Error-Mode=any -o Acquire::https::CaInfo=/tmp/snapshot-ca.crt update --snapshot "$SNAPSHOT" \
+ && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=20 -o Acquire::Retries::Delay::Maximum=30 -o Acquire::https::CaInfo=/tmp/snapshot-ca.crt \
       install -y --no-install-recommends --snapshot "$SNAPSHOT" \
       git=1:2.53.0-1ubuntu1 \
       openssh-client=1:10.2p1-2ubuntu3.7 \
