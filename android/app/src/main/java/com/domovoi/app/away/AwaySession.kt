@@ -290,6 +290,10 @@ class AwaySession(
                 else if (!inUse) queueStop(null, unlessInUse = true)
                 throw x
             }
+        } catch (x: AwayDropped) {
+            // The enrolment went while the dial ran (unpaired, forgotten): quiet.
+            if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
+            throw x
         } catch (x: AwaySilence) {
             // A close WE caused (a hard stop, the chat closed meanwhile) is
             // not the house's silence: end quietly, like TorStopped.
@@ -299,13 +303,13 @@ class AwaySession(
             }
             // Still coming up (its onion may not be out yet): not a house
             // that refused this phone, so no re-check; keep saying so.
-            if (!starting) onSilence(server, null)
+            if (!starting && held(server)) onSilence(server, null)
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         } catch (x: OnionRefused) {
             // F4/F5: the descriptor needs a client-auth key this phone
             // doesn't hold (any more). Like silence: re-check at home.
-            if (!starting && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) onSilence(server, null)
+            if (!starting && held(server) && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) onSilence(server, null)
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         } catch (x: TorStopped) {
@@ -358,7 +362,7 @@ class AwaySession(
             synchronized(this@AwaySession) { if (current === conn) { current = null; _hybrid.value = false } }
             when (c.code) {
                 "revoked", "away_off" -> {
-                    onSilence(server, c.code)
+                    if (held(server)) onSilence(server, c.code)
                     _link.value = AwayLink.Failed(AwayText.forBye(c.code))
                 }
                 // A close that wasn't asked for: the next request
@@ -385,13 +389,24 @@ class AwaySession(
             // (a stop closes the stream under the handshake, and that reads
             // as a close). Decided by what we did, never by message text.
             val cancelled = !coroutineContext.isActive
+            if (!held(server)) throw AwayDropped(null)
             if (isPinned && !cancelled && !ours()) runCatching { onPinBroken(server) }
             throw x
+        }
+        // The server was unpaired or forgotten while the handshake ran: no
+        // pin or state is written for it, and the connection is not kept.
+        if (!held(server)) {
+            runCatching { conn.close() }
+            throw AwayDropped(null)
         }
         if (conn.hybrid && !isPinned) runCatching { onHybrid(server) }
         runCatching { onConnected(server, conn.hybrid) }
         return conn
     }
+
+    /** Whether away chat is still set up for [server] (an unpair or a forget
+     *  during a dial takes the enrolment, and the dial then writes nothing). */
+    private fun held(server: String) = enrolment(server) != null
 
     private fun unreachable(starting: Boolean) = if (starting) AwayText.STARTING else AwayText.UNREACHABLE
 

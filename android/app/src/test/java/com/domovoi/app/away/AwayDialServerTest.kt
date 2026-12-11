@@ -95,7 +95,9 @@ class AwayDialServerTest {
         override fun stop() { streams.forEach { runCatching { it.close() } } }
     }
 
-    private suspend fun CoroutineScope.stopMidHandshake(pinned: Boolean): Triple<Int, Int, Int> {
+    private class Stopped(val broken: Int, val dac1: Int, val opens: Int, val dropped: Boolean, val link: AwayLink)
+
+    private suspend fun CoroutineScope.stopMidHandshake(pinned: Boolean): Stopped {
         // The house reads message 1, then sits on the handshake.
         FakeHouse(beforeMsg2 = { _, _ -> Thread.sleep(3_000); false }) { }.use { house ->
             val t = ClosingTransport(house)
@@ -107,24 +109,26 @@ class AwayDialServerTest {
             kotlinx.coroutines.delay(300) // message 1 is out; the read for message 2 is blocked
             s.stopNow().join()
             val r = withTimeout(10_000) { dial.await() }
-            assertTrue("dropped quietly: $r", r.exceptionOrNull() is AwayDropped)
-            assertEquals("no 'can't reach' line for our own stop", AwayLink.Idle, s.link.value)
-            return Triple(broken, house.dac1Attempts.get(), t.opens.get())
+            return Stopped(broken, house.dac1Attempts.get(), t.opens.get(), r.exceptionOrNull() is AwayDropped, s.link.value)
         }
     }
 
     @Test fun aPinnedDialWeCloseMidHandshakeDoesNotBreakThePinOrFallBack() = runBlocking {
-        val (broken, dac1, opens) = stopMidHandshake(pinned = true)
-        assertEquals("our own close is not the house's", 0, broken)
-        assertEquals(0, dac1)
-        assertEquals(1, opens)
+        val r = stopMidHandshake(pinned = true)
+        assertEquals("our own close is not the house's: onPinBroken", 0, r.broken)
+        assertEquals("no DAC1 attempt", 0, r.dac1)
+        assertEquals(1, r.opens)
+        assertTrue("dropped quietly", r.dropped)
+        assertEquals("no 'can't reach' line for our own stop", AwayLink.Idle, r.link)
     }
 
     @Test fun anUnpinnedDialWeCloseMidHandshakeDoesNotFallBackToDac1() = runBlocking {
-        val (broken, dac1, opens) = stopMidHandshake(pinned = false)
-        assertEquals(0, broken)
-        assertEquals("our own close never triggers DAC1", 0, dac1)
-        assertEquals(1, opens)
+        val r = stopMidHandshake(pinned = false)
+        assertEquals("onPinBroken", 0, r.broken)
+        assertEquals("our own close never triggers DAC1", 0, r.dac1)
+        assertEquals(1, r.opens)
+        assertTrue("dropped quietly", r.dropped)
+        assertEquals(AwayLink.Idle, r.link)
     }
 
     @Test fun aPinnedDialCancelledByANewerDialDoesNotBreakThePin() = runBlocking {
@@ -171,6 +175,43 @@ class AwayDialServerTest {
             assertEquals(listOf("A"), brokenFor.toList())
             assertEquals("no DAC1 to a pinned house", 0, house.dac1Attempts.get())
             s.stopNow().join()
+        }
+    }
+
+    @Test fun aServerForgottenMidHandshakeGetsNoPinOrState() = runBlocking {
+        for (pinned in listOf(false, true)) {
+            FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
+                val held = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().also { it += listOf("A", "B") }
+                val events = CopyOnWriteArrayList<String>()
+                val entered = CompletableDeferred<Unit>()
+                val gate = CompletableDeferred<Unit>()
+                val s = AwaySession(
+                    AwaySessionTest.Loop(house), { server -> enrolment(house, state = "starting").takeIf { server in held } }, "1.6.0", scope,
+                    opener = { _, _, _ ->
+                        entered.complete(Unit)
+                        gate.await()
+                        if (pinned) throw Dac2Closed("closed")
+                        AwayConnection.openHybrid(house.stream(), phone, house.housePublic, "1.6.0", timeoutMs = 5_000)
+                    },
+                    pinned = { pinned },
+                    onHybrid = { events += "pin:$it" },
+                    onConnected = { server, _ -> events += "state:$server" },
+                    onReady = { events += "ready:$it" },
+                    onPinBroken = { events += "broken:$it" },
+                    onSilence = { server, _ -> events += "silence:$server" },
+                    currentServer = { "A" },
+                )
+                s.acquire()
+                val dial = async { runCatching { s.connection() } }
+                withTimeout(5_000) { entered.await() }
+                held -= "A" // A is unpaired while the handshake is pending
+                gate.complete(Unit)
+                val r = withTimeout(10_000) { dial.await() }
+                assertTrue("pinned=$pinned: $r", r.exceptionOrNull() is AwayDropped)
+                assertEquals("pinned=$pinned: nothing written for A or B", emptyList<String>(), events.toList())
+                assertEquals(AwayLink.Idle, s.link.value)
+                s.stopNow().join()
+            }
         }
     }
 }
