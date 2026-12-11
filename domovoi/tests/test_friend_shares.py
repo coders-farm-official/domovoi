@@ -1026,6 +1026,63 @@ async def test_r8_photos_3_a_restored_parked_photo_isnt_offered_until_someone_ad
     assert [tuple(r) for r in await _out_shares_for(b)] == [("Sam", fh.adult.person_id)]
 
 
+async def test_r8_a_share_cancelled_after_connect_makes_no_long_helper_call(fh, monkeypatch) -> None:
+    import asyncio
+
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    outbox, _in = shares.ensure_staging()
+    name = f"{sid.hex()}-0.jpg"
+    (outbox / name).write_bytes(b"x" * 10)
+    await _q("UPDATE friend_share_items SET staged = :n, size_bytes = 10 WHERE share_id = :i", n=name, i=sid)
+    calls = []
+
+    class H:
+        async def call(self, op, **kw):
+            calls.append(op)
+            return {}
+
+    live = SimpleNamespace(cancelled=dw.Reason.CANCELLED, attempt=SimpleNamespace(attempt_id=b"\x01" * 16))
+
+    async def run_initiator(f, purpose, total, work):
+        try:
+            await work(H(), live)
+        except ds.ShareStopped as e:
+            return {"ok": False, "reason": dw.REASON_CODES[e.reason]}
+        return {"ok": True}
+
+    async def friend(**_k):
+        return SimpleNamespace(id="fthem", name="The Smiths")
+
+    async def usage(_f):
+        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+
+    monkeypatch.setattr(ds, "friend", friend)
+    monkeypatch.setattr(ds, "usage_today", usage)
+    monkeypatch.setattr(ds, "run_initiator", run_initiator)
+    await asyncio.wait_for(st._run_out(sid, "fthem"), 10)
+    assert calls == []
+
+
+async def test_r8_a_receive_cancelled_after_connect_makes_no_long_call_and_keeps_the_share_waiting(fh) -> None:
+    space_id, offer, datas, items = await _album_share(fh, photos=1)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    calls = []
+
+    class H:
+        async def call(self, op, **kw):
+            calls.append(op)
+            return {}
+
+    live = SimpleNamespace(cancelled=dw.Reason.CANCELLED, friend=SimpleNamespace(id="fthem", name="The Smiths"),
+                           attempt=SimpleNamespace(purpose=dw.Purpose.PHOTOS, attempt_id=b"\x01" * 16))
+    with pytest.raises(ds.ShareStopped):
+        await st.receive(H(), live)
+    assert calls == []
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=offer.share_id))[0][0] == "waiting"
+    assert st._IN == {}
+
+
 # ─── events, the unread count, the data-cap line ─────────────────────────
 
 

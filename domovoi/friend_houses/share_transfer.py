@@ -256,6 +256,8 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
                 await withdraw(sid, gone_now)
                 raise ds.ShareStopped(dw.Reason.CANCELLED)
             await shares._set_state(sid, "moving")
+            if live.cancelled is not None:
+                raise ds.ShareStopped(live.cancelled)      # told to stop since the link connected
             cap = house.limit("mbit")
             out = await h.call("send-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
                                share=sid.hex(), files=files, **({"mbit": int(cap)} if cap else {}))
@@ -409,15 +411,20 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
                               "sizes": w["sizes"], "dirty": set(), "flushed": time.monotonic(), "bytes": 0, "room": room,
                               "attempt": live.attempt.attempt_id, **meta[w["id"].hex()]}
     try:
-        out = await h.call(
-            "receive-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
-            # A photo is at most what the decode-only container takes; a
-            # file at most this house's one-file limit (the helper's cap).
-            max_item_bytes=_item_ceiling(waiting, photo_decoder.MAX_INPUT if purpose == "photos" else
-                                         min(FILE_ITEM_MAX, (house.limit("file_gb") or 1) * dr.GB)),
-            shares=[{"share": w["id"].hex(), "hashlist": w["hashlist"].hex(), "count": w["count"], "skip": w["skip"],
-                     "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
-                    for w in waiting])
+        if live.cancelled is not None:
+            # Told to stop since the link connected: no long call. The code
+            # below puts the shares back to waiting, as for any stop.
+            out = {"ev": "cancelled", "reason": dw.REASON_CODES.get(live.cancelled)}
+        else:
+            out = await h.call(
+                "receive-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
+                # A photo is at most what the decode-only container takes; a
+                # file at most this house's one-file limit (the helper's cap).
+                max_item_bytes=_item_ceiling(waiting, photo_decoder.MAX_INPUT if purpose == "photos" else
+                                             min(FILE_ITEM_MAX, (house.limit("file_gb") or 1) * dr.GB)),
+                shares=[{"share": w["id"].hex(), "hashlist": w["hashlist"].hex(), "count": w["count"], "skip": w["skip"],
+                         "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
+                        for w in waiting])
     finally:
         paused: set[bytes] = set()
         for w in waiting:

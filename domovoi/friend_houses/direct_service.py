@@ -1397,6 +1397,11 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
                 a.move("step_ok")
                 a.steps.append((step, "ok"))
                 result.update(step=step, kind=str(out.get("remote_kind") or "")[:16] or None)
+                if live.cancelled is not None:
+                    # Switched off or removed after the link connected: no
+                    # long helper call for an attempt already told to stop.
+                    a.fail(live.cancelled)
+                    continue
                 if photos:
                     from domovoi.friend_houses import share_transfer
 
@@ -1683,6 +1688,7 @@ async def friend_test(friend_id: str) -> dict[str, Any]:
     try:
         h = await _connect_out(f, house, a, live, dw.Purpose.TEST, dr.TEST_BYTES, report, result,
                                steps_report)
+        _stop_if_cancelled(live)
         tested = await h.call("test-transfer", timeout=TEST_TRANSFER_SEC, attempt=a.attempt_id.hex(),
                               bytes=dr.TEST_BYTES)
         if tested.get("ev") != "tested":
@@ -1728,6 +1734,16 @@ class _Stop(Exception):
     pass
 
 
+def _stop_if_cancelled(live: _Live) -> None:
+    """Checked right before a long helper call: a switch-off or a removal
+    that landed after the link connected has already told the helper to
+    cancel, so the call is never made (R8-FHDIRECT-PY-1)."""
+    if live.cancelled is not None:
+        if not live.attempt.done:
+            live.attempt.fail(live.cancelled)
+        raise _Stop()
+
+
 async def run_initiator(f: FriendInfo, purpose: dw.Purpose, size: int, work) -> dict[str, Any]:
     """An attempt this house starts for a share (P2): every step in order
     until one connects (as Test with a friend), then ``work(h, live)``,
@@ -1749,6 +1765,7 @@ async def run_initiator(f: FriendInfo, purpose: dw.Purpose, size: int, work) -> 
     try:
         h = await _connect_out(f, house, a, live, purpose, size, report, result, None)
         result["usage_counted"] = purpose is not dw.Purpose.TEST
+        _stop_if_cancelled(live)
         moved = await work(h, live)
         result.update(outcome="connected", **{"in": int(moved.get("in") or 0), "out": int(moved.get("out") or 0)})
         a.move("finish")

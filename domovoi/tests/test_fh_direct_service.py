@@ -826,3 +826,65 @@ async def test_r24_a_caps_that_couldnt_go_is_tried_again(house, monkeypatch, cap
     while spawned:
         await spawned.pop(0)
     assert tries["n"] == -100 + 1 + len(ds.CAPS_RETRY_SEC)  # never forever
+
+
+# ─── R8-FHDIRECT-PY-1: cancelled after connect, before the long call ──────
+
+
+def _cancel_after_connect(monkeypatch) -> None:
+    real = ds._connect_out
+
+    async def connect(f, house, a, live, *rest):
+        h = await real(f, house, a, live, *rest)
+        live.cancel(dw.Reason.CANCELLED)            # a switch-off lands in the gap
+        return h
+
+    monkeypatch.setattr(ds, "_connect_out", connect)
+
+
+async def test_r8_a_cancel_after_connect_means_the_test_transfer_is_never_called(house, monkeypatch) -> None:
+    await _turn_on()
+    FakeSignal.on_send = _answering()
+    _cancel_after_connect(monkeypatch)
+    out = await ds.friend_test("fthem")
+    assert out["ok"] is False
+    assert "test-transfer" not in house.helper.ops()
+    assert ds._LIVE == {}
+
+
+async def test_r8_a_cancel_after_connect_means_a_shares_work_is_never_run(house, monkeypatch) -> None:
+    await _turn_on()
+    FakeSignal.on_send = _answering()
+    _cancel_after_connect(monkeypatch)
+    ran = []
+
+    async def work(h, live):
+        ran.append(1)
+        return {"in": 0, "out": 0}
+
+    f = await ds.friend(friend_id="fthem")
+    out = await ds.run_initiator(f, dw.Purpose.PHOTOS, 10, work)
+    assert out["ok"] is False and ran == []
+    assert not {"send-share", "receive-share", "test-transfer"} & set(house.helper.ops())
+
+
+async def test_r8_a_cancel_after_connect_means_the_responder_makes_no_long_call(house, monkeypatch) -> None:
+    await _turn_on()
+    f = await ds.friend(friend_id="fthem")
+    offer = _offer()
+    real = ds._mark_pq
+
+    def mark(live, out):
+        real(live, out)
+        live.cancel(dw.Reason.CANCELLED)
+
+    def on_send(frame):
+        if frame.type is dw.Type.ANSWER and frame.msg.accept:
+            ds._LIVE[offer.attempt_id].inbox.put_nowait(
+                dw.parse(dw.go(offer.attempt_id, dw.Go(dw.Step.PUNCH, 0))))
+
+    FakeSignal.on_send = on_send
+    monkeypatch.setattr(ds, "_mark_pq", mark)
+    await ds._respond(f, offer)
+    assert "test-transfer" not in house.helper.ops() and "receive-share" not in house.helper.ops()
+    assert ds._LIVE == {}
