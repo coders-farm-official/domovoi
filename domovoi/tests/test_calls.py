@@ -1524,3 +1524,65 @@ def test_real_stt_shapes_that_must_stay_no_match_and_names_said_without_a_dot():
     from domovoi.calls import _said_name
 
     assert _said_name("Joe Jr.") == "Joe Jr"
+
+
+# ─── A shared screen cannot call a room (R8-CALLS-4) ─────────────────────
+
+
+def _fake_phone_lookup(monkeypatch, dev):
+    """Make ``_phone_caller`` find ``dev`` as the calling device's key's device."""
+    import contextlib
+
+    import domovoi.main as core_main
+
+    @contextlib.asynccontextmanager
+    async def scope():
+        yield object()
+
+    async def has_tables(s):
+        return True
+
+    async def device_for_key(s, key):
+        return dev
+
+    monkeypatch.setattr(core_main, "session_scope", scope)
+    monkeypatch.setattr(calls_store, "has_tables", has_tables)
+    monkeypatch.setattr(calls_store, "device_for_key", device_for_key)
+
+
+def _admit_everyone(monkeypatch):
+    async def admitted(ws):
+        return "ok"
+    monkeypatch.setattr(admin_auth, "live_mic_websocket_admission", admitted)
+
+    async def not_kids(room_id):
+        return False
+    monkeypatch.setattr(kids_room, "is_kids_room", not_kids)
+
+
+async def test_a_shared_screen_cannot_call_a_room_at_home(monkeypatch):
+    from domovoi.main import phone_dropin
+    from domovoi.tests.test_ws_gates import Upgrade
+
+    _admit_everyone(monkeypatch)
+    _fake_phone_lookup(monkeypatch, calls_store.CallDevice(
+        device_id="hall-tablet", name="Hall", shared_screen=True, person_id=None,
+        person_name=None, ring_key=None))
+    app = _app()
+    up = Upgrade(app=app, query="phone_id=abc")
+    await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
+    assert up.error_code() == "not_a_member"
+    assert up.close_code == 1008
+    assert "phone-abc" not in app.state.active_dropins
+    assert "phone-abc" not in app.state.pending_dropins
+
+
+async def test_a_persons_phone_is_not_refused_as_a_shared_screen(monkeypatch):
+    import domovoi.main as core_main
+
+    _fake_phone_lookup(monkeypatch, calls_store.CallDevice(
+        device_id="sams-phone", name="Sam's phone", shared_screen=False, person_id=7,
+        person_name="Sam", ring_key=None))
+    label, fields = await core_main._phone_caller(SimpleNamespace(headers={}, query_params={}, cookies={}))
+    assert label == "Sam"
+    assert fields["caller_device_id"] == "sams-phone" and not fields.get("shared_screen")

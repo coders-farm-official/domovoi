@@ -11530,7 +11530,10 @@ async def _phone_caller(ws: WebSocket) -> tuple[str | None, dict[str, Any]]:
     except Exception as e:  # noqa: BLE001 — an unnamed caller
         log.debug("drop-in: the calling phone couldn't be named (%s)", type(e).__name__)
         return None, fields
-    if dev is None or dev.shared_screen:
+    if dev is not None and dev.shared_screen:
+        # A shared screen cannot call a room (CALLS.md 2.2): the caller refuses it.
+        return None, {**fields, "shared_screen": True}
+    if dev is None:
         return None, fields
     fields["caller_device_id"] = dev.device_id
     fields["caller_person_id"] = dev.person_id
@@ -11604,6 +11607,14 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     if raw_phone_id is not None and raw_phone_id != "" and not PHONE_ID_RE.match(raw_phone_id):
         await _refuse_ws(ws, "bad_phone_id", f"/v1/dropin/{room_id}: phone_id is not a device id")
         return
+    # Who is calling (1.6.0): a keyed phone's person, said to a rung room
+    # and kept in the call log. A phone without a key still calls, as before.
+    caller_label, log_fields = await _phone_caller(ws)
+    if log_fields.get("shared_screen"):
+        # A shared screen cannot open a room's microphone, at home or away
+        # (CALLS.md 2.2; the away path refuses it as "not_a_member").
+        await _refuse_ws(ws, "not_a_member", f"/v1/dropin/{room_id}: a shared screen cannot call a room")
+        return
     phone_id = raw_phone_id or "phone"
     # Namespace the id so a phone can never collide with (or masquerade
     # as) a real room in the active_dropins registry.
@@ -11612,9 +11623,6 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     if phone_id in ws.app.state.active_sessions:
         await _refuse_ws(ws, "bad_phone_id", f"/v1/dropin/{room_id}: phone_id names a room")
         return
-    # Who is calling (1.6.0): a keyed phone's person, said to a rung room
-    # and kept in the call log. A phone without a key still calls, as before.
-    caller_label, log_fields = await _phone_caller(ws)
     # At most 20 calls into rooms an hour from one phone (CALLS.md 8.4),
     # counted by its device when its key names one, else by its phone_id.
     from domovoi import calls as calls_mod
