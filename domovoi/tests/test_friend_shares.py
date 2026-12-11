@@ -1356,3 +1356,70 @@ async def test_r20_core_shutdown_writes_the_senders_unrecorded_bytes(fh) -> None
         assert int(r[0][0]) == 3 * pp.CHUNK
     finally:
         st._SENT.pop(sid, None)
+
+
+# ─── R8-FHCORE-2: what a friend can make this house store per album ─────
+
+
+async def _ops_in(space_id: bytes) -> int:
+    return int((await _q("SELECT count(*) FROM friend_houses_space_ops WHERE space_id = :s AND direction = 'in'",
+                         s=space_id))[0][0])
+
+
+async def test_r8_an_offered_album_keeps_only_what_shows_the_invite(fh) -> None:
+    space_id = secrets.token_bytes(16)
+    friend = await _friend_row()
+    await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, (sp.Op("share", 1, value="Summer"),)))
+    lamport = 2
+    for _ in range(5):
+        ops = []
+        for _ in range(100):
+            ops.append(sp.Op("add", lamport, secrets.token_bytes(16)))
+            lamport += 1
+        await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, tuple(ops)))
+    assert await _ops_in(space_id) == 1  # the share; no photo changes stored before anyone accepts
+    titles = tuple(sp.Op("title", 1000 + i, value=f"T{i}") for i in range(60))
+    await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, titles))
+    assert await _ops_in(space_id) <= shared_albums.MAX_INVITED_OPS
+
+
+async def test_r8_an_accepted_album_keeps_a_bounded_number_of_changes(fh, monkeypatch) -> None:
+    monkeypatch.setattr(shared_albums, "OPS_KEPT", 50)
+    space_id, offer, datas, items = await _album_share(fh, photos=1)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    friend = await _friend_row()
+    lamport = 10
+    for _ in range(3):
+        ops = []
+        for _ in range(100):
+            ops.append(sp.Op("add", lamport, secrets.token_bytes(16)))
+            lamport += 1
+        await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, tuple(ops)))
+    assert await _ops_in(space_id) <= 50
+
+
+async def test_r8_a_remove_for_a_photo_never_announced_stores_nothing(fh) -> None:
+    space_id, offer, datas, items = await _album_share(fh, photos=1)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    friend = await _friend_row()
+    stranger, announced = secrets.token_bytes(16), secrets.token_bytes(16)
+    await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, (
+        sp.Op("remove", 10, stranger), sp.Op("add", 11, announced), sp.Op("remove", 12, announced))))
+    rows = await _q("SELECT photo_id, state FROM friend_shared_photos WHERE space_id = :s AND direction = 'in' "
+                    "AND item_id IS NULL", s=space_id)
+    # Only the photo the friend announced is remembered as removed, so its late arrival is dropped.
+    assert [(bytes(r[0]), r[1]) for r in rows] == [(announced, "removed")]
+
+
+async def test_r8_removing_the_friend_clears_what_its_albums_left(fh) -> None:
+    space_id, offer, datas, items = await _album_share(fh, photos=1)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    friend = await _friend_row()
+    pid = secrets.token_bytes(16)
+    await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, (
+        sp.Op("add", 10, pid), sp.Op("remove", 11, pid))))
+    assert await _ops_in(space_id) >= 2
+    async with session_scope() as s:
+        await store.delete_friend(s, "fthem")
+    assert await _ops_in(space_id) == 0
+    assert not await _q("SELECT 1 FROM friend_shared_photos WHERE space_id = :s AND item_id IS NULL", s=space_id)
