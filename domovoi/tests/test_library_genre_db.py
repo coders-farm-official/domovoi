@@ -309,6 +309,26 @@ def test_genres_list_counts_progress_and_untagged(client) -> None:
 
 
 @requires_db
+def test_a_blank_genre_key_is_never_listed(client) -> None:
+    # The apps key their own "no genre" row by "": a blank key from the
+    # house would be a duplicate list key (an Android crash).
+    async def add() -> None:
+        from web.backend.db import session_scope
+
+        async with session_scope() as s:
+            await s.execute(text(
+                "INSERT INTO library_tracks (file_path, title, artist, genre_keys, tags_version) "
+                "VALUES ('/srv/music/g/blank.mp3', 'B', 'Blank', CAST(:k AS text[]), :tv)"
+            ), {"k": ["", "  ", "soul"], "tv": TAGS_VERSION})
+            await s.commit()
+
+    asyncio.run(add())
+    items = client.get("/api/music/genres", params={"limit": 50}).json()["items"]
+    assert all(g["key"].strip() for g in items), items
+    assert {g["key"]: g["track_count"] for g in items}["soul"] == 4
+
+
+@requires_db
 def test_genres_sorted_by_tracks_searched_and_paged(client) -> None:
     d = client.get("/api/music/genres", params={"sort": "tracks"}).json()
     assert [g["key"] for g in d["items"]] == ["soul", "hip hop", "r&b"]

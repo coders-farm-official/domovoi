@@ -135,7 +135,10 @@ async def list_genres(
         rows = (await s.execute(text(
             "SELECT k, count(*) AS n, min(id) AS first_id"
             " FROM library_tracks, unnest(genre_keys) AS k"
-            " WHERE genre_keys IS NOT NULL"
+            # A blank key is never a genre: the indexer writes none, but a
+            # restored or hand-edited row could, and the apps key their
+            # "no genre" row by "" (a duplicate list key crashes Android).
+            " WHERE genre_keys IS NOT NULL AND btrim(k) <> ''"
             " GROUP BY k"
         ))).all()
         read, total_tracks, untagged, mb_pending = await _progress(s)
