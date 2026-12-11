@@ -1384,17 +1384,16 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "maxLength": 200
+                  "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Search: every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos).",
+              "description": "Search (trimmed; past 200 characters cut, not refused): every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos).",
               "title": "Q"
             },
-            "description": "Search: every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos)."
+            "description": "Search (trimmed; past 200 characters cut, not refused): every word (case, accents, apostrophes, dots and hyphens ignored) somewhere in title/artist/album, best match first; or a substring of the library-relative file_path (the path a client is shown, never the server's absolute one). When nothing holds every word, the tracks most like the query (typos)."
           },
           {
             "name": "artist",
@@ -3066,8 +3065,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "maxLength": 200
+                  "type": "string"
                 },
                 {
                   "type": "null"
@@ -3249,8 +3247,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string",
-                  "maxLength": 200
+                  "type": "string"
                 },
                 {
                   "type": "null"

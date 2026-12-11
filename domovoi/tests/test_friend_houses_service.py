@@ -98,6 +98,10 @@ def house(tmp_path, monkeypatch):
         listener["running"] = False
 
     monkeypatch.setattr("domovoi.db.session.session_scope", fake_scope)
+    # This house has no database, so the hybrid pins can't be read: it
+    # starts from "a good read found none", not from whatever pins an
+    # earlier test left (None there means fail closed, R8-PQ-3).
+    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": {}})
     monkeypatch.setattr(svc, "_inputs", fake_inputs)
     # Away chat (1.5.0) rides the same reconcile: no phones unless a test
     # adds some (domovoi/tests/test_away_service.py).
