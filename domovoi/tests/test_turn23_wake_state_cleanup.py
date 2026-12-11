@@ -90,6 +90,11 @@ def test_old_socket_closing_keeps_a_reconnects_new_words() -> None:
             newer._hold_wake_facts(state)
             state.satellite_wake_words["attic"] = ["alexa", "hey_jarvis"]
             state.satellite_wake_max["attic"] = 2
+        # The old socket's close runs on the server's loop after the client's
+        # `with` returns: wait until only the newer session holds the room
+        # (CI, 2026-12-11: released first, the old hold kept the words).
+        assert _until(lambda: state.satellite_wake_holders.get("attic") == {newer._wake_token}), (
+            state.satellite_wake_holders.get("attic"))
         assert state.satellite_wake_words.get("attic") == ["alexa", "hey_jarvis"]
         assert state.satellite_wake_max.get("attic") == 2
         newer._release_wake_facts()
