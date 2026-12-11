@@ -622,6 +622,22 @@ final class FriendHousesApiTests: XCTestCase {
         XCTAssertEqual("send failed (401)", fhProblem("send", refused))
     }
 
+    // MARK: - close friends (1.6.0): new fields an older app ignores
+
+    func testCloseFriendFieldsFromANewerServerAreIgnored() async throws {
+        let (fh, _, api) = rig()
+        fh.answer("GET", "/api/friend-houses/friends", """
+            {"friends":[{"id":"a","name":"The Smiths","alert":"read","online":true,
+                         "last_seen_at":"2026-12-11T10:00:00+00:00","close":true}],
+             "quiet_hours":null,"close_max":8,"friend_count":1,"friend_max":150,"close_note":true}
+            """)
+        let page = try await api.friendsPage()
+        XCTAssertEqual(["a"], page.friends.map(\.id))
+        XCTAssertEqual("read", page.friends.first?.alert)
+        XCTAssertEqual(true, page.friends.first?.online)
+        XCTAssertNil(page.quietHours)
+    }
+
     // MARK: - quiet hours (1.4.1)
 
     func testQuietHoursHeldAndReadOutParseAndOldServersMeanNone() async throws {
