@@ -25,9 +25,17 @@ begun. Its changes will be listed as "(unreleased)" in the
 - **"Remember to …" offers a reminder,** instead of only remembering it.
 - **Photos and files shared between friend houses,** over faster direct
   connections between friend houses, turned on from the Friend Houses
-  page.
-- **Live calls from a room to your phone app,** house to app, with
-  voice messages when a live call can't connect.
+  page ([how it works](#fast-transfer-between-friend-houses-and-calls-from-away)).
+- **Live calls from a room to your phone app,** house to app: a room
+  rings the phones a person said are theirs, at home and from away. A
+  call that can't connect says why.
+- **Future-proof connections:** Friend Houses and chat from away add a
+  post-quantum key exchange (ML-KEM-768, FIPS 203) on top of the existing
+  X25519 Noise handshake, inside Tor. A "Future-proof" badge shows when
+  both sides have it. Always on.
+- **Plugins from any git host:** install from a public repo on GitHub,
+  GitLab, Codeberg or your own server, through the same trust screen.
+  Update checks happen only when an admin asks.
 - **Routines,** such as "Goodnight" and "Good morning": one phrase that
   does several things.
 - **Back up the whole house and move it to a new machine.**
@@ -43,8 +51,82 @@ begun. Its changes will be listed as "(unreleased)" in the
 - **Listening in on a kids' room,** like a baby monitor, and talking
   back. The chime and the listening light are an admin's choice for each
   kids' room.
-- **Car mode** in the phone app: maps, directions, voice and music that
-  work offline first.
+
+### Fast transfer between friend houses, and calls from away
+
+Tor is too slow for photos and files, so in 1.6.0 two friend houses can
+connect straight to each other. It is off until an admin turns it on,
+and then off for each friend until an admin turns it on for that friend.
+
+- **Tor carries only the coordination:** small `DIRECT` messages on the
+  friend session the houses already have, which is authenticated. Each
+  house's internet address is swapped only after both admins agree, and
+  only for an attempt one of the two houses started.
+- **The houses then make a direct UDP path through their routers.** With
+  UPnP or NAT-PMP, the router opens one UDP port only while a transfer
+  runs. To learn its own address, a house asks two STUN servers run by
+  open-source projects; that can be switched off. There is no relay, no
+  DHT or public directory, and nothing run by us. Bulk data never falls
+  back to Tor: when no direct path can be made, the page says why.
+- **The link is encrypted end to end:** UDX with secret-stream (a Noise
+  handshake, then XChaCha20-Poly1305), and each side accepts only the key
+  the other sent over Tor for that attempt.
+- **What arrives is checked:** data moves in 1 MiB chunks, each checked
+  with SHA-256, with resume and daily limits an admin sets.
+- **What it carries:** photos and files between friends. Games and other
+  plugins don't use it: their moves go as plugin mail over the Tor friend
+  session (`sdk.friend_houses`, SDK 1.19, up to 16 KB a message).
+
+The same Tor-coordinated hole punching that links friend houses also links
+your phone to your house when you're away, for calls in 1.6.0:
+
+- The ringing and the call's setup go over the phone's away chat link,
+  which already runs over Tor. The phone and the house swap their
+  addresses, a fresh key pair and token halves there.
+- The phone starts the punch with small authenticated (HMAC) probes, and the house
+  answers wherever those probes came from, so it works without STUN too.
+- The sound goes on a direct, encrypted UDP link between the phone and the
+  house: UDX with secret-stream, the house's key checked against the one
+  sent over Tor, and a post-quantum secret mixed in, shown as
+  "Future-proof" on the phone. Audio is Opus. It never goes over Tor, and
+  there is no relay.
+- One small C library with libudx, libsodium and libopus is shared by the
+  Android and iPhone apps.
+- A call that can't connect says why, and the room is never disturbed.
+
+More, on the 1.6.0 branch:
+[how fast transfer keeps addresses and data safe](https://github.com/coders-farm-official/domovoi/blob/wf/160/docs/SECURITY_PRIVACY.md#faster-direct-connections-between-friend-houses-160),
+[calls](https://github.com/coders-farm-official/domovoi/blob/wf/160/docs/SECURITY_PRIVACY.md#calls),
+[the hybrid handshakes and the `DIRECT` and share messages](https://github.com/coders-farm-official/domovoi/blob/wf/160/docs/FRIEND_HOUSES_WIRE.md),
+[calls from away for app builders](https://github.com/coders-farm-official/domovoi/blob/wf/160/docs/API_REFERENCE.md#calls-from-away-160-the-signalling-c2-and-c2b-the-audio-c3),
+[the phones' calls library](https://github.com/coders-farm-official/domovoi/blob/wf/160/native/domovoi-calls/README.md),
+[apps with friends for plugin makers](https://github.com/coders-farm-official/domovoi/blob/wf/160/docs/PLUGIN_DEVELOPMENT.md#422-apps-with-friends--sdkfriend_houses-sdk-119),
+[the NAT test lab](https://github.com/coders-farm-official/domovoi/blob/wf/160/scripts/dev/fh_direct_natlab/README.md),
+and the FAQ's
+[Can I send files to a friend's house?](https://github.com/coders-farm-official/domovoi/blob/wf/160/docs/FAQ.md#can-i-send-files-to-a-friends-house)
+
+## Next: 1.7.0
+
+Planned for the release after 1.6.0. Both are still being designed, so
+the details may change.
+
+- **Online games with friends, with no game servers.** Turn-based games
+  already work between friend houses in 1.6.0: each move goes as plugin
+  mail over the Tor friend session
+  ([what plugins can do today](https://github.com/coders-farm-official/domovoi/blob/wf/160/docs/PLUGIN_DEVELOPMENT.md#422-apps-with-friends--sdkfriend_houses-sdk-119),
+  on the 1.6.0 branch). The plan is live, real-time play: the same
+  Tor-coordinated hole punching that fast transfer uses would give a game
+  a fast direct channel. One house hosts, and the friend's house connects
+  straight to it over UDX with secret-stream, with the keys pinned over
+  Tor. No matchmaking server, no relay, no account, and nothing run by
+  us. Today the plugin SDK has mail only; a live channel is new SDK
+  surface, and it gets a design and a security review before it is built.
+- **Avatars you build.** Each person builds 3D avatars (VRM) from free
+  CC0 kit parts, keeps up to 8, and wears one. The worn avatar can travel
+  to friend houses for games, as its licence allows. Kids build freely at
+  home; importing an avatar, or sending one to a friend house, needs an
+  admin's OK once. The kits download with everything else at setup. It
+  lives in the Games part of Domovoi.
 
 ## On their own tracks
 
