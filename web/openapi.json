@@ -25656,6 +25656,26 @@
         }
       }
     },
+    "/api/friend-houses/shards": {
+      "get": {
+        "tags": [
+          "friend-houses"
+        ],
+        "summary": "Friend Houses Shards",
+        "description": "This house's hidden addresses and how full each is (admin only: the\nfriends list above is read by the whole household).",
+        "operationId": "friend_houses_shards_api_friend_houses_shards_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/friend-houses/friends/{friend_id}/close": {
       "put": {
         "tags": [

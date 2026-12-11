@@ -21,6 +21,7 @@
  *   POST   /api/friend-houses/requests/{id}/accept|decline
  *   DELETE /api/friend-houses/requests/{id}            (take back one this house sent)
  *   GET    /api/friend-houses/friends
+ *   GET    /api/friend-houses/shards                · this house's hidden addresses (admin detail)
  *   POST   /api/friend-houses/friends/{id}/verified
  *   POST   /api/friend-houses/friends/{id}/allow-classical  (and DELETE: end it)
  *   POST   /api/friend-houses/protection/new-key
@@ -1585,6 +1586,32 @@ const FhSharedListsCard = ({ shared, lists, friends, shareFor, fire, admin, onCh
   );
 };
 
+/* ---- this house's hidden addresses (admin detail) -------------------- */
+
+/* "Advanced: this house's hidden addresses": a house spreads its friends
+   over several hidden addresses of its own, 64 friends each, and makes a
+   new one only when every earlier one is full (FRIEND-SHARDS). Plumbing,
+   so it sits shut at the bottom of the admin zone and lists nothing but
+   each address and how full it is. It reads the admin-only shards route
+   (the friends list is read by the whole household and never carries
+   these), and renders nothing when that route says no. */
+const FhShardsDetail = ({ shards }) => {
+  const list = shards && Array.isArray(shards.shards) ? shards.shards : [];
+  if (!list.length) return null;
+  return (
+    <details className="fh-shards" style={{ ...fhMuted, padding: '4px 16px' }}>
+      <summary style={{ cursor: 'pointer' }}>Advanced: this house’s hidden addresses</summary>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8 }}>
+        {list.map((a, i) => (
+          <div key={a.shard} style={{ overflowWrap: 'anywhere' }}>
+            {`Address ${i + 1} of ${list.length}: ${a.onion || 'not running now'} — ${a.friends} of ${a.size} friends`}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+};
+
 /* ---- the section ---------------------------------------------------- */
 
 /* The admin zone (owner, 2026-11-23): everything that changes who this
@@ -1662,10 +1689,11 @@ const FriendHousesPanel = ({ marks = [] }) => {
   const inv = useApiObject(zone && enabled ? `${FH_API}/invites` : null, opts);
   const req = useApiObject(zone && enabled ? `${FH_API}/requests` : null, opts);
   const blockedHouses = useApiObject(zone && enabled ? `${FH_API}/blocked` : null, opts);
+  const shardsInfo = useApiObject(zone && enabled ? `${FH_API}/shards` : null, opts);
   const friendsFull = fhFriendsFull(fr.data);
   const refreshAll = () => {
     st.refresh(); fr.refresh(); convs.refresh(); shared.refresh(); lists.refresh();
-    if (zone) { inv.refresh(); req.refresh(); blockedHouses.refresh(); }
+    if (zone) { inv.refresh(); req.refresh(); blockedHouses.refresh(); shardsInfo.refresh(); }
   };
   useFhEvery(FH_POLL_MS, refreshAll, true);
 
@@ -1791,6 +1819,7 @@ const FriendHousesPanel = ({ marks = [] }) => {
         {workable && !friendsFull && <FhAddCard fire={fire} onSent={() => { req.refresh(); st.refresh(); }}/>}
         <FhHouseCard status={status} fire={fire} onSaved={st.refresh} busy={switching} onTurnOff={() => turn(false)}/>
         <FhBlockedCard blocked={blockedHouses.data} fire={fire} onChanged={() => { blockedHouses.refresh(); }}/>
+        <FhShardsDetail shards={shardsInfo.data}/>
       </FhAdminZone>
     </div>
   );
