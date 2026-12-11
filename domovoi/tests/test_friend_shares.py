@@ -1105,6 +1105,73 @@ async def test_r8f_photos_3a_an_edit_for_a_photo_not_sent_yet_isnt_offered_or_wi
     assert [tuple(r) for r in await _out_shares_for(edit)] == [("Sam", fh.adult.person_id)]
 
 
+async def _heic_pair(fh) -> int:
+    """A phone photo saved as IMG_9.HEIC + IMG_9.jpg: Photos shows the JPEG."""
+    (fh.lib.root / "trip/IMG_9.HEIC").write_bytes(b"\x00" * 50)
+    (fh.lib.root / "trip/IMG_9.jpg").write_bytes(_jpeg(color=(9, 1, 1)))
+    await _sync(fh.lib)
+    ids = {r[1]: int(r[0]) for r in await _q("SELECT id, rel_path FROM media_items")}
+    assert (await _q("SELECT paired_jpeg_id FROM media_items WHERE id = :i", i=ids["trip/IMG_9.HEIC"]))[0][0] \
+        == ids["trip/IMG_9.jpg"]
+    return ids["trip/IMG_9.jpg"]
+
+
+async def test_r8f_photos_3a_an_entitled_add_of_a_paired_photo_waits_for_the_scan_then_goes(fh, models_ready) -> None:
+    from domovoi.friend_houses import shared_albums as sa
+
+    await _faces_switch()
+    a = fh.ids["trip/a.jpg"]
+    await _scanned(a)
+    pair = await _heic_pair(fh)
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")
+    await shares.add_to_album(fh.adult, aid, [pair], accept_notice_now=True)
+    assert await _out_shares_for(pair) == []                 # not scanned: not sent on that pass
+    await sa.sync_local()
+    assert await _out_shares_for(pair) == []
+    await _scanned(pair)
+    await sa.sync_local()                                    # a later periodic pass sends it
+    assert len(await _out_shares_for(pair)) == 1
+
+
+async def test_r8f_photos_3a_the_first_share_of_an_unscanned_pair_waits_then_goes(fh, models_ready) -> None:
+    from domovoi.friend_houses import shared_albums as sa
+
+    await _faces_switch()
+    a = fh.ids["trip/a.jpg"]
+    await _scanned(a)
+    pair = await _heic_pair(fh)
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a, pair])
+    await shares.share_album(fh.admin, aid, "fthem")
+    assert await _out_shares_for(pair) == []
+    await sa.sync_local()
+    assert await _out_shares_for(pair) == []
+    await _scanned(pair)
+    await sa.sync_local()
+    assert len(await _out_shares_for(pair)) == 1
+
+
+async def test_r8f_photos_3a_a_photo_taken_out_isnt_kept_in_the_album_by_its_pair(fh) -> None:
+    pair = await _heic_pair(fh)
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [fh.ids["trip/a.jpg"], pair])
+    await shares.share_album(fh.admin, aid, "fthem")
+    sid = (await _q("SELECT id FROM friend_shares WHERE direction = 'out'"))[0][0]
+    async with session_scope() as s:
+        assert await st.withdrawn_items(s, bytes(sid)) == []
+        await org.remove_items(s, aid, [pair])               # the person takes the photo out
+    async with session_scope() as s:
+        gone = await st.withdrawn_items(s, bytes(sid))
+    idx = {r[0]: r[1] for r in await _q("SELECT media_item_id, idx FROM friend_share_items WHERE share_id = :i",
+                                        i=sid)}
+    assert gone == [idx[pair]]                               # its HEIC pair doesn't keep it "in the album"
+
+
 # ─── events, the unread count, the data-cap line ─────────────────────────
 
 

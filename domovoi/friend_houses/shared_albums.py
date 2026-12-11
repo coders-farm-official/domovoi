@@ -225,19 +225,17 @@ async def sync_space(s: Any, space_id: bytes, house: bytes, friend_id: str, albu
             {"sp": space_id, "ids": [i for i, _ in gone]})
         changed += 1
     # Photos the person adding now named are looked at again, whatever an
-    # earlier pass or a restore skipped.
+    # earlier pass, a restore or a pairing skipped (what the catalogue moved
+    # onto a pairing's shown file is marked skipped by carry_marks: a
+    # membership nobody with the right to share put there, R8F-PHOTOS-3a).
     released = {swap.get(x, x) for x in only} if by is not None and only is not None else set()
-    candidates = in_album - set(sent) - pending
-    # A member that is the shown file of a pairing (an edit or a JPEG copy
-    # someone wrote beside a photo) got into the album by the catalogue
-    # moving the original's place, not by a person with the right to share
-    # (R8F-PHOTOS-3a): it waits for an add, whether or not the original was
-    # sent yet.
-    if candidates:
-        held_back |= {int(r[0]) for r in await s.execute(text(
-            "SELECT DISTINCT paired_jpeg_id FROM media_items WHERE paired_jpeg_id = ANY(CAST(:ids AS bigint[]))"),
-            {"ids": sorted(candidates)})} - released
-    fresh = sorted(candidates - (skipped - released) - held_back)
+    if released & skipped:
+        # The release lasts: if this pass defers a photo (not scanned yet),
+        # a later periodic pass must still send it.
+        await s.execute(text(
+            "DELETE FROM friend_shared_album_skips WHERE space_id = :sp AND item_id = ANY(CAST(:ids AS bigint[]))"),
+            {"sp": space_id, "ids": sorted(released & skipped)})
+    fresh = sorted(in_album - set(sent) - pending - (skipped - released) - held_back)
     if only is not None:
         fresh = [i for i in fresh if i in {swap.get(x, x) for x in only}]
     if fresh:

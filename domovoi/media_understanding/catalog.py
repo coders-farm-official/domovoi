@@ -714,6 +714,18 @@ async def carry_marks(s: Any, library_id: str) -> None:
 
     hidden = "m.library_id = :l AND m.kind = 'image' AND m.paired_jpeg_id IS NOT NULL"
     lib = {"l": library_id}
+    # An album shared with a friend house: a membership that is MOVED onto a
+    # pairing's shown file (someone's upload of an edit) was not put there by
+    # anyone with the right to share, so that album's sync passes it over
+    # until such a person adds it (R8F-PHOTOS-3a). A shown file already in
+    # the album was put there by a person and isn't marked.
+    await s.execute(text(
+        "INSERT INTO friend_shared_album_skips (space_id, item_id, why) SELECT sp.id, m.paired_jpeg_id, 'refused' "
+        "FROM photo_album_items a JOIN media_items m ON m.id = a.item_id "
+        "JOIN friend_houses_spaces sp ON sp.local_album_id = a.album_id AND sp.kind = 'album' "
+        "AND sp.origin = 'us' AND sp.state = 'active' "
+        f"WHERE {hidden} AND NOT EXISTS (SELECT 1 FROM photo_album_items b WHERE b.album_id = a.album_id "
+        "AND b.item_id = m.paired_jpeg_id) ON CONFLICT DO NOTHING"), lib)
     await s.execute(text(
         "INSERT INTO photo_album_items (album_id, item_id, added_at) SELECT a.album_id, m.paired_jpeg_id, "
         "a.added_at FROM photo_album_items a JOIN media_items m ON m.id = a.item_id "
