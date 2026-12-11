@@ -36,6 +36,24 @@ begun. Its changes will be listed as "(unreleased)" in the
 - **Plugins from any git host:** install from a public repo on GitHub,
   GitLab, Codeberg or your own server, through the same trust screen.
   Update checks happen only when an admin asks.
+- **Close friends in Friend Houses:** an admin picks up to 8 close
+  friends, on the web page and in both phone apps. Only close friends get
+  the regular "online" checks and the "I'm back" note when the house
+  starts. Every other friend is reached only when there's something to
+  send, and shows "Last seen". Messages, shares, game moves and fast
+  transfer still work with all of them.
+- **A limit of 150 friend houses.** Each friend's access key goes into
+  the description of the house's hidden (onion) address that Tor
+  publishes, and Tor caps that description's size. Past the cap, the
+  house would stop being reachable for all its friends at once; 150 stays
+  well under it. Friend Houses is for friends and family, not
+  social-media-sized friend lists.
+- **Several hidden addresses for a house's friends,** 64 friends on each.
+  It uses the address change that friends' houses have followed since
+  1.5.0, so the protocol doesn't change and friends on older versions
+  notice nothing. Admins can see which address each friend uses, in a
+  section that is closed by default, for when something needs fixing.
+  1.6.0 ships only after a real test between two houses over Tor passes.
 - **Routines,** such as "Goodnight" and "Good morning": one phrase that
   does several things.
 - **Back up the whole house and move it to a new machine.**
@@ -121,6 +139,7 @@ the details may change.
   Tor. No matchmaking server, no relay, no account, and nothing run by
   us. Today the plugin SDK has mail only; a live channel is new SDK
   surface, and it gets a design and a security review before it is built.
+  It builds on 1.6.0's close friends and several hidden addresses.
 - **Avatars you build.** Each person builds 3D avatars (VRM) from free
   CC0 kit parts, keeps up to 8, and wears one. The worn avatar can travel
   to friend houses for games, as its licence allows. Kids build freely at
