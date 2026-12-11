@@ -695,24 +695,30 @@ async def _is_kids_room_parent(s: Any, person_id: int) -> bool:
 
 
 async def apply_claim(
-    s: Any, device_id: str, person_id: int | None, decision: ClaimDecision,
+    s: Any, device_id: str, person_id: int | None, decision: ClaimDecision, *, stamp: bool = False,
 ) -> str | None:
     """Write a decided claim. Returns the new claim key when one was minted
     (shown to the device once; only its hash is kept), else None and the
     stored hash is wiped. Never on a shared screen (``AND NOT
-    shared_screen``: the mark won the race)."""
+    shared_screen``: the mark won the race).
+
+    ``owner_claimed_at`` stays empty only for a link an admin made (that is
+    how kids_room.TRUSTED_CLAIM_SQL reads it). ``stamp`` sets it anyway:
+    the callers pass it while the house has no admin, so a link made then
+    never reads as an admin's, even after that person becomes a kids'
+    room parent (R8F-KIDS-1a)."""
     key = secrets.token_urlsafe(32) if decision.mint else None
     shared_guard = " AND NOT shared_screen" if await _has_shared_screen(s) else ""
     result = await s.execute(
         text(
             "UPDATE devices SET owner_person_id = (SELECT id FROM people WHERE id = :o), "
             "claim_key_hash = :h, "
-            "owner_claimed_at = CASE WHEN :minted THEN now() ELSE NULL END "
+            "owner_claimed_at = CASE WHEN :minted OR :stamp THEN now() ELSE NULL END "
             "WHERE device_id = :id"
             + (shared_guard if person_id is not None else "")
         ),
         {"o": person_id, "id": device_id, "h": claim_key_hash(key) if key else None,
-         "minted": key is not None},
+         "minted": key is not None, "stamp": bool(stamp and person_id is not None)},
     )
     if not (result.rowcount or 0):
         # Marked a shared screen between the decision and the write.
@@ -893,7 +899,9 @@ async def register_device(
             if decision.refusal is None:
                 before = _owner_of(result)
                 try:
-                    minted = await apply_claim(s, ident, owner, decision)
+                    minted = await apply_claim(
+                        s, ident, owner, decision,
+                        stamp=await check_admin_request(request) == "pre-setup")
                 except HTTPException as e:
                     log.info("device %s: owner from its registration lost a race: %s", ident, e.detail)
                 result = await _read_device(s, ident)
@@ -1169,7 +1177,9 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
                            "device to them. Finish the first-run admin setup first.",
                 )
         before = _owner_of(await _read_device(s, ident))
-        minted = await apply_claim(s, ident, payload.person_id, decision)
+        minted = await apply_claim(
+            s, ident, payload.person_id, decision,
+            stamp=await check_admin_request(request) == "pre-setup")
         result = await _read_device(s, ident)
         after = _owner_of(result)
         ended = await end_admin_on_owner_change(

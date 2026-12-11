@@ -731,6 +731,12 @@ async def test_device_person_link_before_setup_cannot_make_an_admin_set_parent_d
         assert row is None
         r = await c.put("/api/devices/spare-phone/person", json={"person_id": ids["Alex"]}, headers=hdr)
         assert r.status_code == 200, r.text
+        # A link made before setup carries a claim time, so it never reads as
+        # an admin's, even if that person becomes a parent later (R8F-KIDS-1a).
+        async with session_scope() as s:
+            claimed = (await s.execute(text(
+                "SELECT owner_claimed_at FROM devices WHERE device_id = 'spare-phone'"))).scalar_one()
+        assert claimed is not None
         async with session_scope() as s:
             await admin_auth.set_password(s, "correct-horse-battery")
             token = await admin_auth.create_session(s, "test")
