@@ -397,9 +397,13 @@ class DropInHandler(Handler):
                 # Never the phone's id (testing F-3): its person, or "a phone".
                 label = who.strip()[:80] if isinstance(who, str) and who.strip() else "a phone"
                 said = label
+                # "call a phone back" says nothing useful: an unnamed phone
+                # is called back as "them".
+                back = label if label != "a phone" else "them"
             else:
                 label = pretty_room(initiator_room or "")
                 said = f"the {label}"
+                back = said
             if _invite_expired(data):
                 # Testing F-2: a "yes" long after the ask opened both rooms'
                 # microphones. The ask lasts as long as the caller's ring
@@ -408,7 +412,7 @@ class DropInHandler(Handler):
                 dropin_common.settle_ask(ctx.app, ctx.room_id or "", ask_id, dropin_common.ASK_EXPIRED)
                 return Response(
                     text=(f"That call from {said} has ended. "
-                          f"If you want to talk, call {said} back."),
+                          f"If you want to talk, call {back} back."),
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                 )
