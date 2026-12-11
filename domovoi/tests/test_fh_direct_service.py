@@ -214,6 +214,22 @@ async def test_r8_a_different_friends_link_is_left_alone(house, tmp_path) -> Non
     assert theirs.cancelled is None
 
 
+async def test_r8_ending_a_friendship_ends_its_live_links(house, monkeypatch) -> None:
+    """Removing or blocking a friend both go through forget_friend: their
+    live links end at once and the helper is told to drop them."""
+    await _turn_on()
+    spawned: list = []
+    monkeypatch.setattr(ds, "_spawn", lambda coro, name: spawned.append((name, coro)))
+    send = await _live_with("fthem", 7, initiator=True)
+    receive = await _live_with("fthem", 8, initiator=False)
+    ds.forget_friend("fthem")
+    assert send.cancelled is dw.Reason.CANCELLED and receive.cancelled is dw.Reason.CANCELLED
+    (name, coro), = [(n, c) for n, c in spawned if n == "fh-direct-end-friend"]
+    await coro
+    cancelled = {kw["attempt"] for op, kw in house.helper.calls if op == "cancel"}
+    assert cancelled == {(b"\x07" * 16).hex(), (b"\x08" * 16).hex()}
+
+
 async def test_r8_a_helper_that_is_down_does_not_stop_the_cancel(house) -> None:
     await _turn_on()
 

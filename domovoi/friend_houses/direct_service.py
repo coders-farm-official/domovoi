@@ -249,16 +249,25 @@ async def end_live_with(friend_id: str, reason: dw.Reason) -> int:
     lives = [live for live in list(_LIVE.values()) if live.attempt.friend_id == friend_id]
     for live in lives:
         live.cancel(reason)
-    h = helper()
-    if h is not None and lives:
-        async def drop(live: _Live) -> None:
-            try:
-                await h.call("cancel", timeout=10.0, attempt=live.attempt.attempt_id.hex())
-            except (HelperDown, asyncio.TimeoutError, OSError):
-                pass  # the helper is down: nothing of this link is moving
-
-        await asyncio.gather(*(drop(live) for live in lives))
+    await _drop_in_helper(lives)
     return len(lives)
+
+
+async def _drop_in_helper(lives: list[_Live]) -> None:
+    """Tell the helper to drop each link now (the same call
+    share_transfer._cancel_attempt makes); a helper that is down has
+    nothing of them moving."""
+    h = helper()
+    if h is None or not lives:
+        return
+
+    async def drop(live: _Live) -> None:
+        try:
+            await h.call("cancel", timeout=10.0, attempt=live.attempt.attempt_id.hex())
+        except (HelperDown, asyncio.TimeoutError, OSError):
+            pass
+
+    await asyncio.gather(*(drop(live) for live in lives))
 
 
 async def _record_peer_status(f: FriendInfo, st: dw.Status) -> None:
@@ -1140,6 +1149,15 @@ def forget_friend(friend_id: str) -> None:
         task = retries.pop(friend_id, None)
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
+    # A removed or blocked friend's live links end too, the helper's work
+    # included: the same as taking consent back (R8-FHDIRECT-PY-1). Marked
+    # cancelled now; the helper is told in the background, so a removal
+    # never waits on it.
+    lives = [live for live in list(_LIVE.values()) if live.attempt.friend_id == friend_id]
+    for live in lives:
+        live.cancel(dw.Reason.CANCELLED)
+    if lives:
+        _spawn(_drop_in_helper(lives), "fh-direct-end-friend")
 
 
 # ─── a live attempt ───────────────────────────────────────────────────────
