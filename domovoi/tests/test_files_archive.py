@@ -376,6 +376,90 @@ def test_locked_flag_reads_the_directory_only(tmp_path):
     assert files_archive.zip_locked(tmp_path / "c.zip") is None
 
 
+# ─── the end record is read first (R8-FILES-1) ───────────────────────────
+
+
+def _eocd(count: int, cd_size: int, cd_off: int = 0, comment: bytes = b"") -> bytes:
+    return struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, min(count, 0xFFFF), min(count, 0xFFFF),
+                       min(cd_size, 0xFFFFFFFF), min(cd_off, 0xFFFFFFFF), len(comment)) + comment
+
+
+def _zip64_tail(count: int, cd_size: int) -> bytes:
+    rec = struct.pack("<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, count, count, cd_size, 0)
+    loc = struct.pack("<4sIQI", b"PK\x06\x07", 0, 0, 1)
+    return rec + loc + struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+
+
+@pytest.fixture
+def no_zipfile(monkeypatch):
+    """Any zipfile.ZipFile call fails the test: the refusal must come first."""
+    def boom(*a, **k):
+        raise AssertionError("zipfile.ZipFile was called on a forged zip")
+    monkeypatch.setattr(zipfile, "ZipFile", boom)
+
+
+def test_forged_count_is_refused_before_the_directory_is_read(tmp_path, no_zipfile):
+    p = tmp_path / "bomb.zip"
+    p.write_bytes(b"x" * 100 + _eocd(60000, 60000 * 46))
+    with pytest.raises(safe.TooManyParts, match="too many parts"):
+        safe.SafeZip(p, "zip", limits=safe.EXTRACT_LIMITS)
+    with pytest.raises(safe.TooManyParts):
+        safe.SafeZip(p)
+
+
+def test_forged_zip64_record_is_refused_before_the_directory_is_read(tmp_path, no_zipfile):
+    p = tmp_path / "bomb64.zip"
+    p.write_bytes(b"x" * 100 + _zip64_tail(50_000_000, 50_000_000 * 46))
+    with pytest.raises(safe.TooManyParts):
+        safe.SafeZip(p, "zip", limits=safe.EXTRACT_LIMITS)
+    assert files_archive._scan_locked(p) is None      # the folder listing too
+    p.write_bytes(b"x" * 100 + _zip64_tail(10, 2 ** 60))
+    with pytest.raises(safe.TooManyParts):
+        safe.precheck_zip(p)
+
+
+def test_forged_directory_size_is_refused_before_the_directory_is_read(tmp_path, no_zipfile):
+    p = tmp_path / "bigcd.zip"
+    p.write_bytes(b"x" * 100 + _eocd(3, 4_000_000_000))
+    with pytest.raises(safe.TooManyParts):
+        safe.SafeZip(p, "zip", limits=safe.EXTRACT_LIMITS)
+    p.write_bytes(b"x" * 100 + _eocd(3, 900_000))          # more than the file holds
+    with pytest.raises(safe.Refused, match="damaged"):
+        safe.precheck_zip(p)
+
+
+def test_garbage_and_truncated_files_get_the_normal_refusal(tmp_path):
+    p = tmp_path / "g.zip"
+    for body in (b"", b"not a zip at all", b"PK\x05\x06" + b"\0" * 5, _eocd(0, 0)[:15]):
+        p.write_bytes(body)
+        with pytest.raises(safe.Refused, match="damaged"):
+            safe.SafeZip(p, "zip")
+    with pytest.raises(safe.Refused, match="damaged"):
+        safe.SafeZip(tmp_path / "missing.zip", "zip")
+    p.write_bytes(b"x" * 10 + _zip64_tail(5, 230)[-22:])          # ZIP64 marker, no record
+    with pytest.raises(safe.Refused, match="damaged"):
+        safe.precheck_zip(p)
+
+
+def test_a_normal_zip_still_passes_the_precheck_everywhere(tmp_path):
+    p = _plain(tmp_path / "ok.zip", {"a.txt": b"a", "d/b.txt": b"b"})
+    assert safe.precheck_zip(p)[0] == 2
+    with safe.SafeZip(p, "zip", limits=safe.EXTRACT_LIMITS) as z:
+        assert len(z.zf.infolist()) == 2
+    assert files_archive.zip_locked(p) is False
+    q = tmp_path / "empty.zip"
+    zipfile.ZipFile(q, "w").close()
+    assert safe.precheck_zip(q) == (0, 0)
+    # a real zip with a comment and a 65-thousand-entry-style ZIP64 marker is read by
+    # zipfile itself: a small ZIP64 archive (forced) passes too
+    z64 = tmp_path / "z64.zip"
+    with zipfile.ZipFile(z64, "w") as z:
+        with z.open("big.bin", "w", force_zip64=True) as f:
+            f.write(b"hi")
+    assert safe.precheck_zip(z64)[0] == 1
+    assert files_archive._scan_locked(z64) is False
+
+
 # ─── over HTTP: the Files write rules, compress, extract ─────────────────
 
 

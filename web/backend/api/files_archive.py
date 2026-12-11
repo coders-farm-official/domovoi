@@ -112,7 +112,9 @@ def _scan_locked(path: Path) -> Optional[bool]:
                 return None
             _sig, _d, _dcd, _n_here, n, cd_size, cd_off, _c = struct.unpack_from("<4sHHHHIIH", tail, at)
             if cd_off == 0xFFFFFFFF or cd_size == 0xFFFFFFFF or n == 0xFFFF:
-                with zipfile.ZipFile(path) as z:      # Zip64: the stdlib reads it
+                # Zip64: the stdlib reads it, once the end record says it is small.
+                safe.precheck_zip(path, "zip", max_members=safe.EXTRACT_LIMITS.max_members * 4)
+                with zipfile.ZipFile(path) as z:
                     infos = z.infolist()
                     if len(infos) > safe.EXTRACT_LIMITS.max_members * 4:
                         return None
@@ -121,7 +123,7 @@ def _scan_locked(path: Path) -> Optional[bool]:
                 return None
             f.seek(cd_off)
             cd = f.read(cd_size)
-    except (OSError, ValueError, zipfile.BadZipFile, struct.error, NotImplementedError):
+    except (OSError, ValueError, zipfile.BadZipFile, struct.error, NotImplementedError, safe.Refused):
         return None
     i = 0
     while i + 46 <= len(cd):
