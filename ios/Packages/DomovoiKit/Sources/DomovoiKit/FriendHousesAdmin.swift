@@ -395,6 +395,11 @@ public final class FriendHousesAdminModel {
     /// Nil until a read with a session has landed.
     public private(set) var requests: [FhRequest]?
     public private(set) var friends: [FhFriend] = []
+    /// The friends page whole: close friends, the cap and the one-time note.
+    public private(set) var page = FhFriendsPage()
+    /// Each friend's on-demand check, by friend id.
+    public private(set) var checks: [String: FhCheckState] = [:]
+    private var checkTasks: [String: Task<Void, Never>] = [:]
     public private(set) var blocked: [FhBlockedHouse] = []
     /// The inbox (household read), for which conversations can be saved or
     /// deleted here.
@@ -421,7 +426,8 @@ public final class FriendHousesAdminModel {
             let (r, b) = viaAct ? try await admin.act(read) : try await admin.call(read)
             requests = r
             blocked = b
-            friends = try await household.friends()
+            page = try await household.friendsPage()
+            friends = page.friends
             conversations = (try? await household.inbox().conversations) ?? []
             problem = nil
         } catch is AdminSession.NotSignedIn {
@@ -436,9 +442,69 @@ public final class FriendHousesAdminModel {
     public func forget() {
         requests = nil
         friends = []
+        page = FhFriendsPage()
+        cancelChecks()
         blocked = []
         conversations = []
         problem = nil
+    }
+
+    /// The friends as the screen groups them.
+    public var layout: FhCloseLayout { fhCloseLayout(page) }
+    public var closeNote: String? { fhCloseNote(page) }
+    /// Shown where accepting a friend would be, at the friend cap.
+    public var friendCap: String? { fhFriendCapSentence(page) }
+
+    /// Make a friend close or not. A refusal (409: full) is the server's
+    /// sentence, in ``problem``.
+    public func setClose(_ f: FhFriend, close: Bool) async -> String? {
+        let id = f.id
+        return await change("close") { api, h, srv in
+            let now = try await api.setClose(friendId: id, close: close, headers: h, onlyTo: srv)
+            return now ? FhCloseWords.madeClose : FhCloseWords.removedClose
+        }
+    }
+
+    /// "Got it": clears the one-time note.
+    public func dismissCloseNote() async {
+        _ = await change("dismiss") { api, h, srv in
+            try await api.dismissCloseNote(headers: h, onlyTo: srv)
+            return ""
+        }
+    }
+
+    /// Look at one friend's house now. The state is "Checking…" at once and
+    /// the screen stays usable; only a friend who isn't close, on a house
+    /// with close friends, can be checked. It can take minutes.
+    public func startCheck(_ f: FhFriend) {
+        let id = f.id
+        guard layout.canCheck(f), checks[id] != .checking else { return }
+        checks[id] = .checking
+        let household = household
+        checkTasks[id] = Task { @MainActor [self] in
+            do {
+                let result = try await household.check(friendId: id)
+                if !Task.isCancelled { checks[id] = .done(result) }
+            } catch {
+                if !Task.isCancelled {
+                    checks[id] = nil
+                    problem = Self.problem("check", error)
+                }
+            }
+            if !Task.isCancelled { checkTasks[id] = nil }
+        }
+    }
+
+    /// Waits for every check started so far (the tests, mostly).
+    public func settled() async {
+        for task in Array(checkTasks.values) { await task.value }
+    }
+
+    /// The screen went away: end every check and drop their lines.
+    public func cancelChecks() {
+        for task in checkTasks.values { task.cancel() }
+        checkTasks = [:]
+        checks = [:]
     }
 
     /// One admin change, through ``AdminSession/act(_:)`` (Face ID first
