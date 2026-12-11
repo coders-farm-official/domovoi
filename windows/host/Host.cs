@@ -2085,7 +2085,7 @@ namespace Domovoi.Windows.Host
                 catch (System.ComponentModel.Win32Exception) { }
             }
             r.WrittenAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-            try { AtomicFile.WriteAllText(Path.Combine(Paths.HostOut, MemoryShare.TrayFile), Json.Serialize(r.ToJson()) + "\n"); }
+            try { MediaPrep.WriteForUsers(Path.Combine(Paths.HostOut, MemoryShare.TrayFile), Json.Serialize(r.ToJson()) + "\n"); }
             catch (IOException e) { log.Write("can't write memory.json: " + e.Message); }
             catch (UnauthorizedAccessException e) { log.Write("can't write memory.json: " + e.Message); }
         }
