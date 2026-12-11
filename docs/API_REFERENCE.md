@@ -2258,8 +2258,9 @@ The core's routes are the same paths under `/v1/admin/routines` on `:6370`
 
 The household's recipes (V100, `web/backend/api/recipes.py`, Tools →
 Recipes), through the same code voice cooks from (`domovoi/recipes/store.py`).
-Like the lists, reads are **Device read** (the picture also takes
-`?device_token=`, for an `<img>`) and every write is **Device** tier:
+Like the lists, reads are **Device read** (the picture, loaded by an
+`<img>`, takes the media gate: the read-only media cookie, as the other
+pictures do, never a token in its address) and every write is **Device** tier:
 anyone in the household may add, change or delete a recipe.
 
 `Recipe`: `{id, title, description, ingredients: [string], steps: [{text,

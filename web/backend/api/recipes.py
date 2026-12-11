@@ -44,7 +44,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from domovoi.admin_auth import require_device, require_device_read
+from domovoi.admin_auth import require_device, require_device_media, require_device_read
 from domovoi.recipes import parse as P
 from domovoi.recipes import store
 from web.backend.api.csrf_guard import require_requested_with
@@ -188,7 +188,9 @@ async def delete_recipe(recipe_id: int) -> None:
         raise HTTPException(status_code=404, detail=f"recipe {recipe_id} not found")
 
 
-@router.get("/api/recipes/{recipe_id}/image", dependencies=READ)
+# Loaded by URL (an <img>), so it wears the media gate, which also takes the
+# read-only media cookie (R8-RECIPES-3); the other reads stay on READ.
+@router.get("/api/recipes/{recipe_id}/image", dependencies=[Depends(require_device_media)])
 async def recipe_image(recipe_id: int) -> Response:
     """The recipe's picture, as fetched when it was imported. Served as the
     image type its first bytes showed, never sniffed by the browser."""
