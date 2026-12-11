@@ -122,6 +122,7 @@ from domovoi.admin_auth import (
     require_device_read,
 )
 from domovoi.config import settings as core_settings
+from domovoi.doc_extract import safe
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.api.files_security import (
     assert_storable,
@@ -1166,9 +1167,12 @@ def _assert_xlsx_fits(target: Path) -> None:
     than ``_XLSX_MAX_INFLATED_BYTES`` in all. A file that is not a zip is
     left for the caller, which refuses it in its own words."""
     try:
+        safe.precheck_zip(target, "workbook")
         with zipfile.ZipFile(target) as z:
             total = sum(info.file_size for info in z.infolist())
-    except (zipfile.BadZipFile, OSError):
+    except safe.TooManyParts as e:
+        raise HTTPException(status_code=413, detail=f"{target.name} can't be opened here. {e}") from e
+    except (zipfile.BadZipFile, OSError, safe.Refused):
         return
     if total > _XLSX_MAX_INFLATED_BYTES:
         raise HTTPException(
@@ -1219,11 +1223,14 @@ def _assert_sheet_save_fits(target: Path) -> None:
             limit = _SHEET_SAVE_MAX_CSV_BYTES
             what = "is"
         else:
+            safe.precheck_zip(target, "workbook")
             with zipfile.ZipFile(target) as z:
                 size = sum(info.file_size for info in z.infolist())
             limit = _SHEET_SAVE_MAX_INFLATED_BYTES
             what = "unpacks to"
-    except (zipfile.BadZipFile, OSError):
+    except safe.TooManyParts as e:
+        raise HTTPException(status_code=413, detail=f"{target.name} can't be saved from the sheet editor. {e} Nothing was changed.") from e
+    except (zipfile.BadZipFile, OSError, safe.Refused):
         return
     if size > limit:
         raise HTTPException(
@@ -1237,9 +1244,10 @@ def _assert_sheet_save_fits(target: Path) -> None:
 
 def _xlsx_unkept_parts(target: Path) -> bool:
     try:
+        safe.precheck_zip(target, "workbook")
         with zipfile.ZipFile(target) as z:
             names = z.namelist()
-    except (zipfile.BadZipFile, OSError):
+    except (zipfile.BadZipFile, OSError, safe.Refused):
         return False
     for n in names:
         if n.startswith(_XLSX_UNKEPT_PREFIXES):
