@@ -2579,8 +2579,9 @@ are personal.
   browsers ("A phone wants to be Sam's too … Is it yours?", with a code
   to check) and the first **yes** adds it; an admin can say yes too, or
   add it on People. A **no** makes it wait an hour. **Someone new?
-  Welcome!** on Home asks an admin to add a new person by name. A shared
-  screen can't be anyone's.
+  Welcome!** on Home asks an admin to add a new person by name; with
+  several waiting, an admin can say **no to all** of them at once on
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers). A shared screen can't be anyone's.
 - **This is not me** stops the phone or browser being yours: your private
   chats and other personal things are hidden on it (never deleted) until
   you say **this is me** on it again. Each person's page lists their

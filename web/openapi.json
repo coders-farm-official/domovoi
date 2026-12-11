@@ -9030,7 +9030,7 @@
             "description": "{\"detail\", \"code\"}: claim_not_needed, shared_screen, claim_request_pending"
           },
           "429": {
-            "description": "{\"detail\", \"code\"}: too_many_requests (this device, or this address for \"Someone new\"), too_many_waiting (\"Someone new\" asks, house-wide)"
+            "description": "{\"detail\", \"code\"}: too_many_requests (this device), too_many_from_here (\"Someone new\" asks from this address), too_many_waiting (\"Someone new\" asks, house-wide)"
           },
           "422": {
             "description": "Validation Error",
@@ -9457,7 +9457,7 @@
           "devices"
         ],
         "summary": "Admin List",
-        "description": "The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`\nof them (``total`` says how many wait; R8-MAIN151-3), and every block\nstill running (\u00a73).",
+        "description": "The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`\nof them (``total`` says how many wait; R8-MAIN151-3, and\n``new_person_waiting`` how many of those are \"Someone new\" asks), and\nevery block still running (\u00a73).",
         "operationId": "admin_list_api_admin_claim_requests_get",
         "responses": {
           "200": {
@@ -9471,6 +9471,33 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/admin/claim-requests/decline-new": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Admin Decline New",
+        "description": "An admin's \"no to all\": every waiting \"Someone new\" (``new_person``)\nask is declined at once, ``{declined: N}``. The other kinds wait on.\nThe single answer's tier: a live admin Bearer, never the pre-setup\nwindow. A \"Someone new\" no blocks nothing (it names no person), as a\nsingle one doesn't; each asker hears ``claim_request_answered``.",
+        "operationId": "admin_decline_new_api_admin_claim_requests_decline_new_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Admin Decline New Api Admin Claim Requests Decline New Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{\"detail\", \"code\": \"claim_needs_admin\"}: not a live admin Bearer"
           }
         }
       }
@@ -19847,7 +19874,7 @@
           "documents"
         ],
         "summary": "Download Zip",
-        "description": "Zip the requested files and return the archive (multi-select\ndownload). Built in memory with an explicit Content-Length; every\npath is containment-checked; missing ones are skipped.",
+        "description": "Zip the requested files and return the archive (multi-select\ndownload). Written to a temporary file, never held whole in memory\n(OPS-5), then sent from it with an explicit Content-Length; the file\nis deleted once sent (or if anything fails first). Every path is\ncontainment-checked; missing ones are skipped.",
         "operationId": "download_zip_api_documents_download_zip_post",
         "requestBody": {
           "content": {

@@ -83,6 +83,22 @@ namespace Domovoi.Windows
         }
     }
 
+    // A kept folder as KeptName.Order ranks it: its Rank and when its disk
+    // was last written (UTC).
+    public sealed class KeptFolder
+    {
+        public readonly string Path;
+        public readonly int Rank;
+        public readonly DateTime Written;
+
+        public KeptFolder(string path, int rank, DateTime written)
+        {
+            Path = path;
+            Rank = rank;
+            Written = written;
+        }
+    }
+
     public static class KeptName
     {
         static readonly Regex Name = new Regex(@"^Domovoi-kept-(\d{8}-\d{6})\z");
@@ -148,19 +164,43 @@ namespace Domovoi.Windows
 
         // The kept folders Setup offers, best first: by Rank (a set-aside
         // house, then a house, then a maybe), each newest first: never a
-        // half-finished import ahead of an older real house.
-        public static List<string> Order(IEnumerable<KeyValuePair<string, int>> folders)
+        // half-finished import ahead of an older real house. Newest by when
+        // the disk was last written (KeptFolder.Written), not by the folder's
+        // name: a name with a later time (a clock set wrong, a folder named
+        // by hand) won over the newer house (2026-12-09 VM test). The name
+        // only breaks a tie.
+        public static List<string> Order(IEnumerable<KeptFolder> folders)
         {
-            var byRank = new List<string>[] { new List<string>(), new List<string>(), new List<string>() };
-            foreach (var f in folders) byRank[Math.Max(0, Math.Min(2, f.Value))].Add(f.Key);
+            var byRank = new List<KeptFolder>[] { new List<KeptFolder>(), new List<KeptFolder>(), new List<KeptFolder>() };
+            foreach (var f in folders) byRank[Math.Max(0, Math.Min(2, f.Rank))].Add(f);
             var all = new List<string>();
             foreach (var l in byRank)
             {
-                l.Sort(StringComparer.Ordinal);
-                l.Reverse();
-                all.AddRange(l);
+                l.Sort(delegate (KeptFolder a, KeptFolder b)
+                {
+                    int c = b.Written.CompareTo(a.Written);
+                    return c != 0 ? c : string.CompareOrdinal(b.Path, a.Path);
+                });
+                foreach (var f in l) all.Add(f.Path);
             }
             return all;
+        }
+
+        // A kept disk's size for Setup's page: MB below 1 GB (a small disk
+        // showed as "0.0 GB", 2026-12-09 VM test), else GB to one place.
+        public static string SizeText(long bytes)
+        {
+            const double Mb = 1024.0 * 1024, Gb = Mb * 1024;
+            if (bytes < 0) bytes = 0;
+            if (bytes < Gb)
+                return Math.Max(1L, bytes / (1024L * 1024)).ToString(CultureInfo.InvariantCulture) + " MB";
+            return (bytes / Gb).ToString("0.0", CultureInfo.InvariantCulture) + " GB";
+        }
+
+        // "2026-11-22 21:05" for a time (local), as When gives a name's.
+        public static string WhenText(DateTime local)
+        {
+            return local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
         }
 
         // "2026-11-22 21:05" for a kept folder's name, or null.

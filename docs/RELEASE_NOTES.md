@@ -267,7 +267,7 @@ lands.
   the update). `ollama_keep_alive` is now the Always ready value and the
   most Smart ever asks for; a pinned `OLLAMA_KEEP_ALIVE` still caps it.
 
-## Unreleased — security fixes from the 1.5.1 review, Windows Setup follow-ups
+## Unreleased — security fixes from the 1.5.1 review, plugin checks, Windows Setup follow-ups
 
 Hardening from the review of 1.5.1 (all rated Low, no known misuse):
 
@@ -280,7 +280,8 @@ Hardening from the review of 1.5.1 (all rated Low, no known misuse):
   downloads and the model catalog now need the household key or an admin.
 - **"Someone new" asks are capped:** at most 20 can wait house-wide and 5
   an hour from one network address; the admin list shows the oldest 100
-  and a total. A new refusal code, `too_many_waiting`.
+  and a total. New refusal codes: `too_many_waiting` (house-wide) and
+  `too_many_from_here` (one address).
 - **Subscribing to a podcast** checks the feed within its 6 seconds, at
   most 3 checks at a time (a fourth answers "busy, try again").
 - **Card games:** Solitaire keeps only the last 50 moves in memory. Euchre's
@@ -293,6 +294,24 @@ Hardening from the review of 1.5.1 (all rated Low, no known misuse):
   ends in the wake word.
 - **Plugin settings** refuse a number that isn't finite, and two first
   starts at once can't create two server identities.
+- **An admin can say no to all waiting "Someone new" asks at once**
+  (Settings → Phones & browsers), and the per-address limit is counted
+  before anything is stored, so a burst can't slip past it.
+- **Plugins are checked at every load.** An installed plugin's files are
+  fingerprinted when it's installed and checked each time it loads (core
+  and dashboard); a plugin whose files changed doesn't load and says why.
+  A plugin can't ship a top-level Python file that shadows another module,
+  every path its manifest names must stay inside it, and an install staged
+  but never confirmed is removed after a day. A plugin installed before
+  this records its files at its first load.
+- **A plugin install that can't reach GitHub** says so (`github_unreachable`)
+  instead of failing with a server error.
+- **Downloading many Documents at once** builds the zip on disk, not in
+  memory.
+- **The dashboard loads React's production build** (the same version), so
+  pages are lighter and faster.
+- **The phone apps' Tor library** lists serde_json 1.0.157 (three
+  advisories); the rebuilt library ships with the next app release.
 
 Windows Setup:
 
@@ -306,6 +325,10 @@ Windows Setup:
   preselected.
 - Firewall rules an uninstall couldn't remove are removed at the next
   restart.
+- The tray icon can't start again in the middle of an uninstall and leave
+  its file behind.
+- The kept folder offered first is the newest by its data, not by its
+  name, and a small one shows its size in MB.
 
 ## 2026-12-07 — 1.5.1
 

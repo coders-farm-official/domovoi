@@ -3377,14 +3377,28 @@ class SlidingWindowLimiter:
         return len(hits) < self.max_per_window
 
     def allow(self, source: str) -> bool:
+        return self.reserve(source) is not None
+
+    def reserve(self, source: str) -> float | None:
+        """Count one request from ``source`` now if there is room, and
+        return its stamp (``None``: no room, nothing counted). Synchronous,
+        so on one event loop no two callers can both take the last place;
+        :meth:`release` gives the place back when the request came to
+        nothing."""
         now = time.monotonic()
         hits = [t for t in self._hits.get(source, []) if now - t < self.window_sec]
         if len(hits) >= self.max_per_window:
             self._hits[source] = hits
-            return False
+            return None
         hits.append(now)
         self._hits[source] = hits
-        return True
+        return now
+
+    def release(self, source: str, stamp: float) -> None:
+        """Take back the request :meth:`reserve` counted at ``stamp``."""
+        hits = self._hits.get(source)
+        if hits and stamp in hits:
+            hits.remove(stamp)
 
     def reset(self) -> None:
         self._hits.clear()

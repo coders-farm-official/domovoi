@@ -180,7 +180,7 @@ def test_the_web_sbom_hashes_each_shipped_file_and_lists_what_bundles_carry():
     react = by["react"]
     assert react["purl"] == "pkg:npm/react@18.3.1" and react["licenses"] == [{"license": {"id": "MIT"}}]
     (f,) = react["components"]
-    assert f["type"] == "file" and f["name"] == "web/static/vendor/react/react.development.js"
+    assert f["type"] == "file" and f["name"] == "web/static/vendor/react/react.production.min.js"
     assert f["hashes"][0]["content"] == sbom.sha256_file(REPO / f["name"])
     assert by["@babel/standalone"]["purl"] == "pkg:npm/%40babel/standalone@7.29.0"
     inner = {c["name"]: c for c in by["domovoi-tiptap-bundle"]["components"] if c["type"] == "library"}

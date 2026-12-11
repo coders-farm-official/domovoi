@@ -76,7 +76,13 @@ def installed(tmp_path: Path, monkeypatch):
     with the registry replaced. Yields the list of set_enabled calls."""
     plugin_dir = tmp_path / SLUG
     shutil.copytree(FIXTURE, plugin_dir, ignore=shutil.ignore_patterns("__pycache__"))
-    row = SimpleNamespace(slug=SLUG, status="ok", enabled=False, install_dir=str(plugin_dir))
+    # Shaped like a registry row (PluginRecord): enable checks the folder by
+    # the row's version and install source (PLG-5). A folder in tmp_path is
+    # a dev registration; zip rows must be installed/<slug>.
+    row = SimpleNamespace(
+        slug=SLUG, status="ok", enabled=False, install_dir=str(plugin_dir),
+        version="1.0.0", install_source="dev", bundled=False,
+    )
     enabled_calls: list[bool] = []
 
     async def get_plugin(slug: str, **_: Any):

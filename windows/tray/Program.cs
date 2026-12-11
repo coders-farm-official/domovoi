@@ -65,6 +65,8 @@ namespace Domovoi.Windows.Tray
                 // A copy run on its own registers its own private copy (LocalCopy).
                 string machine = Startup.ExeOf(store.MachineRun());
                 if (machine != null && !File.Exists(machine)) machine = null;
+                // Setup's copy at sign-in while the uninstaller removes Domovoi.
+                if (!opt.Dev && Startup.SetupCopyOrphaned(exe, machine, opt.Autostart, Startup.SetupFolder)) return 0;
                 string runExe = opt.Dev ? exe : LocalCopy.Ensure(exe, machine);
                 LaunchAction act = Startup.OnLaunch(store, runExe, opt.Autostart, File.Exists, out handOver);
                 if (act == LaunchAction.Quit) return 0;

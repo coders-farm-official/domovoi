@@ -246,7 +246,7 @@ def test_core_and_web_host_fail_with_the_same_words():
 def _row(slug: str, pages: list[dict]) -> dict:
     return {
         "slug": slug, "name": slug, "version": "1.0.0", "publisher": "t", "license": "MIT",
-        "enabled": True, "bundled": False, "install_source": "zip", "source_ref": None,
+        "enabled": True, "bundled": False, "install_source": "dev", "source_ref": None,
         "install_dir": f"/nowhere/{slug}", "status": "ok", "last_error": None,
         "installed_at": None, "updated_at": None,
         "manifest": {"web": {"scripts": [f"web/static/{slug}.jsx"], "pages": pages}},

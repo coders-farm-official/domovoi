@@ -1717,11 +1717,12 @@ static partial class Tests
             Eq(1, KeptName.Rank(KeptName.Note(true, "imported", false)), "a house");
             Eq(1, KeptName.Rank(null), "from before 1.5.1");
             Eq(2, KeptName.Rank(KeptName.Note(false, "set aside by DomovoiHost", true)), "set aside, not known to be a house");
+            DateTime t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
             var order = KeptName.Order(new[]
             {
-                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261201-100000", 1),
-                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-100000", 2),
-                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261205-100000", 1),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261201-100000", 1, t0),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261208-100000", 2, t0.AddDays(7)),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261205-100000", 1, t0.AddDays(4)),
             });
             SeqEq(new[] { @"C:\ProgramData\Domovoi-kept-20261205-100000", @"C:\ProgramData\Domovoi-kept-20261201-100000", @"C:\ProgramData\Domovoi-kept-20261208-100000" },
                 order, "houses newest first, then the rest");
@@ -1730,10 +1731,50 @@ static partial class Tests
             // empty house it imported after (newer). The set-aside one wins.
             var hit = KeptName.Order(new[]
             {
-                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-120000", KeptName.Rank(KeptName.Note(true, "set aside by DomovoiHost (ext4.vhdx.unregistered-1)", true))),
-                new KeyValuePair<string, int>(@"C:\ProgramData\Domovoi-kept-20261208-120001", KeptName.Rank(KeptName.Note(true, "imported", false))),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261208-120000", KeptName.Rank(KeptName.Note(true, "set aside by DomovoiHost (ext4.vhdx.unregistered-1)", true)), t0),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261208-120001", KeptName.Rank(KeptName.Note(true, "imported", false)), t0.AddDays(1)),
             });
             Eq(@"C:\ProgramData\Domovoi-kept-20261208-120000", hit[0], "the set-aside house is offered first");
+        });
+        Run("kept folders: newest by the disk's last write, not the folder's name (2026-12-09 VM test)", delegate
+        {
+            DateTime t0 = new DateTime(2026, 12, 9, 8, 0, 0, DateTimeKind.Utc);
+            // A name with a later time (a clock set wrong) holds the older house.
+            var order = KeptName.Order(new[]
+            {
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20301231-235959", 1, t0),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261209-090000", 1, t0.AddHours(1)),
+            });
+            Eq(@"C:\ProgramData\Domovoi-kept-20261209-090000", order[0], "the newer house wins over the later name");
+            // Ranks still come first: a newer maybe never beats an older house.
+            var ranked = KeptName.Order(new[]
+            {
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261209-100000", 2, t0.AddDays(3)),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261201-100000", 1, t0),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261202-100000", 0, t0.AddDays(-5)),
+            });
+            SeqEq(new[] { @"C:\ProgramData\Domovoi-kept-20261202-100000", @"C:\ProgramData\Domovoi-kept-20261201-100000", @"C:\ProgramData\Domovoi-kept-20261209-100000" },
+                ranked, "set-aside house, house, maybe, whatever their times");
+            // The same time (or none read): the name breaks the tie, newest first.
+            var tie = KeptName.Order(new[]
+            {
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261201-100000", 1, DateTime.MinValue),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261203-100000", 1, DateTime.MinValue),
+                new KeptFolder(@"C:\ProgramData\Domovoi-kept-20261202-100000", 1, t0),
+            });
+            SeqEq(new[] { @"C:\ProgramData\Domovoi-kept-20261202-100000", @"C:\ProgramData\Domovoi-kept-20261203-100000", @"C:\ProgramData\Domovoi-kept-20261201-100000" },
+                tie, "a time read beats none; then by name");
+        });
+        Run("kept folders: the size Setup shows, MB below 1 GB (2026-12-09 VM test)", delegate
+        {
+            const long Mb = 1024L * 1024, Gb = Mb * 1024;
+            Eq("1 MB", KeptName.SizeText(0), "an empty disk still says something");
+            Eq("1 MB", KeptName.SizeText(1000), "under a megabyte");
+            Eq("40 MB", KeptName.SizeText(40 * Mb), "a small disk: not 0.0 GB");
+            Eq("1023 MB", KeptName.SizeText(Gb - 1), "just under 1 GB");
+            Eq("1.0 GB", KeptName.SizeText(Gb), "1 GB");
+            Eq("12.5 GB", KeptName.SizeText(12 * Gb + Gb / 2), "GB to one place");
+            Eq("2026-12-09 08:05", KeptName.WhenText(new DateTime(2026, 12, 9, 8, 5, 30)), "the time it shows");
         });
         Run("install record: adopted_kept survives a round trip, and an old record has none", delegate
         {
