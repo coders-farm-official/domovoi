@@ -744,12 +744,9 @@ class AppContainer(context: Context) {
             // after the handshake must not lose it).
             onHybrid = { server -> prefs.rememberAwayPinDurably(server, com.domovoi.app.away.AwayPin()) },
             onConnected = { server, hybrid ->
-                prefs.setAwayPqState(
-                    server,
-                    if (hybrid) com.domovoi.app.away.AwayPqState.Dac2 else com.domovoi.app.away.AwayPqState.Dac1,
-                )
+                prefs.setAwayPqState(server, com.domovoi.app.away.AwayPqState.afterConnection(prefs.awayPqStateFor(server), hybrid))
             },
-            onPinBroken = { server -> prefs.setAwayPqState(server, com.domovoi.app.away.AwayPqState.PinBroken) },
+            onPinBroken = { server -> prefs.setAwayPqState(server, com.domovoi.app.away.AwayPqState.afterAwayClose(prefs.awayPqStateFor(server))) },
         )
     }
 

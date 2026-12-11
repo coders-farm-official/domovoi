@@ -283,23 +283,13 @@ class Prefs(
     val awayPqStates: StateFlow<Map<String, String>> = _awayPqStates
 
     override fun awayPqStateFor(server: String): com.domovoi.app.away.AwayPqState? =
-        when (_awayPqStates.value[ServerCredentials.normalize(server)]) {
-            "dac2" -> com.domovoi.app.away.AwayPqState.Dac2
-            "dac1" -> com.domovoi.app.away.AwayPqState.Dac1
-            "broken" -> com.domovoi.app.away.AwayPqState.PinBroken
-            else -> null
-        }
+        com.domovoi.app.away.AwayPqState.fromKey(_awayPqStates.value[ServerCredentials.normalize(server)])
 
     @Synchronized
     override fun setAwayPqState(server: String, state: com.domovoi.app.away.AwayPqState?) {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return
-        val raw = when (state) {
-            com.domovoi.app.away.AwayPqState.Dac2 -> "dac2"
-            com.domovoi.app.away.AwayPqState.Dac1 -> "dac1"
-            com.domovoi.app.away.AwayPqState.PinBroken -> "broken"
-            null -> null
-        }
+        val raw = state?.key
         val next = ServerCredentials.withOwner(_awayPqStates.value, clean, raw)
         if (next == _awayPqStates.value) return
         _awayPqStates.value = next

@@ -56,7 +56,7 @@ class AwayPqLineTest {
             }
         }
         assertTrue("quantum in a visible string: $hits", hits.isEmpty())
-        val lines = listOf(AwayText.FUTURE_PROOF_LINE, AwayText.FUTURE_PROOF_NEEDS_UPDATE_LINE, AwayText.FUTURE_PROOF_LOST_LINE)
+        val lines = listOf(AwayText.FUTURE_PROOF_LINE, AwayText.FUTURE_PROOF_NEEDS_UPDATE_LINE, AwayText.FUTURE_PROOF_LOST_LINE, AwayText.FUTURE_PROOF_SELF_CHECK_LINE)
         for (l in lines) assertFalse(l.contains("quantum", ignoreCase = true))
         assertTrue(lines.none { it.contains("PLACEHOLDER") })
     }
