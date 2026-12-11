@@ -357,23 +357,61 @@ public final class AwayKeyStore: @unchecked Sendable {
             .map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What is pinned for `server`'s house, or nil. A pin that can't be read
-    /// (a locked phone) is nil for this read only; the next read asks again.
-    public func pqPin(for server: String) -> AwayPqPin? {
-        guard let e = enrolment(for: server) else { return nil }
+    /// What the Keychain says about the pin record, three ways. A read that
+    /// ERRORS (a locked phone, `errSecInteractionNotAllowed`, anything but
+    /// `errSecItemNotFound`) is ``failed``, never ``notFound``: nothing may
+    /// treat the house as unpinned, say DAC1 to it, accept a v1 document from
+    /// it or write a record built from it on that.
+    private enum RecordRead {
+        case found(PinRecord)
+        /// No item (or one that isn't for this enrolment, or unreadable as
+        /// a record): truly nothing pinned.
+        case notFound
+        case failed
+    }
+
+    /// The pin as the connect and the home check must read it.
+    public enum PinRead: Equatable, Sendable {
+        case unpinned
+        case pinned(AwayPqPin)
+        /// The Keychain could not be read right now: unknown, never "none".
+        case unavailable
+    }
+
+    /// What is pinned for `server`'s house, three ways (see ``PinRead``).
+    public func pinRead(for server: String) -> PinRead {
+        guard let e = enrolment(for: server) else { return .unpinned }
         lock.lock()
         defer { lock.unlock() }
-        return readPin(e)
+        switch readRecord(e) {
+        case .found(let r): return .pinned(r.pin)
+        case .notFound: return .unpinned
+        case .failed: return .unavailable
+        }
     }
 
-    private func readRecord(_ e: AwayEnrolment) -> PinRecord? {
-        guard let data = try? items.get(account: Self.pinAccount),
+    /// What is pinned for `server`'s house, or nil. For display and tests
+    /// only: nil is also what an unreadable Keychain gives, so no decision
+    /// about DAC1, a v1 document or a write may rest on it (use
+    /// ``pinRead(for:)``).
+    public func pqPin(for server: String) -> AwayPqPin? {
+        if case .pinned(let pin) = pinRead(for: server) { return pin }
+        return nil
+    }
+
+    private func readRecord(_ e: AwayEnrolment) -> RecordRead {
+        let data: Data?
+        do {
+            data = try items.get(account: Self.pinAccount)
+        } catch {
+            AwayLog.pinUnreadable()
+            return .failed
+        }
+        guard let data,
               let record = try? JSONDecoder().decode(PinRecord.self, from: data),
-              record.server == e.server, record.owner == Self.owner(of: e) else { return nil }
-        return record
+              record.server == e.server, record.owner == Self.owner(of: e) else { return .notFound }
+        return .found(record)
     }
-
-    private func readPin(_ e: AwayEnrolment) -> AwayPqPin? { readRecord(e)?.pin }
 
     /// Pin "this house speaks DAC2" and `commitment`, from a document the
     /// house signed and this phone verified. Sticky: the commitment of first
@@ -386,14 +424,22 @@ public final class AwayKeyStore: @unchecked Sendable {
         guard let e = enrolment(for: server) else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        let held = readPin(e) ?? AwayPqPin()
+        let record: PinRecord?
+        switch readRecord(e) {
+        case .failed: return nil   // nothing is written from a failed read
+        case .found(let r): record = r
+        case .notFound: record = nil
+        }
+        let held = record?.pin ?? AwayPqPin()
         let next: AwayPqPin
         do {
             next = try held.seeing(commitment: commitment)
         } catch {
             return error
         }
-        writePin(next, for: e)
+        var updated = record ?? PinRecord(server: e.server, owner: Self.owner(of: e), pin: next)
+        updated.pin = next
+        writeRecord(updated)
         return nil
     }
 
@@ -403,15 +449,17 @@ public final class AwayKeyStore: @unchecked Sendable {
         guard let e = enrolment(for: server) else { return }
         lock.lock()
         defer { lock.unlock() }
-        let held = readPin(e) ?? AwayPqPin()
+        let record: PinRecord?
+        switch readRecord(e) {
+        case .failed: return
+        case .found(let r): record = r
+        case .notFound: record = nil
+        }
+        let held = record?.pin ?? AwayPqPin()
         guard !held.speaks else { return }
-        writePin(held.afterHandshake(), for: e)
-    }
-
-    private func writePin(_ pin: AwayPqPin, for e: AwayEnrolment) {
-        var record = readRecord(e) ?? PinRecord(server: e.server, owner: Self.owner(of: e), pin: pin)
-        record.pin = pin
-        writeRecord(record)
+        var updated = record ?? PinRecord(server: e.server, owner: Self.owner(of: e), pin: held)
+        updated.pin = held.afterHandshake()
+        writeRecord(updated)
     }
 
     private func writeRecord(_ record: PinRecord) {
@@ -432,8 +480,9 @@ public final class AwayKeyStore: @unchecked Sendable {
         guard let e = enrolment(for: server) else { return (nil, false) }
         lock.lock()
         defer { lock.unlock() }
-        let r = readRecord(e)
-        return (r?.last, r?.broken == true)
+        // Display only: an unreadable record shows nothing.
+        guard case .found(let r) = readRecord(e) else { return (nil, false) }
+        return (r.last, r.broken == true)
     }
 
     /// A connection really completed with DAC2 (true) or DAC1 (false). A
@@ -465,7 +514,12 @@ public final class AwayKeyStore: @unchecked Sendable {
         guard let e = enrolment(for: server) else { return }
         lock.lock()
         defer { lock.unlock() }
-        var record = readRecord(e) ?? PinRecord(server: e.server, owner: Self.owner(of: e), pin: AwayPqPin())
+        var record: PinRecord
+        switch readRecord(e) {
+        case .found(let r): record = r
+        case .notFound: record = PinRecord(server: e.server, owner: Self.owner(of: e), pin: AwayPqPin())
+        case .failed: return   // never start from an empty record on a failed read
+        }
         let before = record
         change(&record)
         if record.last != before.last || record.broken != before.broken { writeRecord(record) }

@@ -42,6 +42,14 @@ public struct AwaySendStart: Sendable {
     }
 }
 
+/// The away keys couldn't be read right now (a locked phone or any other
+/// Keychain error but "not found"). A connect that meets it dials nothing and
+/// fails as "can't reach the house right now": never as an unpinned house, a
+/// DAC1 fallback or a pin break.
+public struct AwayKeysUnavailable: Error, Equatable, Sendable {
+    public init() {}
+}
+
 /// Keeps one connection to the house open while it is wanted, opening a
 /// fresh one when the last one ended (an idle close, a replaced one, a
 /// dropped stream). The controller decides when it may run at all.
@@ -54,7 +62,7 @@ public actor AwaySession {
     private let handshakeTimeout: Double
     private let closedSink: @Sendable (AwayClosed) -> Void
     /// What this phone has pinned about the house's DAC2, read at each connect.
-    private let pin: @Sendable () -> AwayPqPin?
+    private let pin: @Sendable () throws -> AwayPqPin?
     /// A DAC2 handshake completed (the caller pins the house).
     private let hybridCompleted: @Sendable () -> Void
     /// A connection is open; `true` when it is a DAC2 one.
@@ -78,7 +86,7 @@ public actor AwaySession {
         handshakeTimeout: Double = AwayConnection.handshakeTimeoutSec,
         after: Task<Void, Never>? = nil,
         closed: @Sendable @escaping (AwayClosed) -> Void = { _ in },
-        pin: @Sendable @escaping () -> AwayPqPin? = { nil },
+        pin: @Sendable @escaping () throws -> AwayPqPin? = { nil },
         hybridCompleted: @Sendable @escaping () -> Void = {},
         opened: @Sendable @escaping (Bool) -> Void = { _ in }
     ) {
@@ -119,6 +127,10 @@ public actor AwaySession {
         let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after, pin, hybridCompleted, opened] () throws -> AwayConnection in
             await after?.value
             try Task.checkCancellation()
+            // The pin is read BEFORE anything is dialled, and a read that
+            // fails (a locked phone) ends the connect here: not as an
+            // unpinned house (which may be sent DAC1), and nothing is dialled.
+            let held = try pin()
             // The preface choice (1.6.0). Pinned: DAC2 only, never DAC1.
             // Not pinned: DAC2 first, and DAC1 ONLY when the stream closed
             // before message 2 (``AwayClosed/silent``, which the connection
@@ -136,7 +148,7 @@ public actor AwaySession {
                 return connection
             }
             #endif
-            let pinned = pin()?.speaks == true
+            let pinned = held?.speaks == true
             do {
                 let connection = try await Self.attempt(.hybrid, enrolment: enrolment, transport: transport, version: version,
                                                         clock: clock, timeout: handshakeTimeout,
@@ -476,6 +488,12 @@ enum AwayLog {
     static func setUpRefused(_ code: String) {
         let said = failure(code)
         logger.error("away chat: the enrolment answer was refused (\(said, privacy: .public)); nothing kept")
+    }
+
+    /// The pin record couldn't be read (a locked phone, any Keychain error but
+    /// "not found"): the house is neither pinned nor unpinned for now.
+    static func pinUnreadable() {
+        logger.error("away chat: the DAC2 pin couldn't be read (Keychain); nothing is dialled, accepted or written on it")
     }
 
     /// The pin couldn't be written (the Keychain refused): the next signed

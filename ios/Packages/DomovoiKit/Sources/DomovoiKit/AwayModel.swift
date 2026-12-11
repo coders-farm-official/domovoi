@@ -241,7 +241,13 @@ public final class AwayChatController {
             closed: { [weak self] why in
                 Task { @MainActor in self?.connectionClosed(why, server: server, token: token, keys: keys) }
             },
-            pin: { keys.pqPin(for: server) },
+            pin: {
+                switch keys.pinRead(for: server) {
+                case .unpinned: return nil
+                case .pinned(let pin): return pin
+                case .unavailable: throw AwayKeysUnavailable()
+                }
+            },
             hybridCompleted: { keys.pinHandshake(server: server) },
             opened: { [weak self] hybrid in
                 // A connection that really completed: DAC2 or DAC1.
@@ -445,7 +451,10 @@ public final class AwayModel {
         let at = server()
         _ = controller.pqTick; _ = pqTick; _ = keysTick
         guard keys.enrolment(for: at) != nil else { return nil }
-        let pinned = keys.pqPin(for: at)?.speaks == true
+        let read = keys.pinRead(for: at)
+        if read == .unavailable { return nil }
+        let pinned: Bool
+        if case .pinned(let pin) = read { pinned = pin.speaks } else { pinned = false }
         let link = keys.pqLink(for: at)
         return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken)
     }
@@ -712,7 +721,16 @@ public final class AwayModel {
         let unchecked = mine != nil && keysChecked != ServerCredentials.normalize(at)
         guard force || keys.needsRecheck(at) || unchecked else { return }
         do {
-            let s = try await api.status(mine: mine, pin: keys.pqPin(for: at))
+            // A pin that can't be read is unknown, never "none": no status
+            // check runs on it (a v1 document would pass an unpinned house).
+            // Asked again next time.
+            let held: AwayPqPin?
+            switch keys.pinRead(for: at) {
+            case .unpinned: held = nil
+            case .pinned(let pin): held = pin
+            case .unavailable: return
+            }
+            let s = try await api.status(mine: mine, pin: held)
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
             if let commitment = s.pqCommitment, let refused = keys.pinSeen(commitment: commitment, server: at) {
