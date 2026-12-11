@@ -409,12 +409,16 @@ def test_forged_count_is_refused_before_the_directory_is_read(tmp_path, no_zipfi
 
 def test_forged_zip64_record_is_refused_before_the_directory_is_read(tmp_path, no_zipfile):
     p = tmp_path / "bomb64.zip"
+    # Refused before the directory is read either way: as too many parts, or,
+    # on a Python whose zipfile checks the ZIP64 locator's offset (3.12.11+;
+    # this forged locator points at 0), as damaged. The real-figures case is
+    # test_a_zip64_record_behind_a_small_classic_record_is_what_is_checked.
     p.write_bytes(b"x" * 100 + _zip64_tail(50_000_000, 50_000_000 * 46))
-    with pytest.raises(safe.TooManyParts):
+    with pytest.raises(safe.Refused):
         safe.SafeZip(p, "zip", limits=safe.EXTRACT_LIMITS)
     assert files_archive._scan_locked(p) is None      # the folder listing too
     p.write_bytes(b"x" * 100 + _zip64_tail(10, 2 ** 60))
-    with pytest.raises(safe.TooManyParts):
+    with pytest.raises(safe.Refused):
         safe.precheck_zip(p)
 
 
