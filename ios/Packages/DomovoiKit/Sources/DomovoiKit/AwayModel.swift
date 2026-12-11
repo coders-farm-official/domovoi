@@ -241,7 +241,13 @@ public final class AwayChatController {
             closed: { [weak self] why in
                 Task { @MainActor in self?.connectionClosed(why, server: server, token: token, keys: keys) }
             },
-            pin: { keys.pqPin(for: server) },
+            pin: {
+                switch keys.pinRead(for: server) {
+                case .unpinned: return nil
+                case .pinned(let pin): return pin
+                case .unavailable: throw AwayKeysUnavailable()
+                }
+            },
             hybridCompleted: { keys.pinHandshake(server: server) },
             opened: { [weak self] hybrid in
                 // A connection that really completed: DAC2 or DAC1.
@@ -333,8 +339,10 @@ public final class AwayChatController {
         default:
             break
         }
-        if why == .dac2Unanswered { keys.markPinBroken(server: server); pqTick += 1 }
+        // Only the live session's far-side close breaks the pin: one from a
+        // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
+        if why == .dac2Unanswered { keys.markPinBroken(server: server); pqTick += 1 }
         hybridLink = false
         switch why {
         case .bye("revoked"), .bye("away_off"), .bye("shutting_down"), .silent, .dac2Unanswered:
@@ -445,12 +453,19 @@ public final class AwayModel {
         let at = server()
         _ = controller.pqTick; _ = pqTick; _ = keysTick
         guard keys.enrolment(for: at) != nil else { return nil }
-        let pinned = keys.pqPin(for: at)?.speaks == true
+        let read = keys.pinRead(for: at)
+        if read == .unavailable { return nil }
+        let pinned: Bool
+        if case .pinned(let pin) = read { pinned = pin.speaks } else { pinned = false }
         let link = keys.pqLink(for: at)
-        return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken)
+        return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken,
+                                           houseCheckFailed: link.houseCheckFailed)
     }
     /// Moves when the home check changes the pin's state.
     private var pqTick = 0
+    /// The house's version (Capabilities `serverVersion`), asked at the home
+    /// check. Nil: unknown. Set by the app once it has its shell.
+    public var serverVersion: @MainActor () -> String? = { nil }
     /// The offer right after pairing is up.
     public private(set) var offerUp = false
     /// The house's last answer to `GET /api/away/status`.
@@ -712,7 +727,16 @@ public final class AwayModel {
         let unchecked = mine != nil && keysChecked != ServerCredentials.normalize(at)
         guard force || keys.needsRecheck(at) || unchecked else { return }
         do {
-            let s = try await api.status(mine: mine, pin: keys.pqPin(for: at))
+            // A pin that can't be read is unknown, never "none": no status
+            // check runs on it (a v1 document would pass an unpinned house).
+            // Asked again next time.
+            let held: AwayPqPin?
+            switch keys.pinRead(for: at) {
+            case .unpinned: held = nil
+            case .pinned(let pin): held = pin
+            case .unavailable: return
+            }
+            let s = try await api.status(mine: mine, pin: held)
             guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
             status = s
             if let commitment = s.pqCommitment, let refused = keys.pinSeen(commitment: commitment, server: at) {
@@ -720,10 +744,18 @@ public final class AwayModel {
             }
             // A pinned house that now answers v1 or with another commitment
             // is broken; a verified v2 document on a broken one clears it.
-            if s.pqRefusal != nil {
-                keys.markPinBroken(server: at)
+            // From a house that is 1.6.0 or later, a signed v1 document means
+            // its own start-up DAC2 check failed (it signs v2 only once that
+            // passes): the card says so. Below 1.6.0 or with no known version
+            // the older wording stays.
+            let selfCheckFailed = AwayHouseVersion.atLeast160(serverVersion())
+            if let refusal = s.pqRefusal {
+                keys.markPinBroken(server: at, cause: refusal == .downgrade
+                                   ? .homeV1Document(houseCheckFailed: selfCheckFailed) : .homeCommitmentChanged)
             } else if s.pqCommitment != nil {
                 keys.clearPinBroken(server: at)
+            } else if s.signedV1, selfCheckFailed {
+                keys.markHouseCheckFailed(server: at)
             }
             pqTick += 1
             keys.clearRecheck()

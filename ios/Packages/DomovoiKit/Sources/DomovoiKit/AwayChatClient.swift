@@ -42,6 +42,25 @@ public struct AwaySendStart: Sendable {
     }
 }
 
+/// The away keys couldn't be read right now (a locked phone or any other
+/// Keychain error but "not found"). A connect that meets it dials nothing and
+/// fails as "can't reach the house right now": never as an unpinned house, a
+/// DAC1 fallback or a pin break.
+public struct AwayKeysUnavailable: Error, Equatable, Sendable {
+    public init() {}
+}
+
+/// Whether this session's own side ended things (``AwaySession/stop()``).
+/// Set before anything is stopped, so a close that follows is never taken for
+/// the house hanging up. A flag, not error text.
+final class AwayOwnClose: @unchecked Sendable {
+    // @unchecked: `flag` is behind `lock`.
+    private let lock = NSLock()
+    private var flag = false
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return flag }
+    func set() { lock.lock(); flag = true; lock.unlock() }
+}
+
 /// Keeps one connection to the house open while it is wanted, opening a
 /// fresh one when the last one ended (an idle close, a replaced one, a
 /// dropped stream). The controller decides when it may run at all.
@@ -54,7 +73,8 @@ public actor AwaySession {
     private let handshakeTimeout: Double
     private let closedSink: @Sendable (AwayClosed) -> Void
     /// What this phone has pinned about the house's DAC2, read at each connect.
-    private let pin: @Sendable () -> AwayPqPin?
+    private let pin: @Sendable () throws -> AwayPqPin?
+    private let ownClose = AwayOwnClose()
     /// A DAC2 handshake completed (the caller pins the house).
     private let hybridCompleted: @Sendable () -> Void
     /// A connection is open; `true` when it is a DAC2 one.
@@ -78,7 +98,7 @@ public actor AwaySession {
         handshakeTimeout: Double = AwayConnection.handshakeTimeoutSec,
         after: Task<Void, Never>? = nil,
         closed: @Sendable @escaping (AwayClosed) -> Void = { _ in },
-        pin: @Sendable @escaping () -> AwayPqPin? = { nil },
+        pin: @Sendable @escaping () throws -> AwayPqPin? = { nil },
         hybridCompleted: @Sendable @escaping () -> Void = {},
         opened: @Sendable @escaping (Bool) -> Void = { _ in }
     ) {
@@ -116,9 +136,13 @@ public actor AwaySession {
             if stopped { throw AwayClosed.closedHere }
             return connection
         }
-        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after, pin, hybridCompleted, opened] () throws -> AwayConnection in
+        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after, pin, hybridCompleted, opened, ownClose] () throws -> AwayConnection in
             await after?.value
             try Task.checkCancellation()
+            // The pin is read BEFORE anything is dialled, and a read that
+            // fails (a locked phone) ends the connect here: not as an
+            // unpinned house (which may be sent DAC1), and nothing is dialled.
+            let held = try pin()
             // The preface choice (1.6.0). Pinned: DAC2 only, never DAC1.
             // Not pinned: DAC2 first, and DAC1 ONLY when the stream closed
             // before message 2 (``AwayClosed/silent``, which the connection
@@ -131,16 +155,17 @@ public actor AwaySession {
             if AwayPrefaceTestPolicy.classicOnly {
                 let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport,
                                                         version: version, clock: clock, timeout: handshakeTimeout,
-                                                        closedSink: closedSink, silentIs: nil)
+                                                        closedSink: closedSink, silentIs: nil, ownClose: ownClose)
                 opened(false)
                 return connection
             }
             #endif
-            let pinned = pin()?.speaks == true
+            let pinned = held?.speaks == true
             do {
                 let connection = try await Self.attempt(.hybrid, enrolment: enrolment, transport: transport, version: version,
                                                         clock: clock, timeout: handshakeTimeout,
-                                                        closedSink: closedSink, silentIs: pinned ? .dac2Unanswered : nil)
+                                                        closedSink: closedSink, silentIs: pinned ? .dac2Unanswered : nil,
+                                                        ownClose: ownClose)
                 hybridCompleted()
                 opened(true)
                 return connection
@@ -155,7 +180,7 @@ public actor AwaySession {
             try Task.checkCancellation()
             let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport, version: version,
                                                     clock: clock, timeout: handshakeTimeout,
-                                                    closedSink: closedSink, silentIs: nil)
+                                                    closedSink: closedSink, silentIs: nil, ownClose: ownClose)
             opened(false)
             return connection
         }
@@ -179,7 +204,7 @@ public actor AwaySession {
     private static func attempt(
         _ preface: AwayPreface, enrolment: AwayEnrolment, transport: any AwayTransport, version: String,
         clock: AwayClock, timeout: Double, closedSink: @Sendable @escaping (AwayClosed) -> Void,
-        silentIs: AwayClosed?
+        silentIs: AwayClosed?, ownClose: AwayOwnClose
     ) async throws -> AwayConnection {
         let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
         let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
@@ -187,6 +212,11 @@ public actor AwaySession {
                                         preface: preface)
         let mayFallBack = preface == .hybrid && silentIs == nil
         await connection.onClose { why in
+            // Our own stop or a cancelled dial is never the house hanging
+            // up: not silence, not an unanswered DAC2.
+            if ownClose.isSet || Task.isCancelled {
+                if why == .silent || why == .dac2Unanswered { return }
+            }
             if why == .silent, preface == .hybrid {
                 if mayFallBack { return }
                 if let silentIs { closedSink(silentIs); return }
@@ -196,6 +226,9 @@ public actor AwaySession {
         do {
             _ = try await connection.open(timeout: timeout)
         } catch AwayClosed.silent where preface == .hybrid {
+            // Ended by us (a stop, a cancelled or overtaken dial): the house
+            // didn't close on DAC2, so no DAC1 and no unanswered-DAC2.
+            if ownClose.isSet || Task.isCancelled { throw AwayClosed.closedHere }
             if let silentIs { throw silentIs }
             throw AwayClosed.silent
         }
@@ -231,6 +264,7 @@ public actor AwaySession {
     /// ``AwayConnection/close()`` doesn't wait long for one either.
     public func stop() async {
         stopped = true
+        ownClose.set()
         let pending = opening
         pending?.cancel()
         let open = current
@@ -476,6 +510,12 @@ enum AwayLog {
     static func setUpRefused(_ code: String) {
         let said = failure(code)
         logger.error("away chat: the enrolment answer was refused (\(said, privacy: .public)); nothing kept")
+    }
+
+    /// The pin record couldn't be read (a locked phone, any Keychain error but
+    /// "not found"): the house is neither pinned nor unpinned for now.
+    static func pinUnreadable() {
+        logger.error("away chat: the DAC2 pin couldn't be read (Keychain); nothing is dialled, accepted or written on it")
     }
 
     /// The pin couldn't be written (the Keychain refused): the next signed
