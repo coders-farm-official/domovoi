@@ -60,9 +60,11 @@ PQ_VERSION = 1
 #: The first app version of each platform that speaks DAC2 (the two apps'
 #: versions are independent). A DAC1 hello from a version at or above it
 #: is a forced fallback: the house pins that phone and closes before
-#: message 2 (PQ-HYBRID 5.3, H1). None until that app release exists:
-#: TODO(Mac session): set each to the release that ships DAC2.
-DAC2_FIRST_VERSION: dict[str, str | None] = {"android": None, "iphone": None}
+#: message 2 (PQ-HYBRID 5.3, H1). Android 1.6.0 is the first Android
+#: release with DAC2; the iPhone app's first store release, 1.0.0, ships
+#: with it (its version numbers are its own). A 1.0.0 iPhone test build
+#: from before DAC2 is refused away until the release replaces it.
+DAC2_FIRST_VERSION: dict[str, str | None] = {"android": "1.6.0", "iphone": "1.0.0"}
 
 TAGLEN = 16
 MAX_FRAME = 65535

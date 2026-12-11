@@ -1121,11 +1121,20 @@ def test_phone_hello_proto_2_only_on_dac2() -> None:
 
 def test_speaks_dac2_by_version(monkeypatch) -> None:
     hello = wire.PhoneHello(1, "iphone", "1.2.0")
-    assert not wire.speaks_dac2(hello)  # no floor yet: never
+    monkeypatch.setitem(wire.DAC2_FIRST_VERSION, "iphone", None)
+    assert not wire.speaks_dac2(hello)  # no floor: never
     monkeypatch.setitem(wire.DAC2_FIRST_VERSION, "iphone", "1.1.0")
     assert wire.speaks_dac2(hello)
     assert not wire.speaks_dac2(wire.PhoneHello(1, "iphone", "1.0.9"))
     assert not wire.speaks_dac2(wire.PhoneHello(1, "iphone", "garbage"))
+
+
+def test_first_dac2_versions_are_the_shipping_releases() -> None:
+    # Android 1.6.0 and the iPhone's first store release (1.0.0, its own numbering).
+    assert wire.DAC2_FIRST_VERSION == {"android": "1.6.0", "iphone": "1.0.0"}
+    assert wire.speaks_dac2(wire.PhoneHello(1, "android", "1.6.0"))
+    assert not wire.speaks_dac2(wire.PhoneHello(1, "android", "1.5.0"))
+    assert wire.speaks_dac2(wire.PhoneHello(1, "iphone", "1.0.0"))
 
 
 # ─── signed away documents v2 ─────────────────────────────────────────────
