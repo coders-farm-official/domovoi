@@ -76,6 +76,23 @@ async def _listed(tmp_path) -> dict:
 # ─── enrolling ───────────────────────────────────────────────────────────
 
 
+async def test_a_v2_enrolment_says_proto_2_at_the_top_too(away_db, told, tmp_path, monkeypatch) -> None:
+    """The phones require each top-level field to equal the signed
+    document's: a house that signs a v2 (DAC2) document answers proto 2
+    at the top level as well (Mac report mac-0225)."""
+    from domovoi import server_identity
+    from web.backend.api import away as away_api
+
+    monkeypatch.setitem(away_api._CORE, "pq", True)
+    monkeypatch.setattr(server_identity, "pq_id_commitment", lambda *_a, **_k: "Y29tbWl0")
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        out = await enroll(c, p)
+        assert out["signed"]["doc"]["proto"] == 2
+        assert out["proto"] == 2
+
+
 async def test_enrolling_answers_the_onion_and_the_house_key(away_db, told, tmp_path) -> None:
     async with web_client() as c:
         base, _, _ = await claimed(c)

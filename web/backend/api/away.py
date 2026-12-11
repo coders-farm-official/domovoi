@@ -213,6 +213,19 @@ def _signed(identity: server_identity.ServerIdentity, kind: str, device_id: str,
     return identity.signed_away(doc)
 
 
+def _signed_proto(signed: dict[str, Any]) -> int:
+    """The ``proto`` inside a signed envelope's document (1, or 2 for a v2
+    document), so the top-level answer can never disagree with it."""
+    import json as _json
+
+    doc = signed.get("doc")
+    if isinstance(doc, str):
+        doc = _json.loads(doc)
+    if isinstance(doc, dict) and isinstance(doc.get("proto"), int):
+        return int(doc["proto"])
+    return wire.PROTO
+
+
 @router.post(
     "/enroll",
     # The device tier without the pre-setup grace: no remote surface opens
@@ -284,15 +297,18 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
     state, left = await core_state(device_id)
     onion = away_keys.onion_address(seed)
     house_pub = away_keys.b64url(away_keys.noise_public(house_key))
+    signed = _signed(identity, server_identity.AWAY_ENROLL_KIND, device_id, stored, onion, house_pub,
+                     body.challenge)
     return {
         "onion": onion,
         "port": PORT,
         "house_noise_pub": house_pub,
-        "proto": wire.PROTO,
+        # The same protocol the signed document says (2 for a v2 document):
+        # the phones require every top-level field to match it.
+        "proto": _signed_proto(signed),
         "state": state if state in ("ready", "publishing") else "starting",
         "seconds_left": left if state == "publishing" else None,
-        "signed": _signed(identity, server_identity.AWAY_ENROLL_KIND, device_id, stored, onion, house_pub,
-                          body.challenge),
+        "signed": signed,
     }
 
 

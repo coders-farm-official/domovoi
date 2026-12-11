@@ -61,6 +61,15 @@ NEW_KEY_BUTTON = "Make a new key"
 PHONE_PROTECTED_LINE = "Chat from away is future-proof on this phone."
 PHONE_NEEDS_UPDATE = "This phone needs an app update for future-proof protection."
 
+# The phone's own away chat card (Settings). The apps carry these words
+# themselves (a phone away may not reach the house to ask); they are kept
+# here so the house, the docs and both apps say the same thing.
+PHONE_CARD_PROTECTED = "Chat from away is future-proof."
+PHONE_CARD_HOUSE_OLDER = ("Your house needs a Domovoi update for future-proof chat from away. "
+                          "Chat still works and is still encrypted.")
+PHONE_CARD_PIN_BROKEN = ("Your house used to have future-proof protection and now doesn't. "
+                         "Connect on your home Wi-Fi to check it.")
+
 
 def explainer() -> dict[str, object]:
     return {"link": EXPLAINER_LINK, "title": EXPLAINER_TITLE, "paragraphs": list(EXPLAINER)}

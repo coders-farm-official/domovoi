@@ -175,8 +175,24 @@ house -> frame(IK msg 2)   payload: HOUSE_HELLO (proto u16 = 2, max_picture u32)
   `"pq": 1` and `"pq_id_commitment"` (base64 of SHA-256 of an ML-DSA-65 public key bound to the
   server identity, kept beside `server-identity.json`) and are signed under
   `domovoi-away-enroll-v2` / `domovoi-away-status-v2`. Stripping those fields breaks the
-  signature; a v1 document (its own `-v1` context) can't carry them. The phone pins "this house
-  speaks DAC2" and the commitment from a verified v2 document; re-pairing at home resets it.
+  signature; a v1 document (its own `-v1` context) can't carry them. A v2 document's `proto` is
+  2 (a v1 document's is 1), and the enrolment answer's top-level `proto` always equals the signed
+  document's: the phones refuse an answer whose top-level fields differ from it. The phone pins
+  "this house speaks DAC2" and the commitment from a verified v2 document, or when a `DAC2`
+  handshake completes (the house's static key was already authenticated in it); re-pairing at
+  home resets the pin.
+- **Phone fallback (not pinned yet).** A phone that hasn't pinned tries `DAC2` first and falls
+  back to `DAC1` only when the house closed the stream before message 2. A connection reset
+  before message 2 counts as closed (a 1.5 house closing on the unknown preface can reset). A
+  timeout, a bad message 2, or one of the wrong size is a failure, never a fallback. A pinned
+  phone never falls back.
+- **What the phone says** (words in `domovoi/friend_houses/pq_labels.py`, `PHONE_CARD_*`).
+  Connected with `DAC2`: future-proof. Not pinned and the house answered only `DAC1`: the house
+  needs a Domovoi update. Pinned, with proof the house went back (a verified v1 document from
+  it, a changed commitment, or the house closing `DAC2` before message 2): the house used to have
+  future-proof protection, connect at home to check; this asserts nothing about why. A pinned
+  house that simply can't be reached while the phone is away (that can't be told apart from chat
+  being off or the phone removed): only that it can't reach the house.
 
 ## Keys a house keeps
 
