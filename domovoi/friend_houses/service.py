@@ -539,11 +539,15 @@ async def _reconcile() -> None:
         if enabled:
             peers, invites = await _inputs()
         away_on, phones = await _away_inputs()
-    w = tc.wanted(enabled=enabled, internet_policy=policy, friends=len(peers),
-                  open_invites=len(invites), away_on=away_on, away_phones=len(phones))
+    # Only houses with an authorized-client key count toward the main onion;
+    # a pending goodbye is outbound only and never does (R8-FHCORE-1).
+    n_friends = sum(1 for p in peers if not p.outbound_only)
+    w = tc.wanted(enabled=enabled, internet_policy=policy, friends=n_friends,
+                  open_invites=len(invites), away_on=away_on, away_phones=len(phones),
+                  outbound_only=len(peers) - n_friends)
     before = _STATE["applied"]
     action = tc.plan_change(before, w)
-    fh_wanted = w.main_onion or w.pairing_onion
+    fh_wanted = w.main_onion or w.pairing_onion or w.outbound
     if not w.run:
         # Off, "never", or nothing to do: a crash loop seen before is over.
         _TOR_WATCH.update(crashes=[], gave_up=False)
@@ -581,7 +585,7 @@ async def _reconcile() -> None:
         _STATE["reload_owed"] = False
         _STATE.update(applied=w, onion=None, pairing=None, was_on=False,
                       status="off" if not enabled else "stopped",
-                      detail=None if not enabled else _why_stopped(policy, len(peers)))
+                      detail=None if not enabled else _why_stopped(policy, n_friends))
         _away_down()
         _AWAY["phones"] = ()
         return
@@ -622,7 +626,15 @@ async def _reconcile() -> None:
     await write_listener_files()
     # The client keys first, then the torrc that names the onions: a write
     # that fails leaves Tor's config as it was (review L2).
-    _sync_key_files(folder, peers)
+    # The main onion is the same, the other way round: with it wanted, the
+    # keys go first; with it going or absent (the last friend removed, a
+    # goodbye still pending), the torrc without it goes first, so a failure
+    # in between never leaves a torrc naming hs-main over an empty client
+    # folder (open, S1; R8-FHCORE-1).
+    if w.main_onion:
+        _sync_key_files(folder, peers)
+        if not folder.authorized():
+            raise RuntimeError("no friend's Tor key is on disk; the main onion isn't configured")
     if w.away_onion:
         _sync_phone_files(folder, phones)
         if not folder.phones_authorized():
@@ -636,6 +648,8 @@ async def _reconcile() -> None:
         # Tor restarting by itself would serve open (review R7-AWAY-4).
         folder.write_torrc(w)
         _sync_phone_files(folder, [])
+    if not w.main_onion:
+        _sync_key_files(folder, peers)
     _AWAY["phones"] = _away_fingerprint(away_on, phones)
     digest = folder.config_digest()
 
@@ -734,7 +748,7 @@ async def _reconcile() -> None:
         _STATE.update(status="on", detail=None, was_on=onion is not None)
     else:
         _STATE.update(status="stopped" if enabled else "off",
-                      detail=_why_stopped(policy, len(peers)) if enabled else None, was_on=False)
+                      detail=_why_stopped(policy, n_friends) if enabled else None, was_on=False)
     if came_online:
         from domovoi.friend_houses import messages
 

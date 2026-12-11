@@ -174,6 +174,74 @@ async def test_revoking_consent_ends_a_live_attempt(house) -> None:
     assert frame.type is dw.Type.CANCEL
 
 
+async def _live_with(friend_id: str, n: int, purpose=dw.Purpose.TEST, initiator=True) -> "ds._Live":
+    f = await ds.friend(friend_id=friend_id)
+    live = ds._Live(dr.Attempt(bytes([n]) * 16, friend_id, initiator=initiator, purpose=purpose), f)
+    ds._LIVE[live.attempt.attempt_id] = live
+    return live
+
+
+@pytest.mark.parametrize("change,reason", [({"consent": False}, dw.Reason.NO_CONSENT),
+                                           ({"enabled": False}, dw.Reason.OFF_FOR_FRIEND)])
+async def test_r8_withdrawing_cancels_the_helpers_link_at_once(house, change, reason) -> None:
+    await _turn_on()
+    send = await _live_with("fthem", 7, initiator=True)
+    receive = await _live_with("fthem", 8, initiator=False)
+    await ds.set_friend("fthem", by="admin", **change)
+    for live in (send, receive):
+        assert live.cancelled is reason
+    cancelled = {kw["attempt"] for op, kw in house.helper.calls if op == "cancel"}
+    assert cancelled == {(b"\x07" * 16).hex(), (b"\x08" * 16).hex()}
+
+
+async def test_r8_a_different_friends_link_is_left_alone(house, tmp_path) -> None:
+    await _turn_on()
+    other = fid.create(tmp_path / "other.json")
+    async with ds._db() as s:
+        await store.insert_friend(
+            s, id="fother", house_key=other.house_key, session_key=other.session_key, onion_key=b"\x06" * 32,
+            statement=other.address_statement(b"\x06" * 32, 100).to_bytes(), statement_at=100,
+            reach_public=b"\x03" * 32, reach_private=b"\x04" * 32, local_name="The Joneses", code="5678",
+            added_by="t")
+        await s.execute(text("UPDATE friend_houses_friends SET state = 'active', peer_proto = 3"))
+    mine = await _live_with("fthem", 7)
+    theirs = await _live_with("fother", 9)
+    await ds.set_friend("fthem", consent=False, by="admin")
+    assert mine.cancelled is dw.Reason.NO_CONSENT and theirs.cancelled is None
+    assert [kw["attempt"] for op, kw in house.helper.calls if op == "cancel"] == [(b"\x07" * 16).hex()]
+    # Switching something on, or nothing at all, ends nothing.
+    await ds.set_friend("fother", enabled=True, by="admin")
+    assert theirs.cancelled is None
+
+
+async def test_r8_ending_a_friendship_ends_its_live_links(house, monkeypatch) -> None:
+    """Removing or blocking a friend both go through forget_friend: their
+    live links end at once and the helper is told to drop them."""
+    await _turn_on()
+    spawned: list = []
+    monkeypatch.setattr(ds, "_spawn", lambda coro, name: spawned.append((name, coro)))
+    send = await _live_with("fthem", 7, initiator=True)
+    receive = await _live_with("fthem", 8, initiator=False)
+    ds.forget_friend("fthem")
+    assert send.cancelled is dw.Reason.CANCELLED and receive.cancelled is dw.Reason.CANCELLED
+    (name, coro), = [(n, c) for n, c in spawned if n == "fh-direct-end-friend"]
+    await coro
+    cancelled = {kw["attempt"] for op, kw in house.helper.calls if op == "cancel"}
+    assert cancelled == {(b"\x07" * 16).hex(), (b"\x08" * 16).hex()}
+
+
+async def test_r8_a_helper_that_is_down_does_not_stop_the_cancel(house) -> None:
+    await _turn_on()
+
+    def down(kw):
+        raise ds.HelperDown("gone")
+
+    house.helper.script["cancel"] = down
+    live = await _live_with("fthem", 7)
+    await ds.set_friend("fthem", enabled=False, by="admin")
+    assert live.cancelled is dw.Reason.OFF_FOR_FRIEND
+
+
 async def test_the_page_view(house, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(drt, "installed", lambda: True)
     await _turn_on()

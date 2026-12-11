@@ -119,6 +119,16 @@ async def delete_friend(s: AsyncSession, friend_id: str) -> bool:
     await s.execute(text(
         "UPDATE friend_houses_spaces SET state = 'left', local_list_id = NULL "
         "WHERE house_key = :h AND state = 'active'"), {"h": house})
+    # What its albums left here goes too: the applied changes kept for
+    # spotting repeats, and the "removed" markers for photos that never
+    # came (the spaces are left now and refuse any further batch).
+    await s.execute(text(
+        "DELETE FROM friend_houses_space_ops o USING friend_houses_spaces sp "
+        "WHERE sp.id = o.space_id AND sp.house_key = :h AND sp.kind = 'album' AND o.direction = 'in'"),
+        {"h": house})
+    await s.execute(text(
+        "DELETE FROM friend_shared_photos WHERE direction = 'in' AND house_key = :h AND state = 'removed' "
+        "AND item_id IS NULL"), {"h": house})
     # A list it offered and nobody accepted yet goes with it.
     await s.execute(text(
         "DELETE FROM friend_houses_spaces WHERE house_key = :h AND state = 'invited'"),

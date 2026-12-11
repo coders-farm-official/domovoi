@@ -725,3 +725,68 @@ async def test_r24_a_crash_loop_stops_the_restarts_and_says_so(house, monkeypatc
     house.enable()
     await svc.reconcile()
     assert house.docker.calls.count("start") == starts + 1 and svc.status()["status"] == "on"
+
+
+def _bye_peer(n: int) -> svc._Peer:
+    """A removed house whose goodbye is still pending: outbound only."""
+    return svc._Peer(f"bye{n:024x}", b"", bytes([n]) * 32, bytes(range(32)), bytes([n + 2]) * 32,
+                     bytes([n + 3]) * 32, False, outbound_only=True)
+
+
+def _with_pending(monkeypatch, house, *pending) -> None:
+    async def inputs():
+        peers = [svc._Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key,
+                           f.house_key, False) for f in house.friends]
+        return peers + list(pending), {}
+
+    monkeypatch.setattr(svc, "_inputs", inputs)
+
+
+@linux_only
+async def test_r8_last_friend_removed_with_a_goodbye_pending_leaves_no_main_onion(house, monkeypatch) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    tor = house.root / "friend-houses" / "tor" / "data"
+    assert "HiddenServiceDir" in (tor / "torrc").read_text()
+    house.friends.clear()
+    _with_pending(monkeypatch, house, _bye_peer(1))
+    await svc.reconcile()
+    torrc = (tor / "torrc").read_text()
+    assert "HiddenService" not in torrc
+    assert not (tor / "hs-main" / "authorized_clients" / "f1.auth").exists()
+    # Tor still runs, outbound, for the notice.
+    assert svc.tor_wanted() and svc.status()["status"] == "on"
+    assert house.docker.calls[-1] == "restart"
+    assert (tor / "clientauth" / ("bye" + f"{1:024x}" + ".auth_private")).exists()
+    assert svc._STATE["onion"] is None
+
+
+@linux_only
+async def test_r8_one_friend_plus_a_pending_goodbye_keeps_the_main_onion(house, monkeypatch) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    _with_pending(monkeypatch, house, _bye_peer(2))
+    await svc.reconcile()
+    tor = house.root / "friend-houses" / "tor" / "data"
+    assert "hs-main" in (tor / "torrc").read_text()
+    assert (tor / "hs-main" / "authorized_clients" / "f1.auth").exists()
+    assert not any("bye" in p.name for p in (tor / "hs-main" / "authorized_clients").iterdir())
+
+
+@linux_only
+async def test_r8_only_a_pending_goodbye_runs_tor_without_any_onion(house, monkeypatch) -> None:
+    house.enable()
+    _with_pending(monkeypatch, house, _bye_peer(3))
+    await svc.reconcile()
+    tor = house.root / "friend-houses" / "tor" / "data"
+    assert "HiddenService" not in (tor / "torrc").read_text()
+    assert svc.tor_wanted()
+    w = tc.wanted(enabled=True, internet_policy="always", friends=0, open_invites=0, outbound_only=1)
+    assert w.run and not w.main_onion and w.outbound
+    # Off or "never": nothing runs, whatever is pending.
+    assert not tc.wanted(enabled=False, internet_policy="always", friends=0, open_invites=0,
+                         outbound_only=1).run
+    assert not tc.wanted(enabled=True, internet_policy="never", friends=0, open_invites=0,
+                         outbound_only=1).run
+    assert svc._why_stopped("always", 0).startswith("No friends")

@@ -38,6 +38,11 @@ from domovoi.friend_houses import spaces as sp
 log = logging.getLogger("domovoi.friend_houses.shares")
 
 MAX_ALBUMS_OFFERED_PER_FRIEND = 10
+# What a friend can make this house store per album, as for shared lists
+# (shared_lists.py: MAX_WAITING_OPS, MAX_ITEMS_KEPT, OPS_KEPT; R8-FHCORE-2).
+MAX_INVITED_OPS = 20      # an offered album keeps only what shows the invite: its share and title changes
+MAX_PHOTOS_KEPT = 5_000   # "removed" markers an album remembers for photos that haven't arrived yet
+OPS_KEPT = 2_000          # applied changes from a friend kept for spotting repeats
 
 
 def _db():
@@ -318,7 +323,17 @@ async def on_batch(friend: Any, batch: sp.Batch) -> bool:
         if state == "left":
             return True
         album = sp.Album(origin=friend.house_key if origin == "them" else b"\x00" * 32)
+        stored = 0
+        if state == "invited":
+            stored = (await s.execute(text(
+                "SELECT count(*) FROM friend_houses_space_ops WHERE space_id = :s"),
+                {"s": batch.space_id})).scalar_one()
         for op in batch.ops:
+            if state == "invited" and op.op != "leave":
+                # Nobody here accepted it: keep only what shows the invite,
+                # and only so many (a list's offer is capped the same way).
+                if op.op not in ("share", "title") or stored >= MAX_INVITED_OPS:
+                    continue
             if not sp.clock_allowed(int(clock), op.lamport):
                 continue
             dup = (await s.execute(text(
@@ -337,6 +352,7 @@ async def on_batch(friend: Any, batch: sp.Batch) -> bool:
                 "value, state) VALUES (:s, 'in', :a, :o, :l, :op, :u, :v, 'applied') ON CONFLICT DO NOTHING"),
                 {"s": batch.space_id, "a": friend.house_key, "o": op.op_id, "l": op.lamport, "op": op.op,
                  "u": None if op.item_uid == sp.NO_ITEM else op.item_uid, "v": op.value[:200]})
+            stored += 1
             clock = sp.next_clock(int(clock), op.lamport)
             if op.op == "leave":
                 await s.execute(text(
@@ -354,7 +370,19 @@ async def on_batch(friend: Any, batch: sp.Batch) -> bool:
         if state != "left":
             await s.execute(text("UPDATE friend_houses_spaces SET clock = :c WHERE id = :i"),
                             {"c": clock, "i": batch.space_id})
+        if state == "active":
+            await _prune_ops(s, batch.space_id)
     return True
+
+
+async def _prune_ops(s: Any, space_id: bytes) -> None:
+    """Keep the newest :data:`OPS_KEPT` applied changes from a friend (for
+    spotting a batch sent twice), counted by rows."""
+    await s.execute(text(
+        "DELETE FROM friend_houses_space_ops WHERE space_id = :s AND direction = 'in' "
+        "AND state = 'applied' AND id NOT IN (SELECT id FROM friend_houses_space_ops "
+        "WHERE space_id = :s AND direction = 'in' AND state = 'applied' "
+        "ORDER BY lamport DESC, id DESC LIMIT :k)"), {"s": space_id, "k": OPS_KEPT})
 
 
 async def _remove_received(s: Any, space_id: bytes, friend: Any, photo_id: bytes, album_id: int | None) -> None:
@@ -365,7 +393,20 @@ async def _remove_received(s: Any, space_id: bytes, friend: Any, photo_id: bytes
         "SELECT id, item_id FROM friend_shared_photos WHERE direction = 'in' AND house_key = :h AND space_id = :sp "
         "AND photo_id = :p"), {"h": friend.house_key, "sp": space_id, "p": photo_id})).first()
     if row is None:
-        # Not here yet: remembered as removed, so a late arrival is dropped.
+        # Not here yet: remembered as removed, so a late arrival is dropped,
+        # but only for a photo this friend announced with an "add" (a remove
+        # for an id never announced stores nothing) and only so many.
+        announced = (await s.execute(text(
+            "SELECT 1 FROM friend_houses_space_ops WHERE space_id = :sp AND direction = 'in' "
+            "AND author = :a AND op = 'add' AND item_uid = :p LIMIT 1"),
+            {"sp": space_id, "a": friend.house_key, "p": photo_id})).first()
+        if announced is None:
+            return
+        kept = (await s.execute(text(
+            "SELECT count(*) FROM friend_shared_photos WHERE direction = 'in' AND space_id = :sp"),
+            {"sp": space_id})).scalar_one()
+        if kept >= MAX_PHOTOS_KEPT:
+            return
         await s.execute(text(
             "INSERT INTO friend_shared_photos (direction, house_key, friend_id, friend_name, space_id, photo_id, state) "
             "VALUES ('in', :h, :f, :n, :sp, :p, 'removed') ON CONFLICT DO NOTHING"),
