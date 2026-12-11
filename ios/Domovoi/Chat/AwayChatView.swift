@@ -131,15 +131,6 @@ struct AwayChatView: View {
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.fgMuted.opacity(0.16)))
                     .accessibilityLabel(AwayStrings.markerLabel)
-                // Only while the open connection really is a DAC2 one.
-                if controller.hybridLink {
-                    Text(AwayStrings.quantumSafe)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.fgMuted.opacity(0.16)))
-                        .accessibilityLabel(AwayStrings.quantumSafeLabel)
-                }
                 Spacer(minLength: 0)
             }
             if controller.phase == .gettingReady, controller.readyBy != nil {

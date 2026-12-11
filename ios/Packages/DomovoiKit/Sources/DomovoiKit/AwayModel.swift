@@ -52,10 +52,11 @@ public final class AwayChatController {
     /// Moves whenever ``link`` does, for a view to watch.
     public private(set) var linkEpoch = 0
 
-    /// The open connection is a DAC2 one (hybrid keys). Drives the
-    /// quantum-safe label: shown only while this is true, hidden otherwise
-    /// (never a negative label).
+    /// The open connection is a DAC2 one (hybrid keys).
     public private(set) var hybridLink = false
+    /// Moves when what the last connection used (or a broken pin) is
+    /// recorded, so the settings card re-reads ``AwayModel/futureProofLine``.
+    public private(set) var pqTick = 0
 
     public private(set) var chatOpen = false
     public private(set) var atHome = true
@@ -177,6 +178,7 @@ public final class AwayChatController {
 
     /// The keys came or went (turned off, wiped, set up again).
     public func keysChanged() {
+        pqTick += 1
         if session != nil {
             stopNow()
         } else if keys.enrolment == nil {
@@ -242,7 +244,10 @@ public final class AwayChatController {
             pin: { keys.pqPin(for: server) },
             hybridCompleted: { keys.pinHandshake(server: server) },
             opened: { [weak self] hybrid in
+                // A connection that really completed: DAC2 or DAC1.
+                keys.recordConnection(server: server, dac2: hybrid)
                 Task { @MainActor in
+                    self?.pqTick += 1
                     guard let self, self.sessionToken == token else { return }
                     self.hybridLink = hybrid
                 }
@@ -299,6 +304,7 @@ public final class AwayChatController {
                     return
                 }
                 if error as? AwayClosed == .silent || error as? AwayClosed == .dac2Unanswered { keys.markRecheck(server) }
+                if error as? AwayClosed == .dac2Unanswered { keys.markPinBroken(server: server); self.pqTick += 1 }
                 self.phase = .failed(awayFailureLine(error))
             }
         }
@@ -327,6 +333,7 @@ public final class AwayChatController {
         default:
             break
         }
+        if why == .dac2Unanswered { keys.markPinBroken(server: server); pqTick += 1 }
         guard sessionToken == token, session != nil else { return }
         hybridLink = false
         switch why {
@@ -432,6 +439,18 @@ public final class AwayModel {
     public var shownLine: String? {
         AwayStrings.withCountdown(line, secondsLeft: controller.secondsLeft)
     }
+    /// The settings card's DAC2 line (``AwayStrings/futureProofLine``), or
+    /// nil: nothing known yet. Only for a phone that has this house's keys.
+    public var futureProofLine: String? {
+        let at = server()
+        _ = controller.pqTick; _ = pqTick; _ = keysTick
+        guard keys.enrolment(for: at) != nil else { return nil }
+        let pinned = keys.pqPin(for: at)?.speaks == true
+        let link = keys.pqLink(for: at)
+        return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken)
+    }
+    /// Moves when the home check changes the pin's state.
+    private var pqTick = 0
     /// The offer right after pairing is up.
     public private(set) var offerUp = false
     /// The house's last answer to `GET /api/away/status`.
@@ -699,6 +718,14 @@ public final class AwayModel {
             if let commitment = s.pqCommitment, let refused = keys.pinSeen(commitment: commitment, server: at) {
                 AwayLog.statusNotChecked(refused.rawValue)
             }
+            // A pinned house that now answers v1 or with another commitment
+            // is broken; a verified v2 document on a broken one clears it.
+            if s.pqRefusal != nil {
+                keys.markPinBroken(server: at)
+            } else if s.pqCommitment != nil {
+                keys.clearPinBroken(server: at)
+            }
+            pqTick += 1
             keys.clearRecheck()
             if s.enrolled {
                 keys.noteState(s.state, server: at)
@@ -773,10 +800,9 @@ public final class AwayModel {
         case "away_off": return AwayStrings.awayOff
         case "internet_off": return AwayStrings.internetOff
         default:
-            // A house pinned as speaking DAC2 that now answers like an old
-            // one: said plainly, with no way around it.
-            if s.pqRefusal == .downgrade { return AwayStrings.houseNeedsUpdate }
-            if s.pqRefusal == .commitmentChanged { return AwayStrings.houseKeyChanged }
+            // A pinned house that now answers like an old one, or with
+            // another commitment, is said by ``futureProofLine`` (no way
+            // around it), not here.
             if !s.enrolled {
                 if maybeLapsed { return AwayStrings.mayNotBeSetUp }
                 return lapsed ? AwayStrings.notSetUpAnyMore : nil

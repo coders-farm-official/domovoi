@@ -337,7 +337,7 @@ final class AwayHybridConnectionTests: XCTestCase {
         XCTAssertEqual(transport.opens, 1)
         let prefaces = await house.prefaces
         XCTAssertEqual(prefaces, [Data("DAC2".utf8)])
-        XCTAssertEqual(AwayStrings.line(for: .dac2Unanswered), AwayStrings.houseNeedsUpdate)
+        XCTAssertEqual(AwayStrings.line(for: .dac2Unanswered), AwayStrings.futureProofLost)
     }
 
     func testPinnedConnectsWithDAC2WhenTheHouseSpeaksIt() async throws {
@@ -676,13 +676,6 @@ final class AwayHybridConnectionTests: XCTestCase {
     }
 
     // MARK: the words
-
-    func testThePlaceholderWordingIsMarkedAndTheLabelIsNeverNegative() {
-        for line in [AwayStrings.houseNeedsUpdate, AwayStrings.houseKeyChanged, AwayStrings.quantumSafe,
-                     AwayStrings.quantumSafeLabel] {
-            XCTAssertTrue(line.hasPrefix("[placeholder]"), line)
-        }
-    }
 }
 
 /// A stream whose writes fail (the first message never went).

@@ -344,6 +344,12 @@ public final class AwayKeyStore: @unchecked Sendable {
         var server: String
         var owner: String
         var pin: AwayPqPin
+        /// Whether the last connection that completed used DAC2 (true) or
+        /// DAC1 (false); nil: none yet. Cleared with the pin.
+        var last: Bool?
+        /// The pin is broken (a pinned house closed DAC2 unanswered, or
+        /// the home check saw a v1 document or another commitment).
+        var broken: Bool?
     }
 
     private static func owner(of enrolment: AwayEnrolment) -> String {
@@ -360,12 +366,14 @@ public final class AwayKeyStore: @unchecked Sendable {
         return readPin(e)
     }
 
-    private func readPin(_ e: AwayEnrolment) -> AwayPqPin? {
+    private func readRecord(_ e: AwayEnrolment) -> PinRecord? {
         guard let data = try? items.get(account: Self.pinAccount),
               let record = try? JSONDecoder().decode(PinRecord.self, from: data),
               record.server == e.server, record.owner == Self.owner(of: e) else { return nil }
-        return record.pin
+        return record
     }
+
+    private func readPin(_ e: AwayEnrolment) -> AwayPqPin? { readRecord(e)?.pin }
 
     /// Pin "this house speaks DAC2" and `commitment`, from a document the
     /// house signed and this phone verified. Sticky: the commitment of first
@@ -401,11 +409,66 @@ public final class AwayKeyStore: @unchecked Sendable {
     }
 
     private func writePin(_ pin: AwayPqPin, for e: AwayEnrolment) {
-        guard let data = try? JSONEncoder().encode(PinRecord(server: e.server, owner: Self.owner(of: e), pin: pin)),
+        var record = readRecord(e) ?? PinRecord(server: e.server, owner: Self.owner(of: e), pin: pin)
+        record.pin = pin
+        writeRecord(record)
+    }
+
+    private func writeRecord(_ record: PinRecord) {
+        guard let data = try? JSONEncoder().encode(record),
               (try? items.set(data, account: Self.pinAccount)) != nil else {
             AwayLog.pinNotKept()
             return
         }
+    }
+
+    // MARK: what the last away connection used (the settings card's line)
+
+    /// What the card needs for `server`: whether the last completed
+    /// connection used DAC2 (nil: none yet) and whether the pin is broken.
+    /// Per enrolment: it goes with the pin on forget, turn off and a fresh
+    /// enrolment.
+    public func pqLink(for server: String) -> (lastDAC2: Bool?, broken: Bool) {
+        guard let e = enrolment(for: server) else { return (nil, false) }
+        lock.lock()
+        defer { lock.unlock() }
+        let r = readRecord(e)
+        return (r?.last, r?.broken == true)
+    }
+
+    /// A connection really completed with DAC2 (true) or DAC1 (false). A
+    /// DAC2 one also clears a broken pin.
+    public func recordConnection(server: String, dac2: Bool) {
+        update(server) { r in
+            r.last = dac2
+            if dac2 { r.broken = nil }
+        }
+    }
+
+    /// A pinned house no longer speaks DAC2 (closed before message 2, a
+    /// signed v1 document, or another commitment at the home check).
+    public func markPinBroken(server: String) {
+        update(server) { $0.broken = true }
+    }
+
+    /// A passing home check verified a v2 document on a house whose pin was
+    /// broken: back to nothing known, until the next real DAC2 connection.
+    public func clearPinBroken(server: String) {
+        update(server) { r in
+            guard r.broken == true else { return }
+            r.broken = nil
+            r.last = nil
+        }
+    }
+
+    private func update(_ server: String, _ change: (inout PinRecord) -> Void) {
+        guard let e = enrolment(for: server) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var record = readRecord(e) ?? PinRecord(server: e.server, owner: Self.owner(of: e), pin: AwayPqPin())
+        let before = record
+        change(&record)
+        if record.last != before.last || record.broken != before.broken { writeRecord(record) }
     }
 
     // MARK: flags (not secret)

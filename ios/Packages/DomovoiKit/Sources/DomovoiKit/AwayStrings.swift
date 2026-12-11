@@ -160,27 +160,38 @@ public enum AwayStrings {
         }
     }
 
-    // MARK: DAC2 wording (PLACEHOLDERS)
+    // MARK: Future-proof chat from away (DAC2)
     //
-    // TODO(wording): these are placeholders until the design note
-    // (PQ-HYBRID.md) wording arrives (sections 2.1-2.3, 5.3, 5.4, 8, 10, 11).
-    // They say only what is true; replace the text, keep the conditions.
+    // The owner's final wording, all in this one place. The phone never uses
+    // the other q-word anywhere the person can read. The house's own lines are
+    // in domovoi/friend_houses/pq_labels.py; these are the phone's.
 
-    /// PLACEHOLDER. A house pinned as speaking DAC2 now answers like an
-    /// older one (a validly signed v1 status, or a DAC2 call it won't answer).
-    /// There is no override: the phone never falls back to DAC1 for it.
-    public static let houseNeedsUpdate = "[placeholder] Your house needs updating before this phone will chat with it from away."
-    /// PLACEHOLDER. The house's signed commitment isn't the one pinned.
-    public static let houseKeyChanged = "[placeholder] Your house's security key changed. Set up chat from away again at home."
-    /// PLACEHOLDER. The label on the away chat header, shown only while the
-    /// open connection really is a DAC2 one; hidden otherwise.
-    public static let quantumSafe = "[placeholder] Quantum-safe"
-    public static let quantumSafeLabel = "[placeholder] This connection to your house is quantum-safe"
+    /// Pinned, and the current or last connection used DAC2.
+    public static let futureProofChat = "Chat from away is future-proof."
+    /// Not pinned, and DAC1 was used (no v2 document seen: an older house).
+    public static let futureProofNeedsUpdate = "Your house needs a Domovoi update for future-proof chat from away. Chat still works and is still encrypted."
+    /// A pinned house no longer speaks DAC2 or refuses it. No override.
+    public static let futureProofLost = "Your house used to have future-proof protection and now doesn't. Connect on your home Wi-Fi to check it."
+
+    /// The one line the away chat card shows for the DAC2 state, or nil.
+    /// `broken` (a signed v1 document from a pinned house, `.dac2Unanswered`,
+    /// a changed commitment) wins over everything. "Future-proof" is said
+    /// only for a pinned house whose current or last connection used DAC2,
+    /// never for a DAC1 one. `lastConnectionDAC2` is nil until a connection
+    /// has opened.
+    public static func futureProofLine(pinned: Bool, lastConnectionDAC2: Bool?, broken: Bool) -> String? {
+        if broken { return futureProofLost }
+        switch lastConnectionDAC2 {
+        case true?: return pinned ? futureProofChat : nil
+        case false?: return pinned ? nil : futureProofNeedsUpdate
+        case nil: return nil
+        }
+    }
 
     /// The line for a connection that ended (``AwayClosed``).
     public static func line(for closed: AwayClosed) -> String {
         switch closed {
-        case .dac2Unanswered: return houseNeedsUpdate
+        case .dac2Unanswered: return futureProofLost
         case .bye("away_off"): return awayOff
         case .bye("revoked"): return notSetUpAnyMore
         default: return unreachable
