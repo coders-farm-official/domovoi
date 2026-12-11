@@ -284,7 +284,24 @@ async def test_a_private_album_is_shared_only_by_its_owner(fh) -> None:
     assert a["shared_with"] == ["The Smiths"]
 
 
-async def test_photos_of_children_wait_for_an_admin(fh) -> None:
+async def _scanned(*item_ids: int, state: str = "done") -> None:
+    """The face stage's own row: what "scanned" means (R8-SHARE-3)."""
+    async with session_scope() as s:
+        for i in item_ids:
+            await s.execute(text(
+                "INSERT INTO media_item_stages (item_id, analyser, state) VALUES (:i, 'faces', :st) "
+                "ON CONFLICT (item_id, analyser) DO UPDATE SET state = :st"), {"i": i, "st": state})
+
+
+@pytest.fixture
+def models_ready(monkeypatch):
+    from domovoi.media_understanding import face_models
+
+    monkeypatch.setattr(face_models, "ready", lambda: True)
+
+
+async def test_photos_of_children_wait_for_an_admin(fh, models_ready) -> None:
+    await _scanned(fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"])
     async with session_scope() as s:
         await switches.write(s, {**switches.DEFAULTS, "enabled": True, "faces": True})
         await s.execute(text(
@@ -782,6 +799,87 @@ async def test_r8_share_2_the_albums_add_route_goes_through_the_share_check(fh, 
     out = await po.add_to_album(aid, None, {"item_ids": [c], "accept_notice": True})
     assert out["added"] == 1
     assert [tuple(r) for r in await _out_shares_for(c)] == [("Sam", fh.adult.person_id)]
+
+
+# ─── photos not scanned yet are not sent as if checked (R8-SHARE-3) ──────
+
+
+async def _faces_switch(on: bool = True) -> None:
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": True, "faces": on})
+
+
+async def test_r8_share_3_a_photo_not_scanned_yet_is_held_for_an_admin(fh, models_ready) -> None:
+    await _faces_switch()
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    await _scanned(a)                       # b has no face rows only because it wasn't scanned
+    out = await shares.send_photos(fh.admin, "fthem", [a, b])
+    assert out["checking"] == 1
+    sid = bytes.fromhex(out["id"])
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=sid))[0][0] == "checking"
+    held = await _q("SELECT media_item_id FROM friend_share_items WHERE share_id = :i AND state = 'held'", i=sid)
+    assert [r[0] for r in held] == [b]
+    pre = await shares.preview(fh.admin, item_ids=[a, b])
+    assert pre["unchecked"] == 1 and "hasn't been checked for faces" in pre["unchecked_line"]
+    assert pre["children"] == 0
+
+
+async def test_r8_share_3_a_scanned_photo_with_a_child_is_held_and_one_without_goes(fh, models_ready) -> None:
+    await _faces_switch()
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    await _scanned(a, b)
+    async with session_scope() as s:
+        await s.execute(text(
+            "INSERT INTO media_faces (item_id, box, embedding, model, person_id) VALUES (:i, '{0,0,1,1}', '\\x00', "
+            "'m', :p)"), {"i": b, "p": fh.kid.person_id})
+    clear = await shares.send_photos(fh.admin, "fthem", [a])
+    assert clear["checking"] == 0
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=bytes.fromhex(clear["id"])))[0][0] == "offered"
+    held = await shares.send_photos(fh.admin, "fthem", [b])
+    assert held["checking"] == 1
+    pre = await shares.preview(fh.admin, item_ids=[b])
+    assert pre["children"] == 1 and pre["unchecked"] == 0
+
+
+async def test_r8_share_3_a_photo_the_scan_gave_up_on_or_cant_run_for_is_held(fh, models_ready, monkeypatch) -> None:
+    from domovoi.media_understanding import face_models
+
+    await _faces_switch()
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    await _scanned(a, state="skipped")
+    assert (await shares.send_photos(fh.admin, "fthem", [a]))["checking"] == 1
+    monkeypatch.setattr(face_models, "ready", lambda: False)        # nothing can be scanned at all
+    assert (await shares.send_photos(fh.admin, "fthem", [b]))["checking"] == 1
+
+
+async def test_r8_share_3_faces_off_nothing_is_held(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
+    assert out["checking"] == 0
+    pre = await shares.preview(fh.admin, item_ids=[fh.ids["trip/c.jpg"]])
+    assert pre["unchecked"] == 0 and pre["unchecked_line"] is None
+
+
+async def test_r8_share_3_album_sync_waits_for_the_scan_then_offers(fh, models_ready) -> None:
+    await _faces_switch()
+    a, b, c = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"], fh.ids["trip/c.jpg"]
+    await _scanned(a)
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")
+    async with session_scope() as s:
+        await org.add_items(s, aid, [b, c])
+    await _scanned(c)
+    from domovoi.friend_houses import shared_albums as sa
+    await sa.sync_local()
+    # c was scanned and clear: offered. b wasn't scanned: not offered, and not given up on.
+    assert len(await _out_shares_for(c)) == 1 and await _out_shares_for(b) == []
+    assert await _q("SELECT 1 FROM friend_shared_album_skips WHERE item_id = :i", i=b) == []
+    await sa.sync_local()
+    assert await _out_shares_for(b) == []
+    await _scanned(b)
+    await sa.sync_local()
+    assert len(await _out_shares_for(b)) == 1
 
 
 # ─── events, the unread count, the data-cap line ─────────────────────────

@@ -511,6 +511,35 @@ async def items_showing_children(s: Any, item_ids: list[int]) -> list[int]:
         "WHERE mf.item_id = ANY(CAST(:ids AS bigint[])) AND p.is_child"), {"ids": item_ids})]
 
 
+async def hold_states(s: Any, item_ids: list[int]) -> dict[int, str]:
+    """What a friend share may do with each photo while faces are on
+    (R8-SHARE-3): ``child`` (shows someone marked as a child), ``waiting``
+    (the face stage hasn't finished on it: no face rows yet doesn't mean no
+    faces), ``cannot`` (the stage skipped or failed it, or can't run without
+    its models: it will never be checked), else ``clear``. "Scanned" is the
+    face stage's own row in ``media_item_stages`` ending in ``done``."""
+    ids = sorted({int(i) for i in item_ids})
+    if not ids:
+        return {}
+    kids = set(await items_showing_children(s, ids))
+    stage = {int(r[0]): str(r[1]) for r in await s.execute(text(
+        "SELECT item_id, state FROM media_item_stages WHERE analyser = :a "
+        "AND item_id = ANY(CAST(:ids AS bigint[]))"), {"a": ANALYSER, "ids": ids})}
+    ready = face_models.ready()
+    out: dict[int, str] = {}
+    for i in ids:
+        st = stage.get(i)
+        if i in kids:
+            out[i] = "child"
+        elif st == "done":
+            out[i] = "clear"
+        elif st in ("skipped", "failed") or not ready:
+            out[i] = "cannot"
+        else:
+            out[i] = "waiting"
+    return out
+
+
 async def forget_received(s: Any, house: bytes) -> int:
     """A friendship ended (owner question 17, guardrail d): the face data
     of the photos received from that house goes; the photos stay."""

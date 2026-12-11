@@ -219,10 +219,10 @@ async def sync_space(s: Any, space_id: bytes, house: bytes, friend_id: str, albu
         first_resize = (await s.execute(text(
             "SELECT resize FROM friend_shares WHERE space_id = :sp AND direction = 'out' "
             "ORDER BY created_at LIMIT 1"), {"sp": space_id})).scalar()
-        picked = await shares.pick(s, fresh, resize=first_resize is not False)
+        picked = await shares.pick(s, fresh, resize=first_resize is not False, defer_unscanned=True)
         # What pick leaves out (received, a HEIC with no copy) is
         # remembered, so it isn't looked at again every pass.
-        for gone_id in sorted(set(fresh) - set(picked.ids)):
+        for gone_id in sorted(set(fresh) - set(picked.ids) - set(picked.waiting)):
             await note_skip(s, space_id, gone_id, await _why_skipped(s, gone_id))
         if picked.ids:
             first = (await s.execute(text(
