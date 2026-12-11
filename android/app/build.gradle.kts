@@ -1131,13 +1131,13 @@ composeCompiler {
     // app's 1.7.6. An offline shell swapped in for the connecting screen
     // died with a Saver cast to a Function0 in a `remember` slot (1.5.x).
     // Stay with the plain generation until the BOM catches up (Compose 1.8+).
-    featureFlags.set(
-        setOf(
+    @Suppress("DEPRECATION", "DEPRECATION_ERROR")
+    val older = setOf(
             org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag.IntrinsicRemember.disabled(),
             org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag.OptimizeNonSkippingGroups.disabled(),
             org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag.PausableComposition.disabled(),
-        ),
     )
+    featureFlags.set(older)
 }
 
 // Kotlin 2.4 makes the old `android { kotlinOptions { jvmTarget } }` block an
