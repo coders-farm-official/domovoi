@@ -3240,13 +3240,21 @@ doubt) if they are this house's own (left from a folder this house moved
 away from; the house looks again every minute and goes on by itself:
 the players it didn't make are made then, and one it didn't make again is
 made again at the next start), or give a copy an identity of its own.
-The same holds while the house doesn't know its identity yet. The limit: a copy made before the original ever made a stamped
-container (one made with Domovoi 1.6.0) can't be told apart this way.
-And "before this house existed" means before Domovoi 1.6.0 first ran in
-that folder: if a copy on the same machine is upgraded to 1.6.0 before its
-original, the original may be the one that takes a new identity. Both
-still end up with identities of their own, but the original's music
-players are made anew (their settings, in the database, stay).
+The same holds while the house doesn't know its identity yet. Two things
+tell a copy apart, and neither needs a Friend Houses container. First, at
+every start, before any container is looked at: if the identity file the
+house found names another data folder that still exists and holds the same
+identity, the house in that other folder is the original, and this house
+takes an identity of its own (its rooms' music players are made anew; their
+settings, in the database, stay). The original, in the folder its file
+names, never does. Second, a container of this house's suffix stamped for
+another folder (above). The limit: a copy can't be told apart when its
+original's data folder can't be read at that moment (a disk that isn't
+mounted looks like a move; a folder that is slow to answer is not taken as
+proof), or when the copy's identity file was lost and made again. The copy
+then keeps the original's identity, and only a stamped container of the
+original (the doubt above) shows it; without one, give the copy an identity
+of its own (below).
 Moving a house's data folder is not a copy: the old folder is gone, and
 `docker-names.txt` travels with the house and keeps its salt (the stamp
 already hashes the folder's real path, so no copy in another folder can

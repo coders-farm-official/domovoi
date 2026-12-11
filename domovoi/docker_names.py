@@ -565,7 +565,9 @@ def _set_home(file: Path | None, *, old_folder: str = "other") -> None:
       old folder's containers for this house's own (:func:`check_home_copy`).
     * anything else (the old folder still exists: the original of a copy, or
       something that can't be placed): a new salt and ``home_since`` from
-      now, so the original's containers count as made before this one."""
+      now, so the original's containers count as made before this one.
+      When that folder holds this same identity (``"ours"``), :func:`load`
+      also takes a new identity at once."""
     p = file or identity_file()
     here = os.path.realpath(str(p.parent))
     salt, folder, since = read_home(p)
@@ -719,8 +721,10 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
             rows = (await s.execute(text("SELECT owner, grp, adopted, bases FROM docker_adoptions"))).all()
         _STATE.instance_id = str(iid)
         _STATE.decisions = {(str(o), str(g)): (bool(a), tuple(b or ())) for o, g, a, b in rows}
+    folder_state = "here"
     if file is not None or _STATE.required:
-        _set_home(file, old_folder=await _old_folder_state(file))
+        folder_state = await _old_folder_state(file)
+        _set_home(file, old_folder=folder_state)
     if had is None and file_iid and str(iid) == file_iid:
         log.warning("docker names: the database had no house identity; %s's copy (%s) was put back",
                     file or identity_file(), suffix())
@@ -729,6 +733,23 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
              "remembers (%s): its database may come from another house or an older backup. "
              "Containers named for the other one are not this house's any more.",
              suffix(), file_iid.replace("-", "")[:SUFFIX_LEN])
+    if folder_state == "ours":
+        # R8-DOCKER-1: the identity file names another folder that still
+        # exists and holds this same identity, so the house in THAT folder
+        # is the original and this one is its copy (a move leaves the old
+        # folder gone; the original's own file names its own folder). Take
+        # an identity of our own now, before any container is looked at, so
+        # a copy never shares the original's names even when the original
+        # has no labelled container to prove it.
+        old = suffix()
+        await reidentify(session_factory, file=file)
+        _STATE.notice = ("This house was a copy of the Domovoi in another data folder (same "
+                         f"identity), so it took a Docker identity of its own ({suffix()}); "
+                         "its rooms' music players are made anew.")
+        _say("home-copy", "This house is a copy of another Domovoi on this machine (the data "
+             "folder its identity file came from still exists with the same identity). It now "
+             "has a Docker identity of its own (%s, was %s), so the two never share a "
+             "container; its rooms' music players are made anew.", suffix(), old)
     write_identity_file(_EXTRA_OWN, file)
     sfx = suffix()
     assert sfx is not None

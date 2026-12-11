@@ -245,3 +245,69 @@ async def test_anything_that_is_not_a_clean_move_stays_an_error(tmp_path, caplog
         assert await dn.check_home_copy(list_stamped=rows) is False
     assert "can't tell whether this house is a copy" in (dn.problem() or "")
     assert [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+# ─── R8-DOCKER-1: a copy beside an original with no labelled container ───
+
+@requires_db
+async def test_a_copy_whose_original_folder_is_there_takes_its_own_identity_before_any_container(
+        db_session, tmp_path, monkeypatch) -> None:
+    orig = tmp_path / "home" / ".domovoi"
+    orig_file = _house_file(orig)
+    dn.reset_for_tests()
+    await dn.load(file=orig_file)                     # the database now holds HOUSE_A
+    dn.reset_for_tests()
+    copy = tmp_path / "home-copy" / ".domovoi"
+    copy.mkdir(parents=True)
+    copy_file = copy / dn.IDENTITY_FILE_NAME
+    copy_file.write_text(orig_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    seen: list[str | None] = []
+
+    async def fake_docker(*args, **kw):               # never a real docker
+        seen.append(dn.suffix())
+        return 0, "", ""
+
+    async def fake_stamped(sfx):
+        seen.append(dn.suffix())
+        return []                                     # the original has no labelled container
+
+    async def fake_mounts(name):
+        seen.append(dn.suffix())
+        return None
+
+    monkeypatch.setattr(dn, "identity_file", lambda: copy_file)
+    monkeypatch.setattr(dn, "_docker", fake_docker)
+    monkeypatch.setattr(dn, "_docker_present", lambda: True)
+    monkeypatch.setattr(dn, "docker_stamped", fake_stamped)
+    monkeypatch.setattr(dn, "docker_mounts", fake_mounts)
+    dn._STATE.required = True
+    assert await dn.settle(use_docker=True)
+    assert dn.suffix() != SFX_A
+    assert seen and SFX_A not in seen                 # no container call under the original's identity
+    assert dn.read_identity_file(copy_file)[0] == dn._STATE.instance_id != HOUSE_A
+    assert dn.read_identity_file(orig_file)[0] == HOUSE_A      # the original's file is untouched
+    assert dn._STATE.notice and "copy" in dn._STATE.notice
+
+
+@requires_db
+async def test_the_original_in_its_own_folder_keeps_its_identity(db_session, tmp_path) -> None:
+    orig = tmp_path / "home" / ".domovoi"
+    orig_file = _house_file(orig)
+    dn.reset_for_tests()
+    await dn.load(file=orig_file)
+    assert dn.suffix() == SFX_A and dn._STATE.notice is None
+    dn.reset_for_tests()
+    assert await dn.load(file=orig_file) == SFX_A            # and the next boot
+
+
+@requires_db
+async def test_a_moved_folder_keeps_its_identity_through_load(db_session, tmp_path) -> None:
+    old, g, _ = _move(tmp_path)
+    dn.reset_for_tests()
+    async with dn._session() as s:
+        from sqlalchemy import text
+        await s.execute(text("INSERT INTO house_identity (id, instance_id) VALUES (1, :i) "
+                             "ON CONFLICT (id) DO UPDATE SET instance_id = :i"), {"i": HOUSE_A})
+    assert await dn.load(file=g) == SFX_A
+    assert dn._STATE.moved_from is not None
