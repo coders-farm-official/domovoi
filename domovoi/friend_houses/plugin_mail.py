@@ -241,21 +241,34 @@ def delivered_value(canonical: bytes, kind: int, image_png: Any = None) -> Any:
                        FriendText(str(info.get("tag", ""))))
 
 
-def has_plugin(friend: dict[str, Any], slug: str, now: float | None = None) -> bool:
-    """The friend's last CAPS listed ``slug``, within 6 h, under its
-    current epoch (§6.8)."""
+def caps_recent(friend: dict[str, Any], now: float | None = None) -> bool:
+    """The friend's last CAPS came within 6 h, under its current epoch."""
     now = _now() if now is None else now
     at = _ts(friend.get("peer_caps_at"))
     return bool(
-        (friend.get("peer_proto") or 0) >= 2 and slug in (friend.get("peer_caps") or [])
-        and at is not None and now - at <= CAPS_FRESH_SEC
+        (friend.get("peer_proto") or 0) >= 2 and at is not None and now - at <= CAPS_FRESH_SEC
+        and friend.get("peer_caps_epoch") is not None
+        and friend.get("peer_caps_epoch") == friend.get("peer_epoch"))
+
+
+def has_plugin(friend: dict[str, Any], slug: str, now: float | None = None) -> bool:
+    """The friend's last CAPS listed ``slug`` under its current epoch (§6.8).
+    A close friend's counts within 6 h (it is refreshed on a timer); a friend
+    that isn't close isn't asked on a timer, so its last word counts however
+    old it is (:func:`caps_recent` says whether it is recent)."""
+    if slug not in (friend.get("peer_caps") or []):
+        return False
+    if friend.get("close", True):
+        return caps_recent(friend, now)
+    return bool(
+        (friend.get("peer_proto") or 0) >= 2 and friend.get("peer_caps_at") is not None
         and friend.get("peer_caps_epoch") is not None
         and friend.get("peer_caps_epoch") == friend.get("peer_epoch"))
 
 
 _FRIEND_COLS = ("id, house_key, state, apps_on, caps_needed, caps_sent_at, peer_proto, peer_caps, "
                 "peer_caps_at, peer_caps_epoch, probe_at, probe_closes, first_close_at, peer_epoch, "
-                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at")
+                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at, close")
 
 
 def _friend(r: Any) -> dict[str, Any]:
@@ -548,7 +561,7 @@ async def _plugin_friends(slug: str) -> list[dict[str, Any]]:
 
 async def friends_for(slug: str) -> list[dict[str, Any]]:
     """``sdk.friend_houses.friends()`` for plugin ``slug``: ``[{house_id,
-    name, online, has_plugin}]``. Empty while the plugin isn't running with
+    name, online, has_plugin, recent}]``. Empty while the plugin isn't running with
     the permission, or while Friend Houses is off or dark (so a plugin
     hides its "play with a friend" control then: nothing could reach
     them)."""
@@ -558,8 +571,38 @@ async def friends_for(slug: str) -> list[dict[str, Any]]:
         return []
     now = _now()
     return [{"house_id": f["house_id"], "name": f["local_name"] or "",
-             "online": presence.online(f["last_seen_at"]), "has_plugin": has_plugin(f, slug, now)}
+             "online": presence.online(f["last_seen_at"]), "has_plugin": has_plugin(f, slug, now),
+             "recent": caps_recent(f, now)}
             for f in await _plugin_friends(slug)]
+
+
+#: A plugin may ask for one friend's CAPS this often (per friend).
+REFRESH_EVERY_SEC = 600
+_REFRESHED: dict[str, float] = {}
+
+
+async def refresh_for(slug: str, house_id: str) -> bool:
+    """``sdk.friend_houses.refresh(house_id)``: ask for that friend's CAPS
+    now (mark it due and wake its sender). False while the plugin isn't
+    running, Friend Houses is off or dark, the friend is unknown, or one was
+    asked for within :data:`REFRESH_EVERY_SEC`; True when one was started.
+    Returns at once; the answer arrives as a CAPS (``friends_changed``)."""
+    from domovoi.friend_houses import plugin_sender
+
+    if await plugin_state(slug) == "off" or not plugin_sender.gate_open():
+        return False
+    friend_id = await friend_for_house_id(slug, house_id)
+    if friend_id is None:
+        return False
+    now = _now()
+    last = _REFRESHED.get(friend_id)
+    if last is not None and 0 <= now - last < REFRESH_EVERY_SEC:
+        return False
+    async with _db() as s:
+        await set_caps_needed(s, [friend_id])
+    _REFRESHED[friend_id] = now
+    plugin_sender.wake(friend_id)
+    return True
 
 
 async def friend_for_house_id(slug: str, house_id: str) -> str | None:
@@ -1864,7 +1907,7 @@ async def shutdown(*, reset: bool | None = None) -> None:
 
 
 __all__ = ["after_close", "apps_view", "charge_sink", "close_pairs", "delivered_value", "friend_for_house_id",
-           "friends_changed", "friends_for", "has_plugin", "notices", "plugin_names", "send_to",
-           "on_caps", "on_event", "on_plugin_new", "on_plugin_off", "on_plugin_on", "on_plugin_upgraded",
+           "caps_recent", "friends_changed", "friends_for", "has_plugin", "notices", "plugin_names", "refresh_for",
+           "send_to", "on_caps", "on_event", "on_plugin_new", "on_plugin_off", "on_plugin_on", "on_plugin_upgraded",
            "plugin_state", "recover_after_start", "resume", "send", "set_apps", "set_pair", "shutdown",
            "start", "store_mail", "sweep", "wrap"]

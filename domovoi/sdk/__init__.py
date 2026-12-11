@@ -113,7 +113,10 @@ from __future__ import annotations
 #         And @device_endpoint(by_url=True) (R7F-WEB-3): marks a device-tier
 #         GET a dashboard page loads BY URL (<img>, <audio>, download link);
 #         feature-detect with sdk.DEVICE_ENDPOINT_BY_URL.
-API_VERSION = "1.27.0"
+# 1.28.0: sdk.friend_houses: friends() entries gain ``recent``; refresh(house_id)
+#         asks a friend's house for its word now; a friend that isn't a close
+#         friend keeps has_plugin from its last word, however old.
+API_VERSION = "1.28.0"
 
 from domovoi.capabilities import (  # noqa: E402,F401
     CAPABILITIES,
