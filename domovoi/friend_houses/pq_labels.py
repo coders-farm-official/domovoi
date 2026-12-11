@@ -69,6 +69,12 @@ PHONE_CARD_HOUSE_OLDER = ("Your house needs a Domovoi update for future-proof ch
                           "Chat still works and is still encrypted.")
 PHONE_CARD_PIN_BROKEN = ("Your house used to have future-proof protection and now doesn't. "
                          "Connect on your home Wi-Fi to check it.")
+#: The house is 1.6.0 or later (capabilities ``server_version``) but its
+#: signed away document at the home check is v1: its own start-up check of
+#: ML-KEM failed, so it signs v1 only. Replaces HOUSE_OLDER, and PIN_BROKEN
+#: when that document is what broke the pin.
+PHONE_CARD_HOUSE_CHECK_FAILED = ("Your house couldn't turn on future-proof chat \u2014 "
+                                 "restarting it usually fixes this")
 
 
 def explainer() -> dict[str, object]:

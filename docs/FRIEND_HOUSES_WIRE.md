@@ -196,7 +196,12 @@ house -> frame(IK msg 2)   payload: HOUSE_HELLO (proto u16 = 2, max_picture u32)
   Connected with `DAC2`: future-proof. Not pinned and the house answered only `DAC1`: the house
   needs a Domovoi update. Pinned, with proof the house went back (a verified v1 document from
   it, a changed commitment, or the house closing `DAC2` before message 2): the house used to have
-  future-proof protection, connect at home to check; this asserts nothing about why. A pinned
+  future-proof protection, connect at home to check; this asserts nothing about why. When the
+  house says it is 1.6.0 or later (capabilities `server_version`) yet its verified document at
+  the home check is v1, its own start-up check of ML-KEM failed: the phone says the house
+  couldn't turn on future-proof chat and that restarting it usually fixes this, in place of
+  "needs a Domovoi update" (not pinned) or "used to have" (pinned and broken by that document;
+  the pin stays broken and DAC1 stays refused). A pinned
   house that simply can't be reached while the phone is away (that can't be told apart from chat
   being off or the phone removed): only that it can't reach the house.
 
