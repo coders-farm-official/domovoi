@@ -236,22 +236,22 @@ async def queue(friend_id: str) -> bool | None:
                               tag=tag_for(row, keys.house_key))
         await s.execute(text(
             "INSERT INTO friend_houses_goodbyes (house_key, friend_name, session_key, onion_key, reach_private, "
-            "pq_pinned, pq_commit, v2_seen, msg_id, envelope, expires_at, word_known, reach_public) "
+            "pq_pinned, pq_commit, v2_seen, msg_id, envelope, expires_at, word_known, reach_public, shard) "
             "VALUES (:h, :n, :sk, :ok, :rp, :pin, :pc, :v2, :m, :e, "
-            "now() + CASE WHEN :w THEN make_interval(days => :d) ELSE make_interval(hours => :wh) END, :w, :rpub) "
+            "now() + CASE WHEN :w THEN make_interval(days => :d) ELSE make_interval(hours => :wh) END, :w, :rpub, :sh) "
             "ON CONFLICT (house_key) DO UPDATE SET "
             "session_key = EXCLUDED.session_key, onion_key = EXCLUDED.onion_key, "
             "reach_private = EXCLUDED.reach_private, pq_pinned = EXCLUDED.pq_pinned, "
             "pq_commit = EXCLUDED.pq_commit, v2_seen = EXCLUDED.v2_seen, msg_id = EXCLUDED.msg_id, "
             "envelope = EXCLUDED.envelope, attempts = 0, last_error = NULL, expires_at = EXCLUDED.expires_at, "
             "word_known = EXCLUDED.word_known, reach_public = EXCLUDED.reach_public, sent_once = FALSE, "
-            "next_at = now()"),
+            "shard = EXCLUDED.shard, next_at = now()"),
             {"h": row.house_key, "n": row.local_name[:60], "sk": row.session_key, "ok": row.onion_key,
              "rp": row.reach_private, "pin": bool(pq.pinned) if pq else False,
              "pc": pq.pq_commit if pq else None,
              "v2": bool(pq and pq.statement_version >= fid.STATEMENT_V2), "m": env.msg_id,
              "e": env.to_bytes(), "d": KEEP_DAYS, "w": word, "wh": WORD_WAIT_HOURS,
-             "rpub": None if word else row.reach_public})
+             "rpub": None if word else row.reach_public, "sh": row.shard})
     return True if word else None
 
 
@@ -261,7 +261,7 @@ async def _pending(house_key: bytes | None = None) -> list[dict[str, Any]]:
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen, msg_id, envelope, "
             "sent_once, attempts, last_error, CASE WHEN last_error = ANY(:no_way) THEN attempts ELSE 0 END "
-            "AS unreachable "
+            "AS unreachable, shard "
             "FROM friend_houses_goodbyes WHERE word_known AND "
             "(CAST(:h AS bytea) IS NULL AND next_at <= now() OR house_key = :h)"),
             {"h": house_key, "no_way": list(_NO_WAY)})).mappings().all()
@@ -296,7 +296,7 @@ async def _open(row: dict[str, Any]) -> Any:
     from domovoi.friend_houses import hybrid
 
     keys = fid.load()
-    hello = await _service().my_hello()
+    hello = await _service().hello_for(row)  # the shard the removed friend was on
     if keys is None or hello is None:
         raise fc.Unreachable("no keys or address here yet")
     friend = _friend_of(row)
@@ -345,8 +345,8 @@ async def say_caps(house_key: bytes) -> bool:
 
     async with _db() as s:
         row = (await s.execute(text(
-            "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen FROM friend_houses_goodbyes "
-            "WHERE house_key = :h"), {"h": house_key})).mappings().first()
+            "SELECT house_key, session_key, onion_key, pq_pinned, pq_commit, v2_seen, shard "
+            "FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})).mappings().first()
     if row is None:
         return False
     try:
@@ -490,7 +490,7 @@ async def pending_houses() -> list[dict[str, Any]]:
     async with _db() as s:
         rows = (await s.execute(text(
             "SELECT house_key, session_key, onion_key, reach_private, reach_public, word_known, "
-            "pq_pinned, pq_commit, v2_seen, extract(epoch FROM expires_at) AS until FROM friend_houses_goodbyes "
+            "pq_pinned, pq_commit, v2_seen, shard, extract(epoch FROM expires_at) AS until FROM friend_houses_goodbyes "
             "WHERE expires_at > now() AND reach_private IS NOT NULL"))).mappings().all()
     return [dict(r) for r in rows]
 

@@ -291,7 +291,7 @@ async def _note_built(image_id: str) -> None:
 
 
 def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, uid: int, gid: int,
-             away_key: Path | None = None) -> list[str]:
+             away_key: Path | None = None, shards: int = 1) -> list[str]:
     """The ``docker run`` arguments, listener arguments included. A pure
     function so tests pin every one of them. ``keys`` None: Friend Houses
     is off, so only away chat's socket is served (``away_key`` given)."""
@@ -304,6 +304,8 @@ def run_args(*, image_id: str, keys: Path | None, files: Path, sockets: Path, ui
         listener += ["--keys", KEYS_MOUNT,
                      "--socket", f"{SOCKETS_MOUNT}/main.sock",
                      "--pairing-socket", f"{SOCKETS_MOUNT}/pairing.sock"]
+        if shards > 1:  # main-1.sock, main-2.sock, ...: one per extra address
+            listener += ["--shards", str(int(shards))]
     if away_key is not None:
         mounts += ["-v", f"{away_key}:{AWAY_KEY_MOUNT}:ro"]
         listener += ["--away-socket", f"{SOCKETS_MOUNT}/away.sock", "--away-key", AWAY_KEY_MOUNT]

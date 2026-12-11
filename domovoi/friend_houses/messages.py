@@ -250,7 +250,7 @@ async def _flush_once(house_key: bytes) -> int:
     if friend is None or friend.state != "active" or not (queued or changes or share_envs):
         return 0
     keys = fid.load()
-    hello = await _service().my_hello()
+    hello = await _service().hello_for(friend)  # this house's address on that friend's shard
     if keys is None or hello is None:
         return 0
     sent = 0
@@ -461,8 +461,7 @@ async def say_im_back() -> None:
     from domovoi.friend_houses import store
 
     keys = fid.load()
-    hello = await _service().my_hello()
-    if keys is None or hello is None:
+    if keys is None:
         return
     async with _db() as s:
         wanted = {str(r[0]) for r in await s.execute(text(_IM_BACK_WHO))}
@@ -474,6 +473,9 @@ async def say_im_back() -> None:
             await tell(f)
 
     async def tell(f) -> None:
+        hello = await _service().hello_for(f)  # each friend hears its own shard's address
+        if hello is None:
+            return
         try:
             sess = await fc.open_session(
                 _service().socks_path(), onion=fid.onion_address(f.onion_key), keys=keys,
