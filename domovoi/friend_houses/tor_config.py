@@ -79,24 +79,34 @@ class Wanted:
     pairing_onion: bool
     disguise: tuple[str, ...] = ()  # torrc lines for bridges, when switched on
     away_onion: bool = False        # away chat's onion (phones), 1.5.0
+    # Tor runs only to deliver a removal notice to a house this one removed:
+    # outbound, no onion of this house's own (R8-FHCORE-1).
+    outbound: bool = False
 
 
 def wanted(*, enabled: bool, internet_policy: str, friends: int, open_invites: int,
-           disguise: tuple[str, ...] = (), away_on: bool = False, away_phones: int = 0) -> Wanted:
+           disguise: tuple[str, ...] = (), away_on: bool = False, away_phones: int = 0,
+           outbound_only: int = 0) -> Wanted:
     """The daemon runs only when the internet answer isn't "never" and
     there's something to do. For Friend Houses: an admin turned it on, and
     there's a friend to reach or be reached by, or a friend file waiting to
     be used. For away chat: "Chat from away" is on and at least one phone
     has enrolled (it needs no friends, and not Friend Houses either).
-    Otherwise it is stopped: not idle, stopped (threat-model finding 26)."""
+    Otherwise it is stopped: not idle, stopped (threat-model finding 26).
+
+    ``friends`` counts only houses that hold an authorized-client key here.
+    ``outbound_only`` counts removed houses whose goodbye is still pending:
+    they have no key, so they never make the main onion wanted (it would be
+    open), but Tor still runs outbound to deliver the notice (R8-FHCORE-1)."""
     if internet_policy == "never":
         return Wanted(False, False, False)
     main = enabled and friends > 0
     pairing = enabled and open_invites > 0
     away = away_on and away_phones > 0
-    if not (main or pairing or away):
+    outbound = enabled and outbound_only > 0
+    if not (main or pairing or away or outbound):
         return Wanted(False, False, False)
-    return Wanted(True, main, pairing, disguise if (main or pairing) else (), away)
+    return Wanted(True, main, pairing, disguise if (main or pairing or outbound) else (), away, outbound)
 
 
 def render_torrc(w: Wanted) -> str:
