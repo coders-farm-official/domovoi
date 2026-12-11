@@ -172,7 +172,7 @@ def _row(a: _Artist) -> ArtistRow:
 
 @router.get("/artists", response_model=ArtistPage)
 async def list_artists(
-    q: str | None = Query(default=None, max_length=200,
+    q: str | None = Query(default=None,
                           description="Search artist names (the library search's rules)."),
     sort: Literal["name", "tracks"] = Query(default="name"),
     limit: int = Query(default=paging.DEFAULT_LIMIT, ge=1, le=paging.MAX_LIMIT,
@@ -183,6 +183,7 @@ async def list_artists(
     """One page of the library's performers (module docstring). With ``q``,
     best match first, then ``sort``."""
     artists = list((await _load()).values())
+    q = music_search.clip_query(q)
     tokens = music_search.search_tokens(q) if q else []
     ranked: list[tuple[tuple, _Artist]] = []
     for a in artists:

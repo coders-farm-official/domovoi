@@ -35,6 +35,9 @@ from anyascii import anyascii
 
 #: Most query words matched (the rest are ignored).
 MAX_TOKENS = 8
+#: The longest search kept: a longer one is cut here, not refused (a refusal
+#: read as "couldn't reach the server" in the apps).
+MAX_QUERY_CHARS = 200
 #: The typo fallback's floor (pg_trgm word_similarity, 0-1).
 FUZZY_THRESHOLD = 0.45
 #: The fallback only runs on a query at least this long (normalized,
@@ -52,6 +55,16 @@ def search_norm(text: str | None) -> str:
     s = anyascii(unicodedata.normalize("NFKC", text or "")).lower()
     s = _DROP_RE.sub("", s)
     return _NON_ALNUM_RE.sub(" ", s).strip()
+
+
+def clip_query(q: str | None) -> str | None:
+    """A search box's text as the search uses it: trimmed, at most
+    :data:`MAX_QUERY_CHARS` characters, None when nothing is left (a query
+    of only spaces is no query)."""
+    if q is None:
+        return None
+    q = q.strip()[:MAX_QUERY_CHARS].strip()
+    return q or None
 
 
 def search_tokens(text: str | None) -> list[str]:
@@ -127,7 +140,9 @@ def text_rank(name_norm: str, tokens: list[str]) -> int | None:
 
 __all__ = [
     "FUZZY_THRESHOLD",
+    "MAX_QUERY_CHARS",
     "MAX_TOKENS",
+    "clip_query",
     "fuzzy_filter",
     "fuzzy_rank_sql",
     "fuzzy_threshold_sql",

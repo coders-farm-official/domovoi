@@ -159,8 +159,8 @@ _TRACK_COLUMN_COUNT = len(_TRACK_COLUMN_NAMES)
 @router.get("/library", response_model=LibraryPage)
 async def list_library(
     q: str | None = Query(
-        default=None, max_length=200,
-        description="Search: every word (case, accents, apostrophes, dots and hyphens "
+        default=None,
+        description="Search (trimmed; past 200 characters cut, not refused): every word (case, accents, apostrophes, dots and hyphens "
                     "ignored) somewhere in title/artist/album, best match first; or a "
                     "substring of the library-relative file_path (the path a client is "
                     "shown, never the server's absolute one). When nothing holds every "
@@ -223,6 +223,7 @@ async def list_library(
     where_parts: list[str] = []
     params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
     search_where: str | None = None
+    q = music_search.clip_query(q)
     tokens = music_search.search_tokens(q) if q else []
     if q:
         # The path half of the search sees what a client is SHOWN (WEB-16):
@@ -276,7 +277,10 @@ async def list_library(
             total = int((await s.execute(
                 text(f"SELECT COUNT(*) FROM library_tracks {where}"), params,
             )).scalar_one())
-            rank = music_search.rank_sql(tokens, params) if tokens else "0"
+            # A query with no words (only punctuation: "!!!", "/") ranks
+            # every path match the same. "0::int", not a bare 0: ORDER BY 0
+            # is a column position to Postgres, an error.
+            rank = music_search.rank_sql(tokens, params) if tokens else "0::int"
             cursor_sort = f"{sort}~q"
             if total == 0 and len(" ".join(tokens)) >= music_search.FUZZY_MIN_CHARS:
                 params["sq"] = " ".join(tokens)
