@@ -141,10 +141,17 @@ def _join(names: list[str]) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
+_LINK_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+
+
 def _say(text: str) -> str:
+    """A reply as speech. Text out of a web page can hold links (R8-RECIPES-2):
+    ``[text](address)`` is reduced to its text by the speech cleaner, and a
+    bare address becomes "a link", so the typed chat (which turns addresses
+    into live links) never shows one in the house's own voice."""
     from domovoi.speech_sanitize import sanitize_for_speech
 
-    return sanitize_for_speech(text)
+    return _LINK_RE.sub("a link", sanitize_for_speech(text))
 
 
 def _singular(w: str) -> str:
