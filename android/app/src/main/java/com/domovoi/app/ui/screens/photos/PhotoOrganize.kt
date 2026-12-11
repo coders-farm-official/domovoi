@@ -548,6 +548,7 @@ internal fun AlbumPage(
                     modifier = Modifier.semantics { heading() })
                 Muted(albumWho(album))
                 album.follows?.let { Muted(followsLine(it)) }
+                if (album.shared_with.isNotEmpty()) Muted(sharedWithLine(album.shared_with))
                 if (album.can_edit) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { renaming = true }) { Text("rename", color = Domovoi.colors.fg) }

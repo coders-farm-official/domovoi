@@ -80,6 +80,8 @@ internal data class PhotoAlbum(
     /** 1.6.0: the friend house whose album this one follows (its photos
      *  come from them), or null. */
     val follows: AlbumFollows? = null,
+    /** 1.6.0: the friend houses it is shared with, by name. */
+    val shared_with: List<String> = emptyList(),
 )
 
 /** An album that follows a friend house's (FRIEND-SHARES 1.1): who, and
@@ -274,6 +276,11 @@ internal fun followsLine(f: AlbumFollows): String {
     val calls = f.their_title?.takeIf { it.isNotBlank() }?.let { " $who calls it $it." } ?: ""
     return "Follows $who’s album.$calls Photos come from them."
 }
+
+/** Under an album shared with friend houses (the iPhone's sharedWithLine). */
+internal fun sharedWithLine(names: List<String>): String =
+    "This album is shared with ${names.joinToString(", ")}. Photos you add go to their house. " +
+        "Edits made after sharing go to friends only when you add them again."
 
 /** Who sees the album, under its name on its page. */
 internal fun albumWho(a: PhotoAlbum): String =
