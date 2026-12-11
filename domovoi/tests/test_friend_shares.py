@@ -1083,6 +1083,28 @@ async def test_r8_a_receive_cancelled_after_connect_makes_no_long_call_and_keeps
     assert st._IN == {}
 
 
+async def test_r8f_photos_3a_an_edit_for_a_photo_not_sent_yet_isnt_offered_or_withdrawing(fh) -> None:
+    from domovoi.friend_houses import shared_albums as sa
+
+    a = fh.ids["trip/a.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")        # offered, nothing delivered yet
+    sid = (await _q("SELECT id FROM friend_shares WHERE direction = 'out'"))[0][0]
+    edit = await _write_edit_for(fh)                         # someone else's upload pairs with it
+    assert (await _q("SELECT paired_jpeg_id FROM media_items WHERE id = :i", i=a))[0][0] == edit
+    await sa.sync_local()
+    await sa.sync_local()
+    assert await _out_shares_for(edit) == []                 # not offered by the periodic pass
+    async with session_scope() as s:
+        assert await st.withdrawn_items(s, bytes(sid)) == []   # and the pending offer isn't withdrawn
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=sid))[0][0] == "offered"
+    # An entitled add still sends it.
+    await shares.add_to_album(fh.adult, aid, [edit], accept_notice_now=True)
+    assert [tuple(r) for r in await _out_shares_for(edit)] == [("Sam", fh.adult.person_id)]
+
+
 # ─── events, the unread count, the data-cap line ─────────────────────────
 
 

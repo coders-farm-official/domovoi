@@ -142,7 +142,7 @@ const FhShareAlbumBar = ({ album, onChanged }) => {
       )}
       {shared.length > 0 && (
         <div className="photos-org-row">
-          <span className="photos-muted">This album is shared with {shared.map((f) => f.name).join(', ')}. Photos you add go to their house.</span>
+          <span className="photos-muted">This album is shared with {shared.map((f) => f.name).join(', ')}. Photos you add go to their house. Edits made after sharing go to friends only when you add them again.</span>
           {canShare && shared.map((f) => <Button key={f.id} onClick={() => stop(f)}>Stop sharing with {f.name}</Button>)}
         </div>
       )}
