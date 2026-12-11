@@ -178,7 +178,7 @@ class Pager<T>(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (mine == generation) _state.value = Paging.failed(_state.value, e.message ?: "request failed")
+                if (mine == generation) _state.value = Paging.failed(_state.value, pageFailure(e))
                 return@launch
             }
             if (mine == generation) _state.value = Paging.appended(_state.value, page, keyOf)
@@ -246,7 +246,7 @@ class Pager<T>(
                 throw e
             } catch (e: Exception) {
                 if (mine == generation) {
-                    _state.value = Paging.failed(if (want == 0) PagedState() else before, e.message ?: "request failed")
+                    _state.value = Paging.failed(if (want == 0) PagedState() else before, pageFailure(e))
                 }
                 return@launch
             }
@@ -262,3 +262,14 @@ class Pager<T>(
         }
     }
 }
+
+/** What a failed page says: a 422 is the server refusing the query itself
+ *  (a search of 100+ characters), not an unreachable server. */
+const val SEARCH_TOO_LONG = "That search is too long."
+
+fun pageFailure(e: Exception): String =
+    if (e is ApiException && e.status == 422) SEARCH_TOO_LONG else e.message ?: "request failed"
+
+/** The heading over a page's failure: the refusal says itself, else the usual. */
+fun errorTitle(error: String?): String =
+    if (error == SEARCH_TOO_LONG) SEARCH_TOO_LONG else "couldn't reach the server"

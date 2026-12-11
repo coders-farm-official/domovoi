@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -321,16 +322,24 @@ fun AppShell() {
                 serverUrl, unreachable, pairingRequired, preferLocal, identityChanged, trouble != null,
                 answeredOnce = answeredOnce, looking = looking,
             )
-            when (mode) {
-                ShellMode.Local -> OfflineShell(choice, activeVerdict)
-                ShellMode.Connecting -> ConnectingScreen(choice.title())
-                // Kept in a saveable slot so a trip through local media
-                // (server out of reach) returns to the same screen.
-                ShellMode.Workspace -> workspaceState.SaveableStateProvider(serverUrl) {
-                    ShellContent(trouble, unclaimed, checkingClaim, onCheckAgain = {
-                        askedByButton = true
-                        claimChecks += 1
-                    })
+            // Each mode in a group of its own, keyed by the mode: a flip
+            // (Looking to out of reach on a cold launch with a saved
+            // server) always makes fresh groups, and the offline shell can
+            // never read slots the workspace's tree wrote (1.5.x crash: a
+            // lambda from Chat's camera capture met the shell's
+            // rememberSaveable).
+            key(mode) {
+                when (mode) {
+                    ShellMode.Local -> OfflineShell(choice, activeVerdict)
+                    ShellMode.Connecting -> ConnectingScreen(choice.title())
+                    // Kept in a saveable slot so a trip through local media
+                    // (server out of reach) returns to the same screen.
+                    ShellMode.Workspace -> workspaceState.SaveableStateProvider(serverUrl) {
+                        ShellContent(trouble, unclaimed, checkingClaim, onCheckAgain = {
+                            askedByButton = true
+                            claimChecks += 1
+                        })
+                    }
                 }
             }
             if (coversWorkspace(mode, answeredOnce, looking, unreachable)) LookingCover(choice.title())
