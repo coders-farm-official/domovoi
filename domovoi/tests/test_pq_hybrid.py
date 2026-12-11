@@ -624,6 +624,54 @@ async def test_dial_matrix_cut_dfh2_to_a_new_answerer_fails_and_pins(tmp_path, m
     assert len(calls) == 2
 
 
+async def _no_hello2_dial(tmp_path, monkeypatch, *, pq_ok, caps_proto=None, age=0.0):
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    state = _listener_state(tmp_path, us, pq_ok=pq_ok, entries=_entry(them))
+    (state.folder / fl.HELLO2_FILE).unlink()   # core hasn't written its v2 hello yet
+    state.started -= age
+    if caps_proto is not None:
+        async def gate_caps(friend):
+            return pw.encode_caps([], proto=caps_proto)
+        monkeypatch.setattr(fc, "GATE_CAPS", gate_caps)
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+    _plan(monkeypatch, hybrid.DialPlan(True, True, True, us.friend), them.h2)
+    connect, calls = _connector(_port(server))
+    async with server:
+        try:
+            sess = await fc.dial(connect, keys=them.keys, me=them.h1, friend=us.friend)
+            await sess.ping(timeout=10)
+            await sess.close()
+        except fs.SessionRefused as exc:
+            sess = exc
+        await asyncio.sleep(0.05)
+    return sess
+
+
+async def test_listener_without_hello2_closes_a_dfh2_speaking_dfh1_caller_before_the_pong(tmp_path, monkeypatch, seams, capsys) -> None:
+    """R8-PQ-2(c): this house can speak DFH2 but its hello isn't written yet.
+    A DFH1 call whose CAPS says 4 is closed before the PONG, no pin needed."""
+    got = await _no_hello2_dial(tmp_path, monkeypatch, pq_ok=True)
+    assert isinstance(got, fs.SessionRefused)
+    events = _events(capsys)
+    assert not [e for e in events if e["event"] in ("caps", "pq_pin")]
+    assert ("fell_back",) in seams   # the caller's day-long memory is set by the DFH2 close, not a PONG
+
+
+async def test_listener_without_hello2_still_answers_an_older_caller(tmp_path, monkeypatch, seams, capsys) -> None:
+    got = await _no_hello2_dial(tmp_path, monkeypatch, pq_ok=True, caps_proto=3)
+    assert not isinstance(got, Exception) and not got.hybrid
+
+
+async def test_listener_whose_pq_check_failed_still_answers_dfh1(tmp_path, monkeypatch, seams, capsys) -> None:
+    got = await _no_hello2_dial(tmp_path, monkeypatch, pq_ok=False)
+    assert not isinstance(got, Exception)
+
+
+async def test_listener_stops_waiting_for_hello2_after_the_grace(tmp_path, monkeypatch, seams, capsys) -> None:
+    got = await _no_hello2_dial(tmp_path, monkeypatch, pq_ok=True, age=fl.HELLO2_WAIT_SEC + 1)
+    assert not isinstance(got, Exception)
+
+
 async def test_dial_pinned_friend_never_falls_back(tmp_path, monkeypatch, seams) -> None:
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     cutter = await _cutter()

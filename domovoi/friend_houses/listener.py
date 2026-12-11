@@ -142,6 +142,11 @@ MAX_PER_FRIEND = 4
 # closed to make room, so callers that say nothing can't hold every slot.
 MAX_HANDSHAKING = 8
 MAX_PAIRING_HANDSHAKING = 4
+#: After a listener start, how long a house whose own ML-KEM check passed waits
+#: for core to write hello2.bin before it answers DFH1 callers that speak DFH2
+#: as an older house would (R8-PQ-2c). Past it, a house whose core never made
+#: the file (its own check failed) is answered classically as before.
+HELLO2_WAIT_SEC = 600.0
 PINGS_PER_CONNECTION = 16  # a house pings once per check; more is closed
 # Frames that ask nothing of us (a PONG we didn't ask for, "I'm back" again,
 # an ACCEPT_OK unasked): a few are harmless, a stream of them is closed.
@@ -228,6 +233,7 @@ class State:
     keys: fid.HouseKeys | None  # None: away chat only (Friend Houses is off)
     # This listener's own ML-KEM start-up check (set by main, M2).
     pq_ok: bool = False
+    started: float = field(default_factory=time.monotonic)
     _friends: _Cached = field(default_factory=_Cached)
     _invites: _Cached = field(default_factory=_Cached)
     _open: int = 0
@@ -395,6 +401,14 @@ class State:
             return fs.Hello.parse((self.folder / HELLO2_FILE).read_bytes(), v2=True)
         except (OSError, fs.SessionRefused):
             return None
+
+    def awaiting_hello2(self) -> bool:
+        """This house can speak DFH2 (this listener's check passed) but core
+        has not written hello2.bin yet, in the first minutes after a start:
+        it must not present itself to a DFH2-speaking caller as an older
+        house (R8-PQ-2c)."""
+        return self.pq_ok and time.monotonic() - self.started < HELLO2_WAIT_SEC \
+            and self.hello2() is None
 
     def pairing_allowed(self, invite_id: bytes) -> bool:
         """Per friend file, so the holder of one file cannot spend the
@@ -648,6 +662,11 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 caps = pw.parse_caps(body)  # BadCaps closes the connection
                 proto = caps.proto
                 notice_ok = caps.knows(pw.FEATURE_UNFRIEND)
+                if proto >= fs.PROTO_PQ and not sess.hybrid and hello2 is None and state.awaiting_hello2():
+                    # The caller speaks DFH2 and this house does too, but its
+                    # hello isn't written yet: close before the PING, so the
+                    # call fails and is tried again; no pin needed (R8-PQ-2c).
+                    break
                 if proto >= fs.PROTO_PQ and not sess.hybrid and hello2 is not None:
                     # It speaks DFH2 and called with DFH1: someone cut its
                     # DFH2 call. Pin it and close before its PING (H1).
