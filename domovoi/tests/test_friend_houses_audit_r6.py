@@ -429,6 +429,11 @@ async def test_fh10_a_removed_friend_is_off_the_list_even_if_tor_fails(house, mo
 @linux_only
 async def test_fh11_an_asked_house_cant_take_a_friends_entry(house, monkeypatch) -> None:
     house.enable()
+    # This fake house has no database, so the pin read fails; with a good
+    # read remembered (none pinned) the entry is the plain one. Without it
+    # every friend is written pinned, fail closed (R8-PQ-3), and this test
+    # would depend on whether an earlier test left pins behind.
+    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": {}})
     friend = _friend(1)
     house.friends.append(friend)
     real_inputs = svc._inputs
