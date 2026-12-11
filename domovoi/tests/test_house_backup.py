@@ -300,6 +300,60 @@ def test_a_leftover_partial_file_is_removed_and_never_listed(house):
     assert not (house["dest"] / ".domovoi-backup-20260101-000000.tar.partial").exists()
 
 
+@pytest.mark.parametrize("password", [PW, None])
+def test_the_plain_dump_never_touches_the_destination(house, monkeypatch, password):
+    """R8-BACKUP-2: the database dump is written under the house's own data
+    folder, owner-only, never beside the archive in the destination (a drive
+    Files serves, or one pulled mid-backup); it is gone afterwards."""
+    seen: dict = {}
+    real = house["pg"].dump
+
+    def spy(out, cancelled=None):
+        out = Path(out)
+        seen["out"] = out
+        seen["dest_entries"] = sorted(p.name for p in house["dest"].iterdir())
+        seen["mode"] = out.stat().st_mode & 0o777
+        return real(out, cancelled)
+
+    monkeypatch.setattr(house["pg"], "dump", spy)
+    path = _backup(house, password=password)
+    home = house["home"]
+    assert home in seen["out"].parents and seen["out"].parent == jobs.state_dir()
+    assert house["dest"] not in seen["out"].parents
+    assert not any("partial" in n and n.endswith(".db.partial") for n in seen["dest_entries"])
+    assert not [p for p in house["dest"].iterdir() if p.name.endswith(".db.partial")]
+    if os.name != "nt":
+        assert seen["mode"] == 0o600
+        assert jobs.state_dir().stat().st_mode & 0o777 == 0o700
+    assert not list(jobs.state_dir().glob("dump-*"))
+    # And it is not in the backup itself.
+    assert not any("dump-" in n and n.endswith(".db.partial") for n in _members(path, password))
+
+
+def test_the_plain_dump_is_removed_when_the_backup_fails(house, monkeypatch):
+    def boom(dest, password, tick):
+        raise OSError("drive pulled")
+
+    monkeypatch.setattr(archive, "Writer", boom)
+    job = _wait(jobs.start_backup(str(house["dest"]), False, PW))
+    assert job.state == "failed"
+    assert not list(jobs.state_dir().glob("dump-*"))
+    assert list(house["dest"].iterdir()) == []
+
+
+def test_a_plain_dump_left_by_a_killed_backup_is_swept(house):
+    d = jobs.state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    stale = d / "dump-20260101-000000-abcd.db.partial"
+    stale.write_bytes(b"PGDMP old")
+    (d / "last-restore.json").write_text("{}")
+    jobs.tidy_at_start()
+    assert not stale.exists() and (d / "last-restore.json").exists()
+    stale.write_bytes(b"PGDMP old")
+    _backup(house)
+    assert not stale.exists()
+
+
 def test_one_job_at_a_time(house, monkeypatch):
     gate = __import__("threading").Event()
     real = archive.Writer.add_file

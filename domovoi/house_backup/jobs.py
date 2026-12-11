@@ -112,6 +112,42 @@ def state_dir() -> Path:
     return c.home_dir() / STATE_DIR
 
 
+#: The plain database dump of a running backup lives here, under the house's
+#: own state folder (``house_backup`` is never put in a backup).
+_DUMP_GLOB = "dump-*.db.partial"
+
+
+def _dump_path(stamp: str) -> Path:
+    d = state_dir()
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+    return d / f"dump-{stamp}-{secrets.token_hex(4)}.db.partial"
+
+
+def _make_private_file(path: Path) -> None:
+    """Create ``path`` empty and owner-only (0600) before a tool writes the
+    database into it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    os.close(fd)
+
+
+def _sweep_dumps() -> None:
+    """Remove the plain dumps a killed backup left behind."""
+    try:
+        for old in state_dir().glob(_DUMP_GLOB):
+            try:
+                if old.is_file() or old.is_symlink():
+                    old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def current() -> dict[str, Any] | None:
     return _job.public() if _job is not None else None
 
@@ -281,9 +317,13 @@ def _do_backup(job: Job, dest: Path, include_media: bool, password: str | None) 
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     name = f"{_NAME_PREFIX}{stamp}.tar" + (".enc" if password else "")
     final = dest / name
-    dump = dest / f".{name}.db.partial"
+    # The plain database dump is written inside the house's own data folder
+    # (never in the destination, which may be a drive Files serves or one
+    # that is pulled mid-backup), then read into the archive and removed.
+    dump = _dump_path(stamp)
     # What an earlier backup cut short by a restart left here (one job
     # runs at a time, so none of these is being written now).
+    _sweep_dumps()
     for old in dest.glob(f".{_NAME_PREFIX}*.partial"):
         try:
             if old.is_file() and not old.is_symlink():
@@ -293,6 +333,7 @@ def _do_backup(job: Job, dest: Path, include_media: bool, password: str | None) 
     writer: archive.Writer | None = None
     try:
         job.stage = "database"
+        _make_private_file(dump)
         dump_size = pg.dump(dump, cancelled=job.cancelled)
         job.total += max(0, dump_size - (est["database"] or 0))
         header = {
@@ -806,7 +847,9 @@ def tidy_at_start() -> None:
     """Remove what a job cut short by a restart left behind: restore
     staging folders. (A partial archive is in the admin's folder, hidden,
     and named ``.<name>.partial``; it is removed the next time a backup
-    goes to that folder.)"""
+    goes to that folder.) A plain database dump left by a killed backup is
+    removed too."""
+    _sweep_dumps()
     parent = c.home_dir().parent
     try:
         for d in parent.glob(".domovoi-restore-*"):
