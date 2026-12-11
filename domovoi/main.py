@@ -880,6 +880,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Kept across a disconnect, like the word above.
     app.state.satellite_wake_words = {}
     app.state.satellite_wake_max = {}
+    # Which open sessions hold those facts (TURN-23, streaming.py
+    # `_hold_wake_facts`): reset with them, so a holder left from before
+    # this start can't keep a room's words alive with nobody connected.
+    app.state.satellite_wake_holders = {}
     # "Tune Domovoi": the trainer worker moves the rooms to the household's
     # copy when it finishes training (domovoi/wake_tuning.py).
     from domovoi import wake_tuning as _wake_tuning
