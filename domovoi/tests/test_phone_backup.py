@@ -659,3 +659,62 @@ async def test_a_backed_up_video_shows_once_and_never_as_a_photo(_db, db_session
     shot = (pics / "Phone backups/Sam/Pixel 8/Camera/IMG_1.jpg").resolve()
     owners = [lib for lib in libs if str(shot).startswith(str(lib.root) + os.sep)]
     assert [lib.id for lib in owners] == ["core:pictures"] and owners[0].kind_of(shot.name) == "image"
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_known_hash_with_another_size_counts_against_the_limit(_db, db_session, house) -> None:
+    async with web_client() as c:
+        base, admin = await _claimed(c)
+        phone = await _phone(c, base)
+        await c.put(f"/api/phone-backup/people/{phone['person_id']}/limit", json={"limit_bytes": 100},
+                    headers=admin)
+        folder = await _folder(c, phone)
+        await _upload(c, phone, folder, "a.jpg", b"x" * 60)
+        # Same hash, a declared size bigger than the real file: counted, refused.
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "big.jpg", "size": 90, "sha256": sha(b"x" * 60)}, headers=phone["h"])
+        assert r.status_code == 403 and r.json()["code"] == "limit_reached"
+        # Same hash and same size: still exempt.
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "same.jpg", "size": 60, "sha256": sha(b"x" * 60)}, headers=phone["h"])
+        assert r.status_code == 200
+        # A mismatched size that fits is accepted, and pending counts it.
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "s.jpg", "size": 30, "sha256": sha(b"x" * 60)}, headers=phone["h"])
+        assert r.status_code == 200
+        async with session_scope() as s:
+            assert await pb.pending_bytes(s, phone["person_id"]) == 30
+            assert await pb.person_has_sha(s, phone["person_id"], sha(b"x" * 60), 60)
+            assert not await pb.person_has_sha(s, phone["person_id"], sha(b"x" * 60), 30)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_person_has_a_most_files_limit(_db, db_session, house, monkeypatch) -> None:
+    pics, _ = house
+    monkeypatch.setattr(pb, "MAX_FILES_PER_PERSON", 2)
+    data = os.urandom(32)
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        cam = await _folder(c, phone)
+        wa = await _folder(c, phone, key="whatsapp", label="WhatsApp Images")
+        await _upload(c, phone, cam, "a.jpg", data)
+        r = await c.post("/api/phone-backup/check", json={"folder_id": wa, "files": [
+            {"path": "b.jpg", "size": len(data), "sha256": sha(data)}]}, headers=phone["h"])
+        assert r.json()["files"][0]["status"] == "linked"
+        r = await c.post("/api/phone-backup/check", json={"folder_id": wa, "files": [
+            {"path": "c.jpg", "size": len(data), "sha256": sha(data)},
+            {"path": "b.jpg", "size": len(data), "sha256": sha(data)}]}, headers=phone["h"])
+        first, second = r.json()["files"]
+        assert first["status"] == "refused" and first["code"] == "limit_reached"
+        assert "most files" in first["detail"]
+        assert second["status"] == "have"
+        assert not (pics / "Phone backups/Sam/Pixel 8/WhatsApp Images/c.jpg").exists()
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": cam, "path": "d.jpg", "size": 5, "sha256": sha(b"hello")}, headers=phone["h"])
+        assert r.status_code == 403 and r.json()["code"] == "limit_reached"
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": cam, "path": "a.jpg", "size": 5, "sha256": sha(b"hello")}, headers=phone["h"])
+        assert r.status_code == 200

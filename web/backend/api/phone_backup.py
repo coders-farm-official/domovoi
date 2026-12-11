@@ -135,6 +135,10 @@ MAX_FILE_BYTES = 20 * GiB
 MAX_CHECK_FILES = 500
 #: Folders one phone may back up.
 MAX_FOLDERS = 50
+#: Backed-up file rows one person may have (their open uploads count too).
+#: 200,000 is about 15 years of 40 photos a day; no real library is near it,
+#: and it stops a phone making unbounded rows and links without any bytes.
+MAX_FILES_PER_PERSON = 200_000
 #: Unfinished uploads one phone may have open at once.
 MAX_OPEN_UPLOADS = 4
 #: An upload nobody touched for this long is dropped (its bytes deleted).
@@ -195,6 +199,11 @@ def fmt_size(n: int) -> str:
 def limit_message(limit_bytes: int) -> str:
     return (f"You've reached your {fmt_size(limit_bytes)} phone backup limit. "
             f"An admin can change it in {LIMIT_PLACE}.")
+
+
+def files_limit_message() -> str:
+    return (f"You've reached the most files the house will back up for one person "
+            f"({MAX_FILES_PER_PERSON:,}). An admin can look at it in {LIMIT_PLACE}.")
 
 
 # ─── Who is asking ───────────────────────────────────────────────────────
@@ -477,21 +486,38 @@ async def pending_bytes(s: Any, person_id: int) -> int:
     """Open uploads of content the person hasn't backed up yet."""
     return int((await s.execute(text(
         "SELECT COALESCE(SUM(size_bytes), 0) FROM ("
-        " SELECT DISTINCT ON (u.sha256) u.size_bytes FROM phone_backup_uploads u"
+        " SELECT DISTINCT ON (u.sha256, u.size_bytes) u.size_bytes FROM phone_backup_uploads u"
         " JOIN phone_backup_folders fo ON fo.id = u.folder_id"
         " JOIN phone_backup_devices d ON d.id = fo.backup_device_id"
         " WHERE d.person_id = :p AND NOT EXISTS ("
         "  SELECT 1 FROM phone_backup_files f JOIN phone_backup_folders fo2 ON fo2.id = f.folder_id"
         "  JOIN phone_backup_devices d2 ON d2.id = fo2.backup_device_id"
-        "  WHERE d2.person_id = :p AND f.sha256 = u.sha256)"
-        " ORDER BY u.sha256) x"), {"p": person_id})).scalar_one())
+        "  WHERE d2.person_id = :p AND f.sha256 = u.sha256 AND f.size_bytes = u.size_bytes)"
+        " ORDER BY u.sha256, u.size_bytes) x"), {"p": person_id})).scalar_one())
 
 
-async def person_has_sha(s: Any, person_id: int, sha: str) -> bool:
+async def person_has_sha(s: Any, person_id: int, sha: str, size: int) -> bool:
+    """The person already has these exact bytes: the hash AND the size match
+    one of their files (the same rule as :func:`_person_copy`). Only then do
+    an upload's bytes not count against the limit."""
     return (await s.execute(text(
         "SELECT 1 FROM phone_backup_files f JOIN phone_backup_folders fo ON fo.id = f.folder_id "
         "JOIN phone_backup_devices d ON d.id = fo.backup_device_id "
-        "WHERE d.person_id = :p AND f.sha256 = :h LIMIT 1"), {"p": person_id, "h": sha})).first() is not None
+        "WHERE d.person_id = :p AND f.sha256 = :h AND f.size_bytes = :n LIMIT 1"),
+        {"p": person_id, "h": sha, "n": size})).first() is not None
+
+
+async def file_count(s: Any, person_id: int) -> int:
+    """Manifest rows plus open uploads for a person (each becomes a row)."""
+    rows = int((await s.execute(text(
+        "SELECT COUNT(*) FROM phone_backup_files f JOIN phone_backup_folders fo ON fo.id = f.folder_id "
+        "JOIN phone_backup_devices d ON d.id = fo.backup_device_id WHERE d.person_id = :p"),
+        {"p": person_id})).scalar_one())
+    open_up = int((await s.execute(text(
+        "SELECT COUNT(*) FROM phone_backup_uploads u JOIN phone_backup_folders fo ON fo.id = u.folder_id "
+        "JOIN phone_backup_devices d ON d.id = fo.backup_device_id WHERE d.person_id = :p"),
+        {"p": person_id})).scalar_one())
+    return rows + open_up
 
 
 _RECONCILED: dict[int, float] = {}
@@ -940,6 +966,7 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
     linked: set[str] = set()
     async with session_scope() as s:
         folder = await folder_for(s, caller, body.folder_id)
+        file_total = await file_count(s, caller.person_id)
         for f in body.files:
             sha = f.sha256.lower()
             replaces = f.replaces_sha256.lower() if f.replaces_sha256 is not None else None
@@ -969,6 +996,9 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
                         out.update(status="upload", replaces=True)
                     except BackupRefused as e:
                         out.update(status="refused", code=e.code, detail=str(e.detail))
+                elif mine is None and file_total >= MAX_FILES_PER_PERSON:
+                    out.update(status="refused", code="limit_reached", detail=files_limit_message(),
+                               max_files=MAX_FILES_PER_PERSON)
                 else:
                     source = await _person_copy(s, caller.person_id, sha, f.size, roots)
                     placed = None
@@ -982,6 +1012,7 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
                         await record(s, folder, f.path, sha, f.size, f.mtime_ms, placed, previous=mine, lib=lib)
                         out["status"] = "linked"
                         linked.add(lib)
+                        file_total += 1 if mine is None else 2
                     else:
                         out["status"] = "upload"
             results.append(out)
@@ -1147,8 +1178,12 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
             raise BackupRefused(429, "too_many_uploads",
                                 f"This phone already has {MAX_OPEN_UPLOADS} files on their way. Finish or "
                                 "cancel one first.", retry_after=5)
+        if replaces is not None or await _manifest_row(s, folder.id, body.path) is None:
+            if await file_count(s, caller.person_id) >= MAX_FILES_PER_PERSON:
+                raise BackupRefused(403, "limit_reached", files_limit_message(), max_files=MAX_FILES_PER_PERSON,
+                                    changed_by="admin")
         limit, _ = await ensure_limit(s, caller.person_id, pictures)
-        if not await person_has_sha(s, caller.person_id, sha):
+        if not await person_has_sha(s, caller.person_id, sha, body.size):
             used = await used_bytes(s, caller.person_id)
             pending = await pending_bytes(s, caller.person_id)
             # An edit counts as its size less the edit it replaces.
