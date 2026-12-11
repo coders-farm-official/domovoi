@@ -591,6 +591,20 @@ async def test_dial_matrix_new_caller_to_old_answerer_falls_back_through_the_gat
     assert caps and caps[0]["proto"] == "4"
 
 
+async def test_dial_never_calls_a_pinned_friend_classically_while_the_hello_is_missing(tmp_path, monkeypatch, seams) -> None:
+    """R8-PQ-2: ready, but our DFH2 hello isn't written yet: a failed call,
+    not a plain DFH1 call with no gate."""
+    import dataclasses
+
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    pinned = dataclasses.replace(us.friend, pq_pinned=True)
+    _plan(monkeypatch, hybrid.DialPlan(True, False, False, pinned), None)
+    connect, calls = _connector(1)
+    with pytest.raises(fs.SessionRefused):
+        await fc.dial(connect, keys=them.keys, me=them.h1, friend=pinned)
+    assert calls == []
+
+
 async def test_dial_matrix_cut_dfh2_to_a_new_answerer_fails_and_pins(tmp_path, monkeypatch, seams, capsys) -> None:
     """H1: a fallback someone induced costs a failed call, never a message
     sent classically: the answerer closes before the PONG and pins."""

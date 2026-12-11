@@ -132,6 +132,12 @@ flag bit 0, or once its `CAPS` says 4 inside a `DFH1` call to a house that speak
 A close after `CAPS 4` is a failed call: an upgraded house never records a friend as "older than
 1.5.0" from a bare close. Result: two upgraded houses can't be pushed down to a classical
 conversation, even on first contact; someone interfering with the stream can only make calls fail.
+There are two narrow exceptions, both listed here so nothing is promised that the build doesn't do.
+A friend this house recorded as older than 1.5.0 before it upgraded is still called without the
+`CAPS` step (a real 1.4.x house closes on it), until that friend's own `CAPS` or a `DFH2` call shows
+it is newer. And for the first moments after a start or a listener restart, while this house is not
+ready, it calls the way 1.5.0 did; a pinned friend's house refuses such a call, and this house never
+calls a pinned friend classically once it is ready but its own `DFH2` hello is still being written.
 
 **An admin's allowance.** When a pinned friend went back to an older Domovoi, an admin may press
 "Allow without future-proof protection" for that one friend: `DFH1` with it works for at most

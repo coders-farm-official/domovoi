@@ -280,6 +280,11 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
             sess.no_legacy = True
             await PINNED(friend.house_key, "dfh2")
             return sess
+    if plan is not None and plan.hybrid_first and me_v2 is None and friend.pq_pinned and not plan.gate:
+        # R8-PQ-2: our own DFH2 hello isn't written yet (a start or a listener
+        # restart). A pinned friend is never called classically and ungated:
+        # this is a failed call, tried again later.
+        raise fs.SessionRefused("this house isn't ready for DFH2 yet; not calling a pinned friend classically")
     reader, writer = await connect()
     try:
         sess = await fs.initiate(reader, writer, keys=keys, me=me, friend=friend)
