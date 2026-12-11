@@ -20,7 +20,12 @@
 # with the root osv-scanner.toml: Friend Houses fast transfer's helper,
 # domovoi/fh_direct/package-lock.json (its 30 npm packages parse UDP from
 # the internet while it listens). That step skips with a note while the
-# lock isn't in the tree (main before 1.6.0 merges). Not
+# lock isn't in the tree (main before 1.6.0 merges). And, blocking in its
+# own step, the calls library's C submodules (native/domovoi-calls/
+# third_party: libsodium, opus, libuv, libudx, in both phone apps), by
+# commit: scripts/dev/osv_submodules.py writes their gitlinks as the
+# scanner's custom lockfile, so they need no checkout; it skips the same
+# way while that folder isn't in the tree. Not
 # blocking, printed in the job summary: the Android app's Gradle
 # verification metadata (it also lists build-tool jars such as lint's, and
 # there are no Gradle lock files to tell them apart).
@@ -50,6 +55,9 @@ on:
       - "native/domovoi-tor/Cargo.lock"
       - "native/domovoi-tor/osv-scanner.toml"
       - "domovoi/fh_direct/package-lock.json"
+      - "native/domovoi-calls/third_party/**"
+      - ".gitmodules"
+      - "scripts/dev/osv_submodules.py"
   schedule:
     - cron: "23 6 * * *" # daily, 06:23 UTC
   workflow_dispatch:
@@ -117,6 +125,21 @@ jobs:
             exit 0
           fi
           ./osv-scanner scan source --config osv-scanner.toml --no-resolve -L "package-lock.json:$f"
+
+      # The four C libraries are git submodules, pinned by commit: OSV
+      # matches those commits against its commit-level advisories. The
+      # folder arrives with 1.6.0; until then the step says it skipped.
+      # A folder that is there but yields no submodule fails the step.
+      - name: Scan the calls library's C submodules, native/domovoi-calls/third_party (fails on any vulnerability)
+        if: ${{ !cancelled() }}
+        run: |
+          dir=native/domovoi-calls/third_party
+          if [ -z "$(git ls-tree HEAD "$dir/")" ]; then
+            echo "skipped: $dir is not in this tree" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 scripts/dev/osv_submodules.py "$dir" > "$RUNNER_TEMP/calls-submodules.json"
+          ./osv-scanner scan source --config osv-scanner.toml --no-resolve -L "osv-scanner:$RUNNER_TEMP/calls-submodules.json"
 
       # Everything above passed or failed on its own: this step only reports.
       - name: Report the Android app (does not fail)
