@@ -34,9 +34,12 @@ interface AwayKeyBook {
     fun awayEnrolmentFor(server: String): AwayEnrolment?
 
     /** "This server's house speaks DAC2", pinned (null: not yet). Kept
-     *  apart from the enrolment: only what wipes away chat for the server
-     *  (unpairing, a new token, forgetting it) clears it, never turning
-     *  chat from away off and on, or enrolling again. */
+     *  apart from the enrolment record, but cleared with it: every wipe of
+     *  the enrolment (unpairing, a new token, forgetting the server, and
+     *  turning chat from away off, [AwayEnroll.unenroll] / [AwayEnroll.leaveFromAway])
+     *  clears it, and so does enrolling again ([AwayEnroll.enroll] starts it
+     *  over, then pins what the verified document says). Re-pairing at home
+     *  is the way a legitimately changed house gets pinned afresh. */
     fun awayPinFor(server: String): AwayPin?
 
     /** Keep [pin] for [server] (sticky: it never replaces a commitment
@@ -290,6 +293,7 @@ object AwayEnroll {
             val code = codeOf(e.body)
             return EnrollResult.Refused(e.status, code, refusalLine(e.status, code))
         } ?: return EnrollResult.Refused(200, null, AwayText.WRONG)
+        // kept = null: enrolling always starts the pin over, so no downgrade check applies here.
         val (e, unsafe, learned) = checkEnrolment(answer, keys, trust, challenge, clock() / 1000, log, null)
         if (e == null) {
             val why = unsafe ?: Unsafe("unknown")
@@ -299,7 +303,6 @@ object AwayEnroll {
                 val told = runCatching { http.delete(ENROLL) }.isSuccess
                 log("away chat: asked the house to drop the keys it enrolled for this phone (${if (told) "done" else "no answer"})")
             }
-            if (why.houseNeedsUpdate) return EnrollResult.Refused(200, why.code, AwayText.FUTURE_PROOF_LOST_LINE)
             return EnrollResult.Refused(200, why.code, AwayText.NOT_SAFE, retry = why.notOurKeys)
         }
         if (!book.keepAwayEnrolmentUnlessWiped(server, e, wipesSeen)) {

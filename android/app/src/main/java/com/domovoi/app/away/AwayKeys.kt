@@ -54,9 +54,11 @@ data class AwayEnrolment(
 /**
  * "This house speaks DAC2", pinned (docs/FRIEND_HOUSES_WIRE.md "Away chat:
  * DAC2"): from a verified v2 document or a completed DAC2 handshake, and
- * sticky: it is only ever cleared by what wipes away chat for the server
- * (unpairing, a new household token, forgetting the server: pairing again
- * at home), never by a re-check or by turning chat from away off and on.
+ * sticky against a re-check or a connection: those never clear it or swap
+ * its commitment. It is cleared with the enrolment: by every wipe of it
+ * (unpairing, a new household token, forgetting the server, turning chat
+ * from away off) and by enrolling again, which starts it over. Setting up
+ * again at home is how a legitimately changed house is pinned afresh.
  * [commit]: the document's `pq_id_commitment`, once one was seen; from then
  * on a different one is refused.
  */
