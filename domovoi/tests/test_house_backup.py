@@ -901,3 +901,12 @@ def test_the_fully_migrated_database_survives_a_dump_and_restore(monkeypatch):
             assert name.startswith(pg.t.db[:40]) and name != pg.t.db
         finally:
             pg.drop(name)
+
+
+def test_the_check_of_an_unlocked_backup_says_to_restore_only_your_own(house):
+    """R8-BACKUP-3: 'reads back correctly' is no proof of who made the file."""
+    plain = _wait(jobs.start_verify(str(_backup(house)), None))
+    assert plain.state == "done" and "reads back correctly" in plain.message
+    assert "restore only a backup you made" in plain.message
+    locked = _wait(jobs.start_verify(str(_backup(house, password=PW)), PW))
+    assert locked.state == "done" and "restore only a backup you made" not in locked.message
