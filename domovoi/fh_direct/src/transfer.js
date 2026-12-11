@@ -177,7 +177,10 @@ class Sender {
       c.writeUInt32BE(len, 22)
       data.copy(c, 26)
       if (this.pace) await this.pace(c.length)
-      this.t.send(c)
+      // Never more than this chunk unsent: when the link's buffer is full,
+      // wait for it to drain before reading and sending the next one
+      // (R8-FHDIRECT-NODE-1). A transport without drain() (the tests) sends on.
+      if (this.t.send(c) === false && this.t.drain) await this.t.drain()
       if (this.onSent) this.onSent(len)
       this.sent++
       this.bytes += c.length

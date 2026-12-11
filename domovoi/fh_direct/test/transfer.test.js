@@ -137,6 +137,34 @@ test('decompression is capped at the declared size', () => {
   assert.equal(tr.unpack(1, Buffer.from('not deflate'), 10), null)
 })
 
+test('a sender waits for the link to drain before it sends the next chunk (R8-FHDIRECT-NODE-1)', async () => {
+  const id = crypto.randomBytes(16)
+  const sent = []
+  let release = null
+  const t = {
+    send: b => { sent.push(b); return false }, // the link's buffer is always full
+    drain: () => new Promise(resolve => { release = resolve })
+  }
+  const data = crypto.randomBytes(SMALL * 3)
+  const sender = new tr.Sender(t, id, tr.bufferSource(data), { chunkSize: SMALL })
+  await sender.start()
+  const before = sent.length
+  const want = Buffer.alloc(2 + 4 * 3)
+  want.writeUInt16BE(3, 0)
+  for (let i = 0; i < 3; i++) want.writeUInt32BE(i, 2 + 4 * i)
+  const done = sender.onMessage(tr.T.WANT, want)
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sent.length - before, 1, 'one chunk out, then it waits')
+  release()
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sent.length - before, 2)
+  release()
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve))
+  release()
+  await done
+  assert.equal(sent.length - before, 3)
+})
+
 test('a want out of range, or a chunk nobody asked for, is damage', async () => {
   const id = crypto.randomBytes(16)
   const sent = []

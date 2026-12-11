@@ -21,6 +21,25 @@ const opus = require('./opus')
 const { Endpoint } = require('./link')
 const { Router } = require('./upnp')
 
+// What the transfer engine sends through: write() says false when the
+// link's buffer is full, and drain() waits until it has emptied (or the
+// stream is gone), so a sender never piles up chunks the link can't carry.
+function streamTransport (stream) {
+  return {
+    send: b => stream.write(b),
+    drain: () => new Promise(resolve => {
+      if (stream.destroyed) return resolve()
+      const done = () => {
+        stream.off('drain', done)
+        stream.off('close', done)
+        resolve()
+      }
+      stream.once('drain', done)
+      stream.once('close', done)
+    })
+  }
+}
+
 const VERSION = 1
 const DEFAULT_PORT = 6372
 // The two staging folders (direct_runtime.py mounts them; the outbox
@@ -220,7 +239,7 @@ class Helper {
     } catch (err) {
       return { ev: 'step', ok: false, step: o.step, reason: err.code || 'no_packets' }
     }
-    live.mux = new transfer.Mux({ send: b => live.stream.write(b) })
+    live.mux = new transfer.Mux(streamTransport(live.stream))
     // One message at a time, in order; a damaged link ends the attempt.
     let queue = Promise.resolve()
     live.stream.on('data', m => {
@@ -247,7 +266,7 @@ class Helper {
     const shareIn = transfer.sha256(seed(!initiator)).subarray(0, 16)
     const theirs = transfer.testSource(seed(!initiator), o.bytes)
     const expected = transfer.sha256(await transfer.hashList(theirs))
-    const t = { send: b => live.stream.write(b) }
+    const t = streamTransport(live.stream)
     const sender = new transfer.Sender(t, shareOut, transfer.testSource(seed(initiator), o.bytes))
     const receiver = new transfer.Receiver(t, shareIn, expected, transfer.nullSink(), { maxBytes: o.bytes })
     live.mux.add(shareOut, sender)
@@ -273,7 +292,7 @@ class Helper {
     const live = this._linked(o)
     const items = o.files.map(f => ({ source: transfer.fileSource(path.join(this.outbox, f.name), f.size) }))
     const sid = o.share.toString('hex')
-    const sender = new transfer.ShareSender(live.mux, { send: b => live.stream.write(b) }, o.share, items, {
+    const sender = new transfer.ShareSender(live.mux, streamTransport(live.stream), o.share, items, {
       // A live call caps the share while it lasts (CALLS.md 4.6).
       mbit: () => (this.calls.size ? Math.min(o.mbit || Infinity, CALL_SHARE_MBIT) : o.mbit),
       // What went out, chunk by chunk: core pauses the share at today's limit.
@@ -291,7 +310,7 @@ class Helper {
   // re-hashes it and lands it).
   async _receive_share (o) {
     const live = this._linked(o)
-    const t = { send: b => live.stream.write(b) }
+    const t = streamTransport(live.stream)
     const dones = o.shares.map(sh => {
       const sid = sh.share.toString('hex')
       const r = new transfer.ShareReceiver(live.mux, t, sh.share, sh.hashlist, sh.count, {
