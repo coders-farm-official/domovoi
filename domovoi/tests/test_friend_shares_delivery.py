@@ -91,7 +91,7 @@ def _dial_into(monkeypatch, port: int, house, *, hybrid_first: bool) -> None:
         friend = fs.Friend(house.them.house_key, house.them.session_key)
         return hybrid.DialPlan(True, False, False, friend) if hybrid_first else None
 
-    async def hello2():
+    async def hello2(_me):
         return us_h2
 
     async def pinned(*_a):

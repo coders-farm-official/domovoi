@@ -76,7 +76,7 @@ async def _dial_tor(friend: dict[str, Any]) -> fs.Session:
     from domovoi.friend_houses import service
 
     keys = fid.load()
-    hello = await service.my_hello()
+    hello = await service.hello_for(friend)  # this house's address on the friend's own shard
     if keys is None or hello is None:
         raise fc.Unreachable("Friend Houses isn't running")
     return await fc.open_session(service.socks_path(), onion=fid.onion_address(friend["onion_key"]),
@@ -475,7 +475,7 @@ class _Sender:
         from domovoi.friend_houses import service
 
         keys = fid.load()
-        hello = await service.my_hello()
+        hello = await service.hello_for(friend)
         if keys is None or hello is None or self.sess is None:
             await self._requeue(mail["id"])
             return 30.0

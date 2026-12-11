@@ -166,12 +166,13 @@ class FriendInfo:
     peer_status: dw.Status | None = None
     peer_status_at: Any = None
     last: dict[str, Any] = field(default_factory=dict)
+    shard: int = 0  # which of this house's addresses the friend uses
 
 
 _FRIEND_SQL = (
     "SELECT f.id, f.local_name, f.house_key, f.session_key, f.onion_key, f.peer_proto, f.apps_on, "
     "coalesce(d.enabled, FALSE), d.consent_at IS NOT NULL, d.peer_status, d.peer_status_at, "
-    "d.last_outcome, d.last_step, d.last_reason, d.last_kind, d.last_at "
+    "d.last_outcome, d.last_step, d.last_reason, d.last_kind, d.last_at, f.shard "
     "FROM friend_houses_friends f LEFT JOIN friend_houses_direct_friends d ON d.friend_id = f.id "
     "WHERE f.state = 'active'")
 
@@ -193,6 +194,7 @@ def _friend_info(r: Any) -> FriendInfo:
         consent=bool(r[8]), peer_status=_status_from_json(r[9]), peer_status_at=r[10],
         last={"outcome": r[11], "step": r[12], "reason": r[13], "kind": r[14],
               "at": r[15].isoformat() if r[15] else None},
+        shard=int(r[16]),
     )
 
 
@@ -891,7 +893,7 @@ class _Signal:
         from domovoi.friend_houses import session as fs
 
         keys = fid.load()
-        hello = await _service().my_hello()
+        hello = await _service().hello_for(self.f)
         if keys is None or hello is None:
             raise fc.Unreachable("Friend Houses isn't running")
         self.sess = await fc.open_session(_service().socks_path(), onion=fid.onion_address(self.f.onion_key),

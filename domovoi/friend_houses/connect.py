@@ -176,10 +176,12 @@ async def _gate_caps(friend: fs.Friend) -> bytes:
     return plugin_wire.encode_caps(slugs)
 
 
-async def _hybrid_hello() -> fs.Hello | None:
+async def _hybrid_hello(me: fs.Hello) -> fs.Hello | None:
+    """The DFH2 hello on the same address as ``me``, the classical hello the
+    same dial would use (so the two never name different shards)."""
     from domovoi.friend_houses import service
 
-    return await service.my_hello_pq()
+    return await service.hello_pq_matching(me)
 
 
 async def _pinned(house_key: bytes, how: str) -> None:
@@ -263,7 +265,7 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
         plan = await PLAN(friend.house_key)
     if plan is not None:
         friend = plan.friend
-    me_v2 = await HYBRID_HELLO() if plan is not None and plan.hybrid_first else None
+    me_v2 = await HYBRID_HELLO(me) if plan is not None and plan.hybrid_first else None
     if plan is not None and plan.hybrid_first and me_v2 is not None:
         reader, writer = await connect()
         try:

@@ -491,7 +491,7 @@ async def test_an_open_friend_file_runs_only_the_pairing_onion(house) -> None:
     listed = json.loads((house.root / "friend-houses" / "listener" / "invites.json").read_text())
     assert listed == {"ab" * 16: {"expires": 4_000_000_000.0, "version": 2}}  # v2: made by a classical house
     assert svc.pairing_onion() == bytes([1]) * 32
-    assert await svc.my_hello() is None  # no onion of its own yet
+    assert await svc.hello_for({"shard": 0}) is None  # no onion of its own yet
     assert house.listener["running"]
 
 
@@ -517,7 +517,7 @@ async def test_a_new_address_after_a_block_restarts_tor_and_tells_friends(house)
     (main / "hostname").write_text("old")
     (main / "hs_ed25519_secret_key").write_text("old key")
     house.spawned.clear()
-    await svc.move_to_new_address()
+    await svc.move_to_new_address(0)
     assert house.docker.calls == ["start", "restart"]  # a restart, never a reload
     assert not (main / "hs_ed25519_secret_key").exists()  # Tor makes a new address
     assert house.spawned == ["friend-houses-im-back"]  # friends get the new address
@@ -526,7 +526,7 @@ async def test_a_new_address_after_a_block_restarts_tor_and_tells_friends(house)
 @linux_only
 async def test_no_new_address_while_nothing_runs(house) -> None:
     house.enable()
-    assert await svc.move_to_new_address() is False
+    assert await svc.move_to_new_address(0) is False
     assert house.docker.calls == []
 
 

@@ -268,7 +268,7 @@ def has_plugin(friend: dict[str, Any], slug: str, now: float | None = None) -> b
 
 _FRIEND_COLS = ("id, house_key, state, apps_on, caps_needed, caps_sent_at, peer_proto, peer_caps, "
                 "peer_caps_at, peer_caps_epoch, probe_at, probe_closes, first_close_at, peer_epoch, "
-                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at, close")
+                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at, close, shard")
 
 
 def _friend(r: Any) -> dict[str, Any]:

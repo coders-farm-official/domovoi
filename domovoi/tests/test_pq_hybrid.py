@@ -528,7 +528,7 @@ def _plan(monkeypatch, them_plan, hello2):
     async def plan(_house_key):
         return them_plan
 
-    async def hello():
+    async def hello(_me):
         return hello2
 
     monkeypatch.setattr(fc, "PLAN", plan)
