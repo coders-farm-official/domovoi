@@ -113,7 +113,7 @@ final class CloseFriendsTests: XCTestCase {
         let body = #"{"detail":"\#(detail)"}"#
         let error = DomovoiError.httpError(ApiFailure(status: 409, message: "409", body: body))
         XCTAssertEqual(detail, fhProblem("close", error))
-        XCTAssertEqual("close failed (409)", fhProblem("close", DomovoiError.httpError(ApiFailure(status: 409, message: "409", body: nil))))
+        XCTAssertEqual("close failed (409)", fhProblem("close", DomovoiError.httpError(ApiFailure(status: 409, message: "409", body: ""))))
     }
 
     // MARK: - presence and the check
