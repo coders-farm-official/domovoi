@@ -98,13 +98,24 @@ enum AwayPq {
     /// false: a connection that needs DAC2 fails.
     static var available: Bool {
         #if DEBUG
-        // Debug builds only (the tests): `DOMOVOI_TEST_NO_PQ=1` makes the
-        // library look absent, so the Mac build's behaviour can be run on
-        // the Simulator. A Release build never reads it.
-        if ProcessInfo.processInfo.environment["DOMOVOI_TEST_NO_PQ"] == "1" { return false }
+        // Debug builds only, and only under XCTest (the tests): setting
+        // `DOMOVOI_TEST_NO_PQ=1` makes the library look absent, so the Mac
+        // build's behaviour can be run on the Simulator. A Release build
+        // compiles this out; a Debug app launched with the variable set
+        // ignores it, because no test bundle is loaded.
+        if testNoPqHookActive(environment: ProcessInfo.processInfo.environment,
+                              underXCTest: NSClassFromString("XCTestCase") != nil) { return false }
         #endif
         return linked
     }
+
+    #if DEBUG
+    /// The test hook's gate, factored so a test can drive it: the variable
+    /// takes effect only when it is exactly "1" AND a test bundle is loaded.
+    static func testNoPqHookActive(environment: [String: String], underXCTest: Bool) -> Bool {
+        underXCTest && environment["DOMOVOI_TEST_NO_PQ"] == "1"
+    }
+    #endif
 
     /// The library is part of this build.
     static var linked: Bool {
