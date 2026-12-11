@@ -473,6 +473,8 @@ public final class ShellModel {
         // the first `.active` is not a return, so `scenePhaseChanged` will
         // not refresh.
         updateWaitTick()
+        // The away home check reads the house's version from the manifest.
+        away.serverVersion = { [weak self] in self?.capabilities.serverVersion }
         // Who the requests are made as at launch: the key every per-person
         // cache is held under from here on.
         personIdentityMayHaveMoved()

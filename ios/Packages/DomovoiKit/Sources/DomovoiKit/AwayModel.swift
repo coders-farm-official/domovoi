@@ -458,10 +458,14 @@ public final class AwayModel {
         let pinned: Bool
         if case .pinned(let pin) = read { pinned = pin.speaks } else { pinned = false }
         let link = keys.pqLink(for: at)
-        return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken)
+        return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken,
+                                           houseCheckFailed: link.houseCheckFailed)
     }
     /// Moves when the home check changes the pin's state.
     private var pqTick = 0
+    /// The house's version (Capabilities `serverVersion`), asked at the home
+    /// check. Nil: unknown. Set by the app once it has its shell.
+    public var serverVersion: @MainActor () -> String? = { nil }
     /// The offer right after pairing is up.
     public private(set) var offerUp = false
     /// The house's last answer to `GET /api/away/status`.
@@ -740,10 +744,18 @@ public final class AwayModel {
             }
             // A pinned house that now answers v1 or with another commitment
             // is broken; a verified v2 document on a broken one clears it.
-            if s.pqRefusal != nil {
-                keys.markPinBroken(server: at)
+            // From a house that is 1.6.0 or later, a signed v1 document means
+            // its own start-up DAC2 check failed (it signs v2 only once that
+            // passes): the card says so. Below 1.6.0 or with no known version
+            // the older wording stays.
+            let selfCheckFailed = AwayHouseVersion.atLeast160(serverVersion())
+            if let refusal = s.pqRefusal {
+                keys.markPinBroken(server: at, cause: refusal == .downgrade
+                                   ? .homeV1Document(houseCheckFailed: selfCheckFailed) : .homeCommitmentChanged)
             } else if s.pqCommitment != nil {
                 keys.clearPinBroken(server: at)
+            } else if s.signedV1, selfCheckFailed {
+                keys.markHouseCheckFailed(server: at)
             }
             pqTick += 1
             keys.clearRecheck()

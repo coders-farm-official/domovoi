@@ -350,6 +350,11 @@ public final class AwayKeyStore: @unchecked Sendable {
         /// The pin is broken (a pinned house closed DAC2 unanswered, or
         /// the home check saw a v1 document or another commitment).
         var broken: Bool?
+        /// The home check saw a signed v1 document from a house that is
+        /// 1.6.0 or later: its own DAC2 self-check failed. Set with or
+        /// without ``broken`` (an unpinned house has nothing to break);
+        /// cleared with it, by a v2 document at home or a DAC2 connection.
+        var houseCheckFailed: Bool?
     }
 
     private static func owner(of enrolment: AwayEnrolment) -> String {
@@ -476,13 +481,13 @@ public final class AwayKeyStore: @unchecked Sendable {
     /// connection used DAC2 (nil: none yet) and whether the pin is broken.
     /// Per enrolment: it goes with the pin on forget, turn off and a fresh
     /// enrolment.
-    public func pqLink(for server: String) -> (lastDAC2: Bool?, broken: Bool) {
-        guard let e = enrolment(for: server) else { return (nil, false) }
+    public func pqLink(for server: String) -> (lastDAC2: Bool?, broken: Bool, houseCheckFailed: Bool) {
+        guard let e = enrolment(for: server) else { return (nil, false, false) }
         lock.lock()
         defer { lock.unlock() }
         // Display only: an unreadable record shows nothing.
-        guard case .found(let r) = readRecord(e) else { return (nil, false) }
-        return (r.last, r.broken == true)
+        guard case .found(let r) = readRecord(e) else { return (nil, false, false) }
+        return (r.last, r.broken == true, r.houseCheckFailed == true)
     }
 
     /// A connection really completed with DAC2 (true) or DAC1 (false). A
@@ -490,23 +495,51 @@ public final class AwayKeyStore: @unchecked Sendable {
     public func recordConnection(server: String, dac2: Bool) {
         update(server) { r in
             r.last = dac2
-            if dac2 { r.broken = nil }
+            if dac2 { r.broken = nil; r.houseCheckFailed = nil }
         }
     }
 
+    /// What broke a pin.
+    public enum PinBreak: Equatable, Sendable {
+        /// A close seen only away (closed before message 2).
+        case awayClose
+        /// The home check's signed v1 document. `houseCheckFailed`: the house
+        /// is 1.6.0 or later, so its own start-up DAC2 check failed.
+        case homeV1Document(houseCheckFailed: Bool)
+        /// The home check saw another commitment.
+        case homeCommitmentChanged
+    }
+
     /// A pinned house no longer speaks DAC2 (closed before message 2, a
-    /// signed v1 document, or another commitment at the home check).
-    public func markPinBroken(server: String) {
-        update(server) { $0.broken = true }
+    /// signed v1 document, or another commitment at the home check). The
+    /// cause is kept with it: it decides the card's wording. A later away-only
+    /// close doesn't take a known home-check cause away.
+    public func markPinBroken(server: String, cause: PinBreak = .awayClose) {
+        update(server) { r in
+            r.broken = true
+            switch cause {
+            case .awayClose: break
+            case .homeV1Document(let failed): r.houseCheckFailed = failed ? true : nil
+            case .homeCommitmentChanged: r.houseCheckFailed = nil
+            }
+        }
+    }
+
+    /// An UNPINNED house is 1.6.0 or later and signed a v1 document at the
+    /// home check: its own DAC2 self-check failed.
+    public func markHouseCheckFailed(server: String) {
+        update(server) { $0.houseCheckFailed = true }
     }
 
     /// A passing home check verified a v2 document on a house whose pin was
-    /// broken: back to nothing known, until the next real DAC2 connection.
+    /// broken (or whose own check had failed): back to nothing known, until
+    /// the next real DAC2 connection.
     public func clearPinBroken(server: String) {
         update(server) { r in
-            guard r.broken == true else { return }
+            guard r.broken == true || r.houseCheckFailed == true else { return }
+            if r.broken == true { r.last = nil }
             r.broken = nil
-            r.last = nil
+            r.houseCheckFailed = nil
         }
     }
 
@@ -522,7 +555,8 @@ public final class AwayKeyStore: @unchecked Sendable {
         }
         let before = record
         change(&record)
-        if record.last != before.last || record.broken != before.broken { writeRecord(record) }
+        if record.last != before.last || record.broken != before.broken
+            || record.houseCheckFailed != before.houseCheckFailed { writeRecord(record) }
     }
 
     // MARK: flags (not secret)
@@ -648,9 +682,15 @@ public struct AwayStatus: Equatable, Sendable {
     /// says the house needs updating for the first.
     public let pqRefusal: AwaySigned.Failure?
 
+    /// The status document verified, was this phone's own (its device id) and
+    /// is v1 (no `pq_id_commitment`). From a house that is 1.6.0 or later,
+    /// that means its start-up DAC2 self-check failed.
+    public let signedV1: Bool
+
     public init(house: String, enrolled: Bool, state: String?, secondsLeft: Int? = nil,
                 keys: AwayKeysCheck = .none, calls: Int = 0, pqCommitment: String? = nil,
-                pqRefusal: AwaySigned.Failure? = nil) {
+                pqRefusal: AwaySigned.Failure? = nil, signedV1: Bool = false) {
+        self.signedV1 = signedV1
         self.pqCommitment = pqCommitment
         self.pqRefusal = pqRefusal
         self.house = house
@@ -976,7 +1016,8 @@ public struct AwayEnrolApi: Sendable {
             : StatusCheck(keys: .none, calls: 0, pqCommitment: nil, pqRefusal: nil)
         return AwayStatus(house: house, enrolled: enrolled, state: object["state"] as? String,
                           secondsLeft: AwayStatus.secondsLeft(in: object), keys: checked.keys, calls: checked.calls,
-                          pqCommitment: checked.pqCommitment, pqRefusal: checked.pqRefusal)
+                          pqCommitment: checked.pqCommitment, pqRefusal: checked.pqRefusal,
+                          signedV1: checked.signedV1)
     }
 
     private struct StatusCheck {
@@ -984,6 +1025,7 @@ public struct AwayEnrolApi: Sendable {
         let calls: Int
         let pqCommitment: String?
         let pqRefusal: AwaySigned.Failure?
+        var signedV1 = false
     }
 
     /// What a status's `signed` block proves about `mine`.
@@ -1010,6 +1052,6 @@ public struct AwayEnrolApi: Sendable {
         let ours = doc.noisePub == AwayKeyCodec.base64url(noise.publicKey)
             && doc.torAuthPub == AwayKeyCodec.base32(tor.publicKey)
         return StatusCheck(keys: ours ? .ours : .notOurs, calls: ours && doc.calls == 1 ? 1 : 0,
-                           pqCommitment: doc.pqCommitment, pqRefusal: nil)
+                           pqCommitment: doc.pqCommitment, pqRefusal: nil, signedV1: doc.pqCommitment == nil)
     }
 }

@@ -173,17 +173,27 @@ public enum AwayStrings {
     /// A pinned house no longer speaks DAC2 or refuses it. No override.
     public static let futureProofLost = "Your house used to have future-proof protection and now doesn't. Connect on your home Wi-Fi to check it."
 
+    /// The house is 1.6.0 or later and still signed a v1 away document at the
+    /// home check, so its own start-up check for DAC2 failed (it signs v2 only
+    /// once that passes). Shown instead of ``futureProofNeedsUpdate`` (not
+    /// pinned) and instead of ``futureProofLost`` (pinned, broken by that
+    /// document). Owner's wording, em dash included.
+    public static let futureProofHouseCheckFailed = "Your house couldn't turn on future-proof chat \u{2014} restarting it usually fixes this"
+
     /// The one line the away chat card shows for the DAC2 state, or nil.
     /// `broken` (a signed v1 document from a pinned house, `.dac2Unanswered`,
     /// a changed commitment) wins over everything. "Future-proof" is said
     /// only for a pinned house whose current or last connection used DAC2,
     /// never for a DAC1 one. `lastConnectionDAC2` is nil until a connection
     /// has opened.
-    public static func futureProofLine(pinned: Bool, lastConnectionDAC2: Bool?, broken: Bool) -> String? {
-        if broken { return futureProofLost }
+    /// `houseCheckFailed`: the home check saw a signed v1 document from a
+    /// house that is 1.6.0 or later (``AwayHouseVersion``).
+    public static func futureProofLine(pinned: Bool, lastConnectionDAC2: Bool?, broken: Bool,
+                                       houseCheckFailed: Bool = false) -> String? {
+        if broken { return houseCheckFailed ? futureProofHouseCheckFailed : futureProofLost }
         switch lastConnectionDAC2 {
         case true?: return pinned ? futureProofChat : nil
-        case false?: return pinned ? nil : futureProofNeedsUpdate
+        case false?: return pinned ? nil : (houseCheckFailed ? futureProofHouseCheckFailed : futureProofNeedsUpdate)
         case nil: return nil
         }
     }
@@ -205,5 +215,32 @@ public enum AwayStrings {
         case "internet_off": return internetOff
         default: return status.enrolled ? nil : notSetUpAnyMore
         }
+    }
+}
+
+/// The house's version, compared numerically on major.minor.patch.
+public enum AwayHouseVersion {
+    /// The numbers of `1.6.0`, `v1.6.0-rc1` or `1.6.0+build`: a `-` or `+`
+    /// suffix is ignored, and a missing patch (or minor) counts as 0. Nil for
+    /// nil, empty or anything that isn't numbers.
+    public static func parse(_ text: String?) -> [Int]? {
+        guard var t = text?.trimmingCharacters(in: .whitespaces), !t.isEmpty else { return nil }
+        if t.hasPrefix("v") || t.hasPrefix("V") { t.removeFirst() }
+        if let cut = t.firstIndex(where: { $0 == "-" || $0 == "+" }) { t = String(t[..<cut]) }
+        let parts = t.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count) else { return nil }
+        var numbers: [Int] = []
+        for part in parts {
+            guard !part.isEmpty, part.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(part) else { return nil }
+            numbers.append(n)
+        }
+        while numbers.count < 3 { numbers.append(0) }
+        return numbers
+    }
+
+    /// 1.6.0 or later. An unknown or unreadable version is false.
+    public static func atLeast160(_ text: String?) -> Bool {
+        guard let v = parse(text) else { return false }
+        return v.lexicographicallyPrecedes([1, 6, 0]) == false
     }
 }
