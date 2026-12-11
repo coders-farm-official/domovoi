@@ -149,7 +149,10 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
     # A new friendship with a house drops any removal notice still queued
     # for it (r20: a resent notice ended the new friendship).
     await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})
-    # A new friend is close while the house has a close slot free.
+    # A new friend is close while the house has a close slot free. The same
+    # lock as set_close, so two friends added at once can't both take the
+    # last slot.
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
     await s.execute(text(
         "UPDATE friend_houses_friends SET close = TRUE WHERE id = :i AND "
         "(SELECT count(*) FROM friend_houses_friends WHERE state = 'active' AND close) < :m"),
