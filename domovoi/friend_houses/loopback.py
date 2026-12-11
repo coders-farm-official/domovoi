@@ -133,7 +133,7 @@ class LoopbackPair:
             return await self.dial()
 
         self._saved = {"emit": fl.emit, "saw": presence.saw, "proc": svc._LISTENER["proc"],
-                       "load": fid.load, "dial": plugin_sender.DIAL, "hello": svc._STATE.get("hello")}
+                       "load": fid.load, "dial": plugin_sender.DIAL, "hellos": svc._STATE.get("hellos")}
         fl.emit = emit
         presence.saw = no_presence
         fid.load = load
@@ -141,7 +141,7 @@ class LoopbackPair:
             svc._LISTENER["proc"] = _Pipe(self.state)
         else:
             plugin_sender.DIAL = dial
-            svc._STATE["hello"] = self._hello(self.a, self.epoch_a)
+            svc._STATE["hellos"] = {0: self._hello(self.a, self.epoch_a)}
         state = self.state
         self._server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
         self.port = self._server.sockets[0].getsockname()[1]
@@ -161,7 +161,7 @@ class LoopbackPair:
         fid.load = self._saved["load"]
         plugin_sender.DIAL = self._saved["dial"]
         svc._LISTENER["proc"] = self._saved["proc"]
-        svc._STATE["hello"] = self._saved["hello"]
+        svc._STATE["hellos"] = self._saved["hellos"]
         pw.KNOWN.forget(self.a.house_key)
         pw.KNOWN.forget(self.b.house_key)
 

@@ -155,6 +155,8 @@ ROUTES: dict[str, tuple[str, str, dict | None]] = {
     "close": ("PUT", "/api/friend-houses/friends/fr0123abcd/close", {"close": True}),
     "check": ("POST", "/api/friend-houses/friends/fr0123abcd/check", None),
     "close-note": ("POST", "/api/friend-houses/close-note/dismiss", None),
+    # Several hidden addresses (1.6.0): the admin's Advanced detail, never in the friends list.
+    "shards": ("GET", "/api/friend-houses/shards", None),
 }
 _IDS = sorted(ROUTES)
 
@@ -215,6 +217,7 @@ ADMIN_ROUTES = {
     ("DELETE", "/api/friend-houses/blocked/{house}"),
     ("PUT", "/api/friend-houses/friends/{friend_id}/close"),
     ("POST", "/api/friend-houses/close-note/dismiss"),
+    ("GET", "/api/friend-houses/shards"),
     *FRIEND_APPS_ROUTES,
     *DIRECT_ROUTES,
     *PROTECTION_ROUTES,

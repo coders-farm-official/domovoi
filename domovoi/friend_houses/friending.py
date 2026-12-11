@@ -94,9 +94,10 @@ def _pq_ready() -> bool:
     return bool(ready()) if callable(ready) else False
 
 
-async def _hello_pq():
-    hello = getattr(_service(), "my_hello_pq", None)
-    return await hello() if callable(hello) else None
+async def _hello_pq(peer):
+    """The DFH2 hello on ``peer``'s shard (a request or friend row)."""
+    hello = getattr(_service(), "hello_pq_for", None)
+    return await hello(peer) if callable(hello) else None
 
 
 def _new_id(prefix: str) -> str:
@@ -295,11 +296,15 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
             # and lock it out (audit R6 FH-11). No honest file does that.
             raise FriendingError("That friend file clashes with a friend house you already have. "
                                  "Ask for a new one.")
+        # The key given to that house goes on the lowest hidden address with
+        # room, and the request names that address: the friend made from it
+        # stays on it (FRIEND-SHARDS).
+        shard = await store.assign_shard(s)
         await store.insert_request(
             s, id=request_id, direction="out", state="unsent", house_key=f.house_key,
             session_key=f.session_key, their_name=f.name, local_name=name,
             invite_id=f.invite_id.hex(), reach_public=reach.public, reach_gift=reach.private,
-            friend_file=f.to_text(), days=min(days, MAX_DAYS + ACCEPT_GRACE_DAYS))
+            friend_file=f.to_text(), days=min(days, MAX_DAYS + ACCEPT_GRACE_DAYS), shard=shard)
     log.info("Friend Houses: friend file imported; asking %s", f.fingerprint)
     await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
@@ -309,7 +314,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
 async def deliver_request(row: dict[str, Any]) -> bool:
     """Try once to send an outgoing request. True when it arrived."""
     keys = fid.load()
-    hello = await _service().my_hello()
+    hello = await _service().hello_for(row)  # the shard this request holds its key on
     if keys is None or hello is None:
         return False
     try:
@@ -327,7 +332,7 @@ async def deliver_request(row: dict[str, Any]) -> bool:
     if f.version >= ff.VERSION_PQ:
         # A v3 file is asked with the hybrid pairing only: this house must
         # speak it too (its v2 statement goes in the request).
-        hello2 = await _hello_pq()
+        hello2 = await _hello_pq(row)
         if hello2 is None:
             reason = PQ_FILE_ERROR
             if row["last_error"] != reason:
@@ -427,6 +432,7 @@ async def on_request(event: dict[str, Any]) -> None:
                     "had already ended on its side, so it was removed")
         await drop_friend(stale.id)
     async with _db() as s:
+        invite_row = await store.invite(s, invite_id)
         if not await store.use_invite(s, invite_id):
             log.info("Friend Houses: a request on a used or closed friend file was dropped")
             return
@@ -443,9 +449,51 @@ async def on_request(event: dict[str, Any]) -> None:
             s, id=_new_id("r"), direction="in", state="waiting", house_key=statement.house_key,
             session_key=statement.session_key, statement=statement.to_bytes(),
             their_name=their_name, code=code, invite_id=invite_id,
-            reach_private=reach_private, days=REQUEST_WAIT_DAYS)
+            reach_private=reach_private, days=REQUEST_WAIT_DAYS,
+            shard=invite_row["shard"] if invite_row else 0)  # the address the friend file reserved
     log.info("Friend Houses: a friend request arrived (%s)", fid.fingerprint(statement.house_key))
     await _service().reconcile()  # the invite is used: maybe no pairing onion now
+
+
+SHARD_KEY_LOST_NOTICE = ("One of this house's hidden addresses came back with a new key, as if its key "
+                         "file was lost (a backup restored without it, say). Friends on it are being told "
+                         "the new address, but until they have heard it they can't reach this house. "
+                         "Check that the backup you restored includes every address folder.")
+
+
+async def note_shard_onions(onions: dict[int, bytes], *, moved: int | None = None) -> list[int]:
+    """Remember each hidden address this house runs, and say so when one
+    comes back as a different onion than the one remembered: its key file
+    was lost (a backup restored without it), so the friends on it hold a
+    dead address. They are marked to be told the new one, and the page shows
+    a notice (the same honesty as a missing hybrid key). ``moved``: a shard
+    this house moved on purpose (a block): not a loss. Returns the shards
+    found lost."""
+    lost: list[int] = []
+    async with _db() as s:
+        current = await store.household_settings(s)
+        known = dict(current.get("shard_onions") or {})
+        if moved is not None:
+            known.pop(str(moved), None)  # a new address on purpose: remember the new one
+        for n, onion in sorted(onions.items()):
+            now = onion.hex()
+            before = known.get(str(n))
+            if before is not None and before != now:
+                lost.append(n)
+            known[str(n)] = now
+        if lost:
+            await s.execute(text(
+                "UPDATE friend_houses_friends SET announce_needed = TRUE "
+                "WHERE state = 'active' AND shard = ANY(:sh)"), {"sh": lost})
+            current["notice"] = {"kind": "shard_key_lost", "text": SHARD_KEY_LOST_NOTICE,
+                                 "at": datetime.now(timezone.utc).isoformat()}
+        if known != (current.get("shard_onions") or {}) or lost:
+            current["shard_onions"] = known
+            await store.save_household_settings(s, current)
+    if lost:
+        log.warning("Friend Houses: hidden address(es) %s came back with a new key; friends on them "
+                    "are being told", lost)
+    return lost
 
 
 INVITE_CLOSED_NOTICE = ("A friend file was closed after repeated failed tries. "
@@ -518,13 +566,17 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
                                  "Ask them for a new friend file.")
         if await store.is_full(s, except_house=statement.house_key):
             raise FriendsFull()
+        # The friend lands on the address its friend file reserved (the
+        # request's shard) while that has room, else the lowest with room.
+        shard = await store.assign_shard(s, preferred=row["shard"], except_request=request_id)
         # Our own request to the same house is done with (R6 FH-11).
         await store.delete_requests_for(s, statement.house_key, "out")
         await store.insert_friend(
             s, id=friend_id, house_key=statement.house_key, session_key=statement.session_key,
             onion_key=statement.onion_key, statement=statement.to_bytes(),
             statement_at=statement.issued_at, reach_public=gift.public,
-            reach_private=row["reach_private"], local_name=name, code=row["code"], added_by=by)
+            reach_private=row["reach_private"], local_name=name, code=row["code"], added_by=by,
+            shard=shard)
         await store.update_request(s, request_id, state="accepted", local_name=name,
                                    reach_public=gift.public, reach_gift=gift.private)
     await _new_friend(name)
@@ -558,9 +610,14 @@ async def decline(request_id: str) -> bool:
 async def deliver_accept(row: dict[str, Any]) -> bool:
     """Tell the asking house it was accepted. True when it arrived."""
     keys = fid.load()
-    hello = await _service().my_hello()
     statement = fid.AddressStatement.parse(row["statement"] or b"")
-    if keys is None or hello is None or statement is None or row["reach_gift"] is None:
+    if statement is None:
+        return False
+    # The new friend hears this house's address on the shard it is on.
+    async with _db() as s:
+        friend_row = await store.friend_by_house(s, statement.house_key)
+    hello = await _service().hello_for(friend_row if friend_row is not None else row)
+    if keys is None or hello is None or row["reach_gift"] is None:
         return False
     friend = fs.Friend(statement.house_key, statement.session_key)
     try:
@@ -648,11 +705,19 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             log.warning("Friend Houses: an accept naming another friend's address was dropped")
             return True
+        # The key given to that house sits on the request's shard, and the
+        # request's statement named that shard's onion: the friend stays there.
+        shard = await store.assign_shard(s, preferred=row["shard"], except_request=row["id"])
         await store.insert_friend(
             s, id=_new_id("f"), house_key=statement.house_key, session_key=statement.session_key,
             onion_key=statement.onion_key, statement=statement.to_bytes(),
             statement_at=statement.issued_at, reach_public=row["reach_public"],
-            reach_private=gift, local_name=name, code=row["code"], added_by="accepted")
+            reach_private=gift, local_name=name, code=row["code"], added_by="accepted", shard=shard)
+        if shard != row["shard"]:
+            # Never in practice (the place was held): if it happens the friend
+            # knows the other address, so it is told this one.
+            await s.execute(text("UPDATE friend_houses_friends SET announce_needed = TRUE "
+                                 "WHERE house_key = :h"), {"h": statement.house_key})
         await store.delete_requests_for(s, statement.house_key)  # both directions (R6 FH-11)
         new_id = (await store.friend_by_house(s, statement.house_key)).id
     if settled is not None:
@@ -786,6 +851,22 @@ async def list_friends() -> list[dict[str, Any]]:
              "code": f.code, "verified": f.verified_at is not None,
              "added_at": f.added_at.isoformat() if f.added_at else None, "close": f.close,
              "protection": hybrid.card(by_house.get(f.house_key), ready=ready)} for f in rows]
+
+
+async def shards_view() -> list[dict[str, Any]]:
+    """This house's hidden addresses, for an admin's detail only (the
+    friends list is read by the whole household, so it never carries
+    these): ``[{"shard", "onion", "friends", "size"}]``. ``onion`` is the
+    address Tor runs now, or None while that one isn't running (an empty
+    address is kept but not served). Shard 0 is always listed."""
+    from domovoi.friend_houses import service
+
+    async with _db() as s:
+        counts = await store.shard_summary(s)
+    onions = service.shard_onions()
+    numbers = sorted({0} | set(counts) | set(onions))
+    return [{"shard": n, "onion": fid.onion_address(onions[n]) if n in onions else None,
+             "friends": counts.get(n, 0), "size": limits.SHARD_SIZE} for n in numbers]
 
 
 async def friend_limits() -> dict[str, Any]:

@@ -127,7 +127,7 @@ def _dial_into(monkeypatch, port: int, house, *, hybrid_first: bool, calls: list
         friend = fs.Friend(house.them.house_key, house.them.session_key)
         return hybrid.DialPlan(True, True, False, friend) if hybrid_first else None
 
-    async def hello2():
+    async def hello2(_me):
         return us_h2 if hybrid_first else None
 
     async def nothing(*_a):
@@ -270,7 +270,7 @@ async def test_their_listener_refuses_a_notice_after_a_caps_without_the_word(
     async with server:
         task = asyncio.create_task(_their_core(state, capsys, seen, stop))
         try:
-            sess = await fc.open_session(None, onion="x", keys=house.us, me=await fm._service().my_hello(),
+            sess = await fc.open_session(None, onion="x", keys=house.us, me=await fm._service().hello_for("fthem"),
                                          friend=fs.Friend(house.them.house_key, house.them.session_key))
             try:
                 await sess.send(fs.Kind.CAPS, plugin_wire.encode_caps([], proto=4, features=False))
@@ -318,7 +318,7 @@ async def test_two_houses_with_fast_transfer_off_learn_the_word_and_the_notice_g
     async with server:
         task = asyncio.create_task(_their_core(state, capsys, seen, stop))
         try:
-            sess = await fc.open_session(None, onion="x", keys=house.us, me=await fm._service().my_hello(),
+            sess = await fc.open_session(None, onion="x", keys=house.us, me=await fm._service().hello_for("fthem"),
                                          friend=fs.Friend(house.them.house_key, house.them.session_key))
             try:
                 caps = await plugin_mail.caps_slugs(None, friend)
@@ -989,7 +989,7 @@ async def test_r23_houses_that_removed_each_other_give_their_notices_up(house, m
     monkeypatch.setattr(fc, "open_session", refused)
     real = fm._service()
     monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
-        reconcile=reconcile, my_hello=real.my_hello, socks_path=real.socks_path))
+        reconcile=reconcile, hello_for=real.hello_for, socks_path=real.socks_path))
     await _a_notice(house)
     for n in range(1, goodbye.REFUSED_MAX + 1):
         async with fm._db() as s:
@@ -1058,7 +1058,7 @@ async def test_r24_unreachable_after_a_refusal_counts_toward_the_refusal_limit(h
     monkeypatch.setattr(fc, "open_session", refused_then_gone)
     real = fm._service()
     monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
-        reconcile=reconcile, my_hello=real.my_hello, socks_path=real.socks_path))
+        reconcile=reconcile, hello_for=real.hello_for, socks_path=real.socks_path))
     caplog.set_level(logging.INFO, logger="domovoi.friend_houses")
     await _a_notice(house)
     for n in range(1, goodbye.REFUSED_MAX + 1):

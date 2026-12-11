@@ -68,7 +68,7 @@ def test_the_folder_writes_tors_key_formats(tmp_path) -> None:
     folder = tc.TorFolder(tmp_path)
     folder.ensure()
     reach = tc.ReachKey.generate()
-    folder.authorize("f1", reach.public)
+    folder.authorize("f1", reach.public, 0)
     auth = (tmp_path / "data/hs-main/authorized_clients/f1.auth").read_text()
     assert auth == f"descriptor:x25519:{tc.tor_b32(reach.public)}\n"
     assert len(tc.tor_b32(reach.public)) == 52
@@ -77,11 +77,11 @@ def test_the_folder_writes_tors_key_formats(tmp_path) -> None:
     folder.hold_key_for("f1", onion, reach.private)
     line = (tmp_path / "data/clientauth/f1.auth_private").read_text()
     assert line == f"{fid.onion_address(onion)[:-6]}:descriptor:x25519:{tc.tor_b32(reach.private)}\n"
-    folder.deauthorize("f1")
+    folder.deauthorize("f1", 0)
     folder.drop_key_for("f1")
     assert folder.authorized() == set()
     with pytest.raises(ValueError):
-        folder.authorize("../escape", reach.public)
+        folder.authorize("../escape", reach.public, 0)
 
 
 def test_a_stray_key_file_name_is_ignored(tmp_path) -> None:

@@ -40,15 +40,17 @@ class FriendRow:
     alert: str = "inbox"
     last_seen_at: datetime | None = None
     close: bool = False
+    # Which of this house's hidden addresses the friend uses (FRIEND-SHARDS).
+    shard: int = 0
 
 
 _FRIEND_COLS = ("id, house_key, session_key, onion_key, reach_public, reach_private, "
-                "local_name, state, code, verified_at, added_at, alert, last_seen_at, close")
+                "local_name, state, code, verified_at, added_at, alert, last_seen_at, close, shard")
 
 
 def _friend(r: Any) -> FriendRow:
     return FriendRow(str(r[0]), bytes(r[1]), bytes(r[2]), bytes(r[3]), bytes(r[4]), _b(r[5]),
-                     str(r[6]), str(r[7]), r[8], r[9], r[10], str(r[11]), r[12], bool(r[13]))
+                     str(r[6]), str(r[7]), r[8], r[9], r[10], str(r[11]), r[12], bool(r[13]), int(r[14]))
 
 
 async def active_friends(s: AsyncSession) -> list[FriendRow]:
@@ -78,6 +80,51 @@ async def friend_count(s: AsyncSession, *, except_house: bytes | None = None,
 
 async def is_full(s: AsyncSession, *, except_house: bytes | None = None, invites: bool = True) -> bool:
     return await friend_count(s, except_house=except_house, invites=invites) >= limits.MAX_FRIENDS
+
+
+# ─── shards: which hidden address a friend is on (V120) ───────────────────
+
+
+async def shard_counts(s: AsyncSession, *, except_request: str | None = None) -> dict[int, int]:
+    """Places taken on each hidden address: its active friends, the friend
+    files that reserve it (unused, not cancelled, not expired), the requests
+    this house sent (they hold a key on it) and the requests that arrived
+    and wait for an answer (their friend file reserved it). ``except_request``
+    leaves one request out (the one being turned into a friend)."""
+    rows = await s.execute(text(
+        "SELECT shard, count(*) FROM ("
+        "SELECT shard FROM friend_houses_friends WHERE state = 'active' "
+        f"UNION ALL SELECT shard FROM friend_houses_invites WHERE {_OPEN} "
+        "UNION ALL SELECT shard FROM friend_houses_requests WHERE expires_at > now() "
+        "AND id <> COALESCE(CAST(:skip AS text), '') AND ((direction = 'out' AND state IN ('unsent', 'sent')) "
+        "OR (direction = 'in' AND state = 'waiting'))"
+        ") t GROUP BY shard"), {"skip": except_request})
+    return {int(r[0]): int(r[1]) for r in rows}
+
+
+async def assign_shard(s: AsyncSession, *, preferred: int | None = None,
+                       except_request: str | None = None) -> int:
+    """The shard a new friend (or friend file, or request) goes to: the
+    ``preferred`` one while it has room, else the lowest with room. A new
+    shard is made only when every existing one is full. Takes the state
+    row's lock first, so two being made at once can't both take the last
+    place (the caller's transaction then writes the row)."""
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    counts = await shard_counts(s, except_request=except_request)
+    size = limits.SHARD_SIZE
+    if preferred is not None and counts.get(preferred, 0) < size:
+        return preferred
+    n = 0
+    while counts.get(n, 0) >= size:
+        n += 1
+    return n
+
+
+async def shard_summary(s: AsyncSession) -> dict[int, int]:
+    """Active friends on each shard, for the admin's detail."""
+    rows = await s.execute(text(
+        "SELECT shard, count(*) FROM friend_houses_friends WHERE state = 'active' GROUP BY shard"))
+    return {int(r[0]): int(r[1]) for r in rows}
 
 
 async def close_note(s: AsyncSession) -> bool:
@@ -125,10 +172,12 @@ async def friend_by_house(s: AsyncSession, house_key: bytes) -> FriendRow | None
 async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_key: bytes,
                         onion_key: bytes, statement: bytes, statement_at: int,
                         reach_public: bytes, reach_private: bytes | None, local_name: str,
-                        code: str | None, added_by: str | None, pinned: bool = False) -> None:
+                        code: str | None, added_by: str | None, pinned: bool = False,
+                        shard: int = 0) -> None:
     """A new friend. Its hybrid columns (V103) come from ``statement``: a
     v2 statement pins its ML-DSA commitment from first sight and, when it
-    says DFH2, the friend; ``pinned`` also pins it (a DFP3 friending)."""
+    says DFH2, the friend; ``pinned`` also pins it (a DFP3 friending).
+    ``shard``: the hidden address of this house the friend uses (V120)."""
     from domovoi.friend_houses import hybrid
     from domovoi.friend_houses import identity as fid
 
@@ -137,14 +186,14 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
         text(
             "INSERT INTO friend_houses_friends (id, house_key, session_key, onion_key, statement, "
             "statement_at, reach_public, reach_private, local_name, state, code, added_by, "
-            "statement_version, pq_commit, pq_since, caps_needed) "
+            "statement_version, pq_commit, pq_since, caps_needed, shard) "
             "VALUES (:i, :h, :s, :o, :st, :sa, :rp, :rv, :n, 'active', :c, :by, :sv, :pc, "
-            "CASE WHEN :pin THEN now() ELSE NULL END, TRUE)"
+            "CASE WHEN :pin THEN now() ELSE NULL END, TRUE, :sh)"
         ),
         {"i": id, "h": house_key, "s": session_key, "o": onion_key, "st": statement,
          "sa": statement_at, "rp": reach_public, "rv": reach_private, "n": local_name,
          "c": code, "by": added_by, "sv": pq["statement_version"], "pc": pq["pq_commit"],
-         "pin": bool(pq["pinned"] or pinned)},
+         "pin": bool(pq["pinned"] or pinned), "sh": int(shard)},
     )
     # A new friendship with a house drops any removal notice still queued
     # for it (r20: a resent notice ended the new friendship).
@@ -250,33 +299,37 @@ _OPEN = "used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()"
 
 async def open_invites(s: AsyncSession) -> list[dict[str, Any]]:
     rows = await s.execute(text(
-        f"SELECT id, label, created_at, expires_at, version FROM friend_houses_invites WHERE {_OPEN} "
+        f"SELECT id, label, created_at, expires_at, version, shard FROM friend_houses_invites WHERE {_OPEN} "
         "ORDER BY created_at"))
-    return [{"id": r[0], "label": r[1], "created_at": r[2], "expires_at": r[3], "version": int(r[4])}
+    return [{"id": r[0], "label": r[1], "created_at": r[2], "expires_at": r[3], "version": int(r[4]),
+             "shard": int(r[5])}
             for r in rows]
 
 
 async def invite(s: AsyncSession, invite_id: str) -> dict[str, Any] | None:
     row = (await s.execute(text(
-        "SELECT id, label, created_at, expires_at, used_at, cancelled_at, version FROM friend_houses_invites "
-        "WHERE id = :i"), {"i": invite_id})).first()
+        "SELECT id, label, created_at, expires_at, used_at, cancelled_at, version, shard "
+        "FROM friend_houses_invites WHERE id = :i"), {"i": invite_id})).first()
     if row is None:
         return None
     return {"id": row[0], "label": row[1], "created_at": row[2], "expires_at": row[3],
-            "used_at": row[4], "cancelled_at": row[5], "version": int(row[6])}
+            "used_at": row[4], "cancelled_at": row[5], "version": int(row[6]), "shard": int(row[7])}
 
 
 async def insert_invite(s: AsyncSession, *, invite_id: str, label: str | None, days: int,
-                        created_by: str | None, version: int = 2) -> None:
+                        created_by: str | None, version: int = 2) -> int:
     """``version``: the friend file it hands out (3 once the house speaks
-    the hybrid pairing, DFP3; else 2)."""
+    the hybrid pairing, DFP3; else 2). The file reserves a place on the
+    lowest hidden address with room (V120); returns that shard."""
+    shard = await assign_shard(s)
     await s.execute(
         text(
-            "INSERT INTO friend_houses_invites (id, label, expires_at, created_by, version) "
-            "VALUES (:i, :l, now() + make_interval(days => :d), :by, :v)"
+            "INSERT INTO friend_houses_invites (id, label, expires_at, created_by, version, shard) "
+            "VALUES (:i, :l, now() + make_interval(days => :d), :by, :v, :sh)"
         ),
-        {"i": invite_id, "l": label, "d": days, "by": created_by, "v": int(version)},
+        {"i": invite_id, "l": label, "d": days, "by": created_by, "v": int(version), "sh": shard},
     )
+    return shard
 
 
 async def use_invite(s: AsyncSession, invite_id: str) -> bool:
@@ -305,7 +358,7 @@ async def cancel_invite(s: AsyncSession, invite_id: str) -> bool:
 
 _REQUEST_COLS = ("id, direction, state, house_key, session_key, statement, their_name, local_name, "
                  "code, invite_id, reach_private, reach_public, reach_gift, friend_file, created_at, "
-                 "expires_at, attempts, last_error")
+                 "expires_at, attempts, last_error, shard")
 
 
 def _request(r: Any) -> dict[str, Any]:
@@ -313,6 +366,7 @@ def _request(r: Any) -> dict[str, Any]:
     out = dict(zip(keys, r))
     for k in ("house_key", "session_key", "statement", "reach_private", "reach_public", "reach_gift"):
         out[k] = _b(out[k])
+    out["shard"] = int(out["shard"])
     return out
 
 
@@ -396,8 +450,8 @@ async def address_clash(s: AsyncSession, house_key: bytes, onion_key: bytes,
     session key would take that friend's place in the listener's list."""
     from domovoi.friend_houses import service
 
-    if onion_key in (service._STATE.get("onion"), service._STATE.get("pairing")):
-        return True  # this house's own address
+    if onion_key == service._STATE.get("pairing") or onion_key in service.own_onions():
+        return True  # one of this house's own addresses
     row = (await s.execute(text(
         "SELECT 1 FROM friend_houses_friends WHERE house_key <> :h "
         "AND (onion_key = :o OR session_key = :k) LIMIT 1"),

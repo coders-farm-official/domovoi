@@ -4474,6 +4474,20 @@ the house is full. A house that already has more keeps every friend and
 can't add another until it's below 150. A test keeps the friends' address
 at Tor's default introduction points, since more would lower the limit.
 
+**Several hidden addresses, 64 friends each.** To spread that limit, a house
+keeps its friends over several friends-only addresses of its own ("shards"),
+64 friends each, each with its own key and its own list of friends' keys. The
+first is the house's address from before, so no friend moves when a house
+updates; another is made only when every earlier one is full (and the 150 cap
+above stays, so a house reaches a second address only past 64 friends). A
+friend's key sits only on its own address, and a friend is only ever told its
+own address: no connection carries another address's signed statement. Nothing
+on the wire changes, so friends on any earlier version see an ordinary
+address. Each address's key is in the whole-house backup; if one comes back
+missing after a restore, its friends are told the new address and the Friend
+Houses page says so. Admins can see the addresses, shut by default, under
+"Advanced" at the bottom of the page; nobody else is shown them.
+
 **By voice.** "Any messages?" says how many are new and from which friend
 houses, never the text. "Read my messages" reads them aloud (five at a
 time, wake phrases taken out as above), only when asked. "Message the
