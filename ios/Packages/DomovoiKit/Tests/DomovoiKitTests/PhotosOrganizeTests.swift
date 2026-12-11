@@ -120,6 +120,17 @@ final class PhotosOrganizeTests: XCTestCase {
         XCTAssertFalse(PhotosOrganizeRules.facesShown(facesEnabled: true, shared: true), "never a shared screen")
     }
 
+    func testTheSharedWithLineSaysEditsGoOnlyWhenAddedAgain() {
+        XCTAssertEqual(
+            "This album is shared with The Smiths, The Joneses. Photos you add go to their house. "
+                + "Edits made after sharing go to friends only when you add them again.",
+            PhotosOrganizeRules.sharedWithLine(["The Smiths", "The Joneses"]))
+        XCTAssertEqual(
+            "This album is shared with The Smiths. Photos you add go to their house. "
+                + "Edits made after sharing go to friends only when you add them again.",
+            PhotosOrganizeRules.sharedWithLine(["The Smiths"]))
+    }
+
     func testTheRoutesAreTheServers() {
         // Photos only: no kind= on any /api/photos list.
         XCTAssertEqual("/api/photos/timeline", PhotosOrganizeRules.timelinePath(month: nil))
