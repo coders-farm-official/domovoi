@@ -555,6 +555,33 @@ def help_file_problem(path: str) -> str | None:
     return None
 
 
+def plugin_path_problem(path: str) -> str | None:
+    """Why a manifest path (a lockfile, the migrations or sounds folder,
+    the satellite payload's folder, lockfile and script) can't name
+    something inside the plugin, or None when it can: relative, no
+    ``..``, no drive, root or URL (PLG-5). An absolute path would replace
+    the plugin folder outright in ``root / value``. Symlinks are checked
+    against the files themselves (:func:`plugin_path_errors`)."""
+    rel = path.replace("\\", "/")
+    if not rel.strip():
+        return "is empty"
+    if any(ord(ch) < 32 for ch in rel):
+        return "contains a control character"
+    if rel.startswith("/") or (len(rel) > 1 and rel[1] == ":") or "://" in rel:
+        return "must be a path inside the plugin, not an absolute path or URL"
+    if any(part == ".." for part in rel.split("/")):
+        return "must stay inside the plugin (no '..')"
+    return None
+
+
+def _check_plugin_path(value: str | None, where: str) -> None:
+    if value is None:
+        return
+    problem = plugin_path_problem(value)
+    if problem:
+        raise ManifestError(f"{where} {value!r} {problem}")
+
+
 def _opt_bool(table: dict, key: str, where: str) -> bool:
     v = table.get(key, False)
     if not isinstance(v, bool):
@@ -651,6 +678,7 @@ def parse_manifest(toml_text: str) -> PluginManifest:
     lockfile = _opt_str(reqs, "lockfile", "requirements")
     if python_reqs and lockfile is None:
         lockfile = "requirements.lock"  # documented default (§2.2)
+    _check_plugin_path(lockfile, "requirements.lockfile")
     system_raw = reqs.get("system", [])
     if not isinstance(system_raw, list):
         raise ManifestError("requirements.system must be an array of tables")
@@ -899,6 +927,9 @@ def parse_manifest(toml_text: str) -> PluginManifest:
             )
         files_dir = _opt_str(satellite_raw, "files_dir", "satellite")
         post_install = _opt_str(satellite_raw, "post_install", "satellite")
+        _check_plugin_path(sat_lock, "satellite.pip_lockfile")
+        _check_plugin_path(files_dir, "satellite.files_dir")
+        _check_plugin_path(post_install, "satellite.post_install")
         max_mb = satellite_raw.get("max_payload_mb", 64)
         if not isinstance(max_mb, int) or isinstance(max_mb, bool) or max_mb < 1:
             raise ManifestError("satellite.max_payload_mb must be a positive integer")
@@ -961,6 +992,8 @@ def parse_manifest(toml_text: str) -> PluginManifest:
     sounds_dir = assets.get("sounds_dir", "sounds")
     if not isinstance(migrations_dir, str) or not isinstance(sounds_dir, str):
         raise ManifestError("assets.migrations_dir / assets.sounds_dir must be strings")
+    _check_plugin_path(migrations_dir, "assets.migrations_dir")
+    _check_plugin_path(sounds_dir, "assets.sounds_dir")
 
     return PluginManifest(
         slug=slug,
@@ -1219,7 +1252,9 @@ def parse_manifest_dir(root: Path) -> PluginManifest:
 
 # ─── directory-level validation ─────────────────────────────────────────────
 
-def validate_plugin_dir(root: Path, manifest: PluginManifest) -> list[str]:
+def validate_plugin_dir(
+    root: Path, manifest: PluginManifest, *, modules: bool = True
+) -> list[str]:
     """Layout checks (§3.2 step 4): package dir is exactly
     ``domovoi_plugin_<slug>``, entry-point files exist, migration files
     match the filename lint and form a gapless V001.. sequence, declared
@@ -1257,12 +1292,15 @@ def validate_plugin_dir(root: Path, manifest: PluginManifest) -> list[str]:
                 f"package allowed at the plugin root is {manifest.package_name}/"
                 + (f" (and the decoder's {manifest.isolated.package}/)" if manifest.isolated else "")
             )
+    if modules:   # off for `domovoi plugin dev` / `pack` (a working copy)
+        errors.extend(top_level_module_errors(root))
+    errors.extend(plugin_path_errors(root, manifest))
 
     migrations = root / manifest.migrations_dir
     if migrations.is_dir():
         versions: list[int] = []
         for f in sorted(migrations.iterdir()):
-            if not f.is_file():
+            if f.is_symlink() or not f.is_file():
                 errors.append(f"migrations/{f.name} is not a regular file")
                 continue
             m = MIGRATION_FILE_RE.match(f.name)
@@ -1476,6 +1514,79 @@ def isolated_dir_problems(root: Path, manifest: PluginManifest) -> list[str]:
                     f"standard library, its own package and isolated.debian packages"
                 )
     return problems
+
+
+def top_level_module_files(root: Path) -> list[str]:
+    """The importable files at ``root``'s top level (``json.py``,
+    ``yaml.pyd``, ``ssl.cpython-312-x86_64-linux-gnu.so``, a bare
+    ``.pyc``), sorted. See :func:`top_level_module_errors`."""
+    import importlib.machinery
+
+    # This platform's suffixes, plus every platform's: a zip is checked on
+    # whatever the house runs.
+    suffixes = tuple(importlib.machinery.all_suffixes()) + (".pyw", ".pyc", ".pyd", ".so")
+    if not root.is_dir():
+        return []
+    return [
+        child.name for child in sorted(root.iterdir())
+        if child.name.lower().endswith(suffixes) and not child.is_dir()
+    ]
+
+
+def top_level_module_errors(root: Path) -> list[str]:
+    """The plugin folder goes first on ``sys.path`` in both processes, so
+    an importable file at its top level would shadow the module of that
+    name, the standard library's or a dependency's, for the whole process
+    (PLG-5). A plugin's code lives in its package; the top level may hold
+    no module file at all. (Extra top-level packages are refused by
+    :func:`validate_plugin_dir`.)"""
+    return [
+        f"top-level module file {name} — the plugin folder is on the "
+        f"import path, so it would shadow any module named "
+        f"{name.split('.')[0]!r}; move it into the plugin's package"
+        for name in top_level_module_files(root)
+    ]
+
+
+def plugin_path_errors(root: Path, manifest: PluginManifest) -> list[str]:
+    """Every path the manifest names resolves inside ``root``: the parse
+    already refuses absolute paths and ``..`` (:func:`plugin_path_problem`);
+    this catches a symlink that leads out (PLG-5). A path that doesn't
+    exist is left to the checks that need it."""
+    named: list[tuple[str, str | None]] = [
+        ("requirements.lockfile", manifest.lockfile),
+        ("assets.migrations_dir", manifest.migrations_dir),
+        ("assets.sounds_dir", manifest.sounds_dir),
+    ]
+    if manifest.satellite is not None:
+        named += [
+            ("satellite.pip_lockfile", manifest.satellite.pip_lockfile),
+            ("satellite.files_dir", manifest.satellite.files_dir),
+            ("satellite.post_install", manifest.satellite.post_install),
+        ]
+    errors: list[str] = []
+    for where, value in named:
+        if not value:
+            continue
+        problem = plugin_path_problem(value)
+        if problem:
+            errors.append(f"{where} {value!r} {problem}")
+            continue
+        p = root / value
+        if (p.exists() or p.is_symlink()) and not _inside(root, p):
+            errors.append(f"{where} {value!r} leads outside the plugin folder")
+    return errors
+
+
+def load_layout_problems(
+    root: Path, manifest: PluginManifest, *, modules: bool = True
+) -> list[str]:
+    """What the loader checks before it puts ``root`` on ``sys.path``,
+    at every load: every manifest path inside the folder and, with
+    ``modules`` (not for a dev registration), no top-level module file
+    (PLG-5). Cheap: one directory listing and a few ``resolve`` calls."""
+    shadowing = top_level_module_errors(root) if modules else []
+    return shadowing + plugin_path_errors(root, manifest)
 
 
 def _inside(root: Path, p: Path) -> bool:

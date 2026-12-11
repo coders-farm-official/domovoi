@@ -189,6 +189,9 @@ ConfirmUninstall=Remove Domovoi from this PC now?%n%nIt removes the hidden accou
 [Code]
 const
   RunOnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
+  { The tray's sign-in start ([Registry]: HKLM, machine-wide). }
+  TrayRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  TrayRunName = 'DomovoiTray';
   RunOnceName = 'DomovoiSetupResume';
   { The resume entry's longest line before its log is shortened or left
     out (CreateRunOnceEntry; Windows runs up to 260 characters). }
@@ -283,6 +286,9 @@ var
     is written. }
   UpdateMode, LinuxFirst, TraysStopped, ResultWritten, HostStopped: Boolean;
   SavedInternet, SavedMediaRoot, LinuxOutcome: String;
+  { The tray's sign-in starts the uninstall removed (RemoveTrayRuns), put
+    back if it stops short (RestoreTrayRuns); '' for none. }
+  RemovedTrayRunHklm, RemovedTrayRunHkcu: String;
   { A hand-run Setup over a Domovoi that has data already (a repair or an
     upgrade; FindExistingHouse, decided in InitializeSetup before anything
     changes). Its failure never offers "Remove what Setup has changed"
@@ -340,6 +346,91 @@ begin
     Log('taskkill DomovoiTray.exe: exit ' + IntToStr(Code))
   else
     Log('taskkill DomovoiTray.exe did not run');
+end;
+
+{ Whether a DomovoiTray.exe still runs, any account's (tasklist). False
+  when tasklist can't say. }
+function TrayRunning: Boolean;
+var
+  Output: TExecOutput;
+  Code, I: Integer;
+begin
+  Result := False;
+  try
+    if not ExecAndCaptureOutput(ExpandConstant('{sys}\tasklist.exe'), '/FI "IMAGENAME eq DomovoiTray.exe" /NH', '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
+      Exit;
+  except
+    Exit;
+  end;
+  for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+    if Pos('domovoitray.exe', Lowercase(Output.StdOut[I])) > 0 then
+      Result := True;
+end;
+
+{ The uninstall, right before the program's files go: the trays ended
+  again (one Windows started from its queue of sign-in starts after the
+  first StopTrays would hold DomovoiTray.exe and keep the folder: 2026-12-09
+  VM test), and a short wait while one is still exiting. }
+procedure StopTraysBeforeRemoval;
+var
+  I: Integer;
+begin
+  for I := 1 to 10 do
+  begin
+    StopTrays;
+    if not TrayRunning then
+      Exit;
+    Sleep(500);
+  end;
+  Log('A DomovoiTray.exe was still running after the uninstall ended it ten times');
+end;
+
+{ The uninstall, before it ends the trays: the sign-in start Setup made
+  goes first (HKLM Run, DomovoiTray), so Windows can't start the tray again
+  in between (a keep-data uninstall about 2 minutes after a restart: the
+  delayed sign-in start brought it back a second after the trays were
+  ended, 2026-12-09 VM test). Only a value that starts this install's
+  DomovoiTray.exe; anything else under that name is left alone, and no
+  other Run value is touched. The same for the value of the account
+  running the uninstaller. [Registry]'s uninsdeletevalue would remove the
+  machine-wide one later anyway. }
+function RemoveTrayRunValue(const Root: Integer; const Where: String): String;
+var
+  V: String;
+begin
+  Result := '';
+  if not RegQueryStringValue(Root, TrayRunKey, TrayRunName, V) then
+    Exit;
+  if Pos(Lowercase(ExpandConstant('{app}\DomovoiTray.exe')), Lowercase(V)) = 0 then
+  begin
+    Log('Left ' + Where + '\' + TrayRunKey + ' ' + TrayRunName + ' as it is: it isn''t this install''s tray');
+    Exit;
+  end;
+  if RegDeleteValue(Root, TrayRunKey, TrayRunName) then
+  begin
+    Log('Removed the tray''s sign-in start, ' + Where + '\' + TrayRunKey + ' ' + TrayRunName);
+    Result := V;
+  end
+  else
+    Log('Could not remove ' + Where + '\' + TrayRunKey + ' ' + TrayRunName);
+end;
+
+procedure RemoveTrayRuns;
+begin
+  RemovedTrayRunHklm := RemoveTrayRunValue(HKLM, 'HKLM');
+  RemovedTrayRunHkcu := RemoveTrayRunValue(HKCU, 'HKCU');
+end;
+
+{ An uninstall that stops short keeps Domovoi installed for the retry: the
+  tray's sign-in starts it removed come back as they were. }
+procedure RestoreTrayRuns;
+begin
+  if RemovedTrayRunHklm <> '' then
+    if RegWriteStringValue(HKLM, TrayRunKey, TrayRunName, RemovedTrayRunHklm) then
+      Log('Put back the tray''s sign-in start, HKLM\' + TrayRunKey + ' ' + TrayRunName);
+  if RemovedTrayRunHkcu <> '' then
+    if RegWriteStringValue(HKCU, TrayRunKey, TrayRunName, RemovedTrayRunHkcu) then
+      Log('Put back the tray''s sign-in start, HKCU\' + TrayRunKey + ' ' + TrayRunName);
 end;
 
 { The tray icon for the person running Setup, right away (not elevated:
@@ -1232,6 +1323,19 @@ begin
   IdentityFreshText.Top := RadioIdentityFresh.Top + RadioIdentityFresh.Height;
 end;
 
+{ Carrying on with the data brought back last time: each other kept folder
+  the helper found (its kept_left= lines), named in the log as left as it
+  is. adopt-kept, which says so, doesn't run then (2026-12-09 VM test). }
+procedure LogKeptLeft(const Lines: TArrayOfString);
+var
+  Left: TArrayOfString;
+  I: Integer;
+begin
+  Left := KvValues(Lines, 'kept_left');
+  for I := 0 to GetArrayLength(Left) - 1 do
+    Log('Kept data: Setup carries on with the data brought back last time and leaves ' + Left[I] + ' as it is');
+end;
+
 { Ask the helper (read-only) for the best kept data, once. A known house
   (kept_household=yes) is offered as the data kept from the last install
   and picked; a disk that may be a half-finished install (kept.json says
@@ -1266,17 +1370,18 @@ begin
     RadioIdentityBackup.Enabled := False;
     RadioIdentityFresh.Enabled := False;
     Log('Kept data: the data brought back last time still waits in the distro folder; Setup carries on with it');
+    LogKeptLeft(Lines);
   end
   else if (KeptDir <> '') and (KvValue(Lines, 'kept_household') = 'no') then
   begin
     RadioIdentityKept.Caption := 'Use the Domovoi disk found on this PC.';
-    IdentityKeptText.Caption := 'Found: ' + KeptDir + ' (kept ' + KvValue(Lines, 'kept_when') + ', ' + KvValue(Lines, 'kept_gb') + ' GB). A Domovoi disk that may be a half-finished install: Setup can''t tell whether it holds your house. Pick it only if your last install''s data isn''t anywhere else.';
+    IdentityKeptText.Caption := 'Found: ' + KeptDir + ' (kept ' + KvValue(Lines, 'kept_when') + ', ' + KvValue(Lines, 'kept_size') + '). A Domovoi disk that may be a half-finished install: Setup can''t tell whether it holds your house. Pick it only if your last install''s data isn''t anywhere else.';
     RadioIdentityKept.Enabled := True;
     Log('Kept data: ' + KeptDir + ' may be a half-finished install; offered, not picked');
   end
   else if KeptDir <> '' then
   begin
-    IdentityKeptText.Caption := 'Found: ' + KeptDir + ' (kept ' + KvValue(Lines, 'kept_when') + ', ' + KvValue(Lines, 'kept_gb') + ' GB). Your database, settings and the house identity come back, and your rooms reconnect by themselves.';
+    IdentityKeptText.Caption := 'Found: ' + KeptDir + ' (kept ' + KvValue(Lines, 'kept_when') + ', ' + KvValue(Lines, 'kept_size') + '). Your database, settings and the house identity come back, and your rooms reconnect by themselves.';
     RadioIdentityKept.Enabled := True;
     RadioIdentityKept.Checked := True;
   end;
@@ -1315,7 +1420,11 @@ begin
   if KeptLooked then
     Result := KeptCarryOn
   else
+  begin
     Result := RunHelper(AppHelper, 'kept-data', Lines, Code) and (Code = 0) and (KvValue(Lines, 'carry_on') = 'yes');
+    if Result then
+      LogKeptLeft(Lines);
+  end;
 end;
 
 { A house identity backup (/identity= or the page) never goes over data
@@ -3243,6 +3352,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
+  Done: Boolean;
   HelperExe, LogFile, Later, LeftText, StillText, Params: String;
   Kept: TArrayOfString;
 begin
@@ -3251,10 +3361,25 @@ begin
     { The tray's own settings, for the account running the uninstaller (the
       Run value Setup made goes with the [Registry] entry; a copy of the
       tray run on its own registers under HKCU instead). }
-    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DomovoiTray', Later) and (Pos('DomovoiTray.exe', Later) > 0) then
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DomovoiTray', Later) and (Pos('domovoitray.exe', Lowercase(Later)) > 0) then
       RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DomovoiTray');
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Domovoi\Tray');
     RegDeleteKeyIfEmpty(HKCU, 'Software\Domovoi');
+    { DomovoiTray.exe still there: a tray was still exiting when Uninstall
+      removed the files ("it may be in use (5)"). A few more tries, the
+      trays ended again before each, so the folder can go too. }
+    Later := ExpandConstant('{app}\DomovoiTray.exe');
+    for Code := 1 to 10 do
+    begin
+      if not FileExists(Later) then
+        Break;
+      StopTrays;
+      Sleep(500);
+      if DeleteFile(Later) then
+        Log('Removed ' + Later + ' (try ' + IntToStr(Code) + '; a tray was still exiting)')
+      else if Code = 10 then
+        Log('Could not remove ' + Later + ': a tray still holds it');
+    end;
     { The program folder, if nothing is left in it: a fallback for its
       entry in the Dirs section (uninsalwaysuninstall), which is what
       removes it after Uninstall's own files. RemoveDir removes only an
@@ -3274,70 +3399,92 @@ begin
     SuppressibleMsgBox(HelperExe + ' is missing, so the uninstaller can''t undo what Setup changed. Run Domovoi Setup again (it repairs the program), then uninstall.', mbError, MB_OK, IDOK);
     Abort;
   end;
+  RemoveTrayRuns;
   StopTrays;
   UninstallProgressForm.StatusLabel.Caption := 'Looking at what Setup changed...';
-  SetArrayLength(UninstLines, 0);
+  { Done: the files may go (exit 0 or 4). Anything short of that, an
+    exception included (a notice, Copy logs), puts the tray's sign-in
+    starts back: Domovoi stays installed for the retry. }
+  Done := False;
   try
-    if UninstallKeepData then
-      Params := 'uninstall --keep-data'
-    else
-      Params := 'uninstall';
-    { Setup's own undo of a first install: the only uninstall that may let a
-      never-imported disk go (the helper's UninstallDisk keeps it otherwise,
-      and keeps whatever Setup brought back from kept data). }
-    if ExpandConstant('{param:setupundo|0}') = '1' then
-      Params := Params + ' --setup-undo';
-    if not ExecAndLogOutput(HelperExe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code, @UninstallOutput) then
+    SetArrayLength(UninstLines, 0);
+    try
+      if UninstallKeepData then
+        Params := 'uninstall --keep-data'
+      else
+        Params := 'uninstall';
+      { Setup's own undo of a first install: the only uninstall that may let a
+        never-imported disk go (the helper's UninstallDisk keeps it otherwise,
+        and keeps whatever Setup brought back from kept data). }
+      if ExpandConstant('{param:setupundo|0}') = '1' then
+        Params := Params + ' --setup-undo';
+      if not ExecAndLogOutput(HelperExe, Params, '', SW_HIDE, ewWaitUntilTerminated, Code, @UninstallOutput) then
+        Code := -1;
+    except
+      Log('Could not run the helper: ' + GetExceptionMessage);
       Code := -1;
-  except
-    Log('Could not run the helper: ' + GetExceptionMessage);
-    Code := -1;
+    end;
+    LogFile := KvValue(UninstLines, 'log');
+    Log('Uninstall helper exit code ' + IntToStr(Code) + '; record: ' + LogFile);
+    UninstallProgressForm.StatusLabel.Caption := 'Removing the program...';
+    Kept := KvValues(UninstLines, 'kept');
+    Later := KvValue(UninstLines, 'notice_restart');
+    LeftText := KvValue(UninstLines, 'notice_left');
+    StillText := KvValue(UninstLines, 'notice_still');
+    if Later <> '' then
+      Later := #13#10#13#10 + Later;
+    if GetArrayLength(Kept) > 0 then
+      UninstallNotice('Kept on purpose', Trim(JoinLines(Kept, '')), mbInformation, HelperExe, LogFile, False);
+    { 0: all gone now, or at the next restart by itself (owner fixes
+      2026-10-12, items 8 and 9: the profile Windows still held is deleted by
+      a one-time startup task, not left to the household). }
+    if (Code = 0) and (Later <> '') then
+      UninstallNotice('Domovoi is removed', Trim(Later), mbInformation, HelperExe, LogFile, False);
+    if Code = 0 then
+    begin
+      StopTraysBeforeRemoval;
+      Done := True;
+    end
+    else
+    begin
+      { 4: finished; what is left holds no data and grants nothing (or this was
+        the third try): say so, point at the log for removing it by hand, and
+        let Uninstall remove the program, so nothing here asks for the
+        uninstaller again. }
+      if Code = 4 then
+      begin
+        if LeftText = '' then
+          LeftText := 'A few things could not be removed. They hold none of your data and are safe to leave.';
+        UninstallNotice('Domovoi is removed', LeftText + Later + #13#10#13#10 +
+          'To remove them by hand anyway, the uninstall''s log says how: ' + LogFile, mbInformation, HelperExe, LogFile,
+          KvValue(UninstLines, 'left_byhand') = '1');
+        StopTraysBeforeRemoval;
+        Done := True;
+      end
+      else
+      begin
+        { Anything else short of "all gone": stop here, before Uninstall deletes
+          C:\Program Files\Domovoi and the Apps entry, so the uninstaller (and the
+          helper it runs) stay for the retry. }
+        if Code = 3 then
+        begin
+          if StillText = '' then
+            StillText := 'Windows was still using some of Domovoi.';
+          UninstallNotice('Domovoi is not fully removed yet', StillText + Later + #13#10#13#10 +
+            'Restart Windows, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall). It carries on where it stopped.' + #13#10#13#10 +
+            'Details: ' + LogFile, mbInformation, HelperExe, LogFile, True);
+        end
+        else
+          UninstallNotice('The uninstaller stopped', 'It stopped before removing Domovoi''s account, service or data: ' + KvValue(UninstLines, 'error') + #13#10#13#10 +
+            'Nothing of Domovoi''s data was deleted, and Domovoi stays in Installed apps. Fix what the message says, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall); it carries on where it stopped.' + #13#10#13#10 +
+            'Details: ' + LogFile, mbError, HelperExe, LogFile, True);
+      end;
+    end;
+  finally
+    if not Done then
+      RestoreTrayRuns;
   end;
-  LogFile := KvValue(UninstLines, 'log');
-  Log('Uninstall helper exit code ' + IntToStr(Code) + '; record: ' + LogFile);
-  UninstallProgressForm.StatusLabel.Caption := 'Removing the program...';
-  Kept := KvValues(UninstLines, 'kept');
-  Later := KvValue(UninstLines, 'notice_restart');
-  LeftText := KvValue(UninstLines, 'notice_left');
-  StillText := KvValue(UninstLines, 'notice_still');
-  if Later <> '' then
-    Later := #13#10#13#10 + Later;
-  if GetArrayLength(Kept) > 0 then
-    UninstallNotice('Kept on purpose', Trim(JoinLines(Kept, '')), mbInformation, HelperExe, LogFile, False);
-  { 0: all gone now, or at the next restart by itself (owner fixes
-    2026-10-12, items 8 and 9: the profile Windows still held is deleted by
-    a one-time startup task, not left to the household). }
-  if (Code = 0) and (Later <> '') then
-    UninstallNotice('Domovoi is removed', Trim(Later), mbInformation, HelperExe, LogFile, False);
-  if Code = 0 then
+  if Done then
     Exit;
-  { 4: finished; what is left holds no data and grants nothing (or this was
-    the third try): say so, point at the log for removing it by hand, and
-    let Uninstall remove the program, so nothing here asks for the
-    uninstaller again. }
-  if Code = 4 then
-  begin
-    if LeftText = '' then
-      LeftText := 'A few things could not be removed. They hold none of your data and are safe to leave.';
-    UninstallNotice('Domovoi is removed', LeftText + Later + #13#10#13#10 +
-      'To remove them by hand anyway, the uninstall''s log says how: ' + LogFile, mbInformation, HelperExe, LogFile,
-      KvValue(UninstLines, 'left_byhand') = '1');
-    Exit;
-  end;
-  { Anything else short of "all gone": stop here, before Uninstall deletes
-    C:\Program Files\Domovoi and the Apps entry, so the uninstaller (and the
-    helper it runs) stay for the retry. }
-  if Code = 3 then
-  begin
-    if StillText = '' then
-      StillText := 'Windows was still using some of Domovoi.';
-    UninstallNotice('Domovoi is not fully removed yet', StillText + Later + #13#10#13#10 +
-      'Restart Windows, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall). It carries on where it stopped.' + #13#10#13#10 +
-      'Details: ' + LogFile, mbInformation, HelperExe, LogFile, True);
-  end
-  else
-    UninstallNotice('The uninstaller stopped', 'It stopped before removing Domovoi''s account, service or data: ' + KvValue(UninstLines, 'error') + #13#10#13#10 +
-      'Nothing of Domovoi''s data was deleted, and Domovoi stays in Installed apps. Fix what the message says, then uninstall Domovoi again (Settings > Apps > Installed apps > Domovoi > Uninstall); it carries on where it stopped.' + #13#10#13#10 +
-      'Details: ' + LogFile, mbError, HelperExe, LogFile, True);
   Abort;
 end;

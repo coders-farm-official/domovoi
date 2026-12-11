@@ -45,11 +45,13 @@ from domovoi.handlers import register_handler, unregister_handler, HANDLERS
 from domovoi.handlers.base import Handler
 from domovoi.plugin_http import mount_plugin_routers, set_plugin_enabled
 from domovoi.plugins_runtime import registry as reg
+from domovoi.plugins_runtime import tree_hash
 from domovoi.plugins_runtime.config_bridge import PLUGIN_CONFIG, FieldSpec
 from domovoi.plugins_runtime.contracts import ContractError, run_contract_checks
 from domovoi.plugins_runtime.manifest import (
     ManifestError,
     PluginManifest,
+    load_layout_problems,
     parse_manifest,
     validate_plugin_dir,
 )
@@ -469,11 +471,23 @@ class PluginLoader:
         foreign_corpus: list[tuple[str, str]] | None = None,
         foreign_web_routes: list[tuple[str, str]] | None = None,
         update_registry_status: bool = True,
+        tree_checked: bool = False,
+        registry_version: str | None = None,
+        install_source: str | None = None,
     ) -> LoadedPlugin:
         """Import + register + contract-check one plugin (install step 13,
         enable, boot). Raises on failure AFTER tearing its registrations
         back down; the caller decides registry status handling (default:
-        write ``ok``/``load_error`` to the plugins row)."""
+        write ``ok``/``load_error`` to the plugins row).
+
+        Before anything is imported, the folder passes
+        :meth:`install_tree_problem` (the layout rules and, for an
+        installed plugin, the install-time tree hash), unless the caller
+        ran it already (``tree_checked``: boot and enable check before the
+        migration catch-up). ``registry_version`` is the row's version, which
+        the hash is looked up by (default: the manifest's, right for a
+        confirm that just wrote both). ``install_source`` is the row's, which
+        decides what the folder is held to (None: decided by its path)."""
         if not bootstrap.dlls_registered:
             raise RuntimeError(
                 "PluginLoader.load_plugin called before "
@@ -493,7 +507,19 @@ class PluginLoader:
             log.info("plugin %s already loaded — re-registering", slug)
             await self.unload_plugin(slug)
 
+        given_dir = Path(install_dir)   # checked as given: a symlink stays one
         install_dir = install_dir.resolve()
+        if not tree_checked:
+            problem = await self.install_tree_problem(
+                slug, given_dir, manifest, version=registry_version,
+                install_source=install_source,
+            )
+            if problem:
+                self.load_failures[slug] = problem
+                await self._record_status(
+                    slug, "load_error", problem, update=update_registry_status
+                )
+                raise ContractError(slug, [problem])
         dir_str = str(install_dir)
         if dir_str not in sys.path:
             sys.path.insert(0, dir_str)
@@ -730,6 +756,7 @@ class PluginLoader:
         load_error: str | None = None,
         has_run: bool = False,
         ran_version: str | None = None,
+        install_source: str | None = None,
     ) -> UninstallCleanup | None:
         """Run ``slug``'s uninstall hook (SDK 1.22) and, when it is loaded,
         unload it. None when the plugin has no hook: nothing of it runs and
@@ -777,7 +804,9 @@ class PluginLoader:
                 "plugin %s uninstall cleanup skipped: its code never ran here", slug,
             )
             return UninstallCleanup(error="it never ran", skipped=True)
-        return await self._cleanup_only_hook(slug, data, install_dir, ran_version=ran_version)
+        return await self._cleanup_only_hook(
+            slug, data, install_dir, ran_version=ran_version, install_source=install_source,
+        )
 
     def failed_to_load(self, slug: str, load_error: str | None = None) -> bool:
         """Whether ``slug``'s code failed to import or register: in this
@@ -793,6 +822,7 @@ class PluginLoader:
 
     async def _cleanup_only_hook(
         self, slug: str, data: str, install_dir: Path, *, ran_version: str | None = None,
+        install_source: str | None = None,
     ) -> UninstallCleanup:
         """A disabled plugin's uninstall hook: import it (cached if this
         process imported it before), run ``register()`` against a
@@ -800,6 +830,8 @@ class PluginLoader:
         the context down. Any failure on the way is the answer's reason."""
         if not bootstrap.dlls_registered:
             return UninstallCleanup(error="the core was not ready to run it")
+        # The row's folder as given (a symlink must be seen as one, PLG-5).
+        given_dir = Path(install_dir)
         install_dir = install_dir.resolve()
         try:
             manifest = parse_manifest(
@@ -819,6 +851,12 @@ class PluginLoader:
                 slug, manifest.version, ran_version,
             )
             return UninstallCleanup(error="it never ran", skipped=True)
+        problem = await self.install_tree_problem(
+            slug, given_dir, manifest, version=ran_version, install_source=install_source,
+        )
+        if problem:
+            log.warning("plugin %s uninstall cleanup skipped: %s", slug, problem)
+            return UninstallCleanup(error=f"its files were not loaded: {problem}")
 
         try:
             sdk = build_sdk(
@@ -1046,6 +1084,17 @@ class PluginLoader:
                 manifest = parse_manifest(
                     (install_dir / "domovoi-plugin.toml").read_text(encoding="utf-8")
                 )
+                # The folder is checked before its migrations run, not
+                # only before its code is imported (PLG-5).
+                problem = await self.install_tree_problem(
+                    slug, install_dir, manifest, version=row.version,
+                    install_source=row.install_source,
+                )
+                if problem:
+                    log.error("plugin %s not loaded: %s", slug, problem)
+                    self.load_failures[slug] = problem
+                    await self._record_status(slug, "load_error", problem, update=True)
+                    continue
                 # Migration catch-up (a newer version may have been copied
                 # in while disabled; checksum drift refuses the load).
                 runner = PluginMigrationRunner(
@@ -1053,7 +1102,8 @@ class PluginLoader:
                 )
                 await runner.apply_all()
                 await self.load_plugin(
-                    slug=slug, install_dir=install_dir, manifest=manifest
+                    slug=slug, install_dir=install_dir, manifest=manifest,
+                    tree_checked=True,
                 )
             except Exception as e:  # noqa: BLE001 — per-plugin isolation
                 log.error("plugin %s failed to load: %s", slug, e)
@@ -1312,6 +1362,59 @@ class PluginLoader:
         for key in [k for k, (owner, _) in CONTEXT_PROVIDERS.items() if owner == slug]:
             del CONTEXT_PROVIDERS[key]
 
+    @staticmethod
+    async def install_tree_problem(
+        slug: str, install_dir: Path, manifest: PluginManifest,
+        *, version: str | None = None, install_source: str | None = None,
+    ) -> str | None:
+        """Why ``install_dir`` must not be loaded, or None (PLG-5): a
+        manifest path leading outside the folder (every plugin), a
+        top-level module file (installed and bundled plugins; a dev
+        registration is the developer's working copy, where a top-level
+        ``conftest.py`` or ``setup.py`` is normal), or files changed since
+        the confirm (an installed plugin:
+        :mod:`domovoi.plugins_runtime.tree_hash`). ``version`` is the
+        registry row's version, which the hash is looked up by; never take
+        it from the folder's own manifest, which the folder's files can
+        change.
+
+        What the folder is held to follows the row's ``install_source``
+        (note 1 of the round-8 read): a zip or GitHub install must be
+        ``installed/<slug>`` itself (no symlink, nowhere else), is hashed
+        against the record beside ``installed_root()``, and has its
+        ``__pycache__`` folders removed before the import
+        (:func:`tree_hash.check_install`); ``bundled`` keeps the layout
+        rules; ``dev`` is exempt from the top-level module rule. With no
+        source given (an internal caller without a row) the folder's place
+        decides. One read of the folder per load, in a worker thread."""
+
+        def check() -> str | None:
+            root = installed_root()
+            source = install_source
+            if source is None:
+                try:
+                    in_installed = Path(install_dir).resolve().parent == root.resolve()
+                except OSError:
+                    in_installed = False
+                source = (
+                    "zip" if in_installed
+                    else "bundled" if _is_inside(install_dir, bundled_root())
+                    else "dev"
+                )
+            problems = load_layout_problems(
+                Path(install_dir), manifest, modules=source != "dev"
+            )
+            if problems:
+                return "; ".join(problems)
+            if source in ("zip", "github"):
+                return tree_hash.check_install(
+                    slug, version or manifest.version, Path(install_dir),
+                    installed=root, record_missing=True,
+                )
+            return None
+
+        return await asyncio.to_thread(check)
+
     async def _record_status(
         self, slug: str, status: str, last_error: str | None, *, update: bool
     ) -> None:
@@ -1326,6 +1429,13 @@ class PluginLoader:
                 await reg.set_status(slug, status, last_error)
         except Exception as e:  # noqa: BLE001 — status write is best-effort
             log.debug("could not write plugin %s status: %s", slug, e)
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except OSError:
+        return False
 
 
 def code_imported(slug: str) -> bool:

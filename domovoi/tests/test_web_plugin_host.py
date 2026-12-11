@@ -453,7 +453,7 @@ async def fake_plugin(tmp_path):
                 "INSERT INTO plugins (slug, name, version, publisher, license, "
                 "domovoi_api, enabled, bundled, install_source, install_dir, "
                 "manifest, status) VALUES (:slug, 'Web Demo', '1.0.0', "
-                "'Coders Farm', 'MIT', '>=1.0,<2.0', TRUE, FALSE, 'zip', "
+                "'Coders Farm', 'MIT', '>=1.0,<2.0', TRUE, FALSE, 'dev', "
                 ":install_dir, CAST(:manifest AS JSONB), 'ok')"
             ),
             {"slug": _SLUG, "install_dir": str(tmp_path),
@@ -677,7 +677,7 @@ async def test_plugin_realtime_channel_cannot_displace_core_helper(tmp_path) -> 
                 "INSERT INTO plugins (slug, name, version, publisher, license, "
                 "domovoi_api, enabled, bundled, install_source, install_dir, "
                 "manifest, status) VALUES (:slug, 'News Clash', '1.0.0', "
-                "'Coders Farm', 'MIT', '>=1.0,<2.0', TRUE, FALSE, 'zip', "
+                "'Coders Farm', 'MIT', '>=1.0,<2.0', TRUE, FALSE, 'dev', "
                 ":install_dir, CAST(:manifest AS JSONB), 'ok')"
             ),
             {"slug": slug, "install_dir": str(tmp_path),
@@ -777,7 +777,7 @@ async def test_a_plugin_installed_again_asks_for_a_restart_at_any_version(
                 "INSERT INTO plugins (slug, name, version, publisher, license, "
                 "domovoi_api, enabled, bundled, install_source, install_dir, "
                 "manifest, status) VALUES (:slug, 'Web Demo', '1.0.0', "
-                "'Coders Farm', 'MIT', '>=1.0,<2.0', TRUE, FALSE, 'zip', "
+                "'Coders Farm', 'MIT', '>=1.0,<2.0', TRUE, FALSE, 'dev', "
                 ":install_dir, CAST(:manifest AS JSONB), 'ok')"
             ),
             {"slug": _SLUG, "install_dir": row["install_dir"],

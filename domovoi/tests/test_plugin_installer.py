@@ -376,6 +376,19 @@ async def test_enable_refuses_checksum_drift_with_a_422() -> None:
         encoding="utf-8",
     )
 
+    # The install-time tree hash sees the edit first (PLG-5): enable
+    # refuses before any migration runs.
+    from domovoi.plugins_runtime import tree_hash
+
+    out = await enable_plugin(SLUG)
+    assert out["enabled"] is False and out["status"] == "load_error"
+    assert "changed since it was installed" in out["error"]
+    # With the edit recorded as the installed tree, the runner's own
+    # checksum guard still answers migration_drift as a 422.
+    root = installer.installed_root() / SLUG
+    tree_hash.record(installer.installed_root(), SLUG, "1.0.0",
+                     tree_hash.installed_tree_hash(root))
+
     with pytest.raises(InstallError) as exc:
         await enable_plugin(SLUG)
     assert exc.value.code == "migration_drift"

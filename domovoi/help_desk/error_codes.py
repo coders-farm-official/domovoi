@@ -147,6 +147,13 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "the waiting asks in Settings, Phones & browsers, then try again.",
         "people",
     ),
+    "too_many_from_here": _e(
+        "Too many new people asked from here",
+        "Five asks to add someone new came from this network address in the last hour, which is "
+        "the most Domovoi takes from one place. Wait an hour and try again, or ask an admin to "
+        "add you.",
+        "people",
+    ),
     "too_many_requests": _e(
         "Too many asks",
         "This phone or browser asked three times in 10 minutes. Wait 10 minutes and try again, or "
@@ -423,6 +430,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
     "confirm_in_progress": _e("An install is already running",
                               "Another install or upgrade of this plugin is still going. Wait for it to finish.",
                               "plugins"),
+    "github_unreachable": _e("Couldn't reach GitHub",
+                             "Domovoi couldn't reach GitHub to get the plugin: there was no connection, no "
+                             "answer in time, or a certificate problem. Check that the house is online, "
+                             "then try again.", "plugins"),
     "dev_mode": _e("The plugin is in development mode",
                    "This plugin was registered from a folder for development, so it can't be changed "
                    "from Plugins.", "plugins"),

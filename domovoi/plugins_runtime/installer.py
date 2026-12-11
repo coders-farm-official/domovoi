@@ -43,6 +43,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from domovoi import egress, executors, net_safety
 from domovoi.auth import require_admin
 from domovoi.plugins_runtime import registry as reg
+from domovoi.plugins_runtime import tree_hash
 from domovoi.plugins_runtime.contracts import ContractError, friend_houses_open_routes
 from domovoi.plugins_runtime import loader as _loader
 from domovoi.plugins_runtime.loader import (
@@ -184,6 +185,59 @@ async def _confirming(staged_id: str):
 
 def staging_root() -> Path:
     return Path.home() / ".domovoi" / "plugins" / ".staging"
+
+
+#: How long a staged install waits for its confirm (PLG-5). The trust
+#: screen is read in minutes; a day covers an admin who comes back to it.
+#: After that the staging folder is removed and the confirm answers
+#: ``staged_id_unknown``.
+STAGING_TTL_SEC = 24 * 3600
+
+
+def _staging_age(stage_dir: Path, now: float) -> float:
+    """Seconds since ``stage_dir`` was staged: the ``created_at`` its
+    metadata file records, else the folder's own modification time (a
+    staging still extracting, or one a crash left half-written)."""
+    try:
+        meta = json.loads((stage_dir / ".domovoi-staging.json").read_text(encoding="utf-8"))
+        created = float(meta["created_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            created = stage_dir.stat().st_mtime
+        except OSError:
+            return 0.0
+    return now - created
+
+
+def sweep_stale_staging(*, now: float | None = None) -> list[str]:
+    """Remove staged installs older than :data:`STAGING_TTL_SEC` that
+    no confirm is using: their folders under :func:`staging_root` and
+    their in-memory entries. Runs at core start and before every new
+    staging. A staging that is being confirmed is never touched, nor a
+    fresh one (an upload extracting right now has a new folder). Returns
+    the staged ids removed."""
+    now = time.time() if now is None else now
+    removed: list[str] = []
+    for staged_id, staged in list(_STAGED.items()):
+        if staged_id in _CONFIRMING:
+            continue
+        if now - staged.created_at > STAGING_TTL_SEC:
+            _drop_staged(staged)
+            removed.append(staged_id)
+    root = staging_root()
+    if not root.is_dir():
+        return removed
+    for child in root.iterdir():
+        if child.name in _CONFIRMING or child.is_symlink() or not child.is_dir():
+            continue
+        if _staging_age(child, now) <= STAGING_TTL_SEC:
+            continue
+        _STAGED.pop(child.name, None)
+        shutil.rmtree(child, ignore_errors=True)
+        removed.append(child.name)
+    if removed:
+        log.info("removed %d staged plugin install(s) never confirmed", len(removed))
+    return removed
 
 
 def previous_root() -> Path:
@@ -809,6 +863,8 @@ class StagedInstall:
     upgrade_of: str | None = None    # slug when this staging is an upgrade
     # An upgrade's _upgrade_owned_dists: what its pip install may move.
     owned_dists: frozenset[str] = frozenset()
+    # time.time() at staging: STAGING_TTL_SEC counts from here.
+    created_at: float = field(default_factory=time.time)
 
 
 _STAGED: dict[str, StagedInstall] = {}
@@ -894,6 +950,10 @@ async def stage_zip(
     prefix = _zip_root_prefix(zf)                 # step 3
     check_parsed_file_sizes(zf, prefix)           # A7-04, before any write
 
+    try:
+        sweep_stale_staging()                     # PLG-5: never-confirmed stagings
+    except OSError as e:  # pragma: no cover — best effort
+        log.warning("could not sweep old plugin stagings: %s", e)
     staged_id = secrets.token_hex(16)             # 128-bit random (step 8)
     stage_dir = staging_root() / staged_id
     stage_dir.mkdir(parents=True, exist_ok=False)
@@ -1203,6 +1263,22 @@ async def _github_hosts_only(request: Any) -> None:
         )
 
 
+GITHUB_UNREACHABLE_SENTENCE = (
+    "Domovoi couldn't reach GitHub (no connection, no answer in time, or a "
+    "certificate problem). Check the house's internet connection and try again."
+)
+
+
+def github_network_error(e: BaseException) -> InstallError:
+    """A network failure on a GitHub fetch (connect, timeout, TLS, a
+    dropped connection) as the installer's usual refusal, never a bare
+    500. The egress gate's own refusal stays ``internet_off``."""
+    if isinstance(e, egress.InternetTurnedOffConnectError):
+        return InstallError("internet_off", egress.TURNED_OFF_REASON)
+    log.info("plugin install: GitHub unreachable (%s)", type(e).__name__)
+    return InstallError("github_unreachable", GITHUB_UNREACHABLE_SENTENCE)
+
+
 async def download_github_zip(github_url: str) -> tuple[bytes, str]:
     """Resolve + download a repo archive with a streaming size cap.
     Returns (zip bytes, 'url@ref').
@@ -1231,6 +1307,15 @@ async def download_github_zip(github_url: str) -> tuple[bytes, str]:
     headers = {
         "User-Agent": "domovoi/1.5.1 (+github.com/coders-farm-official/domovoi)"
     }
+    try:
+        return await _download_github_archive(owner, repo, ref, github_url, headers)
+    except httpx.TransportError as e:
+        raise github_network_error(e) from None
+
+
+async def _download_github_archive(
+    owner: str, repo: str, ref: str | None, github_url: str, headers: dict[str, str]
+) -> tuple[bytes, str]:
     async with egress.async_client(
         follow_redirects=True, timeout=60,
         event_hooks={"request": [_github_hosts_only]},
@@ -1327,6 +1412,9 @@ async def _confirm_install_locked(
     staged = _STAGED.get(staged_id)
     if staged is None:
         raise InstallError("staged_id_unknown", "unknown or expired staged_id")
+    if time.time() - staged.created_at > STAGING_TTL_SEC:
+        _drop_staged(staged)
+        raise InstallError("staged_id_unknown", "unknown or expired staged_id")
     manifest = staged.manifest
     slug = manifest.slug
 
@@ -1377,6 +1465,12 @@ async def _confirm_install_locked(
             )
         shutil.move(str(staged.root), str(dest))
         moved_to = dest
+        # The tree as installed, checked at every load (PLG-5). Keyed by
+        # version: an upgrade that rolls back still finds the old one's.
+        tree_hash.record(
+            dest.parent, slug, manifest.version,
+            await executors.run("plugins", tree_hash.installed_tree_hash, dest),
+        )
         # Migrations must now run from the moved dir on any later catch-up.
         runner = PluginMigrationRunner(slug, dest / manifest.migrations_dir)
 
@@ -1430,7 +1524,8 @@ async def _confirm_install_locked(
         # + schema kept for inspection (§3.2 matrix row 13).
         try:
             await LOADER.load_plugin(
-                slug=slug, install_dir=dest, manifest=manifest
+                slug=slug, install_dir=dest, manifest=manifest,
+                install_source=staged.install_source,
             )
         except (ContractError, Exception) as e:
             _STAGED.pop(staged_id, None)
@@ -1651,6 +1746,17 @@ async def enable_plugin(slug: str) -> dict[str, Any]:
     manifest = parse_manifest(
         (install_dir / "domovoi-plugin.toml").read_text(encoding="utf-8")
     )
+    # The folder is checked before its migrations run, not only before its
+    # code is imported (PLG-5): files changed while it was disabled never
+    # reach the database.
+    problem = await LOADER.install_tree_problem(
+        slug, install_dir, manifest, version=row.version,
+        install_source=row.install_source,
+    )
+    if problem:
+        LOADER.load_failures[slug] = problem
+        await reg.update_plugin(slug, status="load_error", last_error=problem, enabled=False)
+        return {"enabled": False, "slug": slug, "status": "load_error", "error": problem}
     # Migration catch-up on BOTH DBs (a newer version may have been copied
     # in while disabled), then load + contract checks + resync.
     runner = PluginMigrationRunner(slug, install_dir / manifest.migrations_dir)
@@ -1661,7 +1767,10 @@ async def enable_plugin(slug: str) -> dict[str, Any]:
         # version loads at the restart the upgrade is waiting for.
         return {"enabled": True, "slug": slug, "restart_required": True}
     try:
-        await LOADER.load_plugin(slug=slug, install_dir=install_dir, manifest=manifest)
+        await LOADER.load_plugin(
+            slug=slug, install_dir=install_dir, manifest=manifest,
+            tree_checked=True,
+        )
     except Exception as e:
         return {"enabled": False, "slug": slug, "status": "load_error", "error": str(e)}
     await _best_effort_resync()
@@ -1776,6 +1885,7 @@ async def _uninstall_plugin_locked(
             load_error=getattr(row, "last_error", None) if row.status == "load_error" else None,
             has_run=_has_run(row),
             ran_version=getattr(row, "ran_version", None),
+            install_source=getattr(row, "install_source", None),
         )
     except Exception as e:  # noqa: BLE001 — a broken cleanup never blocks removal
         log.warning("uninstall %s: cleanup failed unexpectedly: %s", slug, e, exc_info=True)
@@ -1854,6 +1964,8 @@ async def _uninstall_after_cleanup(
                 else "outside the installed-plugins directory",
             )
         await reg.delete_plugin(slug)
+    if not row.bundled:
+        tree_hash.forget(installed_root(), slug)   # its install-time hash (PLG-5)
 
     await _best_effort_resync()
     out: dict[str, Any] = {
@@ -1932,6 +2044,10 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
     staged = _STAGED.get(staged_id)
     if staged is None:
         raise InstallError("staged_id_unknown", "unknown or expired staged_id")
+    if time.time() - staged.created_at > STAGING_TTL_SEC:
+        # Before anything is torn down (PLG-5 staging expiry).
+        _drop_staged(staged)
+        raise InstallError("staged_id_unknown", "unknown or expired staged_id")
     slug = staged.upgrade_of
     if not slug:
         raise InstallError("bad_request", "staged id is not an upgrade")
@@ -1983,6 +2099,7 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
             staged_id, load=not stage_for_restart, enabled=old_row.enabled
         )
         shutil.rmtree(prev_dir, ignore_errors=True)
+        tree_hash.keep_only(installed_root(), slug, manifest.version)
         if stage_for_restart:
             LOADER.stage_restart(
                 slug, from_version=old_row.version, to_version=manifest.version
@@ -2028,7 +2145,9 @@ async def _confirm_upgrade_locked(staged_id: str) -> dict[str, Any]:
                     (old_dir / "domovoi-plugin.toml").read_text(encoding="utf-8")
                 )
                 await LOADER.load_plugin(
-                    slug=slug, install_dir=old_dir, manifest=old_manifest
+                    slug=slug, install_dir=old_dir, manifest=old_manifest,
+                    registry_version=old_row.version,
+                    install_source=old_row.install_source,
                 )
         except Exception:  # pragma: no cover — double fault
             log.exception("upgrade rollback of %s failed", slug)

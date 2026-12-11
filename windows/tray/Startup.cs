@@ -12,7 +12,9 @@
 // machine-wide value: it registers itself for this account's sign-in under
 // HKCU\...\Run, "DomovoiTray", with the same switch. When Setup's value
 // exists, a per-account one is removed (Setup's copy starts instead), and a
-// copy run from elsewhere hands over to Setup's.
+// copy run from elsewhere hands over to Setup's. Setup's own copy started at
+// sign-in after the uninstaller removed the machine-wide value just quits
+// (SetupCopyOrphaned).
 //
 // A developer run (Options.Dev) keeps all of this under
 // HKCU\Software\Domovoi\TrayDev\<profile>, the real Run keys untouched.
@@ -175,6 +177,36 @@ namespace Domovoi.Windows.Tray
             }
             if (StartWithWindows(s) && s.UserRun() != Command(exe)) s.SetUserRun(Command(exe));
             return LaunchAction.Continue;
+        }
+
+        // Setup's own copy (exe in Setup's folder, setupFolder: C:\Program
+        // Files\Domovoi) started at sign-in after its machine-wide value is
+        // gone: the uninstaller removed it and is removing Domovoi. It quits
+        // and registers nothing: copying itself to this account's programs
+        // and adding a per-account start (what a copy run on its own does)
+        // would outlive the uninstall, and running would hold its file open
+        // (2026-12-09 VM test: a tray Windows started late, from the queue
+        // of sign-in starts, a second after the uninstaller ended the trays,
+        // kept DomovoiTray.exe and the program folder). Only the sign-in
+        // start: a start by hand goes on as before.
+        public static bool SetupCopyOrphaned(string exe, string machineExe, bool autostart, string setupFolder)
+        {
+            if (!autostart || machineExe != null || string.IsNullOrEmpty(exe) || string.IsNullOrEmpty(setupFolder)) return false;
+            try
+            {
+                string dir = Path.GetDirectoryName(Path.GetFullPath(exe));
+                return dir != null && string.Equals(dir.TrimEnd('\\'), Path.GetFullPath(setupFolder).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            }
+            catch (ArgumentException) { return false; }
+            catch (NotSupportedException) { return false; }
+            catch (PathTooLongException) { return false; }
+        }
+
+        // Setup's folder: C:\Program Files\Domovoi (DefaultDirName, no
+        // directory page).
+        public static string SetupFolder
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Domovoi"); }
         }
 
         public static void SetStartWithWindows(ITrayStore s, string exe, bool on, Func<string, bool> fileExists)

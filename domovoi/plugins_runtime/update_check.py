@@ -829,8 +829,10 @@ async def download_release_asset(github_url: str, slug: str) -> tuple[bytes, str
     a checksum mismatch never falls back."""
     import hashlib
 
+    import httpx
+
     from domovoi.plugins_runtime.installer import (
-        _GITHUB_URL_RE, MAX_ZIP_BYTES, InstallError,
+        _GITHUB_URL_RE, InstallError,
     )
 
     m = _GITHUB_URL_RE.match(github_url.strip())
@@ -865,6 +867,32 @@ async def download_release_asset(github_url: str, slug: str) -> tuple[bytes, str
         except HostNotAllowed as e:
             raise InstallError("github_download_failed", f"{what}: {e}")
         return bytes(buf)
+
+    try:
+        data, want = await _fetch_release_asset(kwargs, fetch, owner, repo, tag, slug,
+                                                zip_name, headers)
+    except httpx.TransportError as e:
+        from domovoi.plugins_runtime.installer import github_network_error
+
+        raise github_network_error(e) from None
+    got = hashlib.sha256(data).hexdigest()
+    if got != want:
+        raise InstallError(
+            "checksum_mismatch",
+            f"{zip_name} doesn't match the release's {SUMS_NAME} — not installed",
+            {"expected": want, "actual": got},
+        )
+    source_ref = f"https://github.com/{owner}/{repo}@{tag}"
+    return data, source_ref, {"from": "release_asset", "asset": zip_name, "sha256": got}
+
+
+async def _fetch_release_asset(
+    kwargs: dict[str, Any], fetch: Any, owner: str, repo: str, tag: str, slug: str,
+    zip_name: str, headers: dict[str, str],
+) -> tuple[bytes, str]:
+    """The network half of :func:`download_release_asset`: (zip bytes, the
+    SHA-256 the release's ``SHA256SUMS`` names for it)."""
+    from domovoi.plugins_runtime.installer import MAX_ZIP_BYTES, InstallError
 
     async with egress.async_client(**kwargs) as client:
         # M6: the repo answering at this address must be the one pinned for
@@ -916,15 +944,7 @@ async def download_release_asset(github_url: str, slug: str) -> tuple[bytes, str
             raise InstallError(
                 "checksum_missing", f"{SUMS_NAME} has no line for {zip_name}")
         data = await fetch(client, zip_url, MAX_ZIP_BYTES, zip_name)
-    got = hashlib.sha256(data).hexdigest()
-    if got != want:
-        raise InstallError(
-            "checksum_mismatch",
-            f"{zip_name} doesn't match the release's {SUMS_NAME} — not installed",
-            {"expected": want, "actual": got},
-        )
-    source_ref = f"https://github.com/{owner}/{repo}@{tag}"
-    return data, source_ref, {"from": "release_asset", "asset": zip_name, "sha256": got}
+    return data, want
 
 
 # ─── HTTP surface ───────────────────────────────────────────────────────

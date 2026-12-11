@@ -126,7 +126,9 @@ def _row(install_dir: Path, *, enabled: bool = True) -> dict[str, Any]:
     return {
         "slug": SLUG, "name": SLUG, "version": "1.0.0", "publisher": "Coders Farm",
         "license": "MIT", "enabled": enabled, "bundled": False,
-        "install_source": "zip", "source_ref": None, "install_dir": str(install_dir),
+        # A folder in tmp_path: a dev registration (zip rows must be
+        # installed/<slug>, PLG-5).
+        "install_source": "dev", "source_ref": None, "install_dir": str(install_dir),
         "manifest": {
             "plugin": {"slug": SLUG},
             "entry_points": {"core": f"domovoi_plugin_{SLUG}.core",

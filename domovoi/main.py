@@ -1139,6 +1139,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     LOADER.bind_app(app)
     try:
+        # Plugin installs staged and never confirmed (PLG-5): a day old
+        # and they go. Nothing is staged in this process yet.
+        from domovoi.plugins_runtime.installer import sweep_stale_staging
+
+        sweep_stale_staging()
+    except Exception as e:  # noqa: BLE001 — never blocks startup
+        log.warning("could not sweep old plugin stagings: %s", e)
+    try:
         await LOADER.discover_and_load_all()
     except Exception as e:
         log.error("plugin discovery failed: %s", e)
