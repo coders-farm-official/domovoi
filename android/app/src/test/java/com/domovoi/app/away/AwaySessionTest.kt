@@ -80,7 +80,7 @@ class AwaySessionTest {
     @Test fun silenceIsUnreachableAndAsksForAStatusCheckAtHome() = runBlocking {
         val silences = LinkedBlockingQueue<String>()
         FakeHouse(allowed = setOf("nobody")) { }.use { house ->
-            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { silences.add(it ?: "silence") })
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { _, code -> silences.add(code ?: "silence") })
             s.acquire()
             try {
                 s.connection(); fail("connected")
@@ -98,7 +98,7 @@ class AwaySessionTest {
             c.send(AwayWire.HOUSE_BYE, 0, """{"code":"revoked"}""")
             Thread.sleep(300)
         }.use { house ->
-            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { silences.add(it ?: "silence") })
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { _, code -> silences.add(code ?: "silence") })
             s.acquire()
             val updates = s.client.send(1, "hi").toList()
             assertEquals(SendUpdate.Dropped("revoked"), updates.single())

@@ -283,23 +283,13 @@ class Prefs(
     val awayPqStates: StateFlow<Map<String, String>> = _awayPqStates
 
     override fun awayPqStateFor(server: String): com.domovoi.app.away.AwayPqState? =
-        when (_awayPqStates.value[ServerCredentials.normalize(server)]) {
-            "dac2" -> com.domovoi.app.away.AwayPqState.Dac2
-            "dac1" -> com.domovoi.app.away.AwayPqState.Dac1
-            "broken" -> com.domovoi.app.away.AwayPqState.PinBroken
-            else -> null
-        }
+        com.domovoi.app.away.AwayPqState.fromKey(_awayPqStates.value[ServerCredentials.normalize(server)])
 
     @Synchronized
     override fun setAwayPqState(server: String, state: com.domovoi.app.away.AwayPqState?) {
         val clean = ServerCredentials.normalize(server)
         if (clean.isBlank()) return
-        val raw = when (state) {
-            com.domovoi.app.away.AwayPqState.Dac2 -> "dac2"
-            com.domovoi.app.away.AwayPqState.Dac1 -> "dac1"
-            com.domovoi.app.away.AwayPqState.PinBroken -> "broken"
-            null -> null
-        }
+        val raw = state?.key
         val next = ServerCredentials.withOwner(_awayPqStates.value, clean, raw)
         if (next == _awayPqStates.value) return
         _awayPqStates.value = next
@@ -1369,8 +1359,20 @@ class Prefs(
         val next = ServerCredentials.withOwner(_awayPins.value, clean, if (commit == null) "1" else "1:$commit")
         if (next == _awayPins.value) return true
         _awayPins.value = next
-        scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+        awayPinWrite = scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
         return true
+    }
+
+    /** The newest pin write in flight (for [rememberAwayPinDurably]). */
+    @Volatile private var awayPinWrite: kotlinx.coroutines.Job? = null
+
+    /** [rememberAwayPin], returning only once the pin is on disk: a kill
+     *  right after a DAC2 handshake must not lose it (a lost pin leaves the
+     *  house open to a later downgrade to DAC1). */
+    suspend fun rememberAwayPinDurably(server: String, pin: com.domovoi.app.away.AwayPin): Boolean {
+        val kept = rememberAwayPin(server, pin)
+        awayPinWrite?.join()
+        return kept
     }
 
     /** Whether away chat is set up on this phone for [server]. */

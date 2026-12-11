@@ -20,8 +20,43 @@ enum class AwayPqState {
     /** The last connection was DAC1 (no v2 document seen: an older house). */
     Dac1,
 
-    /** A pinned house no longer speaks DAC2 or refuses it. */
+    /** A pinned house no longer speaks DAC2 or refuses it: seen only away
+     *  (DAC2 closed before message 2), or a changed commitment, or a signed
+     *  v1 document from a house whose version is unknown or below 1.6.0. */
     PinBroken,
+
+    /** A pinned house broke by a signed v1 document at the home check, from
+     *  a 1.6.0+ house: its own start-up self-check failed (it signs v2 only
+     *  once that passes). The pin stays broken; only the wording differs. */
+    PinBrokenSelfCheck,
+
+    /** Not pinned, and the home check found a signed v1 document from a
+     *  1.6.0+ house: its own start-up self-check failed. */
+    SelfCheckFailed;
+
+    /** The stored form (Prefs). */
+    val key: String get() = when (this) {
+        Dac2 -> "dac2"
+        Dac1 -> "dac1"
+        PinBroken -> "broken"
+        PinBrokenSelfCheck -> "broken_selfcheck"
+        SelfCheckFailed -> "selfcheck"
+    }
+
+    companion object {
+        fun fromKey(key: String?): AwayPqState? = entries.firstOrNull { it.key == key }
+
+        /** What a connection that just worked leaves [current] as. DAC2
+         *  always wins (it clears the others); a DAC1 connection never
+         *  hides a known self-check failure of the house. */
+        fun afterConnection(current: AwayPqState?, hybrid: Boolean): AwayPqState =
+            if (hybrid) Dac2 else if (current == SelfCheckFailed) SelfCheckFailed else Dac1
+
+        /** What a close before message 2, seen only away, leaves [current]
+         *  as: the signed document's cause, once known, is kept. */
+        fun afterAwayClose(current: AwayPqState?): AwayPqState =
+            if (current == PinBrokenSelfCheck) PinBrokenSelfCheck else PinBroken
+    }
 }
 
 object AwayText {
@@ -51,11 +86,17 @@ object AwayText {
     const val FUTURE_PROOF_LOST_LINE =
         "Your house used to have future-proof protection and now doesn't. Connect on your home Wi-Fi to check it."
 
+    /** A 1.6.0+ house that signs v1 documents: its own start-up check of
+     *  DAC2 failed (shown instead of the lines above for that cause). */
+    const val FUTURE_PROOF_SELF_CHECK_LINE =
+        "Your house couldn't turn on future-proof chat — restarting it usually fixes this"
+
     /** The one DAC2 line for [pinned] and [state], or null for none (nothing
      *  known yet, or a state that doesn't fit the pin). "Future-proof" is
      *  never said for a connection that didn't use DAC2. */
     fun pqLine(pinned: Boolean, state: AwayPqState?): String? = when {
         state == AwayPqState.PinBroken -> FUTURE_PROOF_LOST_LINE
+        state == AwayPqState.PinBrokenSelfCheck || state == AwayPqState.SelfCheckFailed -> FUTURE_PROOF_SELF_CHECK_LINE
         state == AwayPqState.Dac2 && pinned -> FUTURE_PROOF_LINE
         state == AwayPqState.Dac1 && !pinned -> FUTURE_PROOF_NEEDS_UPDATE_LINE
         else -> null

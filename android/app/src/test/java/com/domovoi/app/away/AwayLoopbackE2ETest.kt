@@ -133,7 +133,7 @@ class AwayLoopbackE2ETest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val silences = mutableListOf<String?>()
         val session = AwaySession(Direct(house["listener_port"]!!.jsonPrimitive.content.toInt()), { book.e }, "1.5.0-e2e", scope,
-            onSilence = { silences += it })
+            onSilence = { _, code -> silences += code })
         session.acquire()
 
         // chat.send, streamed.
@@ -206,7 +206,7 @@ class AwayLoopbackE2ETest {
         val bye = withTimeout(15_000) { open.closed.first { it != null } }
         assertEquals("revoked", bye!!.code)
         val gone = AwaySession(Direct(house["listener_port"]!!.jsonPrimitive.content.toInt()), { e }, "1.5.0-e2e", scope,
-            onSilence = { silences += "silence" })
+            onSilence = { _, _ -> silences += "silence" })
         gone.acquire()
         val refused = runCatching { gone.connection() }
         assertTrue(refused.exceptionOrNull() is AwayDropped)

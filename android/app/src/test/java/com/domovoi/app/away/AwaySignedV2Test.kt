@@ -167,11 +167,11 @@ class AwaySignedV2Test {
         ).toString()
     }
 
-    private fun home(book: AwayEnrollTest.Book, keys: AwayKeyPairs, v2Doc: Boolean, commitment: String = commit): HomeCheck {
+    private fun home(book: AwayEnrollTest.Book, keys: AwayKeyPairs, v2Doc: Boolean, commitment: String = commit, version: String? = null): HomeCheck {
         val http = Http { m, p, _ ->
             if (m == "GET") statusAnswer(keys, p.substringAfter("?challenge="), v2Doc, commitment) else """{"ok":true}"""
         }
-        return runBlocking { AwayEnroll.checkAtHome(http, book, server, trust, log = {}) }
+        return runBlocking { AwayEnroll.checkAtHome(http, book, server, trust, log = {}, houseVersion = version) }
     }
 
     @Test fun aV2StatusTeachesThePinAndAHouseUpgradeDoesNotWipeTheKeys() {
@@ -216,10 +216,106 @@ class AwaySignedV2Test {
     }
 
     @Test fun theFinalLinesAreKnownAndNoneSaysQuantum() {
-        for (line in listOf(AwayText.FUTURE_PROOF_LINE, AwayText.FUTURE_PROOF_NEEDS_UPDATE_LINE, AwayText.FUTURE_PROOF_LOST_LINE)) {
+        for (line in listOf(AwayText.FUTURE_PROOF_LINE, AwayText.FUTURE_PROOF_NEEDS_UPDATE_LINE, AwayText.FUTURE_PROOF_LOST_LINE, AwayText.FUTURE_PROOF_SELF_CHECK_LINE)) {
             assertFalse(line.contains("quantum", ignoreCase = true))
             assertFalse(line.contains("PLACEHOLDER"))
         }
         assertEquals(1, JsonPrimitive(1).jsonPrimitive.content.toInt())
+    }
+
+    // ── the self-check line: a 1.6.0+ house that still signs v1 ─────────
+
+    private val selfCheck = "Your house couldn't turn on future-proof chat \u2014 restarting it usually fixes this"
+
+    @Test fun theSelfCheckLineIsTheOwnersExactText() {
+        assertEquals(selfCheck, AwayText.FUTURE_PROOF_SELF_CHECK_LINE)
+    }
+
+    @Test fun anUnpinnedPhoneAnd160HouseThatSignsV1ShowsTheSelfCheckLineInsteadOfLine2() {
+        val book = AwayEnrollTest.Book()
+        val keys = AwayKeyPairs.generate()
+        assertTrue(enrol(book, false, keys = keys) is EnrollResult.Ok)
+        assertTrue(home(book, keys, v2Doc = false, version = "1.6.0") is HomeCheck.Fine)
+        assertNull(book.pins[server])
+        assertEquals(AwayPqState.SelfCheckFailed, book.pq[server])
+        assertEquals(selfCheck, AwayText.pqLine(false, book.pq[server]))
+        // A DAC1 connection meanwhile does not bring line 2 back.
+        assertEquals(AwayPqState.SelfCheckFailed, AwayPqState.afterConnection(book.pq[server], hybrid = false))
+    }
+
+    @Test fun lineTwoStaysForHousesBelow160AndForUnknownVersions() {
+        for (v in listOf("1.5.1", "1.5.9-rc1", null, "", "garbage")) {
+            val book = AwayEnrollTest.Book()
+            val keys = AwayKeyPairs.generate()
+            assertTrue(enrol(book, false, keys = keys) is EnrollResult.Ok)
+            assertTrue(home(book, keys, v2Doc = false, version = v) is HomeCheck.Fine)
+            assertNull("$v", book.pq[server])
+            // Their DAC1 connection says line 2, as before.
+            val after = AwayPqState.afterConnection(book.pq[server], hybrid = false)
+            assertEquals(AwayText.FUTURE_PROOF_NEEDS_UPDATE_LINE, AwayText.pqLine(false, after))
+        }
+    }
+
+    @Test fun aPinnedHouseBrokenByASignedV1DocumentFrom160ShowsTheSelfCheckLine() {
+        val book = AwayEnrollTest.Book()
+        val keys = AwayKeyPairs.generate()
+        assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
+        assertEquals(HomeCheck.PinBroken, home(book, keys, v2Doc = false, version = "1.6.0"))
+        assertEquals(AwayPqState.PinBrokenSelfCheck, book.pq[server])
+        assertEquals(selfCheck, AwayText.pqLine(true, book.pq[server]))
+        assertEquals("the pin stays", AwayPin(commit), book.pins[server])
+        // An away-only close after that keeps the better-known cause.
+        assertEquals(AwayPqState.PinBrokenSelfCheck, AwayPqState.afterAwayClose(book.pq[server]))
+    }
+
+    @Test fun aPinnedHouseBrokenBySomethingElseKeepsLine3() {
+        val lost = AwayText.FUTURE_PROOF_LOST_LINE
+        // Seen only away: DAC2 closed before message 2.
+        assertEquals(AwayPqState.PinBroken, AwayPqState.afterAwayClose(null))
+        assertEquals(AwayPqState.PinBroken, AwayPqState.afterAwayClose(AwayPqState.Dac2))
+        assertEquals(lost, AwayText.pqLine(true, AwayPqState.afterAwayClose(AwayPqState.Dac2)))
+        // A signed v1 document from a house below 1.6.0 or of unknown version.
+        for (v in listOf("1.5.1", null)) {
+            val book = AwayEnrollTest.Book()
+            val keys = AwayKeyPairs.generate()
+            assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
+            assertEquals(HomeCheck.PinBroken, home(book, keys, v2Doc = false, version = v))
+            assertEquals(AwayPqState.PinBroken, book.pq[server])
+            assertEquals(lost, AwayText.pqLine(true, book.pq[server]))
+        }
+        // A changed commitment, even from a 1.6.0 house.
+        val book = AwayEnrollTest.Book()
+        val keys = AwayKeyPairs.generate()
+        assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
+        assertEquals(HomeCheck.PinBroken, home(book, keys, v2Doc = true, commitment = otherCommit, version = "1.6.0"))
+        assertEquals(AwayPqState.PinBroken, book.pq[server])
+        assertEquals(lost, AwayText.pqLine(true, book.pq[server]))
+    }
+
+    @Test fun aV2DocumentAtHomeOrADac2ConnectionClearsTheSelfCheckStates() {
+        for (start in listOf(AwayPqState.SelfCheckFailed, AwayPqState.PinBrokenSelfCheck)) {
+            val book = AwayEnrollTest.Book()
+            val keys = AwayKeyPairs.generate()
+            assertTrue(enrol(book, false, keys = keys) is EnrollResult.Ok)
+            book.pq[server] = start
+            assertTrue(home(book, keys, v2Doc = true, version = "1.6.0") is HomeCheck.Fine)
+            assertNull("$start", book.pq[server])
+            assertEquals(AwayPqState.Dac2, AwayPqState.afterConnection(start, hybrid = true))
+        }
+    }
+
+    @Test fun theHouseVersionCompareIsNumericAndIgnoresSuffixes() {
+        fun ge(v: String?) = HouseVersion.atLeast(v, 1, 6, 0)
+        assertTrue(ge("1.6.0"))
+        assertTrue(ge("1.6.0-rc1"))
+        assertTrue(ge("1.10.0"))
+        assertTrue(ge("2.0.0"))
+        assertTrue(ge("1.6.0+build5"))
+        assertFalse(ge("1.5.1"))
+        assertFalse(ge("1.5.99-rc1"))
+        assertFalse(ge("0.9.9"))
+        assertFalse(ge(null))
+        assertFalse(ge(""))
+        assertFalse(ge("unknown"))
     }
 }
