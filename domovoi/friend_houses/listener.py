@@ -65,10 +65,15 @@ apps the connection is closed (L9). A CAPS is reported to core whenever it
 differs from the last one reported for that friend; only a repeat spends
 the CAPS budget (L8).
 
-Three sockets:
+Three sockets (the first one once per shard):
 
-``main.sock``
-    the house's own onion: friends only (:mod:`domovoi.friend_houses.session`).
+``main.sock``, ``main-1.sock``, ...
+    the house's own onions, one per shard (FRIEND-SHARDS): friends only
+    (:mod:`domovoi.friend_houses.session`). A friend can only reach the
+    shard its key is authorized on, so a call on ``main-N.sock`` is a
+    shard-N friend's, and it is answered with shard N's hello
+    (``hello-N.bin``, ``hello2-N.bin``; shard 0's are ``hello.bin`` and
+    ``hello2.bin``), so a friend is always told the address it uses.
     A house this one *asked* to be friends with (a pending request) may
     connect too, but only to deliver its accept.
 ``pairing.sock``
@@ -175,10 +180,34 @@ UNANSWERED_RETRY_SEC = 10
 # "apps": the plugins this friend may mail (an admin's "Apps with this
 # friend" and each app allowed); missing or unreadable means none.
 FRIENDS_FILE = "friends.json"
-HELLO_FILE = "hello.bin"          # this house's Hello (statement + epoch)
+HELLO_FILE = "hello.bin"          # this house's Hello (statement + epoch), shard 0
 # This house's DFH2 hello (a v2 statement + epoch): written by core only
 # while core's own ML-KEM check passed and this listener said it passed.
 HELLO2_FILE = "hello2.bin"
+
+
+def hello_name(shard: int) -> str:
+    """The hello file of a shard: ``hello.bin`` (0), ``hello-1.bin``, ..."""
+    return HELLO_FILE if shard == 0 else f"hello-{int(shard)}.bin"
+
+
+def hello2_name(shard: int) -> str:
+    return HELLO2_FILE if shard == 0 else f"hello2-{int(shard)}.bin"
+
+
+def shard_of_hello_file(name: str) -> int | None:
+    """The shard a hello file name is for, or None for any other name."""
+    import re
+
+    m = re.fullmatch(r"hello2?(?:-([1-9][0-9]{0,2}))?\.bin", name)
+    if m is None:
+        return None
+    return int(m.group(1)) if m.group(1) else 0
+
+
+def socket_for(base: Path, shard: int) -> Path:
+    """The socket of a shard beside shard 0's ``base`` (``main.sock``)."""
+    return base if shard == 0 else base.with_name(f"{base.stem}-{int(shard)}{base.suffix}")
 # {"<invite id hex>": <expires, unix seconds>}, or since 1.6.0
 # {"<invite id hex>": {"expires": <unix seconds>, "version": 2 | 3}}
 INVITES_FILE = "invites.json"
@@ -392,29 +421,29 @@ class State:
         entry = self._reload(INVITES_FILE, self._invites, _read_invites).get(invite_id)
         return entry[1] if entry is not None else 0
 
-    def hello(self) -> fs.Hello | None:
+    def hello(self, shard: int = 0) -> fs.Hello | None:
         try:
-            return fs.Hello.parse((self.folder / HELLO_FILE).read_bytes())
+            return fs.Hello.parse((self.folder / hello_name(shard)).read_bytes())
         except (OSError, fs.SessionRefused):
             return None
 
-    def hello2(self) -> fs.Hello | None:
+    def hello2(self, shard: int = 0) -> fs.Hello | None:
         """This house's DFH2 hello, only while it speaks DFH2: this
         listener's check passed and core wrote the file (its own passed)."""
         if not self.pq_ok:
             return None
         try:
-            return fs.Hello.parse((self.folder / HELLO2_FILE).read_bytes(), v2=True)
+            return fs.Hello.parse((self.folder / hello2_name(shard)).read_bytes(), v2=True)
         except (OSError, fs.SessionRefused):
             return None
 
-    def awaiting_hello2(self) -> bool:
+    def awaiting_hello2(self, shard: int = 0) -> bool:
         """This house can speak DFH2 (this listener's check passed) but core
         has not written hello2.bin yet, in the first minutes after a start:
         it must not present itself to a DFH2-speaking caller as an older
         house (R8-PQ-2c)."""
         return self.pq_ok and time.monotonic() - self.started < HELLO2_WAIT_SEC \
-            and self.hello2() is None
+            and self.hello2(shard) is None
 
     def pairing_allowed(self, invite_id: bytes) -> bool:
         """Per friend file, so the holder of one file cannot spend the
@@ -571,8 +600,10 @@ def emit(event: str, **fields: str) -> None:
 # ─── the house's own onion ────────────────────────────────────────────────
 
 
-async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, state: State) -> None:
-    """One inbound connection on main.sock, start to finish. Never raises."""
+async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, state: State,
+                 shard: int = 0) -> None:
+    """One inbound connection on a shard's socket (main.sock for shard 0),
+    start to finish. Answered with that shard's hello. Never raises."""
     if not _admit(state._open, MAX_CONNECTIONS, state._handshaking, MAX_HANDSHAKING):
         writer.close()
         return
@@ -581,7 +612,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
     caller: bytes | None = None
     pings = 0
     try:
-        hello = state.hello()
+        hello = state.hello(shard)
         if hello is None:
             return
         peer: Peer | None = None
@@ -595,7 +626,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 return None  # its 24 hours to say its word are over
             return peer.view(time.time())
 
-        hello2 = state.hello2()
+        hello2 = state.hello2(shard)
         # One deadline for the preface and the whole handshake: a caller
         # that connects and says nothing gives its slot back soon (R6 FH-9).
         try:
@@ -668,7 +699,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 caps = pw.parse_caps(body)  # BadCaps closes the connection
                 proto = caps.proto
                 notice_ok = caps.knows(pw.FEATURE_UNFRIEND)
-                if proto >= fs.PROTO_PQ and not sess.hybrid and hello2 is None and state.awaiting_hello2():
+                if proto >= fs.PROTO_PQ and not sess.hybrid and hello2 is None and state.awaiting_hello2(shard):
                     # The caller speaks DFH2 and this house does too, but its
                     # hello isn't written yet: close before the PING, so the
                     # call fails and is tried again; no pin needed (R8-PQ-2c).
@@ -884,10 +915,13 @@ async def read_answers(reader: asyncio.StreamReader, state: State, away: Any = N
 
 
 async def serve(main_socket: Path | None, pairing_socket: Path | None, state: State,
-                away_socket: Path | None = None, away: Any = None) -> None:  # pragma: no cover
+                away_socket: Path | None = None, away: Any = None,
+                shards: int = 1) -> None:  # pragma: no cover
     servers = []
     if state.keys is not None and main_socket is not None and pairing_socket is not None:
-        servers.append(await _serve_unix(main_socket, lambda r, w: handle(r, w, state)))
+        for shard in range(max(1, shards)):
+            servers.append(await _serve_unix(
+                socket_for(main_socket, shard), lambda r, w, n=shard: handle(r, w, state, n)))
         servers.append(await _serve_unix(pairing_socket, lambda r, w: handle_pairing(r, w, state)))
     if away is not None and away_socket is not None:
         servers.append(await _serve_unix(away_socket, away.handle))
@@ -920,7 +954,9 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover — run by c
     parser.add_argument("--keys", type=Path, help="the house keys (Friend Houses on)")
     parser.add_argument("--folder", type=Path, required=True,
                         help="friends.json, hello.bin, invites.json and phones.json")
-    parser.add_argument("--socket", type=Path, help="the house's onion")
+    parser.add_argument("--socket", type=Path, help="the house's onion (shard 0)")
+    parser.add_argument("--shards", type=int, default=1,
+                        help="how many shards' sockets to serve: main.sock, main-1.sock, ...")
     parser.add_argument("--pairing-socket", type=Path, help="the pairing onion")
     parser.add_argument("--away-socket", type=Path, help="away chat's onion")
     parser.add_argument("--away-key", type=Path, help="the house's away Noise key")
@@ -948,7 +984,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover — run by c
     if away is not None:
         away.pq_ok = pq_ok
     asyncio.run(serve(args.socket, args.pairing_socket, State(args.folder, keys, pq_ok=pq_ok),
-                      args.away_socket, away))
+                      args.away_socket, away, max(1, min(args.shards, 1000))))
     return 0
 
 

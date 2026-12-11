@@ -362,6 +362,7 @@ FRIEND_HOUSES_SECURITY = [
     ("DELETE", "/v1/admin/friend-houses/friends/{friend_id}"),
     ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/alert"),
     ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/close"),
+    ("GET", "/v1/admin/friend-houses/shards"),  # this house's hidden addresses: admin only, never in the household's friends list
     ("POST", "/v1/admin/friend-houses/close-note/dismiss"),
     ("GET", "/v1/admin/friend-houses/conversations/{house}/export"),
     ("DELETE", "/v1/admin/friend-houses/conversations/{house}"),

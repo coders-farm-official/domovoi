@@ -257,6 +257,13 @@ async def friend_houses_friends(request: Request):
     return bridge_response(*await get_admin(f"{CORE}/friends", headers=auth_forward_headers(request)))
 
 
+@router.get("/shards", dependencies=READ)
+async def friend_houses_shards(request: Request):
+    """This house's hidden addresses and how full each is (admin only: the
+    friends list above is read by the whole household)."""
+    return bridge_response(*await get_admin(f"{CORE}/shards", headers=auth_forward_headers(request)))
+
+
 class CloseBody(BaseModel):
     close: bool
 

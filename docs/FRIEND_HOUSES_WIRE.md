@@ -218,12 +218,39 @@ house -> frame(IK msg 2)   payload: HOUSE_HELLO (proto u16 = 2, max_picture u32)
   house that simply can't be reached while the phone is away (that can't be told apart from chat
   being off or the phone removed): only that it can't reach the house.
 
+## Shards: several hidden addresses (1.6.0)
+
+A friend's key sits in the descriptor of the hidden address (the onion) it uses, and Tor caps a
+descriptor's size, so a house with many friends spreads them over several onions of its own, 64
+friends each ("shards"). **Nothing on the wire changes**: no new frame, no version bump, and a
+friend running any earlier version sees an ordinary address.
+
+- **A friend's address is its shard's onion.** The `onion` field of the address statement (v1 and
+  v2) a house gives a friend is the onion of the shard that friend is on. Being on another shard
+  is, to a friend, an address change, which every version since 1.5.0 already follows (the
+  statement's `issued_at` decides, as before).
+- **Statements are per shard.** A house signs one statement per shard: the same house key,
+  session key, `flags` and `pq_commit`, each with its own `onion` and `issued_at`. Every
+  connection this house opens to a friend, and every answer its listener gives a friend, carries
+  that friend's own shard's statement, never another's.
+- **The listener tells shards apart by socket.** Each shard is its own onion service with its own
+  unix socket, so a call arriving on shard N's socket is from a friend whose key is authorized on
+  shard N, and is answered with shard N's statement. Noise IK authenticates the friend as before.
+- **Shard 0 is the house's existing address**, so no existing friend moves on upgrade. A new
+  shard is made only when every earlier one is full; a friend file reserves its place on a shard
+  when it is made, and the friend made from it stays there. The friend's pairing, `CAPS` and every
+  other frame are unchanged.
+- **Backup.** Each shard's folder (its onion key and its clients) is in the whole-house backup. A
+  shard restored without its key comes back as a different onion; the house says so, and tells the
+  friends on it the new address.
+
 ## Keys a house keeps
 
 | Key | Where | Backed up |
 |---|---|---|
 | ML-DSA-65 (Friend Houses) | `~/.domovoi/friend-houses/house-keys.json`, `mldsa65_seed` | yes (whole-house backup) |
 | ML-DSA-65 (away chat, bound to the server identity) | `~/.domovoi/server-identity-pq.json` | yes |
+| Hidden address keys, one per shard | `~/.domovoi/friend-houses/tor/data/hs-main*/` | yes (whole-house backup) |
 
 A house restored without its key (from a backup made before 1.6.0) does not quietly make a new
 one when friends (or phones) may have pinned the old commitment: it says so, and an admin can make

@@ -5255,6 +5255,17 @@ async def admin_friend_houses_friends() -> dict[str, Any]:
             **await friending.friend_limits()}
 
 
+@app.get("/v1/admin/friend-houses/shards", dependencies=_FH_READ)
+async def admin_friend_houses_shards() -> dict[str, Any]:
+    """This house's hidden addresses and how full each is (an admin's detail
+    under "Advanced" on the page). Admin only: the friends list is read by
+    the whole household and never carries these. Each: ``shard``, ``onion``
+    (null while that address isn't running), ``friends`` and ``size``."""
+    from domovoi.friend_houses import friending
+
+    return {"shards": await friending.shards_view()}
+
+
 class _FhCloseBody(BaseModel):
     close: bool
 

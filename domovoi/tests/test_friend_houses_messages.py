@@ -238,13 +238,13 @@ async def house(tmp_path, monkeypatch, db_session):
     spoken: list[str] = []
     spawned: list = []
 
-    async def my_hello():
+    async def hello_for(peer):
         return fs.Hello(us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8)
 
     def spawn(coro, name):
         spawned.append(coro)
 
-    fake = SimpleNamespace(spawn=spawn, my_hello=my_hello, socks_path=lambda: tmp_path / "socks")
+    fake = SimpleNamespace(spawn=spawn, hello_for=hello_for, socks_path=lambda: tmp_path / "socks")
     monkeypatch.setattr(fm, "_service", lambda: fake)
 
     class _Speech:

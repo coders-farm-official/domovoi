@@ -196,8 +196,7 @@ async def check_all() -> int:
     or not). Other friends are never polled. Up to :data:`CHECK_AT_ONCE`
     at a time. Returns how many answered."""
     keys = fid.load()
-    hello = await _service().my_hello()
-    if keys is None or hello is None:
+    if keys is None:
         return 0
     cutoff = datetime.fromtimestamp(time.time() - CHECK_EVERY_SEC + 30, tz=timezone.utc)
     async with _db() as s:
@@ -210,6 +209,11 @@ async def check_all() -> int:
 
     async def one(f) -> bool:
         async with gate:
+            # Each friend is called with this house's address on the shard it
+            # is on (FRIEND-SHARDS): never another shard's statement.
+            hello = await _service().hello_for(f)
+            if hello is None:
+                return False
             return await _dial(f, keys, hello, stale[f.house_key])
 
     results = await asyncio.gather(*(one(f) for f in friends if f.house_key in stale),
@@ -233,7 +237,7 @@ async def check_one(friend_id: str) -> dict[str, Any] | None:
     if now - _CHECKED_ONE.get(friend_id, -1e9) < CHECK_ONE_EVERY_SEC:
         return {**view(f.last_seen_at), "checked": False}
     keys = fid.load()
-    hello = await _service().my_hello()
+    hello = await _service().hello_for(f)
     if keys is None or hello is None:
         return {**view(f.last_seen_at), "checked": False}
     _CHECKED_ONE[friend_id] = now

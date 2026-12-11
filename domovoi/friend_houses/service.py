@@ -82,14 +82,17 @@ _STATE: dict[str, Any] = {
     "last_reload": 0.0,
     "status": "off",        # off | starting | on | stopped | unavailable | error
     "detail": None,
-    "onion": None,
+    "onion": None,          # the lowest running shard's onion: "Tor serves this house"
+    "onions": {},           # shard -> onion key, for every shard Tor runs
     "pairing": None,
-    "hello": None,
-    "hello2": None,  # the DFH2 hello (v2 statement), while this house speaks DFH2
+    "hellos": {},           # shard -> this house's hello (v1 statement) on that shard's onion
+    "hellos2": {},          # shard -> the DFH2 hello (v2 statement), while this house speaks DFH2
 }
 _LISTENER: dict[str, Any] = {"proc": None, "task": None, "stopping": False, "image": None,
                              # (Friend Houses' sockets, away chat's socket) it serves
-                             "mode": (True, False)}
+                             "mode": (True, False),
+                             # how many of the house's addresses it has sockets for
+                             "shards": 1}
 # Away chat: "starting" while its onion is being brought up, "ready" once
 # Tor runs it, None when it doesn't; ``authorized`` is the phones' file ids
 # Tor has been given, ``keys`` the (file id, Tor key) pairs it was given,
@@ -280,8 +283,8 @@ def listener_files_soon(*, onion: bool = False) -> None:
         asyncio.get_running_loop()
     except RuntimeError:
         return  # no loop (a test or a shutdown): the next reconcile writes them
-    if onion and _STATE.get("onion") is not None:
-        spawn(write_listener_files(onion=_STATE["onion"]), "friend-houses-hellos")
+    if onion and _STATE.get("onions"):
+        spawn(write_listener_files(onion=dict(_STATE["onions"])), "friend-houses-hellos")
     else:
         spawn(write_listener_files(), "friend-houses-files")
 
@@ -398,6 +401,8 @@ class _Peer:
     leaving: bool = False
     leaving_pins: tuple = (False, None, False)
     leaving_until: float = 0.0   # unix seconds: the listener refuses it after (24 h wait)
+    # Which of this house's hidden addresses holds the peer's key (V120).
+    shard: int = 0
 
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
@@ -410,8 +415,9 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
         asked = await store.requests(s, direction="out", states=("unsent", "sent"))
         invites = await store.open_invites(s)
     peers = [_Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key,
-                   f.house_key, False) for f in friends]
-    peers += [_Peer(r["id"], r["reach_public"], None, None, r["session_key"], r["house_key"], True)
+                   f.house_key, False, shard=f.shard) for f in friends]
+    peers += [_Peer(r["id"], r["reach_public"], None, None, r["session_key"], r["house_key"], True,
+                    shard=r["shard"])
               for r in asked if r["reach_public"] is not None]
     from domovoi.friend_houses import goodbye
 
@@ -425,7 +431,8 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
             bytes(g["reach_private"]), bytes(g["onion_key"]), bytes(g["session_key"]), bytes(g["house_key"]),
             False, outbound_only=not leaving, leaving=leaving,
             leaving_pins=(bool(g["pq_pinned"]), bytes(g["pq_commit"]) if g["pq_commit"] else None,
-                          bool(g["v2_seen"])), leaving_until=float(g["until"] or 0)))
+                          bool(g["v2_seen"])), leaving_until=float(g["until"] or 0),
+            shard=int(g.get("shard") or 0)))
     return peers, {i["id"]: i["expires_at"].timestamp() for i in invites}
 
 
@@ -542,9 +549,12 @@ async def _reconcile() -> None:
     # Only houses with an authorized-client key count toward the main onion;
     # a pending goodbye is outbound only and never does (R8-FHCORE-1).
     n_friends = sum(1 for p in peers if not p.outbound_only)
+    # One onion per shard that holds a friend's key (an empty shard isn't
+    # named in the torrc: it would be open, S1; its folder and key stay).
+    active_shards = tuple(sorted({p.shard for p in peers if not p.outbound_only}))
     w = tc.wanted(enabled=enabled, internet_policy=policy, friends=n_friends,
                   open_invites=len(invites), away_on=away_on, away_phones=len(phones),
-                  outbound_only=len(peers) - n_friends)
+                  outbound_only=len(peers) - n_friends, shards=active_shards)
     before = _STATE["applied"]
     action = tc.plan_change(before, w)
     fh_wanted = w.main_onion or w.pairing_onion or w.outbound
@@ -583,7 +593,7 @@ async def _reconcile() -> None:
             _folder().set_applied(None)
         _STATE["applied_digest"] = None
         _STATE["reload_owed"] = False
-        _STATE.update(applied=w, onion=None, pairing=None, was_on=False,
+        _STATE.update(applied=w, onion=None, onions={}, pairing=None, was_on=False,
                       status="off" if not enabled else "stopped",
                       detail=None if not enabled else _why_stopped(policy, n_friends))
         _away_down()
@@ -605,17 +615,22 @@ async def _reconcile() -> None:
     # written; an untouched house never asks Docker (the tests' fake too).
     had_torrc = (folder.data / "torrc").exists()
     folder.ensure()
+    for n in w.shards:
+        folder.ensure_shard(n)
     if w.away_onion:
         _ensure_away_keys(folder)
         await _away_pq_start()
     if before is not None and before.pairing_onion and not w.pairing_onion:
         folder.forget_onion("hs-pairing")
-    # A block asked for a new address (blocking.py): delete this house's
-    # onion keys so Tor makes a new one, restart rather than reload, and
-    # come online again so every friend is told the new address.
-    new_address = bool(_STATE.pop("new_address", False)) and w.main_onion
+    # A block asked for a new address (blocking.py): delete the onion key of
+    # the blocked friend's shard so Tor makes a new one, restart rather than
+    # reload, and come online again so every friend on it is told the new
+    # address. The other shards keep theirs.
+    moving = _STATE.pop("new_address", None)
+    new_address = moving is not None and moving in w.shards
+    if moving is not None:
+        folder.forget_onion(tc.shard_dir(int(moving)))
     if new_address:
-        folder.forget_onion("hs-main")
         _STATE["was_on"] = False
         if action == "reload":
             action = "restart"
@@ -632,9 +647,10 @@ async def _reconcile() -> None:
     # in between never leaves a torrc naming hs-main over an empty client
     # folder (open, S1; R8-FHCORE-1).
     if w.main_onion:
-        _sync_key_files(folder, peers)
-        if not folder.authorized():
-            raise RuntimeError("no friend's Tor key is on disk; the main onion isn't configured")
+        _sync_key_files(folder, peers, remove=False)
+        for n in w.shards:
+            if not folder.authorized(n):
+                raise RuntimeError("no friend's Tor key is on disk; the main onion isn't configured")
     if w.away_onion:
         _sync_phone_files(folder, phones)
         if not folder.phones_authorized():
@@ -648,8 +664,9 @@ async def _reconcile() -> None:
         # Tor restarting by itself would serve open (review R7-AWAY-4).
         folder.write_torrc(w)
         _sync_phone_files(folder, [])
-    if not w.main_onion:
-        _sync_key_files(folder, peers)
+    # Then the keys that went, after the torrc that no longer names a shard
+    # which lost its last friend (an onion with no clients is open, S1).
+    _sync_key_files(folder, peers)
     _AWAY["phones"] = _away_fingerprint(away_on, phones)
     digest = folder.config_digest()
 
@@ -660,7 +677,7 @@ async def _reconcile() -> None:
             with holds.holding(GUARD_HOLD, "Friend Houses is stopping", settle_sec=60):
                 await rt.stop()
         folder.set_applied(None)
-        _STATE.update(applied=None, applied_digest=None, onion=None, pairing=None, was_on=False,
+        _STATE.update(applied=None, applied_digest=None, onion=None, onions={}, pairing=None, was_on=False,
                       status="error" if enabled else "off",
                       detail="The firewall rules that keep Friend Houses away from your home network "
                              "aren't in place. Update Domovoi, or run its installer again."
@@ -736,10 +753,20 @@ async def _reconcile() -> None:
         _away_down()
         _stop_away_watch()
 
-    onion = await _wait_for_onion(folder, "hs-main") if w.main_onion else None
+    onions = {n: await _wait_for_onion(folder, tc.shard_dir(n)) for n in w.shards} if w.main_onion else {}
+    onion = onions[min(onions)] if onions else None
+    _STATE["onions"] = onions
     _STATE["onion"] = onion
+    if onions or moving is not None:
+        try:
+            from domovoi.friend_houses import friending
+
+            await friending.note_shard_onions(onions, moved=int(moving) if moving is not None else None)
+        except Exception:  # noqa: BLE001 — the notice is best-effort; the next reconcile looks again
+            log.exception("Friend Houses: comparing the hidden addresses with the ones remembered failed")
     _STATE["pairing"] = await _wait_for_onion(folder, "hs-pairing") if w.pairing_onion else None
-    await write_listener_files(onion=onion)
+    await write_listener_files(onion=onions or None)
+    _LISTENER["want_shards"] = max(w.shards) + 1 if w.shards else 1
     await _ensure_listener(folder, mode=(fh_wanted, w.away_onion))
     if fh_wanted:
         _start_retries()
@@ -765,6 +792,8 @@ def _restart_why(before: tc.Wanted | None, w: tc.Wanted, new_address: bool) -> s
         return ("the house's own address is added with its first friend's key; it never goes in by reload, "
                 "which would leave it briefly open to anyone" if w.main_onion
                 else "the house's own address is taken away with its last friend")
+    if before is not None and before.shards != w.shards:
+        return "one of the house's addresses was added (every earlier one is full) or taken away (its last friend left)"
     if before is not None and before.away_onion != w.away_onion:
         return "the address for away chat is added or taken away"
     if before is not None and before.disguise != w.disguise:
@@ -772,16 +801,17 @@ def _restart_why(before: tc.Wanted | None, w: tc.Wanted, new_address: bool) -> s
     return "an onion added or changed"
 
 
-async def move_to_new_address() -> bool:
-    """Give this house a new onion address (after a block). False when the
-    private connection isn't running a house onion right now; the friends
-    marked announce_needed are told on its next start either way."""
-    old = _STATE.get("onion")
+async def move_to_new_address(shard: int) -> bool:
+    """Give one of this house's addresses (the blocked friend's ``shard``)
+    a new onion (after a block); the others keep theirs. False when the
+    private connection isn't running that onion right now; the friends on
+    it marked announce_needed are told on its next start either way."""
+    old = (_STATE.get("onions") or {}).get(shard)
     if not tor_wanted() or old is None:
         return False
-    _STATE["new_address"] = True
+    _STATE["new_address"] = int(shard)
     await reconcile()
-    return _STATE.get("onion") not in (None, old)
+    return (_STATE.get("onions") or {}).get(shard) not in (None, old)
 
 
 #: Friend Houses' status line while a copy question is open.
@@ -814,7 +844,7 @@ async def _stop_for_copy_question(enabled: bool) -> None:
             await rt.stop()
         _folder().set_applied(None)
     _STATE["applied_digest"] = None
-    _STATE.update(applied=None, onion=None, pairing=None, was_on=False,
+    _STATE.update(applied=None, onion=None, onions={}, pairing=None, was_on=False,
                   status="stopped" if enabled else "off",
                   detail=COPY_QUESTION_STOPPED if enabled else None)
     _away_down()
@@ -830,18 +860,25 @@ def _why_stopped(policy: str, friends: int) -> str:
     return "Stopped."
 
 
-def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer]) -> None:
-    """Make Tor's key folders say exactly what the friend list says."""
-    wanted_ids = {p.id for p in peers}
+def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer], *, remove: bool = True) -> None:
+    """Make Tor's key folders say exactly what the friend list says: each
+    friend's key in the folder of its own shard and no other. ``remove``
+    False only adds (the keys that go are taken out after the torrc, so a
+    shard that loses its last friend is never named over an empty folder)."""
+    members = [p for p in peers if not p.outbound_only]
+    wanted_by_shard: dict[int, set[str]] = {}
+    for p in members:
+        wanted_by_shard.setdefault(p.shard, set()).add(p.id)
     held_ids = {p.id for p in peers if p.reach_private is not None and p.onion_key is not None}
-    wanted_ids = {p.id for p in peers if not p.outbound_only}
-    for stale in folder.authorized() - wanted_ids:
-        folder.deauthorize(stale)
-    for stale in folder.held() - held_ids:
-        folder.drop_key_for(stale)
+    if remove:
+        for shard, ids in folder.authorized_by_shard().items():
+            for stale in ids - wanted_by_shard.get(shard, set()):
+                folder.deauthorize(stale, shard)
+        for stale in folder.held() - held_ids:
+            folder.drop_key_for(stale)
     for p in peers:
         if not p.outbound_only:
-            folder.authorize(p.id, p.reach_public)
+            folder.authorize(p.id, p.reach_public, p.shard)
         if p.id in held_ids:
             assert p.reach_private is not None and p.onion_key is not None
             folder.hold_key_for(p.id, p.onion_key, p.reach_private)
@@ -1171,7 +1208,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                 pins, pins_unreadable = {}, True
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
-                       p.leaving, p.leaving_pins, p.leaving_until)
+                       p.leaving, p.leaving_pins, p.leaving_until, p.shard)
                  for p in peers]
         # The writes fsync each file, which can take seconds on a busy
         # disk: off the event loop, so the core keeps answering meanwhile
@@ -1184,31 +1221,51 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         await _write_phones(folder)
         if onion is _KEEP:
             return
-        path = folder / fl.HELLO_FILE
-        path2 = folder / fl.HELLO2_FILE
-        if onion is None:
-            path.unlink(missing_ok=True)
-            path2.unlink(missing_ok=True)
-            _STATE["hello"] = _STATE["hello2"] = None
+        # ``onion``: None (no onion runs), one onion key (shard 0, as before
+        # shards) or {shard: onion key}.
+        onions: dict[int, bytes] = ({0: bytes(onion)} if isinstance(onion, (bytes, bytearray))
+                                    else dict(onion) if onion else {})
+        keys = fid.load() if onions else None
+        if not onions:
+            await asyncio.to_thread(_clear_hello_files, folder, ())
+            _STATE["hellos"], _STATE["hellos2"] = {}, {}
             return
-        keys = fid.load()
         if keys is None:
             return
         now = int(time.time())
         epoch = await _current_epoch_locked()
-        hello = fs.Hello(keys.address_statement(onion, now), epoch)
-        _STATE["hello"] = hello
-        await asyncio.to_thread(tc._write_private, path, hello.to_bytes())
-        # The v2 hello only while this house speaks DFH2 (M2): without the
-        # file the listener answers DFH1 only and pins nothing.
-        hello2 = None
-        if pq_ready() and keys.mldsa_seed is not None:
-            hello2 = fs.Hello(keys.address_statement_v2(onion, now), epoch)
-            await asyncio.to_thread(tc._write_private, path2, hello2.to_bytes())
-        else:
-            path2.unlink(missing_ok=True)
-        _STATE["hello2"] = hello2
-        fs.HOUSE["pq"] = hello2 is not None
+        # One signed statement per shard: the same house key, session key and
+        # flags, each with its own onion. The listener answers on shard N's
+        # socket with shard N's file (hello.bin for 0, hello-N.bin).
+        hellos: dict[int, fs.Hello] = {}
+        hellos2: dict[int, fs.Hello] = {}
+        v2 = pq_ready() and keys.mldsa_seed is not None
+        for shard, o in sorted(onions.items()):
+            hello = fs.Hello(keys.address_statement(o, now), epoch)
+            hellos[shard] = hello
+            await asyncio.to_thread(tc._write_private, folder / fl.hello_name(shard), hello.to_bytes())
+            # The v2 hello only while this house speaks DFH2 (M2): without the
+            # file the listener answers DFH1 only and pins nothing.
+            if v2:
+                hello2 = fs.Hello(keys.address_statement_v2(o, now), epoch)
+                hellos2[shard] = hello2
+                await asyncio.to_thread(tc._write_private, folder / fl.hello2_name(shard), hello2.to_bytes())
+        await asyncio.to_thread(_clear_hello_files, folder, tuple(onions), v2)
+        _STATE["hellos"], _STATE["hellos2"] = hellos, hellos2
+        fs.HOUSE["pq"] = bool(hellos2)
+
+
+def _clear_hello_files(folder: Path, keep: tuple[int, ...], keep_v2: bool = False) -> None:
+    """Delete the listener's hello files of shards that don't run (every
+    one when ``keep`` is empty), and the v2 ones when this house doesn't
+    speak DFH2."""
+    for path in folder.glob("hello*.bin"):
+        shard = fl.shard_of_hello_file(path.name)
+        if shard is None:
+            continue
+        v2 = path.name.startswith("hello2")
+        if shard not in keep or (v2 and not keep_v2):
+            path.unlink(missing_ok=True)
 
 
 async def _write_full_flag(folder: Path) -> None:
@@ -1263,16 +1320,69 @@ async def _write_phones(folder: Path) -> None:
     await asyncio.to_thread(tc._write_private, folder / al.PHONES_FILE, json.dumps(doc))
 
 
-async def my_hello() -> fs.Hello | None:
-    """This house's hello for outgoing connections (the same one its
-    listener answers with), or None while it has no onion."""
-    return _STATE.get("hello")
+def shard_onions() -> dict[int, bytes]:
+    """shard -> onion key, for every address Tor runs now."""
+    return dict(_STATE.get("onions") or {})
 
 
-async def my_hello_pq() -> fs.Hello | None:
-    """This house's DFH2 hello (a v2 statement), or None while it doesn't
-    speak DFH2."""
-    return _STATE.get("hello2") if pq_ready() else None
+def own_onions() -> set[bytes]:
+    """Every address (shard) this house's Tor runs now."""
+    found = set((_STATE.get("onions") or {}).values())
+    if _STATE.get("onion") is not None:
+        found.add(_STATE["onion"])
+    return found
+
+
+async def _shard_for(peer: Any) -> int | None:
+    """The shard a peer is on: a friend row, a request or goodbye row (a
+    dict with ``shard``), or a friend id (looked up). None for a friend id
+    that is no friend here. There is deliberately no peerless version: a
+    path that doesn't know whom it speaks to must not send any shard's
+    statement (FRIEND-SHARDS, "the one real risk")."""
+    if isinstance(peer, str):
+        from domovoi.db.session import session_scope
+        from domovoi.friend_houses import store
+
+        async with session_scope() as s:
+            row = await store.friend(s, peer)
+        return row.shard if row is not None else None
+    if isinstance(peer, dict):
+        if "shard" not in peer:
+            raise TypeError("a row without its shard can't pick a hello")
+        return int(peer["shard"])
+    shard = getattr(peer, "shard", None)
+    if shard is None:
+        raise TypeError("hello_for needs a friend id or a row with a shard")
+    return int(shard)
+
+
+async def hello_for(peer: Any) -> fs.Hello | None:
+    """This house's hello for a connection to ``peer`` (the same one its
+    listener answers that friend with, on the friend's own shard), or None
+    while that shard has no onion."""
+    shard = await _shard_for(peer)
+    return None if shard is None else (_STATE.get("hellos") or {}).get(shard)
+
+
+async def hello_pq_for(peer: Any) -> fs.Hello | None:
+    """``peer``'s shard's DFH2 hello (a v2 statement), or None while this
+    house doesn't speak DFH2 or that shard has no onion."""
+    shard = await _shard_for(peer)
+    if shard is None or not pq_ready():
+        return None
+    return (_STATE.get("hellos2") or {}).get(shard)
+
+
+async def hello_pq_matching(hello: fs.Hello) -> fs.Hello | None:
+    """The DFH2 hello on the same shard (onion) as ``hello``, a classical
+    hello this house is calling with: the two halves of one dial must name
+    the same address."""
+    if not pq_ready():
+        return None
+    for shard, h in (_STATE.get("hellos") or {}).items():
+        if h.statement.onion_key == hello.statement.onion_key:
+            return (_STATE.get("hellos2") or {}).get(shard)
+    return None
 
 
 def pairing_onion() -> bytes | None:
@@ -1294,15 +1404,18 @@ EVENT_LINE_MAX = 2 * 1024 * 1024
 
 async def _ensure_listener(folder: tc.TorFolder, mode: tuple[bool, bool] = (True, False)) -> None:
     """The listener running, serving ``mode``: (Friend Houses' sockets,
-    away chat's socket). A listener started for the other mode is
-    restarted with the new one."""
+    away chat's socket) and a socket for each of the house's addresses
+    (``_LISTENER["want_shards"]``, set by the reconcile). A listener
+    started for another mode or shard count is restarted."""
+    shards = int(_LISTENER.get("want_shards", 1))
     proc = _LISTENER["proc"]
     running = proc is not None and proc.returncode is None
-    if running and _LISTENER.get("mode") == mode:
+    if running and _LISTENER.get("mode") == mode and _LISTENER.get("shards", 1) == shards:
         return
     if running or _LISTENER.get("task") is not None:
         await _stop_listener()
     _LISTENER["mode"] = mode
+    _LISTENER["shards"] = shards
     _LISTENER["stopping"] = False
     _LISTENER["task"] = asyncio.get_running_loop().create_task(
         _run_listener(folder), name="friend-houses-listener"
@@ -1340,7 +1453,8 @@ def _listener_command(folder: tc.TorFolder) -> list[str]:
     return ["docker", *lrt.run_args(image_id=_LISTENER["image"], keys=fid.keys_path() if fh else None,
                                     files=_listener_folder(), sockets=folder.listen,
                                     uid=uid, gid=gid,
-                                    away_key=away_keys.noise_path() if away else None)]
+                                    away_key=away_keys.noise_path() if away else None,
+                                    shards=_LISTENER.get("shards", 1))]
 
 
 LISTENER_PROBLEM = ("Friends can't reach this house right now: its Friend Houses listener "

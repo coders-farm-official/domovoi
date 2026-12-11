@@ -75,14 +75,14 @@ async def house(tmp_path, monkeypatch, db_session):
     monkeypatch.setattr(egress, "policy", lambda: "always")
     calls: list[str] = []
 
-    async def my_hello():
+    async def hello_for(peer):
         return fs.Hello(us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8)
 
     async def noop(*a, **k):
         calls.append("reconcile")
         return True
 
-    fake = SimpleNamespace(my_hello=my_hello, socks_path=lambda: tmp_path / "socks",
+    fake = SimpleNamespace(hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
                            schedule_reconcile=lambda: None, reconcile=noop, reconcile_within=noop,
                            apply_soon=noop, schedule_deliveries=lambda: None,
                            pairing_onion=lambda: bytes([7]) * 32,

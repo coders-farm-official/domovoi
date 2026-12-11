@@ -53,7 +53,7 @@ async def house(tmp_path, monkeypatch, db_session):
     async def reconcile():
         calls.append("reconcile")
 
-    async def my_hello():
+    async def hello_for(peer):
         keys = fid.load()
         return fs.Hello(keys.address_statement(ONION, int(time.time())), b"\x01" * 8)
 
@@ -64,7 +64,7 @@ async def house(tmp_path, monkeypatch, db_session):
     fake = SimpleNamespace(
         reconcile_within=reconcile_within, apply_soon=apply_soon, reconcile=reconcile, spawn=spawn,
         schedule_deliveries=lambda: calls.append("deliver"),
-        pairing_onion=lambda: PAIRING, my_hello=my_hello, socks_path=lambda: tmp_path / "socks",
+        pairing_onion=lambda: PAIRING, hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
     )
     monkeypatch.setattr(fr, "_service", lambda: fake)
 
