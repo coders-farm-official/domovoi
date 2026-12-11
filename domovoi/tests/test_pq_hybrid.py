@@ -813,6 +813,58 @@ def test_friend_list_file_carries_the_pins(tmp_path, monkeypatch) -> None:
     assert got.view(datetime.now(timezone.utc).timestamp()).classical_ok
 
 
+async def test_unreadable_pins_at_the_first_write_fail_closed(tmp_path, monkeypatch) -> None:
+    """R8-PQ-3: no pins read yet since the core started and the read fails:
+    every friend is written as pinned, never as not pinned. A later good
+    read is kept when a following read fails."""
+    import contextlib
+
+    from domovoi.db import session as dbs
+    from domovoi.friend_houses import plugin_mail, service
+
+    monkeypatch.setattr(service, "_listener_folder", lambda: tmp_path / "l")
+    peer = service._Peer("f1", b"\x00" * 32, None, None, b"\x02" * 32, b"\x01" * 32, False)
+    state = {"fail": True}
+
+    async def inputs():
+        return [peer], {}
+
+    async def nothing(*a, **k):
+        return None
+
+    async def apps(_s):
+        return {}
+
+    async def all_pins(_s):
+        if state["fail"]:
+            raise RuntimeError("database error")
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def scope():
+        yield object()
+
+    monkeypatch.setattr(service, "_inputs", inputs)
+    monkeypatch.setattr(service, "_write_phones", nothing)
+    monkeypatch.setattr(service, "_write_invites", lambda *a, **k: None)
+    monkeypatch.setattr(service, "_LAST_PINS", {"pins": None})
+    monkeypatch.setattr(dbs, "session_scope", scope)
+    monkeypatch.setattr(plugin_mail, "listener_apps", apps)
+    monkeypatch.setattr(hybrid, "expire_allowances", nothing)
+    monkeypatch.setattr(hybrid, "all_friends_pq", all_pins)
+    key = (b"\x02" * 32).hex()
+    path = tmp_path / "l" / fl.FRIENDS_FILE
+    await service.write_listener_files()
+    entry = json.loads(path.read_text())[key]
+    assert entry["pq"] is True and entry["v2"] is True
+    state["fail"] = False
+    await service.write_listener_files()   # a good read: no pins, so unpinned
+    assert json.loads(path.read_text())[key].get("pq") is None
+    state["fail"] = True
+    await service.write_listener_files()   # a failure now keeps the last good read
+    assert json.loads(path.read_text())[key].get("pq") is None
+
+
 # ─── pairing v3 ───────────────────────────────────────────────────────────
 
 

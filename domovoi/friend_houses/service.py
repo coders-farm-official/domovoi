@@ -983,7 +983,7 @@ def _write_invites(invites: dict[str, float], versions: dict[str, int] | None = 
 
 
 _HYBRID_STARTED = {"done": False}
-_LAST_PINS: dict[str, Any] = {"pins": {}}
+_LAST_PINS: dict[str, Any] = {"pins": None}  # None: no good read yet since the core started
 
 
 async def _hybrid_start() -> None:
@@ -1086,13 +1086,18 @@ async def refresh_marker() -> None:
         log.exception("Friend Houses: writing the restore marker failed")
 
 
-def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None) -> Path:
+def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None, *,
+                       pins_unreadable: bool = False) -> Path:
     """The listener's friend list. Friends are written over houses this
     one only asked, so an asked house can never take a friend's entry
     (audit R6 FH-11). Called only by :func:`write_listener_files`.
 
     ``pins`` (session key -> hybrid.FriendPQ): each friend's hybrid pins,
-    which the listener checks at the handshake (PQ-HYBRID 5.2, 3)."""
+    which the listener checks at the handshake (PQ-HYBRID 5.2, 3).
+    ``pins_unreadable``: the pins could not be read and none are remembered
+    (the first write after a start): every friend is then written as
+    pinned, so the listener refuses classical calls rather than allowing
+    them (R8-PQ-3)."""
     folder = _listener_folder()
     folder.mkdir(parents=True, exist_ok=True)
     tc._chmod(folder, 0o700)
@@ -1111,6 +1116,8 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None)
             entry["pq"], entry["v2"] = bool(pinned), bool(v2)
             if commit is not None:
                 entry["commit"] = commit.hex()
+        elif f is None and pins_unreadable and not p.pending:
+            entry["pq"], entry["v2"] = True, True  # fail closed, like a malformed entry
         elif f is not None:
             entry["pq"] = f.pinned
             entry["v2"] = f.statement_version >= fid.STATEMENT_V2
@@ -1148,6 +1155,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
             log.exception("Friend Houses: ending lapsed allowances failed")
         async with session_scope() as s:
             apps = await plugin_mail.listener_apps(s)
+        pins_unreadable = False
         try:
             async with session_scope() as s:
                 pins = await hybrid.all_friends_pq(s)
@@ -1159,6 +1167,8 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
             log.warning("Friend Houses: the hybrid pins couldn't be read (%s); keeping the last ones",
                         type(e).__name__)
             pins, versions = _LAST_PINS["pins"], {}
+            if pins is None:  # nothing remembered: an unreadable pin is never "not set"
+                pins, pins_unreadable = {}, True
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
                        p.leaving, p.leaving_pins, p.leaving_until)
@@ -1168,7 +1178,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         # (Testing r25 M3: a removal stalled core A ~19 s, and an API call,
         # a friend's notice and a plugin's handler all timed out). Still
         # one at a time, in order, under the lock.
-        folder = await asyncio.to_thread(_write_friend_list, peers, pins)
+        folder = await asyncio.to_thread(_write_friend_list, peers, pins, pins_unreadable=pins_unreadable)
         await asyncio.to_thread(_write_invites, invites, versions)
         await _write_phones(folder)
         if onion is _KEEP:
