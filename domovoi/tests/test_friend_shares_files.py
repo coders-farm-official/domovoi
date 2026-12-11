@@ -50,7 +50,9 @@ from domovoi.friend_houses import share_wire as sw
 from domovoi.friend_houses import shares
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
-from domovoi.tests.test_friend_shares import _deliver, _jpeg, _land, _offer_env, _q, fh  # noqa: F401
+from domovoi.tests.test_friend_shares import (  # noqa: F401
+    _deliver, _faces_switch, _jpeg, _land, _offer_env, _q, _scanned, fh, models_ready,
+)
 from domovoi.tests.test_media_understanding import _sync, house  # noqa: F401
 from web.backend.api.files_security import MediaLibrary
 
@@ -555,3 +557,66 @@ async def test_reading_aloud_and_the_music_indexer_stay_away(ff, monkeypatch) ->
     b.write_bytes(b"ID3")
     await _mark("core:music", "From The Smiths/song.mp3")
     assert await li._not_received([a, b], music) == [b]
+
+
+# ─── pictures sent as files go through the photo hold (R8-SHARE-4) ────────
+
+
+async def _state(got) -> str:
+    return (await _q("SELECT state FROM friend_shares WHERE id = :i", i=bytes.fromhex(got["id"])))[0][0]
+
+
+async def test_r8_share_4_faces_off_a_picture_file_goes_as_before(ff) -> None:
+    (ff.docs / "beach.jpg").write_bytes(_jpeg())
+    got = await sf.send(ff.adult, "fthem", _items("beach.jpg"), accept_notice_now=True)
+    assert got["checking"] == 0 and await _state(got) == "offered"
+    assert (await sf.preview(ff.adult, _items("beach.jpg")))["checking_line"] is None
+
+
+async def test_r8_share_4_a_picture_the_house_never_scanned_waits_for_an_admin(ff, models_ready) -> None:
+    await _faces_switch()
+    (ff.docs / "beach.jpg").write_bytes(_jpeg())
+    (ff.docs / "plain.txt").write_text("x")
+    pre = await sf.preview(ff.adult, _items("beach.jpg", "plain.txt"))
+    assert pre["checking"] == 1 and "1 file holds pictures" in pre["checking_line"]
+    got = await sf.send(ff.adult, "fthem", _items("beach.jpg", "plain.txt"), accept_notice_now=True)
+    assert got["checking"] == 1 and await _state(got) == "checking"
+    rows = await _q("SELECT name, state FROM friend_share_items WHERE share_id = :i ORDER BY idx",
+                    i=bytes.fromhex(got["id"]))
+    assert [tuple(r) for r in rows] == [("beach.jpg", "held"), ("plain.txt", "pending")]
+    # Not offered while it waits, and an admin's OK lets it go.
+    assert await _q("SELECT 1 FROM friend_shares WHERE id = :i AND state = 'offered'", i=bytes.fromhex(got["id"])) == []
+    await shares.approve(ff.admin, got["id"])
+    assert await _state(got) == "offered"
+    assert {r[0] for r in await _q("SELECT state FROM friend_share_items WHERE share_id = :i",
+                                   i=bytes.fromhex(got["id"]))} == {"pending"}
+
+
+async def test_r8_share_4_a_scanned_picture_goes_unless_it_shows_a_child(ff, models_ready) -> None:
+    await _faces_switch()
+    a, b = ff.ids["trip/a.jpg"], ff.ids["trip/b.jpg"]
+    await _scanned(a, b)
+    async with session_scope() as s:
+        await s.execute(text(
+            "INSERT INTO media_faces (item_id, box, embedding, model, person_id) VALUES (:i, '{0,0,1,1}', '\\x00', "
+            "'m', :p)"), {"i": b, "p": ff.kid.person_id})
+    clear = await sf.send(ff.adult, "fthem", _items("trip/a.jpg", lib="core:pictures"), accept_notice_now=True)
+    assert clear["checking"] == 0 and await _state(clear) == "offered"
+    child = await sf.send(ff.adult, "fthem", _items("trip/b.jpg", lib="core:pictures"))
+    assert child["checking"] == 1 and await _state(child) == "checking"
+
+
+async def test_r8_share_4_a_picture_not_scanned_yet_or_inside_a_folder_waits(ff, models_ready) -> None:
+    await _faces_switch()
+    await _scanned(ff.ids["trip/a.jpg"])
+    waiting = await sf.send(ff.adult, "fthem", _items("trip/c.jpg", lib="core:pictures"), accept_notice_now=True)
+    assert waiting["checking"] == 1
+    pack = ff.docs / "Pack"
+    pack.mkdir()
+    (pack / "readme.txt").write_text("hi")
+    (pack / "kid.jpg").write_bytes(_jpeg())
+    inside = await sf.send(ff.adult, "fthem", _items("Pack"))
+    assert inside["checking"] == 1 and await _state(inside) == "checking"
+    (ff.docs / "Notes").mkdir()
+    (ff.docs / "Notes" / "a.txt").write_text("hi")
+    assert (await sf.send(ff.adult, "fthem", _items("Notes")))["checking"] == 0

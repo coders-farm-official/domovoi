@@ -308,6 +308,58 @@ def _cleans(path: Path, size: int) -> bool:
         return False
 
 
+_IMAGE_EXT = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
+                        ".avif"})
+
+
+async def held_for_faces(s: Any, p: Picked) -> list[int]:
+    """Which picked items (by position) wait for an admin's OK, as photos
+    do (R8-SHARE-4): with face recognition on, a picture sent as a file, or
+    inside a folder, is checked like a photo. It goes at once only when the
+    face check has scanned it and found no one marked as a child. A picture
+    the house doesn't catalogue as a photo (Documents, a drive) can't be
+    checked, so it waits too. Faces off: nothing is held."""
+    from domovoi.media_understanding import faces, switches
+
+    if not (await switches.read(s))["faces"]:
+        return []
+    wanted: list[tuple[int, Any, str]] = []      # (position, library, rel path of one picture)
+    for pos, x in enumerate(p.items):
+        if x.folder:
+            for path, _arc in x.members:
+                if path.suffix.lower() in _IMAGE_EXT:
+                    try:
+                        wanted.append((pos, x.library, path.relative_to(x.library.root_path).as_posix()))
+                    except ValueError:
+                        wanted.append((pos, x.library, ""))
+        elif Path(x.name).suffix.lower() in _IMAGE_EXT:
+            wanted.append((pos, x.library, x.rel))
+    held: set[int] = set()
+    by_lib: dict[str, list[tuple[int, str]]] = {}
+    for pos, lib, rel in wanted:
+        if not rel:
+            held.add(pos)
+        else:
+            by_lib.setdefault(lib.id, []).append((pos, rel))
+    for lib_id, entries in by_lib.items():
+        rows = (await s.execute(text(
+            "SELECT id, rel_path FROM media_items WHERE library_id = :l AND kind = 'image' "
+            "AND missing_since IS NULL AND rel_path = ANY(CAST(:r AS text[]))"),
+            {"l": lib_id, "r": sorted({r for _p, r in entries})})).all()
+        ids = {str(r[1]): int(r[0]) for r in rows}
+        state = await faces.hold_states(s, list(ids.values()))
+        for pos, rel in entries:
+            if rel not in ids or state.get(ids[rel]) != "clear":
+                held.add(pos)
+    return sorted(held)
+
+
+def _held_line(n: int) -> str:
+    return (f"{pp.count(n, 'file holds', 'files hold')} pictures that haven't been checked for faces, or that "
+            f"show someone marked as a child. An adult here checks {'it' if n == 1 else 'them'} before "
+            f"{'it goes' if n == 1 else 'they go'}.")
+
+
 def _fits(p: Picked, note: str) -> None:
     """The item list must fit one signed offer (63 KiB): else the send is
     refused with the sentence (FRIEND-SHARES 2.1)."""
@@ -341,6 +393,7 @@ async def preview(actor: Any, items: list[dict[str, Any]], *, friend_id: str | N
         if not actor.may_share(settings["who_may_share"]):
             raise _err("This phone or browser can't send files to friend houses.", 403)
         p = await pick(s, items, strip_on=settings["strip_location_in_files"])
+        held = await held_for_faces(s, p)
         notice = await shares.notice_needed(s, actor)
     name = "your friend"
     if friend_id:
@@ -358,6 +411,7 @@ async def preview(actor: Any, items: list[dict[str, Any]], *, friend_id: str | N
                   for x in p.items],
         "count": len(p.items), "total_bytes": p.total, "total_text": shares._size(p.total),
         "left_out": lines, "received": p.received, "secrets": p.secrets,
+        "checking": len(held), "checking_line": _held_line(len(held)) if held else None,
         "flags": file_flags.lines([x.flag for x in p.items]),
         "data_cap_line": shares.cap_line(p.total, left),
         "responsible": shares.RESPONSIBLE, "repass": shares.SHEET_REPASS.format(friend=name),
@@ -389,6 +443,7 @@ async def send(actor: Any, friend_id: str, items: list[dict[str, Any]], *, note:
                 raise _err(received_left_out(p.received), 409, shares.RECEIVED_ITEM)
             raise _err(NOTHING, 409)
         _fits(p, note)
+        held = set(await held_for_faces(s, p))
         house = await ds.load_settings()
         if dr.share_reason(size=p.total, items=len(p.items), largest=max(x.size for x in p.items),
                            house=house) is not None:
@@ -397,19 +452,20 @@ async def send(actor: Any, friend_id: str, items: list[dict[str, Any]], *, note:
         await s.execute(text(
             "INSERT INTO friend_shares (id, direction, purpose, friend_id, house_key, friend_name, person_id, "
             "person_name, state, item_count, total_bytes, note, resize, left_out) VALUES "
-            "(:i, 'out', 'files', :f, :h, :n, :p, :pn, 'offered', :c, :t, :note, false, :lo)"),
+            "(:i, 'out', 'files', :f, :h, :n, :p, :pn, :st, :c, :t, :note, false, :lo)"),
             {"i": sid, "f": f.id, "h": f.house_key, "n": f.name[:60], "p": actor.person_id,
              "pn": actor.name if actor.linked else "admin", "c": len(p.items), "t": p.total,
-             "note": note or None, "lo": p.received + p.secrets})
+             "st": "checking" if held else "offered", "note": note or None, "lo": p.received + p.secrets})
         for idx, x in enumerate(p.items):
             await s.execute(text(
                 "INSERT INTO friend_share_items (share_id, idx, name, type, size_bytes, flag, state, library_id, "
-                "rel_path, strip_location) VALUES (:s, :x, :n, :t, :z, :fl, 'pending', :l, :r, :sl)"),
-                {"s": sid, "x": idx, "n": x.name, "t": type_of(x.name, folder=x.folder), "z": x.size,
+                "rel_path, strip_location) VALUES (:s, :x, :n, :t, :z, :fl, :st, :l, :r, :sl)"),
+                {"s": sid, "x": idx, "st": "held" if idx in held else "pending", "n": x.name, "t": type_of(x.name, folder=x.folder), "z": x.size,
                  "fl": x.flag, "l": x.library.id, "r": x.rel, "sl": x.location == ls.REMOVED and not x.folder})
     log.info("Friend Houses: %s offered %d files to %s", actor.label, len(p.items), f.name)
     shares.kick()
-    return {"id": sid.hex(), "count": len(p.items), "left_out": p.left_out(), "total_bytes": p.total}
+    return {"id": sid.hex(), "count": len(p.items), "left_out": p.left_out(), "total_bytes": p.total,
+            "checking": len(held)}
 
 
 # ─── into the outbox (out) ────────────────────────────────────────────────
