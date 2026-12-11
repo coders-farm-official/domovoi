@@ -1616,3 +1616,25 @@ async def test_a_keyed_phone_cannot_claim_another_devices_id_in_the_query(monkey
     up = Upgrade(app=_app(), query="phone_id=guest-1")
     await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
     assert made[-1] == "phone-guest-1"
+
+
+@requires_db
+async def test_delete_all_voice_history_keeps_a_call_still_going(db_session):
+    from datetime import datetime, timedelta, timezone
+
+    from domovoi import voice_history
+
+    ids = await _house(db_session)
+    s = db_session
+    live = await calls_store.log_person_call(s, room_id="kitchen", person_id=ids["Mom"], caller_person_id=None)
+    done = await calls_store.log_person_call(s, room_id="kitchen", person_id=ids["Dad"], caller_person_id=None,
+                                             status="ended", end_reason="hangup")
+    await s.execute(text("INSERT INTO dropin_calls (initiator_room, target_room, status) VALUES "
+                         "('kitchen', 'office', 'active')"))
+    await s.commit()
+    # "Delete all voice history" cuts at the moment of the request: the open
+    # rows started before it, but a call still going is not history yet.
+    counts = await voice_history.prune_before(datetime.now(timezone.utc) + timedelta(minutes=1), pause_sec=0)
+    assert counts["call_log"] == 1
+    left = [r[0] for r in (await db_session.execute(text("SELECT id FROM dropin_calls"))).all()]
+    assert done not in left and live in left and len(left) == 2

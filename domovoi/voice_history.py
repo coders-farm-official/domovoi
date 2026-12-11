@@ -185,11 +185,14 @@ _DELETE_BATCH = {
     # still pointing at it lose the pointer (ON DELETE SET NULL). V030
     # indexes last_activity for this.
     # The call log (V001, grown by V114): every call that started before the
-    # cutoff. An open row that old is one a restart left behind (the core
-    # closes those at its start; this is the backstop), never a live call.
+    # cutoff, except a call still going (R8-SMARTMEM-3: "Delete all voice
+    # history" has a cutoff of NOW(), so a live call started before it). A
+    # row a restart left open is closed at the core's start (``failed``), so
+    # it is no longer "ringing" or "active" and goes like any other.
     "call_log": text(
         "DELETE FROM dropin_calls WHERE id = ANY(ARRAY("
         "SELECT id FROM dropin_calls WHERE started_at < :cutoff "
+        "AND (ended_at IS NOT NULL OR status NOT IN ('ringing', 'active')) "
         "ORDER BY started_at LIMIT :n))"
     ),
     "sessions_deleted": text(
