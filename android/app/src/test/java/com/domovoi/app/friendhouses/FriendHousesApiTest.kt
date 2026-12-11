@@ -423,6 +423,19 @@ class FriendHousesApiTest {
         assertEquals("2 changes waiting to send", FhWords.waiting(2))
     }
 
+    // ---- close friends (1.6.0): new fields an older app ignores -----------------
+
+    @Test fun closeFriendFieldsFromANewerServerAreIgnored() = runBlocking {
+        answer("GET", "/api/friend-houses/friends", """{"friends":[{"id":"f1","name":"A","house":"$house","alert":"read",
+            "online":true,"last_seen_at":"2026-12-11T10:00:00+00:00","close":true}],
+            "quiet_hours":null,"close_max":8,"friend_count":1,"friend_max":150,"close_note":true}""")
+        val r = api.roster()
+        assertEquals("f1", r.friends.single().id)
+        assertEquals("read", r.friends.single().alert)
+        assertEquals(true, r.friends.single().online)
+        assertNull(fhQuietHours(r))
+    }
+
     // ---- quiet hours ------------------------------------------------------------
 
     @Test fun quietHoursDecodeAndAnOlderServerHasNone() = runBlocking {
