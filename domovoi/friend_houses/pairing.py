@@ -88,6 +88,11 @@ _MSG2_SIZE_V3 = 32 + 32 + pq.CT_SIZE + TAGLEN
 _REQUEST_FIXED_V3 = struct.Struct(f">32s{fid.STATEMENT_V2_SIZE}s32sB")
 _REQUEST_MAX_V3 = _REQUEST_FIXED_V3.size + ff.NAME_MAX_BYTES + TAGLEN
 _RECEIVED = b"\x01"
+# 1.6.0: the inviting house is at its friend limit. Sent in place of
+# "received", only after the whole request checked out (so only someone
+# holding the friend file learns it). A house before this version doesn't
+# know the byte and treats it like any other refusal.
+_FULL = b"\x02"
 
 
 class PairingRefused(Exception):
@@ -100,6 +105,10 @@ class PairingRefused(Exception):
     def __init__(self, *args: object, after_nonces: bool = False) -> None:
         super().__init__(*args)
         self.after_nonces = after_nonces
+
+
+class PairingFull(PairingRefused):
+    """The inviting house has as many friends as Domovoi supports."""
 
 
 #: Runs on one friend file that the asker broke off after the inviter's
@@ -205,7 +214,11 @@ async def ask(
         request = fixed.pack(n_asker, statement.to_bytes(), reach_private, len(name_bytes)) + name_bytes
         await _send(writer, transport.encrypt(request))
         reply = await fs.read_frame(reader, max_size=1 + TAGLEN, timeout=TIMEOUT_SEC)
-        if transport.decrypt(reply) != _RECEIVED:
+        answer_byte = transport.decrypt(reply)
+        if answer_byte == _FULL:
+            writer.close()
+            raise PairingFull("the other house has the most friends it can have")
+        if answer_byte != _RECEIVED:
             raise PairingRefused("not received", after_nonces=True)
     except (NoiseError, fs.SessionRefused, ConnectionError) as exc:
         writer.close()  # don't leave the other end waiting for a request
@@ -224,6 +237,7 @@ async def answer(
     nonce_sent: Callable[[bytes], None] | None = None,
     hybrid: bool = False,
     invite_version: Callable[[bytes], int] | None = None,
+    full: Callable[[], bool] | None = None,
 ) -> Request:
     """House A's side, on its pairing listener. ``invite_open(id)`` says
     whether that invite is unused and unexpired. ``nonce_sent(id)`` is
@@ -295,6 +309,12 @@ async def answer(
         name = ff.clean_name(request[fixed.size:].decode("utf-8"))
     except UnicodeDecodeError as exc:
         raise PairingRefused("bad name") from exc
+    if full is not None and full():
+        try:
+            await _send(writer, transport.encrypt(_FULL))
+        except (NoiseError, ConnectionError) as exc:
+            raise PairingRefused("stream ended") from exc
+        raise PairingFull("at the friend limit")
     try:
         await _send(writer, transport.encrypt(_RECEIVED))
     except (NoiseError, ConnectionError) as exc:

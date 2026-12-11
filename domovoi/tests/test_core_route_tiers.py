@@ -319,6 +319,7 @@ DEVICE_READS = [
     # tier (test_friend_houses_trust_stays_on_the_security_tier).
     ("GET", "/v1/admin/friend-houses"),
     ("GET", "/v1/admin/friend-houses/friends"),
+    ("POST", "/v1/admin/friend-houses/friends/{friend_id}/check"),
     ("GET", "/v1/admin/friend-houses/conversations"),
     ("GET", "/v1/admin/friend-houses/unread"),
     ("GET", "/v1/admin/friend-houses/conversations/{house}"),
@@ -360,6 +361,8 @@ FRIEND_HOUSES_SECURITY = [
     ("PATCH", "/v1/admin/friend-houses/friends/{friend_id}"),
     ("DELETE", "/v1/admin/friend-houses/friends/{friend_id}"),
     ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/alert"),
+    ("PUT", "/v1/admin/friend-houses/friends/{friend_id}/close"),
+    ("POST", "/v1/admin/friend-houses/close-note/dismiss"),
     ("GET", "/v1/admin/friend-houses/conversations/{house}/export"),
     ("DELETE", "/v1/admin/friend-houses/conversations/{house}"),
     ("POST", "/v1/admin/friend-houses/shared-lists"),
