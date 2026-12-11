@@ -423,17 +423,31 @@ class FriendHousesApiTest {
         assertEquals("2 changes waiting to send", FhWords.waiting(2))
     }
 
-    // ---- close friends (1.6.0): new fields an older app ignores -----------------
+    // ---- close friends (1.6.0) ---------------------------------------------------
 
-    @Test fun closeFriendFieldsFromANewerServerAreIgnored() = runBlocking {
+    @Test fun closeFriendFieldsDecode() = runBlocking {
         answer("GET", "/api/friend-houses/friends", """{"friends":[{"id":"f1","name":"A","house":"$house","alert":"read",
-            "online":true,"last_seen_at":"2026-12-11T10:00:00+00:00","close":true}],
-            "quiet_hours":null,"close_max":8,"friend_count":1,"friend_max":150,"close_note":true}""")
+            "online":true,"last_seen_at":"2026-12-11T10:00:00+00:00","close":true},
+            {"id":"f2","name":"B","house":"$house","alert":"inbox","online":false,"last_seen_at":null,"close":false}],
+            "quiet_hours":null,"close_max":8,"friend_count":2,"friend_max":150,"close_note":true}""")
         val r = api.roster()
-        assertEquals("f1", r.friends.single().id)
-        assertEquals("read", r.friends.single().alert)
-        assertEquals(true, r.friends.single().online)
+        assertEquals("read", r.friends[0].alert)
+        assertEquals(true, r.friends[0].online)
+        assertEquals(listOf(true, false), r.friends.map { it.close })
+        assertEquals(8, r.closeMax)
+        assertEquals(2, r.friendCount)
+        assertEquals(150, r.friendMax)
+        assertTrue(r.closeNote)
         assertNull(fhQuietHours(r))
+    }
+
+    @Test fun anOlderHouseSendsNoCloseFields() = runBlocking {
+        answer("GET", "/api/friend-houses/friends", """{"friends":[{"id":"f1","name":"A","house":"$house","alert":"read"}]}""")
+        val r = api.roster()
+        assertNull(r.closeMax)
+        assertNull(r.friendMax)
+        assertFalse(r.closeNote)
+        assertFalse(r.friends.single().close)
     }
 
     // ---- quiet hours ------------------------------------------------------------
