@@ -181,6 +181,13 @@ async def withdrawn_items(s: Any, sid: bytes) -> list[int]:
         in_album = {int(r[0]) for r in await s.execute(text(
             "SELECT coalesce(m.paired_jpeg_id, m.id) FROM photo_album_items ai JOIN media_items m "
             "ON m.id = ai.item_id WHERE ai.album_id = :a"), {"a": album[0]})}
+        # An original that only a pairing replaced (someone else's upload of
+        # an edit moved its place) is still in the album: that can't
+        # withdraw an offer that was already made (R8F-PHOTOS-3a).
+        if in_album:
+            in_album |= {int(r[0]) for r in await s.execute(text(
+                "SELECT id FROM media_items WHERE paired_jpeg_id = ANY(CAST(:ids AS bigint[]))"),
+                {"ids": sorted(in_album)})}
     return [int(r[0]) for r in rows if r[2] or (r[1] is not None and int(r[1]) not in in_album)]
 
 
