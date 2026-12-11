@@ -1126,6 +1126,18 @@ androidComponents {
 // the build and out of gradle/verification-metadata.xml.
 composeCompiler {
     includeComposeMappingFile.set(false)
+    // Kotlin 2.4's Compose compiler turns on code generation (inlined
+    // remember, fewer groups) written for a newer Compose runtime than this
+    // app's 1.7.6. An offline shell swapped in for the connecting screen
+    // died with a Saver cast to a Function0 in a `remember` slot (1.5.x).
+    // Stay with the plain generation until the BOM catches up (Compose 1.8+).
+    featureFlags.set(
+        setOf(
+            org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag.IntrinsicRemember.disabled(),
+            org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag.OptimizeNonSkippingGroups.disabled(),
+            org.jetbrains.kotlin.compose.compiler.gradle.ComposeFeatureFlag.PausableComposition.disabled(),
+        ),
+    )
 }
 
 // Kotlin 2.4 makes the old `android { kotlinOptions { jvmTarget } }` block an
