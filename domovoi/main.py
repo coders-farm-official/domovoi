@@ -3933,13 +3933,28 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
     # Device tier, like the start above.
     dependencies=[Depends(require_device)],
 )
-async def admin_dropin_end(body: _AdminDropInEndBody) -> dict[str, Any]:
+async def admin_dropin_end(body: _AdminDropInEndBody, request: Request) -> dict[str, Any]:
     """Hang up whatever drop-in ``room_id`` is in (Feature 4). 404 when the
-    room isn't in a call."""
+    room isn't in a call. A kids' room listen-in (1.6.0) ends only for
+    someone who may listen to that room, or an admin (403 with the kids'
+    room code), and the listen log names who ended it (R8-KIDS-2)."""
     sessions: dict[str, Any] = app.state.active_sessions
     sess = sessions.get(body.room_id)
     if sess is None or sess.dropin_peer is None:
         raise HTTPException(status_code=404, detail="room not in a call")
+    peer = sess.dropin_peer
+    if getattr(peer, "kids_listen", False):
+        from domovoi import kids_room
+        from domovoi.db.session import session_scope
+
+        async with session_scope() as s:
+            who = await kids_room.listener_from(request, s)
+            code = None
+            if not who.admin:
+                _, code = await kids_room.authorize(s, peer.room.room_id, who)
+        if code is not None:
+            raise HTTPException(status_code=403, detail=code)
+        peer.end_reason = kids_room.ended_by_reason(who)
     peer_room = sess.dropin_peer.room_id
     await sess._end_dropin(ended_by=body.room_id, status="ended")
     return {"ended": True, "peer": peer_room}
@@ -11672,11 +11687,8 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
         )
         return
     peer = ws.client.host if ws.client else ""
-    try:
-        public = net_safety.is_public_address(peer)
-    except ValueError:
-        public = False
-    if public:
+    # Fail closed (R8-KIDS-3): an empty or unreadable address is not home.
+    if not net_safety.is_home_peer(peer):
         await _refuse_ws(ws, "not_home_network", f"/v1/kids-listen/{room_id} from a public address")
         return
     verdict = await admin_auth_mod.live_mic_websocket_admission(ws)

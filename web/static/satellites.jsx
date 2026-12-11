@@ -2406,7 +2406,7 @@ const KidsListenLog = ({ room, fire }) => {
             <span>
               <strong>{kidsWho(e)}</strong> listened from {kidsWhen(e.started_at)}
               {e.live ? <span style={{ color: 'var(--err-ink)', fontWeight: 600 }}> · listening now</span>
-                : <> to {kidsWhen(e.ended_at)} ({KIDS_END[e.end_reason] || e.end_reason})</>}
+                : <> to {kidsWhen(e.ended_at)} ({KIDS_END[e.end_reason] || ((e.end_reason || '').startsWith('ended_by:') ? 'ended by ' + e.end_reason.slice(9) : e.end_reason)})</>}
               {e.renewals > 0 && ` · renewed ${e.renewals}×`}
               {e.chime === false && ' · no chime'}
             </span>

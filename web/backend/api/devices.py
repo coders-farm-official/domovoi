@@ -683,6 +683,17 @@ async def claim_decision(
     return ClaimDecision(None, mint=True)
 
 
+async def _is_kids_room_parent(s: Any, person_id: int) -> bool:
+    """Whether this person is a parent of any kids' room (no table: no)."""
+    from domovoi import kids_room
+
+    if not await kids_room.has_tables(s):
+        return False
+    return bool((await s.execute(
+        text("SELECT 1 FROM kids_room_parents WHERE person_id = :p LIMIT 1"), {"p": person_id},
+    )).first())
+
+
 async def apply_claim(
     s: Any, device_id: str, person_id: int | None, decision: ClaimDecision,
 ) -> str | None:
@@ -1145,6 +1156,18 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
                     "detail": decision.refusal[1], "code": "claim_needs_approval",
                 })
             raise HTTPException(status_code=decision.refusal[0], detail=decision.refusal[1])
+        if payload.person_id is not None and not decision.mint:
+            # A link with no claim time reads as "set by an admin" (it counts
+            # for a kids' room parent, kids_room.TRUSTED_CLAIM_SQL). Before
+            # setup there is no admin, so nobody can make one (R8-KIDS-1).
+            if await check_admin_request(request) == "pre-setup" and await _is_kids_room_parent(
+                s, payload.person_id
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="this person is a parent of a kids' room, so only an admin can link a "
+                           "device to them. Finish the first-run admin setup first.",
+                )
         before = _owner_of(await _read_device(s, ident))
         minted = await apply_claim(s, ident, payload.person_id, decision)
         result = await _read_device(s, ident)

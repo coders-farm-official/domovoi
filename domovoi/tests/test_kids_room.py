@@ -201,6 +201,19 @@ async def test_kids_listen_socket_refuses_before_anything_opens(db_session, monk
     assert up.error_code() == "not_home_network"
 
 
+async def test_kids_listen_socket_refuses_an_unreadable_client_address(db_session):
+    """R8-KIDS-3: the home check fails closed, like the calls sockets."""
+    from domovoi.main import kids_listen
+    from domovoi.tests.test_ws_gates import Upgrade
+
+    await _house(db_session)
+    for host in ("", "not-an-address", "203.0.113.9"):
+        up = Upgrade(headers={KEY_HEADER: "key-sam-phone"}, client_host=host)
+        up.disconnect()
+        await asyncio.wait_for(kids_listen(up.ws, "nursery"), timeout=5)
+        assert up.close_code == 1008 and up.error_code() == "not_home_network", host
+
+
 async def test_ordinary_dropin_into_a_kids_room_is_refused(db_session, monkeypatch):
     from fastapi import HTTPException
 
@@ -667,6 +680,98 @@ async def test_web_clear_needs_an_admin_bearer_and_log_needs_an_adult(db_session
         # The phone's list: Sam's phone may listen to the nursery.
         r = await c.get("/api/kids-rooms/mine", headers={**household, KEY_HEADER: "key-sam-phone"})
         assert [x["room_id"] for x in r.json()["rooms"] if x["allowed"]] == ["nursery"]
+
+
+async def test_kids_room_routes_fail_closed_before_setup_and_work_after(db_session):
+    """R8-KIDS-1: who may open a child's room, the chime and the log's
+    clearing are the security tier: 501 while the house has no admin."""
+    from httpx import ASGITransport, AsyncClient
+
+    from web.backend.main import app as web_app
+
+    ids = await _house(db_session)
+    calls = (
+        ("GET", "/api/kids-rooms", None),
+        ("PUT", "/api/kids-rooms/nursery", {"enabled": True, "chime": False, "parents": [ids["Sam"]]}),
+        ("POST", f"/api/kids-rooms/nursery/parents/{ids['Sam']}/allow-devices", None),
+        ("PUT", f"/api/kids-rooms/people/{ids['Alex']}/child", {"is_child": False}),
+        ("DELETE", "/api/kids-rooms/log", None),
+    )
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+        for method, path, body in calls:
+            r = await c.request(method, path, json=body, headers={"Origin": "http://test", "X-Requested-With": "domovoi"})
+            assert r.status_code == 501, (method, path, r.status_code, r.text)
+        # The room is unchanged: the chime is still on.
+        async with session_scope() as s:
+            assert (await kids_room.read_settings(s))["rooms"][0]["chime"] is True
+        async with session_scope() as s:
+            await admin_auth.set_password(s, "correct-horse-battery")
+            token = await admin_auth.create_session(s, "test")
+        admin = {"Authorization": f"Bearer {token}", "Origin": "http://test", "X-Requested-With": "domovoi"}
+        for method, path, body in calls:
+            r = await c.request(method, path, json=body, headers=admin)
+            assert r.status_code == 200, (method, path, r.status_code, r.text)
+
+
+async def test_device_person_link_before_setup_cannot_make_an_admin_set_parent_device(db_session):
+    """R8-KIDS-1: before setup a link with no claim time must not reach a
+    kids' room parent's person; any other person still links."""
+    from httpx import ASGITransport, AsyncClient
+
+    from web.backend.main import app as web_app
+
+    ids = await _house(db_session)
+    hdr = {"Origin": "http://test", "X-Requested-With": "domovoi"}
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+        r = await c.put("/api/devices/spare-phone/person", json={"person_id": ids["Sam"]}, headers=hdr)
+        assert r.status_code == 403, r.text
+        async with session_scope() as s:
+            row = (await s.execute(text(
+                "SELECT owner_person_id FROM devices WHERE device_id = 'spare-phone'"))).scalar_one()
+        assert row is None
+        r = await c.put("/api/devices/spare-phone/person", json={"person_id": ids["Alex"]}, headers=hdr)
+        assert r.status_code == 200, r.text
+        async with session_scope() as s:
+            await admin_auth.set_password(s, "correct-horse-battery")
+            token = await admin_auth.create_session(s, "test")
+        r = await c.put("/api/devices/spare-phone/person", json={"person_id": ids["Sam"]},
+                        headers={**hdr, "Authorization": f"Bearer {token}"})
+        assert r.status_code == 200, r.text
+
+
+async def test_ending_a_listen_in_needs_the_right_to_listen_and_is_logged(db_session, quiet, monkeypatch):
+    """R8-KIDS-2: POST /v1/admin/dropin/end on a kids' room listen-in."""
+    from fastapi import HTTPException
+
+    import domovoi.main as core
+    from domovoi.tests.auth_testkit import make_request
+
+    await _house(db_session)
+    app, pi, phone, task = await _start(db_session)
+    monkeypatch.setattr(core.app.state, "active_sessions", app.state.active_sessions, raising=False)
+    body = core._AdminDropInEndBody(room_id="nursery")
+
+    async def no_admin(request, session=None, **kw):
+        return "no-auth"
+    monkeypatch.setattr(admin_auth, "check_admin_request", no_admin)
+
+    # Alex is a household adult who is not a parent: refused, still live.
+    with pytest.raises(HTTPException) as e:
+        await core.admin_dropin_end(body, make_request({KEY_HEADER: "key-alex-phone"}))
+    assert e.value.status_code == 403 and e.value.detail == kids_room.NOT_ALLOWED
+    # A keyless caller: refused too.
+    with pytest.raises(HTTPException) as e:
+        await core.admin_dropin_end(body, make_request({}))
+    assert e.value.status_code == 403
+    assert phone.dropin_peer is pi
+
+    # Sam (a parent, allowed) ends it, and the log names Sam.
+    r = await core.admin_dropin_end(body, make_request({KEY_HEADER: "key-sam-phone"}))
+    assert r["ended"] is True
+    await asyncio.wait_for(task, timeout=5)
+    rows = await _log_rows()
+    assert rows[0]["kind"] == "listen" and rows[0]["end_reason"] == "ended_by:Sam"
+    assert rows[0]["live"] is False
 
 
 # ─── Nothing is recorded ─────────────────────────────────────────────────
