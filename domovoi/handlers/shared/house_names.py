@@ -105,6 +105,7 @@ def remember(rooms: list[tuple[str, str]], people: list[tuple[int, str]]) -> Non
     _NAMES["people_all"] = [(int(pid), (name or "").strip()) for pid, name in people if (name or "").strip()]
     # The rooms as Settings names them, for the speech hint (domovoi/stt_hints.py).
     _NAMES["room_names"] = [(name or "").strip() or str(room_id).replace("_", " ") for room_id, name in rooms]
+    _NAMES["at"] = time.monotonic()
 
 
 def glued(heard: str) -> list[tuple[int, str]]:
@@ -113,7 +114,6 @@ def glued(heard: str) -> list[tuple[int, str]]:
     from domovoi.person_names import glued_people
 
     return glued_people(heard, _NAMES.get("people_all") or [])
-    _NAMES["at"] = time.monotonic()
 
 
 async def refresh(session: Any) -> None:
