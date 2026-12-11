@@ -43,26 +43,34 @@ sealed interface AwayLink {
  */
 class AwaySession(
     private val transport: AwayTransport,
-    private val enrolment: () -> AwayEnrolment?,
+    /** The enrolment kept for the given server (see [currentServer]). */
+    private val enrolment: (server: String) -> AwayEnrolment?,
     private val version: String,
     private val scope: CoroutineScope,
-    private val onSilence: (byeCode: String?) -> Unit = {},
+    /** The house said nothing, or `revoked` / `away_off`: for the server the
+     *  dial was for, never the one that is active by the time it ends. */
+    private val onSilence: (server: String, byeCode: String?) -> Unit = { _, _ -> },
     /** A connection worked: the house's away link is up (its enrolment's
      *  state is `ready` from now on). */
-    private val onReady: () -> Unit = {},
+    private val onReady: (server: String) -> Unit = {},
     private val graceMs: Long = STOP_AFTER_MS,
     /** Opens a connection to the house: (a way to open streams, the
      *  enrolment, whether the house is pinned to DAC2). Null: [AwayDial]. */
     private val opener: (suspend (suspend () -> AwayStream, AwayEnrolment, Boolean) -> AwayConnection)? = null,
     /** Whether this house is pinned to DAC2 (a verified v2 document or an
      *  earlier DAC2 handshake): DAC2 only, never DAC1. */
-    private val pinned: () -> Boolean = { false },
+    private val pinned: (server: String) -> Boolean = { false },
     /** A DAC2 connection completed with a house not pinned yet: pin it. */
-    private val onHybrid: () -> Unit = {},
+    private val onHybrid: suspend (server: String) -> Unit = {},
     /** How a connection went: true DAC2, false DAC1 (for the Settings line). */
-    private val onConnected: (Boolean) -> Unit = {},
+    private val onConnected: (server: String, hybrid: Boolean) -> Unit = { _, _ -> },
     /** A pinned house closed before message 2 of DAC2: its pin is broken. */
-    private val onPinBroken: () -> Unit = {},
+    private val onPinBroken: (server: String) -> Unit = {},
+    /** The server that is active now. Read ONCE per dial, at its start, with
+     *  the enrolment; everything the dial writes afterwards (pin, state,
+     *  notes) goes to that server, whatever is active when a Tor handshake
+     *  of up to 90 s ends. */
+    private val currentServer: () -> String = { "" },
 ) {
     private val _hybrid = MutableStateFlow(false)
 
@@ -226,10 +234,11 @@ class AwaySession(
      */
     suspend fun openSeparate(): AwayConnection {
         if (!inUse) throw AwayDropped(null)
-        val e = enrolment() ?: throw AwayDropped("revoked")
+        val server = currentServer()
+        val e = enrolment(server) ?: throw AwayDropped("revoked")
         stopping?.join()
         return try {
-            dial(e)
+            dial(e, server)
         } catch (x: kotlinx.coroutines.CancellationException) {
             throw x
         } catch (x: Throwable) {
@@ -247,7 +256,8 @@ class AwaySession(
         // have ended (or never seen) what this connection is about to start.
         val since = synchronized(this) { hardStops }
         fun overtaken() = synchronized(this) { hardStops != since }
-        val e = enrolment() ?: run {
+        val server = currentServer()
+        val e = enrolment(server) ?: run {
             _link.value = AwayLink.Failed(AwayText.NOT_SET_UP)
             throw AwayDropped("revoked")
         }
@@ -265,7 +275,7 @@ class AwaySession(
         }
         val conn = try {
             try {
-                dial(e) { inUse && !overtaken() }
+                dial(e, server) { inUse && !overtaken() }
             } catch (x: Throwable) {
                 // Tor may be up though the handshake failed: with the chat
                 // closed meanwhile, or a hard stop already done, nobody else
@@ -277,13 +287,13 @@ class AwaySession(
         } catch (x: AwaySilence) {
             // Still coming up (its onion may not be out yet): not a house
             // that refused this phone, so no re-check; keep saying so.
-            if (!starting) onSilence(null)
+            if (!starting) onSilence(server, null)
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         } catch (x: OnionRefused) {
             // F4/F5: the descriptor needs a client-auth key this phone
             // doesn't hold (any more). Like silence: re-check at home.
-            if (!starting && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) onSilence(null)
+            if (!starting && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) onSilence(server, null)
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         } catch (x: TorStopped) {
@@ -325,14 +335,14 @@ class AwaySession(
         }
         if (starting) {
             _readyAt.value = null
-            runCatching { onReady() }
+            runCatching { onReady(server) }
         }
         scope.launch {
             val c = conn.closed.first { it != null } ?: return@launch
             synchronized(this@AwaySession) { if (current === conn) { current = null; _hybrid.value = false } }
             when (c.code) {
                 "revoked", "away_off" -> {
-                    onSilence(c.code)
+                    onSilence(server, c.code)
                     _link.value = AwayLink.Failed(AwayText.forBye(c.code))
                 }
                 // A close that wasn't asked for: the next request
@@ -343,17 +353,17 @@ class AwaySession(
         conn
     }
 
-    private suspend fun dial(e: AwayEnrolment, mayRetry: () -> Boolean = { true }): AwayConnection {
+    private suspend fun dial(e: AwayEnrolment, server: String, mayRetry: () -> Boolean = { true }): AwayConnection {
         val open: suspend () -> AwayStream = { transport.open(e) }
-        val isPinned = pinned()
+        val isPinned = pinned(server)
         val conn = try {
             opener?.invoke(open, e, isPinned) ?: AwayDial.dial(open, e, version, isPinned, mayRetry)
         } catch (x: Dac2Closed) {
-            if (isPinned) runCatching { onPinBroken() }
+            if (isPinned) runCatching { onPinBroken(server) }
             throw x
         }
-        if (conn.hybrid && !isPinned) runCatching { onHybrid() }
-        runCatching { onConnected(conn.hybrid) }
+        if (conn.hybrid && !isPinned) runCatching { onHybrid(server) }
+        runCatching { onConnected(server, conn.hybrid) }
         return conn
     }
 

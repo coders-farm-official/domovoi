@@ -723,28 +723,33 @@ class AppContainer(context: Context) {
     val away: com.domovoi.app.away.AwaySession by lazy {
         com.domovoi.app.away.AwaySession(
             transport = com.domovoi.app.away.ArtiTransport(appContext),
-            enrolment = { prefs.awayEnrolmentFor(prefs.serverUrl.value) },
+            // Each dial reads the active server once (currentServer) and every
+            // callback below gets that server: a handshake can end 90 s later,
+            // with another house active by then.
+            enrolment = { server -> prefs.awayEnrolmentFor(server) },
+            currentServer = { prefs.serverUrl.value },
             version = BuildConfig.VERSION_NAME,
             scope = scope,
-            onSilence = { code ->
-                val server = prefs.serverUrl.value
+            onSilence = { server, code ->
                 prefs.setAwayRecheck(server, true)
                 when (code) {
                     "revoked" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.NOT_SET_UP)
                     "away_off" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.AWAY_OFF)
                 }
             },
-            onReady = { prefs.setAwayState(prefs.serverUrl.value, "ready") },
-            pinned = { prefs.awayPinFor(prefs.serverUrl.value) != null },
-            // A DAC2 handshake completed with a house not pinned yet: pinned now.
-            onHybrid = { prefs.rememberAwayPin(prefs.serverUrl.value, com.domovoi.app.away.AwayPin()) },
-            onConnected = { hybrid ->
+            onReady = { server -> prefs.setAwayState(server, "ready") },
+            pinned = { server -> prefs.awayPinFor(server) != null },
+            // A DAC2 handshake completed with a house not pinned yet: pinned now,
+            // and on disk before the connection is handed out (a kill right
+            // after the handshake must not lose it).
+            onHybrid = { server -> prefs.rememberAwayPinDurably(server, com.domovoi.app.away.AwayPin()) },
+            onConnected = { server, hybrid ->
                 prefs.setAwayPqState(
-                    prefs.serverUrl.value,
+                    server,
                     if (hybrid) com.domovoi.app.away.AwayPqState.Dac2 else com.domovoi.app.away.AwayPqState.Dac1,
                 )
             },
-            onPinBroken = { prefs.setAwayPqState(prefs.serverUrl.value, com.domovoi.app.away.AwayPqState.PinBroken) },
+            onPinBroken = { server -> prefs.setAwayPqState(server, com.domovoi.app.away.AwayPqState.PinBroken) },
         )
     }
 

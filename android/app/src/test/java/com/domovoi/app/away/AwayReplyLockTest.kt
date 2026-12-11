@@ -174,7 +174,7 @@ class AwayReplyLockTest {
             val silences = AtomicInteger()
             val ready = AtomicInteger()
             val s = AwaySession(AwaySessionTest.Loop(house), { enrolment(house, state = "publishing") }, "1.5.0", scope,
-                onSilence = { silences.incrementAndGet() }, onReady = { ready.incrementAndGet() })
+                onSilence = { _, _ -> silences.incrementAndGet() }, onReady = { ready.incrementAndGet() })
             s.acquire()
             assertEquals(listOf(SendUpdate.Dropped(null)), s.client.send(1, "hi").toList())
             assertEquals(AwayLink.Failed(AwayText.STARTING), s.link.value)

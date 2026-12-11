@@ -97,7 +97,7 @@ class AwayPqLineTest {
             val s = AwaySession(
                 AwaySessionTest.Loop(house), { enrolment(house) }, "1.6.0", scope,
                 opener = { _, _, _ -> AwayConnection.open(house.stream(), phone, house.housePublic, "1.6.0", timeoutMs = 5_000) },
-                onConnected = { seen += it },
+                onConnected = { _, hybrid -> seen += hybrid },
             )
             s.acquire()
             s.connection()

@@ -1369,8 +1369,20 @@ class Prefs(
         val next = ServerCredentials.withOwner(_awayPins.value, clean, if (commit == null) "1" else "1:$commit")
         if (next == _awayPins.value) return true
         _awayPins.value = next
-        scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+        awayPinWrite = scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
         return true
+    }
+
+    /** The newest pin write in flight (for [rememberAwayPinDurably]). */
+    @Volatile private var awayPinWrite: kotlinx.coroutines.Job? = null
+
+    /** [rememberAwayPin], returning only once the pin is on disk: a kill
+     *  right after a DAC2 handshake must not lose it (a lost pin leaves the
+     *  house open to a later downgrade to DAC1). */
+    suspend fun rememberAwayPinDurably(server: String, pin: com.domovoi.app.away.AwayPin): Boolean {
+        val kept = rememberAwayPin(server, pin)
+        awayPinWrite?.join()
+        return kept
     }
 
     /** Whether away chat is set up on this phone for [server]. */
