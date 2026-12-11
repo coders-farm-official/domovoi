@@ -182,6 +182,9 @@ HELLO2_FILE = "hello2.bin"
 # {"<invite id hex>": <expires, unix seconds>}, or since 1.6.0
 # {"<invite id hex>": {"expires": <unix seconds>, "version": 2 | 3}}
 INVITES_FILE = "invites.json"
+# Present while this house is at its friend limit (core writes it): a
+# friend request is answered "full" instead of "received".
+FULL_FILE = "full.flag"
 
 # core's answer words for a refused plugin mail -> the NACK reason
 _REASONS = {"full": fs.Nack.FULL, "not_allowed": fs.Nack.NOT_ALLOWED, "rate": fs.Nack.RATE,
@@ -381,6 +384,9 @@ class State:
             return False  # closed here; core closes it for good
         entry = self._reload(INVITES_FILE, self._invites, _read_invites).get(invite_id)
         return entry is not None and entry[0] > time.time()
+
+    def at_friend_limit(self) -> bool:
+        return (self.folder / FULL_FILE).exists()
 
     def invite_version(self, invite_id: bytes) -> int:
         entry = self._reload(INVITES_FILE, self._invites, _read_invites).get(invite_id)
@@ -816,13 +822,16 @@ async def handle_pairing(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             # refused every v3 request: "unknown protocol" (Testing r19).
             fp.answer(reader, writer, keys=state.keys, invite_open=invite_open,
                       nonce_sent=nonce_sent, hybrid=state.pq_ok,
-                      invite_version=state.invite_version),
+                      invite_version=state.invite_version, full=state.at_friend_limit),
             PAIRING_DEADLINE_SEC)
         done = True
         state._answered.add(req.invite_id)  # one finished run per friend file
         emit("request", invite=req.invite_id.hex(), statement=req.statement.to_bytes().hex(),
              reach_private=req.reach_private.hex(), name=req.name, code=req.code,
              pairing=str(req.version))
+    except fp.PairingFull:
+        done = True  # answered, not broken off: it doesn't count against the file
+        log.info("friend request refused: this house is at its friend limit")
     except fp.PairingRefused as e:
         log.info("friend request refused: %s", e)
     except asyncio.TimeoutError:

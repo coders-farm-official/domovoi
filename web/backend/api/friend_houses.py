@@ -257,6 +257,38 @@ async def friend_houses_friends(request: Request):
     return bridge_response(*await get_admin(f"{CORE}/friends", headers=auth_forward_headers(request)))
 
 
+class CloseBody(BaseModel):
+    close: bool
+
+
+@router.put("/friends/{friend_id}/close", dependencies=WRITE)
+async def friend_houses_close(friend_id: str, request: Request):
+    """Make a friend a close friend or not (admin only; at most 8)."""
+    fid = _id(friend_id, "friend house")
+    body = await _body(request, CloseBody)
+    return bridge_response(
+        *await put_admin(f"{CORE}/friends/{fid}/close", body, headers=auth_forward_headers(request))
+    )
+
+
+@router.post("/friends/{friend_id}/check", dependencies=HOUSEHOLD)
+async def friend_houses_check(friend_id: str, request: Request):
+    """One on-demand "is this house on?" for a friend card (same tier as the
+    friends list; the core allows one real check per friend per 10 minutes)."""
+    fid = _id(friend_id, "friend house")
+    return bridge_response(
+        *await post_admin(f"{CORE}/friends/{fid}/check", {}, timeout=240.0,
+                          headers=auth_forward_headers(request))
+    )
+
+
+@router.post("/close-note/dismiss", dependencies=WRITE)
+async def friend_houses_dismiss_close_note(request: Request):
+    return bridge_response(
+        *await post_admin(f"{CORE}/close-note/dismiss", {}, headers=auth_forward_headers(request))
+    )
+
+
 @router.post("/friends/{friend_id}/verified", dependencies=WRITE)
 async def friend_houses_verified(friend_id: str, request: Request):
     fid = _id(friend_id, "friend house")

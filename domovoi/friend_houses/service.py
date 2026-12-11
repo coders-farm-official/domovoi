@@ -1180,6 +1180,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         # one at a time, in order, under the lock.
         folder = await asyncio.to_thread(_write_friend_list, peers, pins, pins_unreadable=pins_unreadable)
         await asyncio.to_thread(_write_invites, invites, versions)
+        await _write_full_flag(folder)
         await _write_phones(folder)
         if onion is _KEEP:
             return
@@ -1208,6 +1209,31 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
             path2.unlink(missing_ok=True)
         _STATE["hello2"] = hello2
         fs.HOUSE["pq"] = hello2 is not None
+
+
+async def _write_full_flag(folder: Path) -> None:
+    """``full.flag`` in the listener's folder while this house has as many
+    friends as it can (active friends plus the requests it sent; a friend
+    file is a place already held for its friend), so the listener answers a
+    new request "full". Left as it was when the count can't be read."""
+    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import store
+
+    try:
+        async with session_scope() as s:
+            full = await store.is_full(s, invites=False)
+    except Exception as e:  # noqa: BLE001 — the last flag stays
+        log.warning("Friend Houses: the friend count couldn't be read (%s)", type(e).__name__)
+        return
+
+    def write() -> None:
+        path = folder / fl.FULL_FILE
+        if full:
+            tc._write_private(path, "full")
+        else:
+            path.unlink(missing_ok=True)
+
+    await asyncio.to_thread(write)
 
 
 async def _write_phones(folder: Path) -> None:

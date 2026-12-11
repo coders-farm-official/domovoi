@@ -151,6 +151,10 @@ ROUTES: dict[str, tuple[str, str, dict | None]] = {
     "end-classical": ("DELETE", "/api/friend-houses/friends/fr0123abcd/allow-classical", None),
     "protection-log": ("GET", "/api/friend-houses/friends/fr0123abcd/protection-log", None),
     "new-pq-key": ("POST", "/api/friend-houses/protection/new-key", None),
+    # Close friends (1.6.0): the toggle and the note are admin only, the card check is household
+    "close": ("PUT", "/api/friend-houses/friends/fr0123abcd/close", {"close": True}),
+    "check": ("POST", "/api/friend-houses/friends/fr0123abcd/check", None),
+    "close-note": ("POST", "/api/friend-houses/close-note/dismiss", None),
 }
 _IDS = sorted(ROUTES)
 
@@ -165,6 +169,7 @@ HOUSEHOLD_ROUTES = {
     ("GET", "/api/friend-houses/unread"),
     ("POST", "/api/friend-houses/conversations/{house}/read"), ("POST", "/api/friend-houses/messages"),
     ("GET", "/api/friend-houses/shared-lists"),
+    ("POST", "/api/friend-houses/friends/{friend_id}/check"),
     # Moved from the security tier on 2026-11-23 (starting a share stays admin).
     ("POST", "/api/friend-houses/shared-lists/{space_id}/accept"),
     ("POST", "/api/friend-houses/shared-lists/{space_id}/decline"),
@@ -208,6 +213,8 @@ ADMIN_ROUTES = {
     ("POST", "/api/friend-houses/shared-lists"),
     ("POST", "/api/friend-houses/friends/{friend_id}/block"), ("GET", "/api/friend-houses/blocked"),
     ("DELETE", "/api/friend-houses/blocked/{house}"),
+    ("PUT", "/api/friend-houses/friends/{friend_id}/close"),
+    ("POST", "/api/friend-houses/close-note/dismiss"),
     *FRIEND_APPS_ROUTES,
     *DIRECT_ROUTES,
     *PROTECTION_ROUTES,
@@ -368,7 +375,7 @@ async def test_before_setup_everything_is_501(name, monkeypatch, forwarded) -> N
 
 def _is_household(name: str) -> bool:
     method, path, _ = ROUTES[name]
-    pattern = path.replace(HOUSE, "{house}").replace(SPACE, "{space_id}")
+    pattern = path.replace(HOUSE, "{house}").replace(SPACE, "{space_id}").replace("fr0123abcd", "{friend_id}")
     return (method, pattern) in HOUSEHOLD_ROUTES
 
 

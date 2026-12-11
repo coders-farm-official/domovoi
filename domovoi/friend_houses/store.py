@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi.friend_houses import limits
+
 log = logging.getLogger("domovoi.friend_houses")
 
 
@@ -37,21 +39,74 @@ class FriendRow:
     added_at: datetime | None = None
     alert: str = "inbox"
     last_seen_at: datetime | None = None
+    close: bool = False
 
 
 _FRIEND_COLS = ("id, house_key, session_key, onion_key, reach_public, reach_private, "
-                "local_name, state, code, verified_at, added_at, alert, last_seen_at")
+                "local_name, state, code, verified_at, added_at, alert, last_seen_at, close")
 
 
 def _friend(r: Any) -> FriendRow:
     return FriendRow(str(r[0]), bytes(r[1]), bytes(r[2]), bytes(r[3]), bytes(r[4]), _b(r[5]),
-                     str(r[6]), str(r[7]), r[8], r[9], r[10], str(r[11]), r[12])
+                     str(r[6]), str(r[7]), r[8], r[9], r[10], str(r[11]), r[12], bool(r[13]))
 
 
 async def active_friends(s: AsyncSession) -> list[FriendRow]:
     rows = await s.execute(text(
         f"SELECT {_FRIEND_COLS} FROM friend_houses_friends WHERE state = 'active' ORDER BY id"))
     return [_friend(r) for r in rows]
+
+
+async def friend_count(s: AsyncSession, *, except_house: bytes | None = None,
+                       invites: bool = True) -> int:
+    """Friends this house has or has committed to: active friends, plus the
+    requests it sent that wait for an answer, plus the friend files it handed
+    out that are unused, not cancelled and not expired. A request that came
+    in is not counted until it is accepted. ``except_house``: not counting
+    this house's own outgoing request (accepting its incoming one replaces it).
+    ``invites=False`` leaves the open friend files out: each is already a
+    place held for the house that will use it."""
+    row = (await s.execute(text(
+        "SELECT (SELECT count(*) FROM friend_houses_friends WHERE state = 'active') "
+        "+ (SELECT count(*) FROM friend_houses_requests WHERE direction = 'out' "
+        "AND state IN ('unsent', 'sent') AND expires_at > now() "
+        "AND (CAST(:h AS bytea) IS NULL OR house_key <> CAST(:h AS bytea))) "
+        f"+ (SELECT count(*) FROM friend_houses_invites WHERE {_OPEN} AND :inv)"),
+        {"h": except_house, "inv": invites})).first()
+    return int(row[0])
+
+
+async def is_full(s: AsyncSession, *, except_house: bytes | None = None, invites: bool = True) -> bool:
+    return await friend_count(s, except_house=except_house, invites=invites) >= limits.MAX_FRIENDS
+
+
+async def close_note(s: AsyncSession) -> bool:
+    row = (await s.execute(text("SELECT close_note FROM friend_houses_state WHERE id = 1"))).first()
+    return bool(row[0]) if row else False
+
+
+async def clear_close_note(s: AsyncSession) -> None:
+    await s.execute(text("UPDATE friend_houses_state SET close_note = FALSE WHERE id = 1"))
+
+
+async def set_close(s: AsyncSession, friend_id: str, close: bool) -> str:
+    """Make a friend close or not. Returns "ok", "unknown" (no such active
+    friend) or "full" (a 9th close friend). Any change clears the note."""
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    row = (await s.execute(text(
+        "SELECT close FROM friend_houses_friends WHERE id = :i AND state = 'active' FOR UPDATE"),
+        {"i": friend_id})).first()
+    if row is None:
+        return "unknown"
+    if close and not row[0]:
+        n = (await s.execute(text(
+            "SELECT count(*) FROM friend_houses_friends WHERE state = 'active' AND close"))).scalar()
+        if int(n) >= limits.CLOSE_MAX:
+            return "full"
+    await s.execute(text("UPDATE friend_houses_friends SET close = :c WHERE id = :i"),
+                    {"c": close, "i": friend_id})
+    await clear_close_note(s)
+    return "ok"
 
 
 async def friend(s: AsyncSession, friend_id: str) -> FriendRow | None:
@@ -94,6 +149,14 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
     # A new friendship with a house drops any removal notice still queued
     # for it (r20: a resent notice ended the new friendship).
     await s.execute(text("DELETE FROM friend_houses_goodbyes WHERE house_key = :h"), {"h": house_key})
+    # A new friend is close while the house has a close slot free. The same
+    # lock as set_close, so two friends added at once can't both take the
+    # last slot.
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    await s.execute(text(
+        "UPDATE friend_houses_friends SET close = TRUE WHERE id = :i AND "
+        "(SELECT count(*) FROM friend_houses_friends WHERE state = 'active' AND close) < :m"),
+        {"i": id, "m": limits.CLOSE_MAX})
 
 
 async def delete_friend(s: AsyncSession, friend_id: str) -> bool:

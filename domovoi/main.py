@@ -5065,6 +5065,10 @@ _FH_HOUSEHOLD = [Depends(admin_auth_mod.require_device_after_setup)]
 
 
 def _fh_error(e: Exception) -> HTTPException:
+    from domovoi.friend_houses import friending
+
+    if isinstance(e, friending.FriendsFull):
+        return HTTPException(status_code=409, detail=str(e))
     return HTTPException(status_code=400, detail=str(e))
 
 
@@ -5247,7 +5251,47 @@ async def admin_friend_houses_friends() -> dict[str, Any]:
     from domovoi.friend_houses import friending, messages
 
     return {"friends": await friending.list_friends(),
-            "quiet_hours": await messages.quiet_hours_now()}
+            "quiet_hours": await messages.quiet_hours_now(),
+            **await friending.friend_limits()}
+
+
+class _FhCloseBody(BaseModel):
+    close: bool
+
+
+@app.put("/v1/admin/friend-houses/friends/{friend_id}/close", dependencies=_FH_WRITE)
+async def admin_friend_houses_close(friend_id: str, body: _FhCloseBody) -> dict[str, Any]:
+    """Make a friend a close friend (watched for "online", told "I'm back")
+    or not. At most 8 are close."""
+    from domovoi.friend_houses import friending, limits
+
+    done = await friending.set_close(friend_id, body.close)
+    if done == "unknown":
+        raise HTTPException(status_code=404, detail="No such friend house.")
+    if done == "full":
+        raise HTTPException(status_code=409, detail=limits.CLOSE_FULL_WORDS)
+    return {"ok": True, "close": body.close}
+
+
+@app.post("/v1/admin/friend-houses/friends/{friend_id}/check", dependencies=_FH_HOUSEHOLD)
+async def admin_friend_houses_check(friend_id: str) -> dict[str, Any]:
+    """Is this friend's house on right now? One connect and ping, at most
+    once per friend per 10 minutes (inside that, the answer is what is
+    already known and ``checked`` is false)."""
+    from domovoi.friend_houses import presence
+
+    out = await presence.check_one(friend_id)
+    if out is None:
+        raise HTTPException(status_code=404, detail="No such friend house.")
+    return out
+
+
+@app.post("/v1/admin/friend-houses/close-note/dismiss", dependencies=_FH_WRITE)
+async def admin_friend_houses_dismiss_close_note() -> dict[str, Any]:
+    from domovoi.friend_houses import friending
+
+    await friending.dismiss_close_note()
+    return {"ok": True}
 
 
 @app.post("/v1/admin/friend-houses/friends/{friend_id}/allow-classical", dependencies=_FH_WRITE)

@@ -47,6 +47,7 @@ from domovoi import off_answers
 from domovoi.friend_houses import connect as fc
 from domovoi.friend_houses import friend_file as ff
 from domovoi.friend_houses import identity as fid
+from domovoi.friend_houses import limits
 from domovoi.friend_houses import pairing as fp
 from domovoi.friend_houses import presence
 from domovoi.friend_houses import session as fs
@@ -64,6 +65,14 @@ NAME_MAX = 60
 
 class FriendingError(Exception):
     """Something a person can fix; the message says how."""
+
+
+class FriendsFull(FriendingError):
+    """This house has :data:`limits.MAX_FRIENDS` friends, counting the
+    requests it sent and the friend files it handed out (HTTP 409)."""
+
+    def __init__(self) -> None:
+        super().__init__(limits.FRIENDS_FULL_WORDS)
 
 
 def _db():
@@ -166,6 +175,8 @@ async def make_invite(*, days: int | None = None, label: str | None = None,
         if len(await store.open_invites(s)) >= MAX_OPEN_INVITES:
             raise FriendingError(
                 f"There are already {MAX_OPEN_INVITES} unused friend files. Cancel one first.")
+        if await store.is_full(s):
+            raise FriendsFull()
         invite_id = secrets.token_hex(16)
         # A house that speaks the hybrid pairing hands out v3 files only
         # (PQ-HYBRID 2.4); the version is the invite's, signed in its file.
@@ -276,6 +287,8 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
             raise FriendingError("You're already friends with that house.")
         if await store.request_by_house(s, "out", f.house_key):
             raise FriendingError("You've already asked that house. Wait for them to accept.")
+        if await store.is_full(s):
+            raise FriendsFull()
         if await store.session_key_taken(s, f.session_key):
             # A file naming a key a friend (or another request) already
             # uses would take that friend's place in the listener's list
@@ -327,6 +340,14 @@ async def deliver_request(row: dict[str, Any]) -> bool:
         code = await fp.ask(r, w, file=f, keys=keys, statement=statement,
                             reach_private=row["reach_gift"], name=await house_name())
         w.close()
+    except fp.PairingFull:
+        # The other house is at its friend limit: shown on the request, and
+        # tried again later (it may have made room).
+        async with _db() as s:
+            await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
+                                       last_error=limits.OTHER_HOUSE_FULL_WORDS)
+        _unreached(row["id"])
+        return False
     except (fc.Unreachable, fp.PairingRefused) as e:
         stop = isinstance(e, fp.PairingRefused) and e.after_nonces
         async with _db() as s:
@@ -386,6 +407,12 @@ async def on_request(event: dict[str, Any]) -> None:
         log.info("Friend Houses: a request from a blocked house was dropped")
         return
     async with _db() as s:
+        # A request on a file that is itself a place held (so the open
+        # files are not counted) is refused only by a house already at its
+        # limit. The listener normally answered "full" already.
+        if await store.is_full(s, invites=False) and await store.friend_by_house(s, statement.house_key) is None:
+            log.info("Friend Houses: a friend request was dropped: this house is at its friend limit")
+            return
         stale = await store.friend_by_house(s, statement.house_key)
         if stale is not None and (stale.code == code or not await store.invite_open(s, invite_id)):
             stale = None
@@ -489,6 +516,8 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             raise FriendingError("That house's address clashes with another friend house's. "
                                  "Ask them for a new friend file.")
+        if await store.is_full(s, except_house=statement.house_key):
+            raise FriendsFull()
         # Our own request to the same house is done with (R6 FH-11).
         await store.delete_requests_for(s, statement.house_key, "out")
         await store.insert_friend(
@@ -755,8 +784,30 @@ async def list_friends() -> list[dict[str, Any]]:
     return [{"id": f.id, "name": f.local_name, "fingerprint": fid.fingerprint(f.house_key),
              "house": f.house_key.hex(), "alert": f.alert, **presence.view(f.last_seen_at),
              "code": f.code, "verified": f.verified_at is not None,
-             "added_at": f.added_at.isoformat() if f.added_at else None,
+             "added_at": f.added_at.isoformat() if f.added_at else None, "close": f.close,
              "protection": hybrid.card(by_house.get(f.house_key), ready=ready)} for f in rows]
+
+
+async def friend_limits() -> dict[str, Any]:
+    """What the friends list says about the limits: ``close_max``,
+    ``friend_count`` (friends, requests sent and friend files out),
+    ``friend_max`` and ``close_note`` (the one-time note after an update
+    that had more than 8 friends)."""
+    async with _db() as s:
+        return {"close_max": limits.CLOSE_MAX, "friend_count": await store.friend_count(s),
+                "friend_max": limits.MAX_FRIENDS, "close_note": await store.close_note(s)}
+
+
+async def set_close(friend_id: str, close: bool) -> str:
+    """Make a friend close or not: "ok", "unknown" or "full" (see
+    :func:`store.set_close`)."""
+    async with _db() as s:
+        return await store.set_close(s, friend_id, close)
+
+
+async def dismiss_close_note() -> None:
+    async with _db() as s:
+        await store.clear_close_note(s)
 
 
 async def list_requests() -> list[dict[str, Any]]:
