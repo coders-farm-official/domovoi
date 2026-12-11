@@ -1638,3 +1638,23 @@ async def test_delete_all_voice_history_keeps_a_call_still_going(db_session):
     assert counts["call_log"] == 1
     left = [r[0] for r in (await db_session.execute(text("SELECT id FROM dropin_calls"))).all()]
     assert done not in left and live in left and len(left) == 2
+
+
+@requires_db
+async def test_forget_me_removes_that_persons_finished_calls(db_session):
+    from domovoi import voice_history
+
+    ids = await _house(db_session)
+    s = db_session
+    mom_done = await calls_store.log_person_call(s, room_id="kitchen", person_id=ids["Mom"], caller_person_id=None,
+                                                 status="ended", end_reason="hangup")
+    mom_called = await calls_store.log_person_call(s, room_id="kitchen", person_id=ids["Dad"],
+                                                   caller_person_id=ids["Mom"], status="ended", end_reason="hangup")
+    mom_live = await calls_store.log_person_call(s, room_id="office", person_id=ids["Mom"], caller_person_id=None)
+    dad_done = await calls_store.log_person_call(s, room_id="kitchen", person_id=ids["Dad"], caller_person_id=None,
+                                                 status="ended", end_reason="hangup")
+    counts = await voice_history.delete_person_history(s, ids["Mom"])
+    await s.commit()
+    assert counts["call_log"] == 2
+    left = {r[0] for r in (await db_session.execute(text("SELECT id FROM dropin_calls"))).all()}
+    assert left == {mom_live, dad_done} and not {mom_done, mom_called} & left
