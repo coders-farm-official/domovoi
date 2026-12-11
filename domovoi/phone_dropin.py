@@ -247,9 +247,15 @@ class PhoneDropinSession:
                 from domovoi.calls_store import room_label_now
 
                 room_label = await room_label_now(self.target_room)
+                # One parked caller per id: a second socket claiming an id
+                # that is already parked is refused, never swapped in
+                # (R8-CALLS-1). No await between the check and the park.
+                if self.room_id in app.state.pending_dropins:
+                    await self._safe_send_text({"type": "error", "code": "initiator_busy"})
+                    return
                 app.state.pending_dropins[self.room_id] = self
                 named = {"caller_label": self.caller_label} if self.caller_label else {}
-                if not await ring_target_for_dropin(self.room_id, target, **named):
+                if not await ring_target_for_dropin(self.room_id, target, caller=self, **named):
                     await self._safe_send_text(
                         {"type": "error", "code": "target_busy"}
                     )
@@ -290,7 +296,10 @@ class PhoneDropinSession:
 
             await self._pump()
         finally:
-            app.state.pending_dropins.pop(self.room_id, None)
+            # Only its own entry: a refused or replaced socket leaves the
+            # parked caller alone.
+            if app.state.pending_dropins.get(self.room_id) is self:
+                app.state.pending_dropins.pop(self.room_id, None)
             if self.dropin_peer is not None:
                 await target._end_dropin(ended_by=self.room_id, status="ended")
             app.state.satellite_full_duplex.pop(self.room_id, None)

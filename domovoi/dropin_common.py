@@ -117,12 +117,14 @@ def _asks(app: Any) -> dict[str, dict[str, Any]]:
     return asks
 
 
-def note_ask(app: Any, target_room: str, initiator_room: str) -> str:
+def note_ask(app: Any, target_room: str, initiator_room: str, caller: Any = None) -> str:
     """Record that ``target_room`` is being asked about a call from
-    ``initiator_room``; returns the ask's id (parked with the question)."""
+    ``initiator_room``; returns the ask's id (parked with the question).
+    ``caller`` is the calling phone's own session, when the caller is a
+    phone: a "yes" connects only that object (R8-CALLS-1)."""
     ask_id = secrets.token_hex(8)
     _asks(app)[target_room] = {"id": ask_id, "initiator": initiator_room, "at": time.monotonic(),
-                               "outcome": None}
+                               "outcome": None, "caller": caller}
     return ask_id
 
 

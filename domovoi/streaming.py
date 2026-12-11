@@ -7583,6 +7583,22 @@ class StreamSession:
                 # never in active_sessions, so without this the room's
                 # "yeah" would find nobody to connect it to.
                 initiator = self.ws.app.state.pending_dropins.get(initiator_room)
+                # A room's "yes" connects only the caller it was asked about,
+                # and only into the room that was asked (R8-CALLS-1): the
+                # parked caller must be the very object this room's ask
+                # named, and its target must be this room.
+                from domovoi import dropin_common
+
+                ask = dropin_common.ask_for(self.ws.app, self.room_id)
+                if initiator is not None and (
+                    ask is None or ask.get("caller") is not initiator
+                    or getattr(initiator, "target_room", None) != self.room_id
+                ):
+                    log.warning(
+                        "drop-in: %s's yes is not for the caller parked as %s; aborting",
+                        self.room_id, initiator_room,
+                    )
+                    return
             if initiator is None or initiator.dropin_peer is not None:
                 # They hung up (or got into another call) before the target
                 # answered. Same mid-response constraint as above — log
@@ -10086,6 +10102,7 @@ def pretty_room_name(room_id: str) -> str:
 
 async def ring_target_for_dropin(
     initiator_room: str, target: "StreamSession", *, caller_label: str | None = None,
+    caller: Any = None,
 ) -> bool:
     """Ask ``target``'s room whether it will take a call from
     ``initiator_room``, and open nothing.
@@ -10116,7 +10133,7 @@ async def ring_target_for_dropin(
     peer_label = initiator_room.replace("_", " ")
     who = caller_label.strip()[:80] if isinstance(caller_label, str) and caller_label.strip() else None
     # The ask, so it can end (dropin_common: a timeout, a "no", a late "yes").
-    ask_id = dropin_common.note_ask(target.ws.app, target.room_id, initiator_room)
+    ask_id = dropin_common.note_ask(target.ws.app, target.room_id, initiator_room, caller=caller)
     try:
         async with session_scope() as s:
             repo = SessionRepository(s)

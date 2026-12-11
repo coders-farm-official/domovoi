@@ -11615,7 +11615,10 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
         # (CALLS.md 2.2; the away path refuses it as "not_a_member").
         await _refuse_ws(ws, "not_a_member", f"/v1/dropin/{room_id}: a shared screen cannot call a room")
         return
-    phone_id = raw_phone_id or "phone"
+    keyed_device = log_fields.get("caller_device_id")
+    # A keyed phone's id comes from who its key proves it is, never from the
+    # query: it cannot claim another device's id (R8-CALLS-1).
+    phone_id = str(keyed_device) if keyed_device else (raw_phone_id or "phone")
     # Namespace the id so a phone can never collide with (or masquerade
     # as) a real room in the active_dropins registry.
     if not phone_id.startswith("phone-"):

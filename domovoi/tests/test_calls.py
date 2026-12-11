@@ -1586,3 +1586,33 @@ async def test_a_persons_phone_is_not_refused_as_a_shared_screen(monkeypatch):
     label, fields = await core_main._phone_caller(SimpleNamespace(headers={}, query_params={}, cookies={}))
     assert label == "Sam"
     assert fields["caller_device_id"] == "sams-phone" and not fields.get("shared_screen")
+
+
+async def test_a_keyed_phone_cannot_claim_another_devices_id_in_the_query(monkeypatch):
+    """R8-CALLS-1: a keyed phone's id is its device, never the query's."""
+    import domovoi.phone_dropin as pd
+    from domovoi.main import phone_dropin
+    from domovoi.tests.test_ws_gates import Upgrade
+
+    _admit_everyone(monkeypatch)
+    _fake_phone_lookup(monkeypatch, calls_store.CallDevice(
+        device_id="sams-phone", name="Sam's phone", shared_screen=False, person_id=7,
+        person_name="Sam", ring_key=None))
+    made: list[str] = []
+
+    class Spy:
+        def __init__(self, ws, *, phone_id, **kw):
+            made.append(phone_id)
+
+        async def run(self):
+            return
+
+    monkeypatch.setattr(pd, "PhoneDropinSession", Spy)
+    up = Upgrade(app=_app(), query="phone_id=moms-phone")
+    await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
+    assert made == ["phone-sams-phone"]
+    # A phone with no key still names itself, as before.
+    _fake_phone_lookup(monkeypatch, None)
+    up = Upgrade(app=_app(), query="phone_id=guest-1")
+    await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
+    assert made[-1] == "phone-guest-1"
