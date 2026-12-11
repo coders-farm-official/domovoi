@@ -38,6 +38,14 @@ class OfflineShellSwapTest {
         LaunchedEffect(phase) { spin.value++ }
     }
 
+    /** The workspace's Chat tree: remembered lambdas, as CameraCapture holds. */
+    @Composable private fun Workspace() {
+        val onShot = remember { { } }
+        val onPick = remember(onShot) { { onShot() } }
+        val busy = remember { mutableStateOf(false) }
+        LaunchedEffect(busy.value) { onPick() }
+    }
+
     @Composable private fun Offline(filter: String, settingsToggle: Boolean, seen: MutableList<String>) {
         val shared = remember { mutableStateOf(false) }
         val books by produceState(false) { value = true }
@@ -60,6 +68,25 @@ class OfflineShellSwapTest {
         seen += "$tab:$shown:${askTrustAgain.value}"
     }
 
+    @Test fun theWorkspaceTreeSwappedForTheOfflineShellKeepsItsOwnSlots() = composeTest {
+        var mode by mutableStateOf("workspace")
+        var filter by mutableStateOf("")
+        val seen = mutableListOf<String>()
+        setContent {
+            CompositionLocalProvider(LocalMarker provides 1) {
+                androidx.compose.runtime.key(mode) {
+                    if (mode == "workspace") Workspace() else Offline(filter, false, seen)
+                }
+            }
+        }
+        settle()
+        mode = "offline"
+        settle()
+        filter = "jazz"
+        settle()
+        assertEquals("0:JAZZ:false", seen.last())
+    }
+
     @Test fun theConnectingScreenSwappedForTheOfflineShellSurvivesRecomposition() = composeTest {
         var offline by mutableStateOf(false)
         var filter by mutableStateOf("")
@@ -67,7 +94,10 @@ class OfflineShellSwapTest {
         val seen = mutableListOf<String>()
         setContent {
             CompositionLocalProvider(LocalMarker provides 1) {
-                if (offline) Offline(filter, settings, seen) else Connecting()
+                // The modes in groups of their own, as AppShell keys them.
+                androidx.compose.runtime.key(offline) {
+                    if (offline) Offline(filter, settings, seen) else Connecting()
+                }
             }
         }
         settle()

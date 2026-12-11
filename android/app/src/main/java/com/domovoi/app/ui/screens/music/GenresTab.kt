@@ -50,6 +50,7 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.net.PagedState
+import com.domovoi.app.net.errorTitle
 import com.domovoi.app.net.Pager
 import com.domovoi.app.net.Paging
 import com.domovoi.app.net.decode
@@ -209,7 +210,7 @@ internal fun LazyListScope.genresTab(
     when {
         list.loading && rows.isEmpty() && !list.loaded -> item(key = "genres-loading") { LoadingState() }
         list.error != null && rows.isEmpty() -> item(key = "genres-error") {
-            ErrorState(list.error ?: "request failed", state.pager::retry)
+            ErrorState(list.error ?: "request failed", state.pager::retry, title = errorTitle(list.error))
         }
         rows.isEmpty() -> item(key = "genres-empty") {
             val q = ui.genreQ
@@ -508,7 +509,7 @@ internal fun GenreDrawer(
             when {
                 songs.loading && loaded.isEmpty() -> item(key = "genre-songs-loading") { LoadingState() }
                 songs.error != null && loaded.isEmpty() -> item(key = "genre-songs-error") {
-                    ErrorState(songs.error ?: "request failed", songsPager::retry)
+                    ErrorState(songs.error ?: "request failed", songsPager::retry, title = errorTitle(songs.error))
                 }
                 loaded.isEmpty() -> item(key = "genre-songs-empty") {
                     EmptyState("no songs", "nothing in the library for this choice")
