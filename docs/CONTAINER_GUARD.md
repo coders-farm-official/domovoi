@@ -425,8 +425,10 @@ Tampering:
   nothing claims: one carrying the compose project's label
   (`com.docker.compose.project=domovoi`) with a service the compose file
   doesn't have, or one named with the music player prefix that no room
-  owns. (A removed room's player left running on the right image is only
-  listed as unrecognized.)
+  owns and that carries this house's label (once the house knows its
+  Docker identity). (A removed room's player left running on the right
+  image, and an unlabelled container under the player or decoder prefix,
+  which is an older house's, are only listed as unrecognized.)
 * **T3 config** — one of Domovoi's containers running privileged, on the
   host's network or process namespace, or with the Docker socket or the
   host's whole filesystem mounted, when its declaration allows none of
