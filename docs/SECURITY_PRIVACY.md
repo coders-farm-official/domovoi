@@ -4519,8 +4519,17 @@ house over fast transfer. What protects each side:
   The photos move only over fast transfer, never over Tor.
 * **Who:** a linked adult or an admin shares and sends; children, shared
   screens and unlinked browsers never. With face recognition on, a photo
-  showing someone marked as a child waits for an admin's OK. A private album
-  is shared only by its owner. The receiving house's admin allows each new
+  showing someone marked as a child waits for an admin's OK, and so does a
+  photo the face check has not scanned yet (no face rows is not the same as
+  no faces). In a shared album such a photo is left out of the offer until
+  it has been scanned, then goes if no child shows. A picture sent as a file,
+  or inside a folder, goes through the same check; one the house does not
+  catalogue as a photo (in Documents or on a drive) cannot be checked, so it
+  waits for an admin's OK too. Adding photos to an album that is already
+  shared with a friend house needs the same right as sharing (the "Only
+  admins may share" setting, and the responsibility notice), and the record
+  names the person who added them. A private album is shared only by its
+  owner. The receiving house's admin allows each new
   sender once; then linked adults accept. Children can't accept.
 * **Passing on:** a received photo, a "From <friend>" album or an album
   that follows a friend's has no send control, and the server refuses a
@@ -4529,8 +4538,10 @@ house over fast transfer. What protects each side:
   is Domovoi not offering it, not a promise it can't happen: a person can
   "Make my own copy", and anyone can photograph a screen. Each send sheet
   says the friend can make their own copy of anything sent.
-* **Arriving:** core checks the share's index against the signed offer and
-  each finished file against the index, then decodes it only in a
+* **Arriving:** core checks the share's index against the signed offer
+  (and every item's size in it against the size in the offer that was
+  accepted: a different size, or an item the offer did not have, stops the
+  share) and each finished file against the index, then decodes it only in a
   decode-only container (no network, read-only, no capabilities, a memory
   cap, a time limit per photo, the 40-megapixel cap checked from the header
   before anything is decoded) in one of two fixed slots the container

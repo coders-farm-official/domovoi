@@ -159,6 +159,104 @@ async def leave(s: Any, space_id: bytes) -> None:
                     {"i": space_id})
 
 
+async def sync_space(s: Any, space_id: bytes, house: bytes, friend_id: str, album_id: int | None,
+                     sent_title: str | None, by: Any = None, only: set[int] | None = None) -> int:
+    """One shared album, kept in step (call under ``shares._LOCK``). New
+    photos are offered as ``by`` when given (the person who just added
+    ``only`` these ones: R8-SHARE-2), else as the person who first shared
+    the album."""
+    from domovoi.friend_houses import shares
+
+    changed = 0
+    if album_id is None:
+        await leave(s, space_id)  # the album was deleted here
+        return 1
+    name = (await s.execute(text("SELECT name FROM photo_albums WHERE id = :a"), {"a": album_id})).scalar()
+    if name and name != sent_title:
+        clock = await _next(s, space_id)
+        await _queue_ops(s, space_id, house, [sp.Op("title", clock, value=name[:80])])
+        await s.execute(text("UPDATE friend_houses_spaces SET their_title = :t WHERE id = :i"),
+                        {"t": name[:80], "i": space_id})
+        changed += 1
+    raw = set(await shares._album_item_ids(s, int(album_id)))
+    # A photo goes as its shown member (an edit, else a HEIC's JPEG copy): compare as that.
+    swap = {int(r[0]): int(r[1]) for r in await s.execute(text(
+        "SELECT id, paired_jpeg_id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) "
+        "AND paired_jpeg_id IS NOT NULL"), {"ids": sorted(raw)})}
+    in_album = {swap.get(i, i) for i in raw}
+    await s.execute(text(
+        "DELETE FROM friend_shared_album_skips WHERE space_id = :sp "
+        "AND NOT (item_id = ANY(CAST(:ids AS bigint[])))"), {"sp": space_id, "ids": sorted(raw | in_album)})
+    skipped = {int(r[0]) for r in await s.execute(text(
+        "SELECT item_id FROM friend_shared_album_skips WHERE space_id = :sp"), {"sp": space_id})}
+    sent = {int(r[0]): (bytes(r[1]), r[2]) for r in await s.execute(text(
+        "SELECT item_id, photo_id, state FROM friend_shared_photos WHERE direction = 'out' "
+        "AND space_id = :sp AND item_id IS NOT NULL"), {"sp": space_id})}
+    pending = {int(r[0]) for r in await s.execute(text(
+        "SELECT i.media_item_id FROM friend_share_items i JOIN friend_shares sh ON sh.id = i.share_id "
+        "WHERE sh.space_id = :sp AND sh.direction = 'out' AND sh.state = ANY(:live) "
+        "AND i.media_item_id IS NOT NULL"), {"sp": space_id, "live": list(shares.LIVE)})}
+    # A photo already sent whose shown member became an edit (or a copy)
+    # that someone wrote into Pictures: what the album sends doesn't change
+    # by a file appearing (R8-PHOTOS-3). The original stays sent and in
+    # place, and the new member waits for someone with the right to share to
+    # add it (the album add passes ``only``).
+    replaced = {int(r[0]): int(r[1]) for r in await s.execute(text(
+        "SELECT id, paired_jpeg_id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) "
+        "AND paired_jpeg_id IS NOT NULL"), {"ids": sorted(sent)})}
+    replaced = {o: n for o, n in replaced.items() if o not in in_album and n in in_album and n not in sent
+                and not (by is not None and only is not None and n in {swap.get(x, x) for x in only})}
+    held_back = set(replaced.values())
+    # Taken out of the album here (or the file deleted: the row's item
+    # went NULL): remove, final.
+    gone = [(iid, pid) for iid, (pid, st) in sent.items()
+            if iid not in in_album and iid not in replaced and st != "removed"]
+    orphans = [bytes(r[0]) for r in await s.execute(text(
+        "SELECT photo_id FROM friend_shared_photos WHERE direction = 'out' AND space_id = :sp "
+        "AND item_id IS NULL AND state <> 'removed'"), {"sp": space_id})]
+    if gone or orphans:
+        clock = await _next(s, space_id, len(gone) + len(orphans))
+        ops = [sp.Op("remove", clock + k + 1, pid) for k, (_i, pid) in enumerate(gone)]
+        ops += [sp.Op("remove", clock + len(gone) + k + 1, pid) for k, pid in enumerate(orphans)]
+        await _queue_ops(s, space_id, house, ops)
+        await s.execute(text(
+            "UPDATE friend_shared_photos SET state = 'removed', updated_at = now() WHERE direction = 'out' "
+            "AND space_id = :sp AND (item_id = ANY(CAST(:ids AS bigint[])) OR item_id IS NULL)"),
+            {"sp": space_id, "ids": [i for i, _ in gone]})
+        changed += 1
+    # Photos the person adding now named are looked at again, whatever an
+    # earlier pass or a restore skipped.
+    released = {swap.get(x, x) for x in only} if by is not None and only is not None else set()
+    fresh = sorted(in_album - set(sent) - pending - (skipped - released) - held_back)
+    if only is not None:
+        fresh = [i for i in fresh if i in {swap.get(x, x) for x in only}]
+    if fresh:
+        first_resize = (await s.execute(text(
+            "SELECT resize FROM friend_shares WHERE space_id = :sp AND direction = 'out' "
+            "ORDER BY created_at LIMIT 1"), {"sp": space_id})).scalar()
+        picked = await shares.pick(s, fresh, resize=first_resize is not False, defer_unscanned=True)
+        # What pick leaves out (received, a HEIC with no copy) is
+        # remembered, so it isn't looked at again every pass.
+        for gone_id in sorted(set(fresh) - set(picked.ids) - set(picked.waiting)):
+            await note_skip(s, space_id, gone_id, await _why_skipped(s, gone_id))
+        if picked.ids:
+            first = (await s.execute(text(
+                "SELECT person_id, person_name, resize FROM friend_shares WHERE space_id = :sp AND "
+                "direction = 'out' ORDER BY created_at LIMIT 1"), {"sp": space_id})).first()
+            actor = by or shares.Actor(person_id=first[0] if first else None,
+                                       name=first[1] if first else None,
+                                       admin=first is None or first[0] is None)
+            f, why = await shares.friend_ready(friend_id) if friend_id else (None, "gone")
+            if f is not None and why is None:
+                for chunk in shares._chunks(picked.ids):
+                    await shares._new_out_share(
+                        s, actor, f, chunk, children=[i for i in picked.children if i in chunk],
+                        resize=bool(first[2]) if first else True, space_id=space_id, left_out=0,
+                        album_name=name)
+                changed += 1
+    return changed
+
+
 async def sync_local() -> int:
     """Send what changed in this house's shared albums. Cheap while
     nothing is shared."""
@@ -174,77 +272,8 @@ async def sync_local() -> int:
             "UPDATE friend_shared_photos SET state = 'hidden', updated_at = now() "
             "WHERE direction = 'in' AND state = 'here' AND item_id IS NULL"))
     for space_id, house, friend_id, album_id, sent_title in spaces:
-        space_id, house = bytes(space_id), bytes(house)
         async with shares._LOCK, _db() as s:
-            if album_id is None:
-                await leave(s, space_id)  # the album was deleted here
-                changed += 1
-                continue
-            name = (await s.execute(text("SELECT name FROM photo_albums WHERE id = :a"), {"a": album_id})).scalar()
-            if name and name != sent_title:
-                clock = await _next(s, space_id)
-                await _queue_ops(s, space_id, house, [sp.Op("title", clock, value=name[:80])])
-                await s.execute(text("UPDATE friend_houses_spaces SET their_title = :t WHERE id = :i"),
-                                {"t": name[:80], "i": space_id})
-                changed += 1
-            raw = set(await shares._album_item_ids(s, int(album_id)))
-            # A photo goes as its shown member (an edit, else a HEIC's JPEG copy): compare as that.
-            swap = {int(r[0]): int(r[1]) for r in await s.execute(text(
-                "SELECT id, paired_jpeg_id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) "
-                "AND paired_jpeg_id IS NOT NULL"), {"ids": sorted(raw)})}
-            in_album = {swap.get(i, i) for i in raw}
-            await s.execute(text(
-                "DELETE FROM friend_shared_album_skips WHERE space_id = :sp "
-                "AND NOT (item_id = ANY(CAST(:ids AS bigint[])))"), {"sp": space_id, "ids": sorted(raw | in_album)})
-            skipped = {int(r[0]) for r in await s.execute(text(
-                "SELECT item_id FROM friend_shared_album_skips WHERE space_id = :sp"), {"sp": space_id})}
-            sent = {int(r[0]): (bytes(r[1]), r[2]) for r in await s.execute(text(
-                "SELECT item_id, photo_id, state FROM friend_shared_photos WHERE direction = 'out' "
-                "AND space_id = :sp AND item_id IS NOT NULL"), {"sp": space_id})}
-            pending = {int(r[0]) for r in await s.execute(text(
-                "SELECT i.media_item_id FROM friend_share_items i JOIN friend_shares sh ON sh.id = i.share_id "
-                "WHERE sh.space_id = :sp AND sh.direction = 'out' AND sh.state = ANY(:live) "
-                "AND i.media_item_id IS NOT NULL"), {"sp": space_id, "live": list(shares.LIVE)})}
-            # Taken out of the album here (or the file deleted: the row's item
-            # went NULL): remove, final.
-            gone = [(iid, pid) for iid, (pid, st) in sent.items() if iid not in in_album and st != "removed"]
-            orphans = [bytes(r[0]) for r in await s.execute(text(
-                "SELECT photo_id FROM friend_shared_photos WHERE direction = 'out' AND space_id = :sp "
-                "AND item_id IS NULL AND state <> 'removed'"), {"sp": space_id})]
-            if gone or orphans:
-                clock = await _next(s, space_id, len(gone) + len(orphans))
-                ops = [sp.Op("remove", clock + k + 1, pid) for k, (_i, pid) in enumerate(gone)]
-                ops += [sp.Op("remove", clock + len(gone) + k + 1, pid) for k, pid in enumerate(orphans)]
-                await _queue_ops(s, space_id, house, ops)
-                await s.execute(text(
-                    "UPDATE friend_shared_photos SET state = 'removed', updated_at = now() WHERE direction = 'out' "
-                    "AND space_id = :sp AND (item_id = ANY(CAST(:ids AS bigint[])) OR item_id IS NULL)"),
-                    {"sp": space_id, "ids": [i for i, _ in gone]})
-                changed += 1
-            fresh = sorted(in_album - set(sent) - pending - skipped)
-            if fresh:
-                first_resize = (await s.execute(text(
-                    "SELECT resize FROM friend_shares WHERE space_id = :sp AND direction = 'out' "
-                    "ORDER BY created_at LIMIT 1"), {"sp": space_id})).scalar()
-                picked = await shares.pick(s, fresh, resize=first_resize is not False)
-                # What pick leaves out (received, a HEIC with no copy) is
-                # remembered, so it isn't looked at again every pass.
-                for gone_id in sorted(set(fresh) - set(picked.ids)):
-                    await note_skip(s, space_id, gone_id, await _why_skipped(s, gone_id))
-                if picked.ids:
-                    first = (await s.execute(text(
-                        "SELECT person_id, person_name, resize FROM friend_shares WHERE space_id = :sp AND "
-                        "direction = 'out' ORDER BY created_at LIMIT 1"), {"sp": space_id})).first()
-                    actor = shares.Actor(person_id=first[0] if first else None,
-                                         name=first[1] if first else None, admin=first is None or first[0] is None)
-                    f, why = await shares.friend_ready(friend_id) if friend_id else (None, "gone")
-                    if f is not None and why is None:
-                        for chunk in shares._chunks(picked.ids):
-                            await shares._new_out_share(
-                                s, actor, f, chunk, children=[i for i in picked.children if i in chunk],
-                                resize=bool(first[2]) if first else True, space_id=space_id, left_out=0,
-                                album_name=name)
-                        changed += 1
+            changed += await sync_space(s, bytes(space_id), bytes(house), friend_id, album_id, sent_title)
     return changed
 
 
@@ -332,7 +361,12 @@ async def on_batch(friend: Any, batch: sp.Batch) -> bool:
             if state == "invited" and op.op != "leave":
                 # Nobody here accepted it: keep only what shows the invite,
                 # and only so many (a list's offer is capped the same way).
-                if op.op not in ("share", "title") or stored >= MAX_INVITED_OPS:
+                # A remove is kept only for a photo of one of this house's
+                # offers for the album (it may not be taken in), so a photo
+                # taken out before the invite is answered never arrives.
+                if stored >= MAX_INVITED_OPS or not (
+                        op.op in ("share", "title")
+                        or (op.op == "remove" and await _offered_here(s, batch.space_id, op.item_uid))):
                     continue
             if not sp.clock_allowed(int(clock), op.lamport):
                 continue
@@ -385,6 +419,14 @@ async def _prune_ops(s: Any, space_id: bytes) -> None:
         "ORDER BY lamport DESC, id DESC LIMIT :k)"), {"s": space_id, "k": OPS_KEPT})
 
 
+async def _offered_here(s: Any, space_id: bytes, photo_id: bytes) -> bool:
+    """Whether a pending offer here for this album lists that photo id."""
+    return (await s.execute(text(
+        "SELECT 1 FROM friend_share_items i JOIN friend_shares sh ON sh.id = i.share_id "
+        "WHERE sh.direction = 'in' AND sh.space_id = :sp AND i.photo_id = :p LIMIT 1"),
+        {"sp": space_id, "p": photo_id})).first() is not None
+
+
 async def _remove_received(s: Any, space_id: bytes, friend: Any, photo_id: bytes, album_id: int | None) -> None:
     """A photo taken out at the source: it leaves the copy here, final. Its
     file goes too, unless someone here hearted it or put it in another
@@ -400,7 +442,7 @@ async def _remove_received(s: Any, space_id: bytes, friend: Any, photo_id: bytes
             "SELECT 1 FROM friend_houses_space_ops WHERE space_id = :sp AND direction = 'in' "
             "AND author = :a AND op = 'add' AND item_uid = :p LIMIT 1"),
             {"sp": space_id, "a": friend.house_key, "p": photo_id})).first()
-        if announced is None:
+        if announced is None and not await _offered_here(s, space_id, photo_id):
             return
         kept = (await s.execute(text(
             "SELECT count(*) FROM friend_shared_photos WHERE direction = 'in' AND space_id = :sp"),

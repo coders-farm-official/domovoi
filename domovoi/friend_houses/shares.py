@@ -39,7 +39,7 @@ import os
 import secrets
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -303,16 +303,21 @@ class Picked:
     ids: list[int]           # media_items to send (the shown member: edit, else JPEG copy)
     received: int            # left out: came from a friend
     heic: int                # left out: a HEIC without its JPEG copy
-    children: list[int]      # of ids: shows someone marked as a child (faces on)
+    children: list[int]      # of ids: held for an admin (faces on): shows a child, or can't be checked
     too_big: int = 0         # left out: full size, over what a friend's house takes
+    unchecked: list[int] = field(default_factory=list)  # of children: not scanned for faces (R8-SHARE-3)
+    waiting: list[int] = field(default_factory=list)    # left out for now: not scanned yet (album sync)
 
 
-async def pick(s: Any, item_ids: list[int], *, resize: bool = True) -> Picked:
+async def pick(s: Any, item_ids: list[int], *, resize: bool = True, defer_unscanned: bool = False) -> Picked:
     """The photos that may go, and what is left out and why. At full size
     (``resize`` off) a photo over what a friend's house can take (its
     decoder's 64 MiB) is left out here, with the sentence, rather than
     prepared and refused there (Testing 2026-12-07); preparing checks the
-    rebuilt file again."""
+    rebuilt file again. With faces on, a photo the face stage hasn't scanned
+    is not sent as if it were checked: it is held for an admin's OK like a
+    photo of a child, or with ``defer_unscanned`` (an album's sync) left out
+    for now and picked up after the scan (R8-SHARE-3)."""
     from domovoi.friend_houses import photo_decoder
 
     rows = (await s.execute(text(
@@ -364,9 +369,19 @@ async def pick(s: Any, item_ids: list[int], *, resize: bool = True) -> Picked:
     children: list[int] = []
     from domovoi.media_understanding import faces, switches
 
+    unchecked: list[int] = []
+    waiting: list[int] = []
     if out and (await switches.read(s))["faces"]:
-        children = await faces.items_showing_children(s, out)
-    return Picked(out, received, heic, children, too_big)
+        state = await faces.hold_states(s, out)
+        waiting = [i for i in out if state.get(i) == "waiting"]
+        cannot = [i for i in out if state.get(i) == "cannot"]
+        if defer_unscanned:
+            out = [i for i in out if i not in set(waiting)]
+        else:
+            cannot, waiting = cannot + waiting, []
+        unchecked = cannot
+        children = [i for i in out if state.get(i) in ("child", "cannot", "waiting")]
+    return Picked(out, received, heic, children, too_big, unchecked, waiting)
 
 
 async def _in_received_folder(s: Any, item_id: int) -> bool:
@@ -418,6 +433,19 @@ async def _album_for(s: Any, actor: Actor, album_id: int) -> dict[str, Any]:
     return a
 
 
+def _unchecked_line(p: Picked) -> str | None:
+    lines = []
+    if p.unchecked:
+        n = len(p.unchecked)
+        lines.append(f"{pp.count(n, 'photo hasn', 'photos haven')}'t been checked for faces. "
+                     f"An adult here checks {'it' if n == 1 else 'them'} before {'it goes' if n == 1 else 'they go'}.")
+    if p.waiting:
+        n = len(p.waiting)
+        lines.append(f"{pp.count(n, 'photo hasn', 'photos haven')}'t been checked for faces yet. "
+                     f"{'It goes' if n == 1 else 'They go'} once checked.")
+    return " ".join(lines) or None
+
+
 async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[int] | None = None,
                   friend_id: str | None = None, resize: bool = True) -> dict[str, Any]:
     """What the share sheet shows before anything is sent: counts, what is
@@ -431,7 +459,7 @@ async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[i
             ids = await _album_item_ids(s, album_id)
         else:
             ids = list(item_ids or [])
-        p = await pick(s, ids, resize=resize)
+        p = await pick(s, ids, resize=resize, defer_unscanned=album_id is not None)
         faces = await _faces_on(s)
         sizes = (await s.execute(text(
             "SELECT coalesce(sum(size_bytes), 0) FROM media_items WHERE id = ANY(CAST(:ids AS bigint[]))"),
@@ -442,14 +470,19 @@ async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[i
         f, _why = await friend_ready(friend_id)
         name = f.name if f is not None else name
     est_small = len(p.ids) * 1_500_000
+    shows_child = [i for i in p.children if i not in set(p.unchecked)]
     return {
         "count": len(p.ids), "left_out": left_out_lines(p), "received": p.received, "heic": p.heic,
         "too_big": p.too_big,
-        "children": len(p.children),
-        "children_line": (f"{pp.count(len(p.children), 'photo shows', 'photos show')} someone marked as a "
-                          f"child. An adult here checks {'it' if len(p.children) == 1 else 'them'} before "
-                          f"{'it goes' if len(p.children) == 1 else 'they go'}." if faces and p.children else
+        "children": len(shows_child),
+        "children_line": (f"{pp.count(len(shows_child), 'photo shows', 'photos show')} someone marked as a "
+                          f"child. An adult here checks {'it' if len(shows_child) == 1 else 'them'} before "
+                          f"{'it goes' if len(shows_child) == 1 else 'they go'}." if faces and shows_child else
                           None if faces else "Check for photos of children before you send: Domovoi can't tell."),
+        # Photos the face check hasn't looked at (R8-SHARE-3): held for an
+        # adult, or in an album, sent once they are checked.
+        "unchecked": len(p.unchecked) + len(p.waiting),
+        "unchecked_line": _unchecked_line(p) if faces else None,
         "estimate_bytes": {"smaller": min(int(sizes or 0), est_small), "full": int(sizes or 0)},
         "what_leaves": "Only the pictures and the date each was taken go. Locations, camera details, names "
                        "and file names stay here.",
@@ -598,7 +631,7 @@ async def share_album(actor: Actor, album_id: int, friend_id: str, *, resize: bo
             raise ShareError(f"This album is already shared with {f.name}.", 409)
         if resize is None:
             resize = (await read_settings(s))["resize_default"]
-        p = await pick(s, await _album_item_ids(s, album_id), resize=bool(resize))
+        p = await pick(s, await _album_item_ids(s, album_id), resize=bool(resize), defer_unscanned=True)
         if not p.ids and p.received:
             raise ShareError(pp.received_left_out(p.received), 409, RECEIVED_ITEM)
         if not p.ids and p.too_big:
@@ -614,6 +647,34 @@ async def share_album(actor: Actor, album_id: int, friend_id: str, *, resize: bo
     kick()
     return {"space_id": space_id.hex(), "shares": [x.hex() for x in shares], "count": len(p.ids),
             "left_out": left_out_lines(p), "checking": len(p.children)}
+
+
+async def add_to_album(actor: Actor, album_id: int, ids: list[int], *, accept_notice_now: bool = False) -> int:
+    """Photos added to an album that is shared with a friend house go to
+    that house, so the person adding needs the same right as sharing
+    (FRIEND-SHARES section 6; R8-SHARE-2): "Only admins may share" applies,
+    the responsibility notice is asked for, and the photos are offered here,
+    as this person, so the record names who added them. Returns how many
+    were added."""
+    from domovoi.friend_houses import shared_albums
+    from domovoi.media_understanding import organize as org
+
+    async with _LOCK, _db() as s:
+        spaces = (await s.execute(text(
+            "SELECT id, house_key, friend_id, their_title FROM friend_houses_spaces "
+            "WHERE local_album_id = :a AND kind = 'album' AND origin = 'us' AND state = 'active'"),
+            {"a": album_id})).all()
+        for fid_ in sorted({r[2] for r in spaces if r[2]}):
+            await _gate_send(s, actor, fid_, accept_notice_now=accept_notice_now)
+        added = await org.add_items(s, album_id, ids)
+        # Also when nothing was added: an edit already in the album, held
+        # back from the friend, goes when someone with the right adds it.
+        for sid, house, fid_, title in spaces:
+            await shared_albums.sync_space(s, bytes(sid), bytes(house), fid_, album_id, title,
+                                           by=actor, only=set(ids))
+    if spaces:
+        kick()
+    return added
 
 
 async def stop_album_share(actor: Actor, album_id: int, friend_id: str) -> dict[str, Any]:

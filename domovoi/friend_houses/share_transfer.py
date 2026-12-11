@@ -159,6 +159,66 @@ def purpose_of(name: str) -> dw.Purpose:
     return dw.Purpose.FILES if name == "files" else dw.Purpose.PHOTOS
 
 
+async def withdrawn_items(s: Any, sid: bytes) -> list[int]:
+    """The items of an album share that must not go: their row at this house
+    says "removed", or they are no longer in the album (R8F-FHCORE-2a). The
+    helper serves every staged file of a share (its index covers all of
+    them), so one withdrawn item means the share doesn't start."""
+    sh = (await s.execute(text("SELECT space_id FROM friend_shares WHERE id = :i"), {"i": sid})).first()
+    if sh is None:
+        return []
+    space_id = bytes(sh[0]) if sh[0] else None
+    rows = (await s.execute(text(
+        "SELECT i.idx, i.media_item_id, EXISTS (SELECT 1 FROM friend_shared_photos fp WHERE fp.direction = 'out' "
+        "AND fp.state = 'removed' AND fp.photo_id = i.photo_id AND fp.space_id IS NOT DISTINCT FROM :sp) "
+        "FROM friend_share_items i WHERE i.share_id = :i ORDER BY i.idx"), {"i": sid, "sp": space_id})).all()
+    if space_id is None:
+        return [int(r[0]) for r in rows if r[2]]
+    album = (await s.execute(text(
+        "SELECT local_album_id, state FROM friend_houses_spaces WHERE id = :i"), {"i": space_id})).first()
+    in_album: set[int] = set()
+    if album is not None and album[0] is not None and album[1] == "active":
+        in_album = {int(r[0]) for r in await s.execute(text(
+            "SELECT coalesce(m.paired_jpeg_id, m.id) FROM photo_album_items ai JOIN media_items m "
+            "ON m.id = ai.item_id WHERE ai.album_id = :a"), {"a": album[0]})}
+    return [int(r[0]) for r in rows if r[2] or (r[1] is not None and int(r[1]) not in in_album)]
+
+
+async def withdraw(sid: bytes, gone: list[int]) -> None:
+    """A photo was taken out of the album before the friend's house had it:
+    this offer ends (its signed list can't change), the photos taken out
+    are told to the friend as removed, and the rest go again as a new offer
+    on the next album pass."""
+    from domovoi.friend_houses import shared_albums
+    from domovoi.friend_houses import spaces as sp
+
+    shares = _shares()
+    async with shares._LOCK, _db() as s:
+        row = (await s.execute(text("SELECT house_key, space_id FROM friend_shares WHERE id = :i"), {"i": sid})).first()
+        if row is None:
+            return
+        house, space_id = bytes(row[0]), bytes(row[1]) if row[1] else None
+        if await shares._end(s, sid, "cancelled", reason="cancelled", by="a photo was taken out"):
+            await shares._queue_state(s, sid, house, "cancelled", int(dw.Reason.CANCELLED))
+        if space_id is not None:
+            ids = [bytes(r[0]) for r in await s.execute(text(
+                "SELECT i.photo_id FROM friend_share_items i JOIN friend_shared_photos fp ON fp.photo_id = i.photo_id "
+                "AND fp.direction = 'out' AND fp.space_id = :sp AND fp.state <> 'removed' "
+                "WHERE i.share_id = :i AND i.idx = ANY(CAST(:g AS int[]))"), {"i": sid, "sp": space_id, "g": gone})]
+            if ids:
+                clock = await shared_albums._next(s, space_id, len(ids))
+                await shared_albums._queue_ops(s, space_id, house,
+                                               [sp.Op("remove", clock + k + 1, pid) for k, pid in enumerate(ids)])
+                await s.execute(text(
+                    "UPDATE friend_shared_photos SET state = 'removed', updated_at = now() WHERE direction = 'out' "
+                    "AND space_id = :sp AND photo_id = ANY(CAST(:p AS bytea[]))"), {"sp": space_id, "p": ids})
+            # What stays in the album was never delivered: forgotten, so the
+            # next pass offers it again as a fresh share.
+            await s.execute(text("DELETE FROM friend_shared_photos WHERE direction = 'out' AND share_id = :i "
+                                 "AND state <> 'removed'"), {"i": sid})
+    log.info("Friend Houses: a share was withdrawn: a photo was taken out before it was received")
+
+
 async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
     from domovoi.friend_houses import direct as dr
     from domovoi.friend_houses import direct_service as ds
@@ -177,6 +237,11 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
         if any(not x["name"] or not (shares._outbox() / x["name"]).is_file() for x in files):
             await shares._set_state(sid, "failed", reason="damaged")
             return
+        async with _db() as s:
+            gone = await withdrawn_items(s, sid)
+        if gone:
+            await withdraw(sid, gone)
+            return
         house = await ds.load_settings()
         used = await ds.usage_today(friend_id)
         if dr.daily_out_reason(size=min(total, dr.GB), house_out_today=used["house_out"], house=house):
@@ -184,7 +249,15 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
             return
 
         async def work(h: Any, live: Any) -> dict[str, int]:
+            # Again, now the link is up: nothing taken out meanwhile is served.
+            async with _db() as s:
+                gone_now = await withdrawn_items(s, sid)
+            if gone_now:
+                await withdraw(sid, gone_now)
+                raise ds.ShareStopped(dw.Reason.CANCELLED)
             await shares._set_state(sid, "moving")
+            if live.cancelled is not None:
+                raise ds.ShareStopped(live.cancelled)      # told to stop since the link connected
             cap = house.limit("mbit")
             out = await h.call("send-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
                                share=sid.hex(), files=files, **({"mbit": int(cap)} if cap else {}))
@@ -256,8 +329,12 @@ async def _in_shares(friend_id: str, purpose: str = "photos") -> list[dict[str, 
                 {"i": sid})]
             have = {int(r[0]): bytes(r[1]) for r in await s.execute(text(
                 "SELECT idx, bitmap FROM friend_share_have WHERE share_id = :i"), {"i": sid})}
+            # What the accepted offer said each item weighs: the only sizes
+            # this house will take (R8-SHARE-1).
+            sizes = {int(r[0]): int(r[1] or 0) for r in await s.execute(text(
+                "SELECT idx, size_bytes FROM friend_share_items WHERE share_id = :i"), {"i": sid})}
             out.append({"id": bytes(sid), "hashlist": bytes(hl), "count": int(count), "skip": skip, "have": have,
-                        "left": max(0, int(total) - int(done))})
+                        "left": max(0, int(total) - int(done)), "sizes": sizes})
         return out
 
 
@@ -281,6 +358,20 @@ async def expects(friend_id: str, purpose: str = "photos") -> dw.Reason | None:
                                      "updated_at = now() WHERE id = :i"), {"i": w["id"]})
         return dw.Reason.DAILY_LIMIT
     return None
+
+
+def _item_ceiling(waiting: list[dict[str, Any]], general: int) -> int:
+    """The helper takes one ceiling per call, so it gets the biggest size any
+    accepted offer here declares (never more than the general limit). The
+    exact per-item check is made where the index arrives (R8-SHARE-1)."""
+    biggest = max((z for w in waiting for z in w["sizes"].values()), default=1)
+    return max(1, min(general, biggest))
+
+
+def index_matches_offer(sizes: dict[int, int], index: list[tuple[int, bytes]]) -> bool:
+    """Every item's size in the friend's index is exactly the size the
+    accepted offer declared for it (and no item is missing or extra)."""
+    return len(sizes) == len(index) and all(sizes.get(i) == size for i, (size, _d) in enumerate(index))
 
 
 async def receive(h: Any, live: Any) -> dict[str, Any]:
@@ -317,18 +408,23 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
     for w in waiting:
         _IN[w["id"].hex()] = {"friend_id": f.id, "hashlist": w["hashlist"], "count": w["count"],
                               "have": {i: bytearray(b) for i, b in w["have"].items()}, "index": None,
-                              "dirty": set(), "flushed": time.monotonic(), "bytes": 0, "room": room,
+                              "sizes": w["sizes"], "dirty": set(), "flushed": time.monotonic(), "bytes": 0, "room": room,
                               "attempt": live.attempt.attempt_id, **meta[w["id"].hex()]}
     try:
-        out = await h.call(
-            "receive-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
-            # A photo is at most what the decode-only container takes; a
-            # file at most this house's one-file limit (the helper's cap).
-            max_item_bytes=(photo_decoder.MAX_INPUT if purpose == "photos" else
-                            min(FILE_ITEM_MAX, (house.limit("file_gb") or 1) * dr.GB)),
-            shares=[{"share": w["id"].hex(), "hashlist": w["hashlist"].hex(), "count": w["count"], "skip": w["skip"],
-                     "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
-                    for w in waiting])
+        if live.cancelled is not None:
+            # Told to stop since the link connected: no long call. The code
+            # below puts the shares back to waiting, as for any stop.
+            out = {"ev": "cancelled", "reason": dw.REASON_CODES.get(live.cancelled)}
+        else:
+            out = await h.call(
+                "receive-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
+                # A photo is at most what the decode-only container takes; a
+                # file at most this house's one-file limit (the helper's cap).
+                max_item_bytes=_item_ceiling(waiting, photo_decoder.MAX_INPUT if purpose == "photos" else
+                                             min(FILE_ITEM_MAX, (house.limit("file_gb") or 1) * dr.GB)),
+                shares=[{"share": w["id"].hex(), "hashlist": w["hashlist"].hex(), "count": w["count"], "skip": w["skip"],
+                         "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
+                        for w in waiting])
     finally:
         paused: set[bytes] = set()
         for w in waiting:
@@ -394,7 +490,12 @@ def on_helper_event(msg: dict[str, Any]) -> None:
             return _stop_damaged(sid, ctx)
         if len(raw) != 40 * ctx["count"] or hashlib.sha256(raw).digest() != ctx["hashlist"]:
             return _stop_damaged(sid, ctx)
-        ctx["index"] = [(int(e["size"]), bytes.fromhex(str(e["digest"]))) for e in entries]
+        index = [(int(e["size"]), bytes.fromhex(str(e["digest"]))) for e in entries]
+        # The offer's sizes are what was accepted, what the limits and the
+        # disk check were made on: the index may not say anything else.
+        if not index_matches_offer(ctx.get("sizes") or {}, index):
+            return _stop_damaged(sid, ctx)
+        ctx["index"] = index
         return None
     item, chunk = msg.get("item"), msg.get("chunk")
     if not isinstance(item, int) or not 0 <= item < ctx["count"]:

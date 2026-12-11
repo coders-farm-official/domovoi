@@ -409,11 +409,29 @@ async def add_to_album(album_id: int, request: Request, body: dict[str, Any] = B
             raise HTTPException(status_code=403, detail=CHANGE_NEEDS_PERSON)
         if await org.video_ids(s, ids):
             raise HTTPException(status_code=422, detail=ONLY_PHOTOS_ALBUM)
+        if a.get("shared_with"):
+            shared = True
+        else:
+            shared = False
+            try:
+                added = await org.add_items(s, album_id, ids)
+            except org.AlbumGone:
+                raise HTTPException(status_code=404, detail=NOT_FOUND) from None
+            a = await org.album(s, v, album_id) or {}
+    if shared:
+        # Photos added to an album shared with a friend house go to that
+        # house: the person needs the right to share (R8-SHARE-2).
+        from domovoi.friend_houses import shares
+
         try:
-            added = await org.add_items(s, album_id, ids)
+            added = await shares.add_to_album(await shares.actor_from_request(request), album_id, ids,
+                                              accept_notice_now=body.get("accept_notice") is True)
+        except shares.ShareError as e:
+            raise HTTPException(status_code=e.code, detail=str(e)) from None
         except org.AlbumGone:
             raise HTTPException(status_code=404, detail=NOT_FOUND) from None
-        a = await org.album(s, v, album_id) or {}
+        async with session_scope() as s:
+            a = await org.album(s, v, album_id) or {}
     return {"added": added, "album": _public(a)}
 
 

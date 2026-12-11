@@ -284,7 +284,24 @@ async def test_a_private_album_is_shared_only_by_its_owner(fh) -> None:
     assert a["shared_with"] == ["The Smiths"]
 
 
-async def test_photos_of_children_wait_for_an_admin(fh) -> None:
+async def _scanned(*item_ids: int, state: str = "done") -> None:
+    """The face stage's own row: what "scanned" means (R8-SHARE-3)."""
+    async with session_scope() as s:
+        for i in item_ids:
+            await s.execute(text(
+                "INSERT INTO media_item_stages (item_id, analyser, state) VALUES (:i, 'faces', :st) "
+                "ON CONFLICT (item_id, analyser) DO UPDATE SET state = :st"), {"i": i, "st": state})
+
+
+@pytest.fixture
+def models_ready(monkeypatch):
+    from domovoi.media_understanding import face_models
+
+    monkeypatch.setattr(face_models, "ready", lambda: True)
+
+
+async def test_photos_of_children_wait_for_an_admin(fh, models_ready) -> None:
+    await _scanned(fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"])
     async with session_scope() as s:
         await switches.write(s, {**switches.DEFAULTS, "enabled": True, "faces": True})
         await s.execute(text(
@@ -590,6 +607,7 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     good = hashlib.sha256(sw.index_bytes(entries)).digest()
     sid = secrets.token_bytes(16).hex()
     st._IN[sid] = {"friend_id": "fthem", "hashlist": good, "count": 2, "have": {}, "index": None,
+                   "sizes": {0: entries[0][0], 1: entries[1][0]},
                    "dirty": set(), "flushed": 1e18, "bytes": 0, "room": entries[1][0]}
     try:
         st.on_helper_event({"ev": "share-index", "share": sid,
@@ -612,6 +630,7 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     await _deliver(fh, env)
     bad = offer.share_id.hex()
     st._IN[bad] = {"friend_id": "fthem", "hashlist": offer.hashlist, "count": 1, "have": {}, "index": None,
+                   "sizes": {0: offer.items[0].size},
                    "dirty": set(), "flushed": 1e18, "bytes": 0, "room": 10 ** 12}
     try:
         st.on_helper_event({"ev": "share-index", "share": bad, "index": [{"size": 1, "digest": "00" * 32}]})
@@ -620,6 +639,448 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     finally:
         st._IN.pop(bad, None)
     assert (await _q("SELECT state, reason FROM friend_shares WHERE id = :i", i=offer.share_id))[0] == ("failed", "damaged")
+
+
+async def _index_try(fh, declared: list[int], sent: list[int], *, accepted: int | None = None):
+    """An accepted offer declaring ``declared`` sizes, then a friend's index
+    saying ``sent`` (signed to hash right: only the sizes differ from the
+    offer). Returns the live ctx and the share's state."""
+    import asyncio
+    import hashlib
+
+    datas = [_jpeg(color=(i, 9, 9)) for i in range(len(sent))]
+    digests = [pp.hashlist_digest(d) for d in datas]
+    entries = list(zip(sent, digests))
+    items = tuple(sw.Item(f"2025-07-04 10{i:02d}.jpg", "image/jpeg", declared[i], "none", secrets.token_bytes(16),
+                          1751624100, 0) for i in range(len(declared)))
+    offer = sw.Offer(secrets.token_bytes(16), "photos", b"\x07" * 16, "Ana", items, sum(declared),
+                     hashlib.sha256(sw.index_bytes(entries)).digest(), "", sw.NO_ID, True)
+    env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key, body=sw.encode_offer(offer),
+                    epoch=b"\x09" * 8, seq=1, sent_at=int(time.time()))
+    await _deliver(fh, env)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    sizes = {w["id"]: w for w in await st._in_shares("fthem")}[offer.share_id]["sizes"]
+    assert sizes == dict(enumerate(declared))
+    sid = offer.share_id.hex()
+    st._IN[sid] = {"friend_id": "fthem", "hashlist": offer.hashlist, "count": len(sent), "have": {}, "index": None,
+                   "sizes": sizes, "dirty": set(), "flushed": 1e18, "bytes": 0, "room": 10 ** 12}
+    try:
+        st.on_helper_event({"ev": "share-index", "share": sid,
+                            "index": [{"size": n, "digest": d.hex()} for n, d in entries]})
+        ctx = dict(st._IN[sid])
+        await asyncio.gather(*list(st._LANDING))
+    finally:
+        st._IN.pop(sid, None)
+    state = (await _q("SELECT state, reason FROM friend_shares WHERE id = :i", i=offer.share_id))[0]
+    return ctx, state, offer
+
+
+async def test_r8_share_1_an_index_bigger_than_the_offer_is_refused(fh) -> None:
+    ctx, state, _o = await _index_try(fh, [1000], [10_000_000])
+    assert ctx["stopped"] and ctx["index"] is None
+    assert tuple(state) == ("failed", "damaged")
+
+
+async def test_r8_share_1_an_index_smaller_than_the_offer_is_refused(fh) -> None:
+    ctx, state, _o = await _index_try(fh, [1000, 2000], [1000, 5])
+    assert ctx["stopped"] and ctx["index"] is None
+    assert tuple(state) == ("failed", "damaged")
+
+
+async def test_r8_share_1_an_index_of_the_offered_sizes_is_taken(fh) -> None:
+    ctx, state, _o = await _index_try(fh, [1000, 2000], [1000, 2000])
+    assert not ctx.get("stopped") and [n for n, _d in ctx["index"]] == [1000, 2000]
+    assert state[0] != "failed"
+
+
+def test_r8_share_1_an_item_the_offer_doesnt_have_is_refused() -> None:
+    d = b"\x00" * 32
+    assert st.index_matches_offer({0: 5, 1: 6}, [(5, d), (6, d)])
+    assert not st.index_matches_offer({0: 5}, [(5, d), (6, d)])          # an extra item
+    assert not st.index_matches_offer({0: 5, 1: 6}, [(5, d)])            # a missing one
+    assert not st.index_matches_offer({0: 5, 2: 6}, [(5, d), (6, d)])    # not the offered position
+    assert not st.index_matches_offer({}, [(5, d)])
+
+
+def test_r8_share_1_the_helper_gets_no_more_than_the_biggest_accepted_size() -> None:
+    waiting = [{"sizes": {0: 700, 1: 4000}}, {"sizes": {0: 900}}]
+    assert st._item_ceiling(waiting, 10 ** 9) == 4000
+    assert st._item_ceiling(waiting, 3000) == 3000       # never over the general limit
+    assert st._item_ceiling([{"sizes": {}}], 10 ** 9) == 1
+
+
+# ─── adding to an album that is shared (R8-SHARE-2) ──────────────────────
+
+
+async def _shared_album(fh) -> int:
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [fh.ids["trip/a.jpg"]])
+    await shares.share_album(fh.admin, aid, "fthem")
+    return aid
+
+
+async def _out_shares_for(item_id: int):
+    return await _q("SELECT sh.person_name, sh.person_id FROM friend_shares sh JOIN friend_share_items i "
+                    "ON i.share_id = sh.id WHERE sh.direction = 'out' AND i.media_item_id = :i", i=item_id)
+
+
+async def test_r8_share_2_only_admins_on_a_non_admin_cant_add_to_a_shared_album(fh) -> None:
+    aid = await _shared_album(fh)
+    await shares.write_settings({"who_may_share": "admins"})
+    b = fh.ids["trip/b.jpg"]
+    with pytest.raises(shares.ShareError) as e:
+        await shares.add_to_album(fh.adult, aid, [b], accept_notice_now=True)
+    assert e.value.code == 403 and "can't share photos" in str(e.value)
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b) == []
+    assert await _out_shares_for(b) == []
+    # An admin can, and the record is theirs.
+    assert await shares.add_to_album(fh.admin, aid, [b]) == 1
+    assert [tuple(r) for r in await _out_shares_for(b)] == [("admin", None)]
+
+
+async def test_r8_share_2_with_the_setting_off_an_adult_adds_and_is_named(fh) -> None:
+    aid = await _shared_album(fh)
+    b = fh.ids["trip/b.jpg"]
+    # The responsibility notice is asked for first, like a share.
+    with pytest.raises(shares.ShareError) as e:
+        await shares.add_to_album(fh.adult, aid, [b])
+    assert e.value.reason == "notice"
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b) == []
+    assert await shares.add_to_album(fh.adult, aid, [b], accept_notice_now=True) == 1
+    assert [tuple(r) for r in await _out_shares_for(b)] == [("Sam", fh.adult.person_id)]
+    # The first sharer isn't named for it, and the sync doesn't offer it twice.
+    from domovoi.friend_houses import shared_albums as sa
+    await sa.sync_local()
+    assert len(await _out_shares_for(b)) == 1
+
+
+async def test_r8_share_2_a_child_is_still_refused_and_the_web_gate_says_so(fh) -> None:
+    aid = await _shared_album(fh)
+    async with session_scope() as s:
+        a = await org.album(s, org.Viewer(person_id=fh.kid.person_id, child=True), aid)
+    assert a["can_change_items"] is False
+    with pytest.raises(shares.ShareError) as e:
+        await shares.add_to_album(fh.kid, aid, [fh.ids["trip/b.jpg"]], accept_notice_now=True)
+    assert e.value.code == 403
+
+
+async def test_r8_share_2_the_albums_add_route_goes_through_the_share_check(fh, monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    from web.backend.api import photos_organize as po
+
+    aid = await _shared_album(fh)
+    await shares.write_settings({"who_may_share": "admins"})
+    who = {"v": org.Viewer(person_id=fh.adult.person_id), "a": fh.adult}
+
+    async def viewer(request, s):
+        return who["v"]
+
+    async def actor(request):
+        return who["a"]
+
+    monkeypatch.setattr(po, "viewer", viewer)
+    monkeypatch.setattr(shares, "actor_from_request", actor)
+    b, c = fh.ids["trip/b.jpg"], fh.ids["trip/c.jpg"]
+    with pytest.raises(HTTPException) as e:
+        await po.add_to_album(aid, None, {"item_ids": [b]})
+    assert e.value.status_code == 403 and "can't share" in e.value.detail
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b) == []
+    who.update(v=org.Viewer(admin=True), a=fh.admin)
+    out = await po.add_to_album(aid, None, {"item_ids": [b]})
+    assert out["added"] == 1 and out["album"]["count"] == 2
+    # Setting off: the notice comes first (409), then the add with it accepted.
+    await shares.write_settings({"who_may_share": "people"})
+    who.update(v=org.Viewer(person_id=fh.adult.person_id), a=fh.adult)
+    with pytest.raises(HTTPException) as e:
+        await po.add_to_album(aid, None, {"item_ids": [c]})
+    assert e.value.status_code == 409 and "responsible" in e.value.detail
+    out = await po.add_to_album(aid, None, {"item_ids": [c], "accept_notice": True})
+    assert out["added"] == 1
+    assert [tuple(r) for r in await _out_shares_for(c)] == [("Sam", fh.adult.person_id)]
+
+
+# ─── photos not scanned yet are not sent as if checked (R8-SHARE-3) ──────
+
+
+async def _faces_switch(on: bool = True) -> None:
+    async with session_scope() as s:
+        await switches.write(s, {**switches.DEFAULTS, "enabled": True, "faces": on})
+
+
+async def test_r8_share_3_a_photo_not_scanned_yet_is_held_for_an_admin(fh, models_ready) -> None:
+    await _faces_switch()
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    await _scanned(a)                       # b has no face rows only because it wasn't scanned
+    out = await shares.send_photos(fh.admin, "fthem", [a, b])
+    assert out["checking"] == 1
+    sid = bytes.fromhex(out["id"])
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=sid))[0][0] == "checking"
+    held = await _q("SELECT media_item_id FROM friend_share_items WHERE share_id = :i AND state = 'held'", i=sid)
+    assert [r[0] for r in held] == [b]
+    pre = await shares.preview(fh.admin, item_ids=[a, b])
+    assert pre["unchecked"] == 1 and "hasn't been checked for faces" in pre["unchecked_line"]
+    assert pre["children"] == 0
+
+
+async def test_r8_share_3_a_scanned_photo_with_a_child_is_held_and_one_without_goes(fh, models_ready) -> None:
+    await _faces_switch()
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    await _scanned(a, b)
+    async with session_scope() as s:
+        await s.execute(text(
+            "INSERT INTO media_faces (item_id, box, embedding, model, person_id) VALUES (:i, '{0,0,1,1}', '\\x00', "
+            "'m', :p)"), {"i": b, "p": fh.kid.person_id})
+    clear = await shares.send_photos(fh.admin, "fthem", [a])
+    assert clear["checking"] == 0
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=bytes.fromhex(clear["id"])))[0][0] == "offered"
+    held = await shares.send_photos(fh.admin, "fthem", [b])
+    assert held["checking"] == 1
+    pre = await shares.preview(fh.admin, item_ids=[b])
+    assert pre["children"] == 1 and pre["unchecked"] == 0
+
+
+async def test_r8_share_3_a_photo_the_scan_gave_up_on_or_cant_run_for_is_held(fh, models_ready, monkeypatch) -> None:
+    from domovoi.media_understanding import face_models
+
+    await _faces_switch()
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    await _scanned(a, state="skipped")
+    assert (await shares.send_photos(fh.admin, "fthem", [a]))["checking"] == 1
+    monkeypatch.setattr(face_models, "ready", lambda: False)        # nothing can be scanned at all
+    assert (await shares.send_photos(fh.admin, "fthem", [b]))["checking"] == 1
+
+
+async def test_r8_share_3_faces_off_nothing_is_held(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]])
+    assert out["checking"] == 0
+    pre = await shares.preview(fh.admin, item_ids=[fh.ids["trip/c.jpg"]])
+    assert pre["unchecked"] == 0 and pre["unchecked_line"] is None
+
+
+async def test_r8_share_3_album_sync_waits_for_the_scan_then_offers(fh, models_ready) -> None:
+    await _faces_switch()
+    a, b, c = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"], fh.ids["trip/c.jpg"]
+    await _scanned(a)
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")
+    async with session_scope() as s:
+        await org.add_items(s, aid, [b, c])
+    await _scanned(c)
+    from domovoi.friend_houses import shared_albums as sa
+    await sa.sync_local()
+    # c was scanned and clear: offered. b wasn't scanned: not offered, and not given up on.
+    assert len(await _out_shares_for(c)) == 1 and await _out_shares_for(b) == []
+    assert await _q("SELECT 1 FROM friend_shared_album_skips WHERE item_id = :i", i=b) == []
+    await sa.sync_local()
+    assert await _out_shares_for(b) == []
+    await _scanned(b)
+    await sa.sync_local()
+    assert len(await _out_shares_for(b)) == 1
+
+
+# ─── a photo taken out before the friend has it never reaches them (R8F-FHCORE-2a) ──
+
+
+async def test_r8f_the_sender_doesnt_serve_a_photo_taken_out_of_the_album(fh, monkeypatch) -> None:
+    import asyncio
+
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a, b])
+    await shares.share_album(fh.admin, aid, "fthem")
+    sid = (await _q("SELECT id FROM friend_shares WHERE direction = 'out'"))[0][0]
+    outbox, _in = shares.ensure_staging()
+    rows = await _q("SELECT idx FROM friend_share_items WHERE share_id = :i ORDER BY idx", i=sid)
+    for (idx,) in rows:
+        name = f"{bytes(sid).hex()}-{idx}.jpg"
+        (outbox / name).write_bytes(b"x" * 10)
+        await _q("UPDATE friend_share_items SET staged = :n, size_bytes = 10 WHERE share_id = :i AND idx = :x",
+                 n=name, i=sid, x=idx)
+    await _q("UPDATE friend_share_items SET photo_id = decode(md5(random()::text), 'hex') WHERE share_id = :i", i=sid)
+    async with session_scope() as s:
+        await shared_albums.note_photo_ids(s, bytes(sid))
+    # The photo is taken out here; the album pass hasn't run yet.
+    await _q("DELETE FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b)
+    called = []
+
+    async def run_initiator(f, purpose, total, work):
+        called.append(1)
+        return {"ok": True}
+
+    async def friend(**_k):
+        return SimpleNamespace(id="fthem", name="The Smiths")
+
+    async def usage(_f):
+        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+
+    with monkeypatch.context() as m:
+        m.setattr(ds, "friend", friend)
+        m.setattr(ds, "usage_today", usage)
+        m.setattr(ds, "run_initiator", run_initiator)
+        await asyncio.wait_for(st._run_out(bytes(sid), "fthem"), 10)
+    assert called == []                      # nothing was sent, not even the rest
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=sid))[0][0] == "cancelled"
+    state = {r[0]: r[1] for r in await _q("SELECT item_id, state FROM friend_shared_photos WHERE direction = 'out'")}
+    assert state == {b: "removed"}           # the other was forgotten: the next pass offers it again
+    from domovoi.friend_houses import shared_albums as sa
+    await sa.sync_local()
+    assert len(await _out_shares_for(a)) == 2 and len(await _out_shares_for(b)) == 1   # a again; b only the old one
+    live = await _q("SELECT count(*) FROM friend_shares sh JOIN friend_share_items i ON i.share_id = sh.id "
+                    "WHERE sh.direction = 'out' AND sh.state <> 'cancelled' AND i.media_item_id = :b", b=b)
+    assert live[0][0] == 0
+
+
+async def test_r8f_a_remove_for_an_offered_photo_is_kept_while_invited_and_it_never_lands(fh) -> None:
+    space_id, offer, datas, items = await _album_share(fh, photos=2)
+    friend = await _friend_row()
+    await shared_albums.on_batch(friend, sp.Batch(space_id, sp.KIND_ALBUM, (
+        sp.Op("remove", 2, items[0][0]), sp.Op("remove", 3, secrets.token_bytes(16)))))
+    rows = await _q("SELECT photo_id, state FROM friend_shared_photos WHERE space_id = :s AND direction = 'in'",
+                    s=space_id)
+    assert [(bytes(r[0]), r[1]) for r in rows] == [(items[0][0], "removed")]   # the unoffered id is dropped
+    assert await _ops_in(space_id) == 2                                      # the share and the kept remove
+    got = await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    await _land(fh, offer, datas)
+    arrived = await _q("SELECT photo_id FROM friend_shared_photos WHERE space_id = :s AND direction = 'in' "
+                       "AND state = 'here'", s=space_id)
+    assert [bytes(r[0]) for r in arrived] == [items[1][0]]
+    assert got["album_id"]
+
+
+# ─── an upload can't change what a shared album sends (R8-PHOTOS-3) ──────
+
+
+async def _write_edit_for(fh, rel: str = "trip/a-edited.jpg") -> int:
+    from domovoi.media_understanding import catalog
+
+    (fh.lib.root / rel).write_bytes(_jpeg(color=(1, 2, 3)))
+    await _sync(fh.lib)
+    async with session_scope() as s:
+        await catalog.pair_photos(s, fh.lib.id)
+    return int((await _q("SELECT id FROM media_items WHERE rel_path = :r", r=rel))[0][0])
+
+
+async def test_r8_photos_3_an_edit_uploaded_for_a_shared_photo_isnt_offered_or_swapped(fh) -> None:
+    from domovoi.friend_houses import shared_albums as sa
+
+    a = fh.ids["trip/a.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")
+    sid = (await _q("SELECT id FROM friend_shares WHERE direction = 'out'"))[0][0]
+    await _q("UPDATE friend_share_items SET photo_id = decode(md5(random()::text), 'hex') WHERE share_id = :i", i=sid)
+    async with session_scope() as s:
+        await shared_albums.note_photo_ids(s, bytes(sid))
+        await shares._end(s, bytes(sid), "done", reason=None, by=None)      # the friend has the original
+    edit = await _write_edit_for(fh)
+    assert (await _q("SELECT paired_jpeg_id FROM media_items WHERE id = :i", i=a))[0][0] == edit   # Photos shows the edit
+    await sa.sync_local()
+    assert await _out_shares_for(edit) == []                                  # the edit isn't offered...
+    assert (await _q("SELECT state FROM friend_shared_photos WHERE direction = 'out' AND item_id = :i", i=a))[0][0] \
+        != "removed"                                                          # ...and the original isn't taken back
+    await sa.sync_local()
+    assert await _out_shares_for(edit) == []
+    # Someone with the right to share adds it on purpose: now it goes, under their name.
+    await shares.add_to_album(fh.adult, aid, [edit], accept_notice_now=True)
+    assert [tuple(r) for r in await _out_shares_for(edit)] == [("Sam", fh.adult.person_id)]
+
+
+async def test_r8_photos_3_an_album_shared_with_nobody_pairs_as_before(fh) -> None:
+    a = fh.ids["trip/a.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Mine", False)
+        await org.add_items(s, aid, [a])
+    edit = await _write_edit_for(fh)
+    members = {r[0] for r in await _q("SELECT item_id FROM photo_album_items WHERE album_id = :a", a=aid)}
+    assert members == {edit}
+
+
+async def test_r8_photos_3_a_restored_parked_photo_isnt_offered_until_someone_adds_it(fh) -> None:
+    from datetime import datetime, timezone
+
+    from domovoi.friend_houses import shared_albums as sa
+
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")
+    size = (fh.lib.root / "trip/b.jpg").stat().st_size
+    async with session_scope() as s:
+        await s.execute(text(
+            "INSERT INTO photo_parked (library_id, rel_path, size_bytes, album_id, added_at) "
+            "VALUES ('core:pictures', 'trip/b.jpg', :z, :a, :t)"),
+            {"z": size, "a": aid, "t": datetime.now(timezone.utc)})
+        n = await org.relink_parked(s, fh.lib, {"trip/b.jpg": (size, 0.0, "image")}, complete=False)
+    assert n == 1
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b)
+    await sa.sync_local()
+    assert await _out_shares_for(b) == []                      # a restore isn't a share
+    await shares.add_to_album(fh.adult, aid, [b], accept_notice_now=True)
+    assert [tuple(r) for r in await _out_shares_for(b)] == [("Sam", fh.adult.person_id)]
+
+
+async def test_r8_a_share_cancelled_after_connect_makes_no_long_helper_call(fh, monkeypatch) -> None:
+    import asyncio
+
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    outbox, _in = shares.ensure_staging()
+    name = f"{sid.hex()}-0.jpg"
+    (outbox / name).write_bytes(b"x" * 10)
+    await _q("UPDATE friend_share_items SET staged = :n, size_bytes = 10 WHERE share_id = :i", n=name, i=sid)
+    calls = []
+
+    class H:
+        async def call(self, op, **kw):
+            calls.append(op)
+            return {}
+
+    live = SimpleNamespace(cancelled=dw.Reason.CANCELLED, attempt=SimpleNamespace(attempt_id=b"\x01" * 16))
+
+    async def run_initiator(f, purpose, total, work):
+        try:
+            await work(H(), live)
+        except ds.ShareStopped as e:
+            return {"ok": False, "reason": dw.REASON_CODES[e.reason]}
+        return {"ok": True}
+
+    async def friend(**_k):
+        return SimpleNamespace(id="fthem", name="The Smiths")
+
+    async def usage(_f):
+        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+
+    monkeypatch.setattr(ds, "friend", friend)
+    monkeypatch.setattr(ds, "usage_today", usage)
+    monkeypatch.setattr(ds, "run_initiator", run_initiator)
+    await asyncio.wait_for(st._run_out(sid, "fthem"), 10)
+    assert calls == []
+
+
+async def test_r8_a_receive_cancelled_after_connect_makes_no_long_call_and_keeps_the_share_waiting(fh) -> None:
+    space_id, offer, datas, items = await _album_share(fh, photos=1)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    calls = []
+
+    class H:
+        async def call(self, op, **kw):
+            calls.append(op)
+            return {}
+
+    live = SimpleNamespace(cancelled=dw.Reason.CANCELLED, friend=SimpleNamespace(id="fthem", name="The Smiths"),
+                           attempt=SimpleNamespace(purpose=dw.Purpose.PHOTOS, attempt_id=b"\x01" * 16))
+    with pytest.raises(ds.ShareStopped):
+        await st.receive(H(), live)
+    assert calls == []
+    assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=offer.share_id))[0][0] == "waiting"
+    assert st._IN == {}
 
 
 # ─── events, the unread count, the data-cap line ─────────────────────────
