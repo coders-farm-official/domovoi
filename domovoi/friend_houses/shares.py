@@ -1946,6 +1946,11 @@ async def stop_for_gone_friends() -> int:
         for (sid,) in rows:
             await _end(s, bytes(sid), "cancelled", reason="cancelled", by=FRIENDSHIP_ENDED)
             _stop_transfer(bytes(sid))
+        # The cancel notices just queued, like any offer still queued, go to
+        # no house that is not a friend now (R8-FHCORE-3: a re-friend starts clean).
+        await s.execute(text(
+            "DELETE FROM friend_share_envelopes e WHERE e.state = 'queued' AND NOT EXISTS ("
+            "SELECT 1 FROM friend_houses_friends f WHERE f.house_key = e.house_key AND f.state = 'active')"))
         # The face data of what they sent goes with the friendship (owner
         # question 17, guardrail d); the photos themselves stay (question 9).
         from domovoi.media_understanding import faces

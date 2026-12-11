@@ -99,7 +99,8 @@ async def insert_friend(s: AsyncSession, *, id: str, house_key: bytes, session_k
 async def delete_friend(s: AsyncSession, friend_id: str) -> bool:
     """Remove a friend (unfriend or block). What was still waiting to go to
     that house never goes, even if it is friended again later: queued
-    messages are marked not delivered, lists shared with it stop being
+    messages are marked not delivered, queued share envelopes are dropped,
+    lists shared with it stop being
     shared (both copies stay as ordinary lists), and a list it offered that
     was not accepted is dropped."""
     row = (await s.execute(text(
@@ -116,6 +117,9 @@ async def delete_friend(s: AsyncSession, friend_id: str) -> bool:
         "DELETE FROM friend_houses_space_ops o USING friend_houses_spaces sp "
         "WHERE sp.id = o.space_id AND sp.house_key = :h AND o.direction = 'out' "
         "AND o.state = 'queued'"), {"h": house})
+    # Queued share offers and replies for it never go either (R8-FHCORE-3).
+    await s.execute(text(
+        "DELETE FROM friend_share_envelopes WHERE house_key = :h AND state = 'queued'"), {"h": house})
     await s.execute(text(
         "UPDATE friend_houses_spaces SET state = 'left', local_list_id = NULL "
         "WHERE house_key = :h AND state = 'active'"), {"h": house})

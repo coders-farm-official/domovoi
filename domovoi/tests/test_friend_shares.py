@@ -529,6 +529,17 @@ async def test_offers_expire_and_an_ended_friendship_stops_shares(fh) -> None:
     assert (await _q("SELECT state FROM friend_shares WHERE id = :i", i=bytes.fromhex(out["id"])))[0][0] == "cancelled"
 
 
+async def test_r8_removing_the_friend_drops_its_queued_share_envelopes(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/c.jpg"]])
+    await shares.prepare_pending()
+    sid = bytes.fromhex(out["id"])
+    queued = "SELECT count(*) FROM friend_share_envelopes WHERE share_id = :i AND state = 'queued'"
+    assert (await _q(queued, i=sid))[0][0] >= 1
+    async with session_scope() as s:
+        await store.delete_friend(s, "fthem")
+    assert (await _q(queued, i=sid))[0][0] == 0
+
+
 async def test_declining_keeps_nothing_and_tells_them(fh) -> None:
     env, offer = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
     await _deliver(fh, env)
