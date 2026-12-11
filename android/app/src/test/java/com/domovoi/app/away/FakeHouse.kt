@@ -45,7 +45,7 @@ class FakeHouse(
     init {
         // The JVM has no libdomovoi_tor.so: sessions in these tests make their
         // ML-KEM key pairs with Bouncy Castle (TestKem).
-        if (HybridKem.backend !is TestKem) HybridKem.backend = TestKem()
+        if (HybridKem.backend !is TestKem) HybridKem.useBackendForTests(TestKem())
         thread(isDaemon = true, name = "fake-house") {
             while (!server.isClosed) {
                 val s = runCatching { server.accept() }.getOrNull() ?: break

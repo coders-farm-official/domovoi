@@ -1,5 +1,6 @@
 package com.domovoi.app.away
 
+import com.domovoi.app.BuildConfig
 import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -111,9 +112,25 @@ object HybridKem {
         }
     }
 
-    /** What the connection uses: the native library. Only a test replaces it. */
     @Volatile
-    internal var backend: KemBackend = Native
+    private var testBackend: KemBackend? = null
+
+    /** What the connection uses: the native library. Only a test can change
+     *  that, through [useBackendForTests], and the setter refuses outside a
+     *  debuggable build that has the test classes (a JVM test run, or the
+     *  emulator check). In a release build `BuildConfig.DEBUG` is a
+     *  constant false, so the swap and its check are removed and this is
+     *  the native backend, always. AwayTestHooksScanTest pins that. */
+    internal val backend: KemBackend get() = testBackend ?: Native
+
+    /** Test code only. Null puts the native library back. */
+    internal fun useBackendForTests(b: KemBackend?) {
+        check(BuildConfig.DEBUG && testClassesPresent()) { "a test ML-KEM backend is for debuggable test runs only" }
+        testBackend = b
+    }
+
+    private fun testClassesPresent(): Boolean =
+        try { Class.forName("com.domovoi.app.away.TestKem"); true } catch (e: ClassNotFoundException) { false }
 }
 
 /** The keys [HybridCombiner.combine] makes, by direction. [kI2r] carries

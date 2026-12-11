@@ -76,7 +76,7 @@ object HybridKemEmulatorMain {
                 if (m.kind == AwayWire.REQ) c.send(AwayWire.RESP, m.req, "{\"threads\":[]}")
             }
         }.use { house ->
-            HybridKem.backend = native // FakeHouse installed the JVM one for sessions; this run uses the real one
+            HybridKem.useBackendForTests(native) // FakeHouse installed the JVM one for sessions; this run uses the real one
             check(HybridKem.backend === native, "backend")
             val e = AwayEnrolment(
                 torPrivate = Base64.getEncoder().encodeToString(Curve25519.newPrivate()),
