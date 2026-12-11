@@ -458,6 +458,16 @@ async def relink_parked(s: Any, lib: Any, new: dict[str, tuple[int, float, str]]
                     r = await s.execute(text(
                         "INSERT INTO photo_album_items (album_id, item_id, added_at) VALUES (:a, :i, :t) "
                         "ON CONFLICT DO NOTHING"), {"a": c["album_id"], "i": item_id, "t": c["added_at"]})
+                    if r.rowcount:
+                        # Back in an album shared with a friend house: the
+                        # album's sync passes it over. It goes only when
+                        # someone who may share adds it through the album
+                        # (R8F: a restore is not a share).
+                        await s.execute(text(
+                            "INSERT INTO friend_shared_album_skips (space_id, item_id, why) "
+                            "SELECT sp.id, :i, 'refused' FROM friend_houses_spaces sp WHERE sp.local_album_id = :a "
+                            "AND sp.kind = 'album' AND sp.origin = 'us' AND sp.state = 'active' "
+                            "ON CONFLICT DO NOTHING"), {"a": c["album_id"], "i": item_id})
                 else:
                     r = await s.execute(text(
                         "INSERT INTO photo_favorites (person_id, item_id, added_at) VALUES (:p, :i, :t) "

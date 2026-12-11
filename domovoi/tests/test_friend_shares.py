@@ -1001,6 +1001,31 @@ async def test_r8_photos_3_an_album_shared_with_nobody_pairs_as_before(fh) -> No
     assert members == {edit}
 
 
+async def test_r8_photos_3_a_restored_parked_photo_isnt_offered_until_someone_adds_it(fh) -> None:
+    from datetime import datetime, timezone
+
+    from domovoi.friend_houses import shared_albums as sa
+
+    a, b = fh.ids["trip/a.jpg"], fh.ids["trip/b.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")
+    size = (fh.lib.root / "trip/b.jpg").stat().st_size
+    async with session_scope() as s:
+        await s.execute(text(
+            "INSERT INTO photo_parked (library_id, rel_path, size_bytes, album_id, added_at) "
+            "VALUES ('core:pictures', 'trip/b.jpg', :z, :a, :t)"),
+            {"z": size, "a": aid, "t": datetime.now(timezone.utc)})
+        n = await org.relink_parked(s, fh.lib, {"trip/b.jpg": (size, 0.0, "image")}, complete=False)
+    assert n == 1
+    assert await _q("SELECT 1 FROM photo_album_items WHERE album_id = :a AND item_id = :i", a=aid, i=b)
+    await sa.sync_local()
+    assert await _out_shares_for(b) == []                      # a restore isn't a share
+    await shares.add_to_album(fh.adult, aid, [b], accept_notice_now=True)
+    assert [tuple(r) for r in await _out_shares_for(b)] == [("Sam", fh.adult.person_id)]
+
+
 # ─── events, the unread count, the data-cap line ─────────────────────────
 
 

@@ -224,7 +224,10 @@ async def sync_space(s: Any, space_id: bytes, house: bytes, friend_id: str, albu
             "AND space_id = :sp AND (item_id = ANY(CAST(:ids AS bigint[])) OR item_id IS NULL)"),
             {"sp": space_id, "ids": [i for i, _ in gone]})
         changed += 1
-    fresh = sorted(in_album - set(sent) - pending - skipped - held_back)
+    # Photos the person adding now named are looked at again, whatever an
+    # earlier pass or a restore skipped.
+    released = {swap.get(x, x) for x in only} if by is not None and only is not None else set()
+    fresh = sorted(in_album - set(sent) - pending - (skipped - released) - held_back)
     if only is not None:
         fresh = [i for i in fresh if i in {swap.get(x, x) for x in only}]
     if fresh:
