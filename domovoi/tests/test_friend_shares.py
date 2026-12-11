@@ -952,6 +952,55 @@ async def test_r8f_a_remove_for_an_offered_photo_is_kept_while_invited_and_it_ne
     assert got["album_id"]
 
 
+# ─── an upload can't change what a shared album sends (R8-PHOTOS-3) ──────
+
+
+async def _write_edit_for(fh, rel: str = "trip/a-edited.jpg") -> int:
+    from domovoi.media_understanding import catalog
+
+    (fh.lib.root / rel).write_bytes(_jpeg(color=(1, 2, 3)))
+    await _sync(fh.lib)
+    async with session_scope() as s:
+        await catalog.pair_photos(s, fh.lib.id)
+    return int((await _q("SELECT id FROM media_items WHERE rel_path = :r", r=rel))[0][0])
+
+
+async def test_r8_photos_3_an_edit_uploaded_for_a_shared_photo_isnt_offered_or_swapped(fh) -> None:
+    from domovoi.friend_houses import shared_albums as sa
+
+    a = fh.ids["trip/a.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Ours", False)
+        await org.add_items(s, aid, [a])
+    await shares.share_album(fh.admin, aid, "fthem")
+    sid = (await _q("SELECT id FROM friend_shares WHERE direction = 'out'"))[0][0]
+    await _q("UPDATE friend_share_items SET photo_id = decode(md5(random()::text), 'hex') WHERE share_id = :i", i=sid)
+    async with session_scope() as s:
+        await shared_albums.note_photo_ids(s, bytes(sid))
+        await shares._end(s, bytes(sid), "done", reason=None, by=None)      # the friend has the original
+    edit = await _write_edit_for(fh)
+    assert (await _q("SELECT paired_jpeg_id FROM media_items WHERE id = :i", i=a))[0][0] == edit   # Photos shows the edit
+    await sa.sync_local()
+    assert await _out_shares_for(edit) == []                                  # the edit isn't offered...
+    assert (await _q("SELECT state FROM friend_shared_photos WHERE direction = 'out' AND item_id = :i", i=a))[0][0] \
+        != "removed"                                                          # ...and the original isn't taken back
+    await sa.sync_local()
+    assert await _out_shares_for(edit) == []
+    # Someone with the right to share adds it on purpose: now it goes, under their name.
+    await shares.add_to_album(fh.adult, aid, [edit], accept_notice_now=True)
+    assert [tuple(r) for r in await _out_shares_for(edit)] == [("Sam", fh.adult.person_id)]
+
+
+async def test_r8_photos_3_an_album_shared_with_nobody_pairs_as_before(fh) -> None:
+    a = fh.ids["trip/a.jpg"]
+    async with session_scope() as s:
+        aid = await org.create_album(s, org.Viewer(admin=True), "Mine", False)
+        await org.add_items(s, aid, [a])
+    edit = await _write_edit_for(fh)
+    members = {r[0] for r in await _q("SELECT item_id FROM photo_album_items WHERE album_id = :a", a=aid)}
+    assert members == {edit}
+
+
 # ─── events, the unread count, the data-cap line ─────────────────────────
 
 

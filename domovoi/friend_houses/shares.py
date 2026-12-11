@@ -667,11 +667,12 @@ async def add_to_album(actor: Actor, album_id: int, ids: list[int], *, accept_no
         for fid_ in sorted({r[2] for r in spaces if r[2]}):
             await _gate_send(s, actor, fid_, accept_notice_now=accept_notice_now)
         added = await org.add_items(s, album_id, ids)
-        if added:
-            for sid, house, fid_, title in spaces:
-                await shared_albums.sync_space(s, bytes(sid), bytes(house), fid_, album_id, title,
-                                               by=actor, only=set(ids))
-    if spaces and added:
+        # Also when nothing was added: an edit already in the album, held
+        # back from the friend, goes when someone with the right adds it.
+        for sid, house, fid_, title in spaces:
+            await shared_albums.sync_space(s, bytes(sid), bytes(house), fid_, album_id, title,
+                                           by=actor, only=set(ids))
+    if spaces:
         kick()
     return added
 

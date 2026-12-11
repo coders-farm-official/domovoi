@@ -196,9 +196,21 @@ async def sync_space(s: Any, space_id: bytes, house: bytes, friend_id: str, albu
         "SELECT i.media_item_id FROM friend_share_items i JOIN friend_shares sh ON sh.id = i.share_id "
         "WHERE sh.space_id = :sp AND sh.direction = 'out' AND sh.state = ANY(:live) "
         "AND i.media_item_id IS NOT NULL"), {"sp": space_id, "live": list(shares.LIVE)})}
+    # A photo already sent whose shown member became an edit (or a copy)
+    # that someone wrote into Pictures: what the album sends doesn't change
+    # by a file appearing (R8-PHOTOS-3). The original stays sent and in
+    # place, and the new member waits for someone with the right to share to
+    # add it (the album add passes ``only``).
+    replaced = {int(r[0]): int(r[1]) for r in await s.execute(text(
+        "SELECT id, paired_jpeg_id FROM media_items WHERE id = ANY(CAST(:ids AS bigint[])) "
+        "AND paired_jpeg_id IS NOT NULL"), {"ids": sorted(sent)})}
+    replaced = {o: n for o, n in replaced.items() if o not in in_album and n in in_album and n not in sent
+                and not (by is not None and only is not None and n in {swap.get(x, x) for x in only})}
+    held_back = set(replaced.values())
     # Taken out of the album here (or the file deleted: the row's item
     # went NULL): remove, final.
-    gone = [(iid, pid) for iid, (pid, st) in sent.items() if iid not in in_album and st != "removed"]
+    gone = [(iid, pid) for iid, (pid, st) in sent.items()
+            if iid not in in_album and iid not in replaced and st != "removed"]
     orphans = [bytes(r[0]) for r in await s.execute(text(
         "SELECT photo_id FROM friend_shared_photos WHERE direction = 'out' AND space_id = :sp "
         "AND item_id IS NULL AND state <> 'removed'"), {"sp": space_id})]
@@ -212,7 +224,7 @@ async def sync_space(s: Any, space_id: bytes, house: bytes, friend_id: str, albu
             "AND space_id = :sp AND (item_id = ANY(CAST(:ids AS bigint[])) OR item_id IS NULL)"),
             {"sp": space_id, "ids": [i for i, _ in gone]})
         changed += 1
-    fresh = sorted(in_album - set(sent) - pending - skipped)
+    fresh = sorted(in_album - set(sent) - pending - skipped - held_back)
     if only is not None:
         fresh = [i for i in fresh if i in {swap.get(x, x) for x in only}]
     if fresh:

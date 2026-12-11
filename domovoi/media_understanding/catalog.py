@@ -705,8 +705,11 @@ async def carry_marks(s: Any, library_id: str) -> None:
     with :func:`faces.carry_to_shown` (matched later with the faces found
     on the shown file). Friend-share marks stay with the file whose bytes
     they are about: a received mark stays on the received file, and what
-    was sent to a friend stays on the file that was sent (an album shared
-    with a friend then sends the edit, as the album's photo changed)."""
+    was sent to a friend stays on the file that was sent. An album shared
+    with a friend does NOT send an edit that appears: the original stays
+    sent until someone who may share adds the edit (shared_albums.sync_space,
+    R8-PHOTOS-3). Album memberships still move, not copy: a copy would keep
+    the hidden original in the album and break taking the edit out of it."""
     from domovoi.media_understanding import faces
 
     hidden = "m.library_id = :l AND m.kind = 'image' AND m.paired_jpeg_id IS NOT NULL"
