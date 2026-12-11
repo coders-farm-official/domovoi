@@ -106,8 +106,16 @@ DENY_NAMES: frozenset[str] = frozenset(
 # Names that START like a secret: SSH private keys under their default
 # names (``id_rsa``, ``id_ed25519_sk``, and their ``.pub`` halves with
 # them) and every dotenv variant (``.env.local``, ``.env.production``).
+#
+# A house backup (R8-BACKUP-1): ``domovoi-backup-<stamp>.tar`` / ``.tar.enc``
+# and the hidden ``.domovoi-backup-<stamp>...partial`` files made while one is
+# written (house_backup/jobs.py ``_NAME_PREFIX``). It holds the admin password
+# hash and the house's private keys, and a drive left plugged into the server
+# is a Files library every paired device can read, so these names are never
+# listed, served, zipped, uploaded or moved in any folder.
 DENY_PREFIXES: tuple[str, ...] = (
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".env.",
+    "domovoi-backup-", ".domovoi-backup-",
 )
 DENY_SUFFIXES: frozenset[str] = frozenset(
     {".env", ".key", ".pem", ".crt", ".p12", ".pfx", ".kdbx", ".gpg", ".ovpn"}

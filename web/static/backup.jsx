@@ -92,6 +92,11 @@ const BackupPlaces = ({ places, folder, setFolder, idPrefix }) => {
           </span>
         </label>
       ))}
+      {idPrefix === 'bk-make' && (
+        <div style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
+          A drive left plugged into the server shows up in Files for the household; backup files on it are hidden from Files.
+        </div>
+      )}
       <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
         <span>{(places || []).length ? 'or another folder (its full path on the Domovoi server)' : 'folder (its full path on the Domovoi server)'}</span>
         <input className="input mono" value={known ? '' : folder} placeholder="/media/alex/BACKUP"
