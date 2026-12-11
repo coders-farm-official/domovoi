@@ -358,6 +358,12 @@ Removing a friend tells their house: it shows "<your house> removed you as a fri
 too (if their house is off, it's told when it comes back, for up to a week; a house older than 1.6.0
 isn't told). Messages, photos and files that already arrived stay in both houses. Blocking tells
 them nothing.
+**Close friends** *(admin picks)*: the house keeps an eye on up to 8 close friends, checking them every
+10 minutes so they show **Online** when their house is up. Press **Make close friend** on a friend's
+card (or **Not a close friend** to free the place). Other friends show **Last seen** from the last
+time you heard from them; opening their card checks once. They can still message and share as before.
+A house can have at most 150 friends (counting requests sent and friend files not used yet), because
+each friend's key is listed in the house's private Tor address and Tor limits that list.
 To send one a message, say "message" and its name with the message, like
 "message the Smiths dinner's at six" (or "tell the Smiths …" when AI
 features are on): Domovoi reads it back and sends it when you say yes. It says "Sent" once

@@ -124,6 +124,19 @@ lands.
   a friend" and drops the friendship too (told when it comes back if it's
   off, for up to a week; houses before 1.6.0 aren't told). What already
   arrived stays in both houses. Blocking tells them nothing.
+* **Close friends, and at most 150 friends:** a house keeps an eye on up to
+  8 close friends: they're checked every 10 minutes and show "Online".
+  Other friends aren't checked; they show "Last seen" from the last time
+  you really heard from them, and opening one's card checks it then. Every
+  friend can still message, share and send as before. An admin picks the
+  close friends on the Friend Houses page ("Make close friend"); on
+  upgrade a house with more than 8 friends keeps the 8 it heard from most
+  recently, and says so once. A house can have at most 150 friends
+  (counting requests and friend files not used yet): past that, adding one
+  says "This house has reached 150 friends, the most Domovoi supports.
+  Remove a friend to add another.", and a house asking to be friends is
+  told the same. A house that already has more keeps them all. Why 150:
+  see SECURITY_PRIVACY, Friend Houses.
 * **Photos with friend houses:** share an album with a friend house and
   their copy follows yours (one way), or send a few selected photos. Each
   photo is rebuilt from its pixels with only the date taken: no location,

@@ -4448,11 +4448,31 @@ it is kept. Unblocking only lifts the refusal: the house is not a friend
 again until it asks with a new friend file and an admin accepts.
 
 **Presence.** Friends show as "Online" when this house has heard from them
-in the last 15 minutes (a message, a list change, or a check it makes every
-10 minutes on friends it hasn't heard from), and otherwise "Last seen" with
-a time. It says only that the other house is running and reachable, never
-who is home. The check is the same kind of call a message makes, so a
-friend learns no more than it already could by sending one.
+in the last 15 minutes, and otherwise "Last seen" with a time. It says only
+that the other house is running and reachable, never who is home. Since
+1.6.0 the house checks only its **close friends** (up to 8, picked by an
+admin): every 10 minutes for any it hasn't heard from. Other friends are
+never checked on a timer; the house connects to one only to send something,
+to tell it a new address, or once when someone opens its card (at most once
+every 10 minutes). So fewer friends learn when this house is on, and its
+Tor connection does far less work. When the house starts it tells only its
+close friends it's back (and friends it has something waiting for), four at
+a time. A check is the same kind of call a message makes, so a friend
+learns no more than it already could by sending one.
+
+**At most 150 friends.** The house's friends-only Tor address admits only
+friends: each friend's key is listed, encrypted, in the address's published
+descriptor, and Tor limits a descriptor's size. By the Tor onion-service
+spec's arithmetic (a padded list of per-friend entries inside a layer padded
+to 10 KB) about 350 fit with Tor's default 3 introduction points, fewer with
+more; past the limit the descriptor stops publishing and no friend can reach
+the house at all. Domovoi stops well short of that: at most 150 friends,
+counting requests sent and friend files not used yet. Adding one more is
+refused with "This house has reached 150 friends, the most Domovoi supports.
+Remove a friend to add another.", and a house asking to be friends is told
+the house is full. A house that already has more keeps every friend and
+can't add another until it's below 150. A test keeps the friends' address
+at Tor's default introduction points, since more would lower the limit.
 
 **By voice.** "Any messages?" says how many are new and from which friend
 houses, never the text. "Read my messages" reads them aloud (five at a

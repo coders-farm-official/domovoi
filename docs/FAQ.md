@@ -386,6 +386,27 @@ checked until it's unpacked, so Files marks it "locked, can't be checked";
 Extract asks for its password. Who may zip and unzip is who may upload in
 that library.
 
+## Why does a friend show "Last seen" when their house is on?
+
+Since 1.6.0 a house keeps an eye on up to 8 **close friends**: it checks
+them every 10 minutes, so they show **Online** when their house is up.
+Other friends aren't checked on a timer, which keeps the house's Tor
+connection light and tells fewer houses when yours is on. They show **Last
+seen** from the last time you really heard from them (a message, a share, a
+list change), and opening their card checks once. Messages, lists and
+shares to them work exactly the same: they go when their house can be
+reached. An admin chooses close friends on the Friend Houses page with
+**Make close friend**.
+
+## How many friends can a house have?
+
+150, counting friend requests you've sent and friend files not used yet.
+Each friend's key is listed in your house's private Tor address, and Tor
+limits how big that list can get; past the limit no friend could reach your
+house at all, so Domovoi stops well before it. At 150, adding a friend says
+"This house has reached 150 friends, the most Domovoi supports. Remove a
+friend to add another." A house that had more before 1.6.0 keeps them all.
+
 ## Can I send files to a friend's house?
 
 Yes, since 1.6.0, once fast transfer is on for that friend: in **Files**, a
