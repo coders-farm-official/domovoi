@@ -202,8 +202,9 @@ def limit_message(limit_bytes: int) -> str:
 
 
 def files_limit_message() -> str:
-    return (f"You've reached the most files the house will back up for one person "
-            f"({MAX_FILES_PER_PERSON:,}). An admin can look at it in {LIMIT_PLACE}.")
+    # No setting changes this cap, so the sentence names none.
+    return (f"You've reached the most files the house backs up for one person "
+            f"({MAX_FILES_PER_PERSON:,}), so new files aren't backed up.")
 
 
 # ─── Who is asking ───────────────────────────────────────────────────────
@@ -1180,8 +1181,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
                                 "cancel one first.", retry_after=5)
         if replaces is not None or await _manifest_row(s, folder.id, body.path) is None:
             if await file_count(s, caller.person_id) >= MAX_FILES_PER_PERSON:
-                raise BackupRefused(403, "limit_reached", files_limit_message(), max_files=MAX_FILES_PER_PERSON,
-                                    changed_by="admin")
+                raise BackupRefused(403, "limit_reached", files_limit_message(), max_files=MAX_FILES_PER_PERSON)
         limit, _ = await ensure_limit(s, caller.person_id, pictures)
         if not await person_has_sha(s, caller.person_id, sha, body.size):
             used = await used_bytes(s, caller.person_id)
