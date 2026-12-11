@@ -8,6 +8,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -96,6 +98,9 @@ class AwaySession(
      *  connection that one overtook is never kept: it may be to the house
      *  the person just left. */
     private var hardStops = 0L
+
+    /** Dials started so far: the newest one is the only one whose end counts. */
+    private val dialGen = java.util.concurrent.atomic.AtomicLong()
 
     val client = AwayClient(heardAiOff = { noteAiOff(it.off, it.notice) }) { connection() }
 
@@ -236,9 +241,10 @@ class AwaySession(
         if (!inUse) throw AwayDropped(null)
         val server = currentServer()
         val e = enrolment(server) ?: throw AwayDropped("revoked")
+        val since = synchronized(this) { hardStops }
         stopping?.join()
         return try {
-            dial(e, server)
+            dial(e, server) { inUse && synchronized(this) { hardStops == since } }
         } catch (x: kotlinx.coroutines.CancellationException) {
             throw x
         } catch (x: Throwable) {
@@ -285,6 +291,12 @@ class AwaySession(
                 throw x
             }
         } catch (x: AwaySilence) {
+            // A close WE caused (a hard stop, the chat closed meanwhile) is
+            // not the house's silence: end quietly, like TorStopped.
+            if (overtaken() || !inUse) {
+                _link.value = AwayLink.Idle
+                throw AwayDropped(null)
+            }
             // Still coming up (its onion may not be out yet): not a house
             // that refused this phone, so no re-check; keep saying so.
             if (!starting) onSilence(server, null)
@@ -301,6 +313,10 @@ class AwaySession(
             _link.value = AwayLink.Idle
             throw AwayDropped(null)
         } catch (x: java.io.IOException) {
+            if (overtaken() || !inUse) {
+                _link.value = AwayLink.Idle
+                throw AwayDropped(null)
+            }
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         } catch (x: kotlinx.coroutines.CancellationException) {
@@ -353,13 +369,23 @@ class AwaySession(
         conn
     }
 
-    private suspend fun dial(e: AwayEnrolment, server: String, mayRetry: () -> Boolean = { true }): AwayConnection {
+    private suspend fun dial(e: AwayEnrolment, server: String, callerMayRetry: () -> Boolean = { true }): AwayConnection {
         val open: suspend () -> AwayStream = { transport.open(e) }
         val isPinned = pinned(server)
+        // Newest dial wins: an older one that ends later is no longer
+        // about the link the person has now.
+        val gen = dialGen.incrementAndGet()
+        val mayRetry = { callerMayRetry() && dialGen.get() == gen }
+        val ours = { !mayRetry() }
         val conn = try {
             opener?.invoke(open, e, isPinned) ?: AwayDial.dial(open, e, version, isPinned, mayRetry)
         } catch (x: Dac2Closed) {
-            if (isPinned) runCatching { onPinBroken(server) }
+            // Broken only when the house closed on us: not when the dial was
+            // cancelled, overtaken by a newer dial, or ended by a stop of ours
+            // (a stop closes the stream under the handshake, and that reads
+            // as a close). Decided by what we did, never by message text.
+            val cancelled = !coroutineContext.isActive
+            if (isPinned && !cancelled && !ours()) runCatching { onPinBroken(server) }
             throw x
         }
         if (conn.hybrid && !isPinned) runCatching { onHybrid(server) }
