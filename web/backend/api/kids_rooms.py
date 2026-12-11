@@ -29,15 +29,31 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from domovoi import kids_room
-from domovoi.admin_auth import require_admin_mutation, require_admin_read, require_device_read
+from domovoi.admin_auth import check_admin_request, require_admin_security, require_device_read
 from domovoi.room_devices import require_id_paths
 from web.backend.db import session_scope
 from web.backend.domovoi_client import get_cached_snapshot
 
 router = APIRouter(prefix="/api/kids-rooms", tags=["kids-rooms"], dependencies=[Depends(require_id_paths)])
 
-ADMIN_READ = [Depends(require_admin_read)]
-ADMIN = [Depends(require_admin_mutation)]
+# Who may open a child's room microphone is a security decision: these fail
+# closed (501) while the house has no admin password, like the listen socket
+# (R8-KIDS-1). The settings read keeps the dashboard cookie after setup (it
+# only renders; it changes nothing).
+async def require_kids_admin_read(request: Request) -> None:
+    result = await check_admin_request(request)
+    if result in ("ok", "cookie-only"):
+        return
+    if result == "pre-setup":
+        raise HTTPException(
+            status_code=501,
+            detail="auth not configured — complete the first-run admin setup before using this endpoint",
+        )
+    raise HTTPException(status_code=401, detail="admin session required")
+
+
+ADMIN_READ = [Depends(require_kids_admin_read)]
+ADMIN = [Depends(require_admin_security)]
 READ = [Depends(require_device_read)]
 
 
