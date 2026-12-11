@@ -1512,7 +1512,10 @@ class PluginLoader:
             )
             if problems:
                 return "; ".join(problems)
-            if source in ("zip", "github"):
+            # Every installed source (zip, GitHub, any git host) is held to
+            # its confirmed files; only bundled plugins and dev
+            # registrations are not (Security D10).
+            if source not in ("bundled", "dev"):
                 return tree_hash.check_install(
                     slug, version or manifest.version, Path(install_dir),
                     installed=root, record_missing=True,

@@ -607,14 +607,16 @@ class PluginHost:
             # be installed/<slug> itself, hold the files the confirm
             # recorded (looked up by the row's version, the record taken
             # from beside installed/), and loses its __pycache__ folders
-            # before the import. Only the core records a missing hash;
-            # this process reads.
+            # before the import. That holds for every installed source,
+            # any git host included; only bundled and dev are not checked
+            # (Security D10). Only the core records a missing hash; this
+            # process reads.
             source = row.get("install_source")
             if source != "dev":
                 shadowing = top_level_module_errors(Path(install_dir))
                 if shadowing:
                     raise RuntimeError("; ".join(shadowing))
-            if source in ("zip", "github"):
+            if source not in ("bundled", "dev"):
                 problem = tree_hash.check_install(
                     slug, str(row.get("version") or ""), Path(install_dir),
                     installed=tree_hash.installed_root(), record_missing=False,
