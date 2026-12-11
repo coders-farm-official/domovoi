@@ -739,6 +739,41 @@ async def test_device_person_link_before_setup_cannot_make_an_admin_set_parent_d
         assert r.status_code == 200, r.text
 
 
+async def test_ending_a_listen_in_needs_the_right_to_listen_and_is_logged(db_session, quiet, monkeypatch):
+    """R8-KIDS-2: POST /v1/admin/dropin/end on a kids' room listen-in."""
+    from fastapi import HTTPException
+
+    import domovoi.main as core
+    from domovoi.tests.auth_testkit import make_request
+
+    await _house(db_session)
+    app, pi, phone, task = await _start(db_session)
+    monkeypatch.setattr(core.app.state, "active_sessions", app.state.active_sessions, raising=False)
+    body = core._AdminDropInEndBody(room_id="nursery")
+
+    async def no_admin(request, session=None, **kw):
+        return "no-auth"
+    monkeypatch.setattr(admin_auth, "check_admin_request", no_admin)
+
+    # Alex is a household adult who is not a parent: refused, still live.
+    with pytest.raises(HTTPException) as e:
+        await core.admin_dropin_end(body, make_request({KEY_HEADER: "key-alex-phone"}))
+    assert e.value.status_code == 403 and e.value.detail == kids_room.NOT_ALLOWED
+    # A keyless caller: refused too.
+    with pytest.raises(HTTPException) as e:
+        await core.admin_dropin_end(body, make_request({}))
+    assert e.value.status_code == 403
+    assert phone.dropin_peer is pi
+
+    # Sam (a parent, allowed) ends it, and the log names Sam.
+    r = await core.admin_dropin_end(body, make_request({KEY_HEADER: "key-sam-phone"}))
+    assert r["ended"] is True
+    await asyncio.wait_for(task, timeout=5)
+    rows = await _log_rows()
+    assert rows[0]["kind"] == "listen" and rows[0]["end_reason"] == "ended_by:Sam"
+    assert rows[0]["live"] is False
+
+
 # ─── Nothing is recorded ─────────────────────────────────────────────────
 
 

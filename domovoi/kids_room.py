@@ -67,6 +67,18 @@ END_REASONS = ("ended", "time_limit", "not_allowed", "not_kids_room", "room_ende
                "failed")
 
 
+#: A listen-in ended from outside (the dashboard or a phone's hang-up route)
+#: is logged as ``ended_by:<who>`` (the column holds 40 characters).
+ENDED_BY = "ended_by:"
+
+
+def ended_by_reason(who: "Listener") -> str:
+    """The log's end reason when someone other than the listening phone
+    ends a listen-in: the person, else the device, else "an admin"."""
+    name = (who.person_name or who.device_name or ("an admin" if who.admin else "a device")).strip()
+    return (ENDED_BY + " ".join(name.split()))[:40]
+
+
 @dataclass(frozen=True)
 class KidsRoom:
     room_id: str
@@ -288,7 +300,7 @@ async def log_end(s: Any, log_id: int, reason: str) -> None:
     await s.execute(
         text("UPDATE kids_listen_log SET ended_at = now(), end_reason = :why "
              "WHERE id = :id AND ended_at IS NULL"),
-        {"id": log_id, "why": reason if reason in END_REASONS else "failed"},
+        {"id": log_id, "why": reason if reason in END_REASONS or reason.startswith(ENDED_BY) else "failed"},
     )
 
 
