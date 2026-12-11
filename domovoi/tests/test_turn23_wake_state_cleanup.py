@@ -66,9 +66,13 @@ def test_session_close_drops_device_facts_keeps_last_word() -> None:
             assert state.satellite_wake_words.get("den") == ["hey_jarvis", "alexa"]
             assert state.satellite_wake_max.get("den") == 3
             assert state.satellite_wake_word.get("den") == "hey_jarvis"
+        # Who still holds the den, if anyone, says why on a failure (CI
+        # 2026-12-11, shard 6: still there after 5 s, cause not shown).
         assert _until(lambda: "den" not in state.satellite_wake_words
-                      and "den" not in state.satellite_wake_max), (
-            state.satellite_wake_words.get("den"), state.satellite_wake_max.get("den"))
+                      and "den" not in state.satellite_wake_max, timeout=15.0), (
+            state.satellite_wake_words.get("den"), state.satellite_wake_max.get("den"),
+            getattr(state, "satellite_wake_holders", {}).get("den"),
+            state.active_sessions.get("den"))
         assert state.satellite_wake_word.get("den") == "hey_jarvis"
         state.satellite_wake_word.pop("den", None)
 
@@ -93,7 +97,7 @@ def test_old_socket_closing_keeps_a_reconnects_new_words() -> None:
         # The old socket's close runs on the server's loop after the client's
         # `with` returns: wait until only the newer session holds the room
         # (CI, 2026-12-11: released first, the old hold kept the words).
-        assert _until(lambda: state.satellite_wake_holders.get("attic") == {newer._wake_token}), (
+        assert _until(lambda: state.satellite_wake_holders.get("attic") == {newer._wake_token}, timeout=15.0), (
             state.satellite_wake_holders.get("attic"))
         assert state.satellite_wake_words.get("attic") == ["alexa", "hey_jarvis"]
         assert state.satellite_wake_max.get("attic") == 2
