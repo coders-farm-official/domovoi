@@ -171,11 +171,11 @@ internal fun FriendsAndConnectionsTab(
     val live = state is AdminSession.State.SignedIn
     // The close toggles and the one-time note are the admin's, and never on a shared screen.
     val controls = fhAdminControls(state, com.domovoi.app.net.LocalSharedScreen.current)
-    val groups = fhFriendGroups(roster)
-    val full = fhFriendsFull(roster)
     var requests by remember { mutableStateOf<List<FhRequest>?>(null) }
     var roster by remember { mutableStateOf(FhFriends()) }
     val friends = roster.friends
+    val groups = fhFriendGroups(roster)
+    val full = fhFriendsFull(roster)
     var blocked by remember { mutableStateOf<List<FhBlockedHouse>>(emptyList()) }
     var inbox by remember { mutableStateOf<List<FhConversation>>(emptyList()) }
     /** A copy fetched and waiting for the file picker. */
