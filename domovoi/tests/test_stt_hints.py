@@ -186,3 +186,30 @@ def test_the_names_are_never_logged(caplog):
     for name in ("Amber", "Joe", "Kitchen"):
         assert name not in text
 
+
+
+async def test_reading_the_names_starts_the_refresh_throttle(monkeypatch) -> None:
+    """R8-SMARTMEM-6: a successful read stamps the time, so the next turn
+    inside the TTL does not start another database read."""
+    house_names._NAMES["at"] = float("-inf")
+    house_names._NAMES["task"] = None
+    house_names.remember([("kitchen", "Kitchen")], [(1, "Amber B")])
+    assert house_names._NAMES["at"] > float("-inf")
+    house_names.refresh_soon()
+    assert house_names._NAMES.get("task") is None
+    # Once the TTL has passed, a read is started again.
+    house_names._NAMES["at"] = float("-inf")
+
+    async def fake_refresh(_s):
+        pass
+
+    started = []
+    monkeypatch.setattr(house_names, "refresh", lambda s: started.append(1) or fake_refresh(s))
+    house_names.refresh_soon()
+    task = house_names._NAMES.get("task")
+    assert task is not None
+    try:
+        await task
+    except Exception:  # noqa: BLE001 — no database here; the task ran
+        pass
+    house_names._NAMES["task"] = None

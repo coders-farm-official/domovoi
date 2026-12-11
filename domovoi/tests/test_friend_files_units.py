@@ -351,3 +351,33 @@ def test_an_item_list_that_doesnt_fit_one_offer_is_refused() -> None:
     assert str(e.value) == sf.TOO_MANY
     few = sf.Picked([sf.Pick(lib, "a", Path("a"), False, "a.txt", 1)])
     sf._fits(few, "a note")
+
+
+@pytest.mark.parametrize("name", ["a.jfif", "a.JPE", "a.mpo", "holiday", "photo.dat"])
+def test_jpeg_family_and_unnamed_jpegs_are_cleaned_and_labelled(name, tmp_path) -> None:
+    from PIL import Image
+
+    raw = _with_gps("JPEG")
+    assert ls.line_for(name, strip_on=True, head=raw[:16]) == "Location removed"
+    assert ls.line_for(name, strip_on=False, head=raw[:16]) == "Keeps its location"
+    out = ls.strip(raw, name)
+    assert dict(Image.open(io.BytesIO(out)).getexif().get_ifd(0x8825)) == {}
+    assert b"Delft" not in out
+    f = tmp_path / name
+    f.write_bytes(raw)
+    assert sf._head(f) == raw[:16]
+    assert sf._cleans(f, len(raw))
+    assert sf._any_picture([(f, name)])
+
+
+def test_formats_that_keep_location_say_so_by_name_and_by_content(tmp_path) -> None:
+    for name in ("a.hif", "a.jxl", "a.jp2"):
+        assert ls.line_for(name, strip_on=True) == "Keeps its location"
+    heif = b"\x00\x00\x00\x18ftypheic" + b"\x00" * 8
+    assert ls.line_for("pic", strip_on=True, head=heif[:16]) == "Keeps its location"
+    assert ls.line_for("notes.txt", strip_on=True, head=b"just some words") is None
+    with pytest.raises(ls.CantClean):
+        ls.strip(heif, "pic")
+    t = tmp_path / "notes.txt"
+    t.write_bytes(b"just some words")
+    assert not sf._any_picture([(t, "notes.txt")])

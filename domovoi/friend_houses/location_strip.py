@@ -27,12 +27,14 @@ import struct
 import zlib
 from pathlib import PurePosixPath
 
-CLEANABLE_EXTS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+_JPEG_EXTS: frozenset[str] = frozenset({".jpg", ".jpeg", ".jpe", ".jfif", ".jif", ".mpo"})
+CLEANABLE_EXTS: frozenset[str] = frozenset({*_JPEG_EXTS, ".png", ".webp"})
 #: Pictures and videos that can carry a location this house can't remove.
 KEEPS_LOCATION_EXTS: frozenset[str] = frozenset({
     ".heic", ".heif", ".avif", ".tif", ".tiff",
     ".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".orf", ".rw2", ".raf",
     ".srw", ".pef", ".x3f", ".3fr", ".erf", ".kdc", ".mrw", ".raw",
+    ".hif", ".jxl", ".jp2", ".j2k", ".jpf", ".jpx",
     ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".3gp", ".wmv", ".mts", ".m2ts",
 })
 #: The biggest picture cleaned in memory; a bigger one goes as it is and
@@ -54,14 +56,39 @@ def ext_of(name: str) -> str:
     return PurePosixPath(str(name).replace("\\", "/")).suffix.lower()
 
 
-def line_for(name: str, *, strip_on: bool) -> str | None:
+def sniff(head: bytes) -> str | None:
+    """What a file's first bytes say it is: ``"jpeg"``, ``"png"``, ``"webp"``
+    (the three this cleans), ``"other"`` (a picture or video kind it can't
+    clean), or None (not a picture or video it knows)."""
+    if head[:2] == b"\xff\xd8":
+        return "jpeg"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if (head[4:8] == b"ftyp" or head[:4] in (b"II*\x00", b"MM\x00*", b"\x1a\x45\xdf\xa3")
+            or head[:2] == b"\xff\x0a" or head[:4] == b"\xff\x4f\xff\x51"
+            or head[:12] in (b"\x00\x00\x00\x0cjP  \r\n\x87\n", b"\x00\x00\x00\x0cJXL \r\n\x87\n")
+            or (head[:4] == b"RIFF" and head[8:12] == b"AVI ")):
+        return "other"
+    return None
+
+
+def line_for(name: str, *, strip_on: bool, head: bytes | None = None) -> str | None:
     """What the send sheet says about a file's location, or None when it
-    isn't a picture or a video."""
+    isn't a picture or a video. ``head`` (the file's first bytes) lets a
+    picture with an unknown or missing extension be told by its content."""
     ext = ext_of(name)
     if ext in CLEANABLE_EXTS:
         return REMOVED if strip_on else KEEPS
     if ext in KEEPS_LOCATION_EXTS:
         return KEEPS
+    if head is not None:
+        kind = sniff(head)
+        if kind in ("jpeg", "png", "webp"):
+            return REMOVED if strip_on else KEEPS
+        if kind == "other":
+            return KEEPS
     return None
 
 
@@ -306,13 +333,22 @@ def _webp(data: bytes) -> bytes:
 
 
 def strip(data: bytes, name: str) -> bytes:
-    """``data`` without its location (by ``name``'s type: JPEG, PNG or
-    WebP). CantClean when it isn't one of those or can't be walked."""
+    """``data`` without its location (by ``name``'s type, else by what the
+    bytes are: JPEG, PNG or WebP). CantClean when it isn't one of those or
+    can't be walked."""
     ext = ext_of(name)
-    if ext in (".jpg", ".jpeg"):
+    if ext in _JPEG_EXTS:
         return _jpeg(data)
     if ext == ".png":
         return _png(data)
     if ext == ".webp":
         return _webp(data)
+    if ext not in KEEPS_LOCATION_EXTS:
+        kind = sniff(data[:16])
+        if kind == "jpeg":
+            return _jpeg(data)
+        if kind == "png":
+            return _png(data)
+        if kind == "webp":
+            return _webp(data)
     raise CantClean("not a picture this can clean")

@@ -503,6 +503,9 @@ def start_verify(path: object, password: str | None) -> Job:
         header, manifest = _read_counting_file(job, f, password)
         job.result.update(_describe(header, manifest))
         job.message = "This backup is complete and reads back correctly."
+        if not header.get("encrypted"):
+            # R8-BACKUP-3: the check can't tell who made an unlocked file.
+            job.message += " That doesn't show who made it: restore only a backup you made."
 
     return _start("verify", work)
 

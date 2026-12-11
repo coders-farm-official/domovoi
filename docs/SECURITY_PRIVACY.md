@@ -2758,6 +2758,12 @@ recordings, below; it was called "Voice history" before 1.5.0, and its old addre
 `#settings/voice-history` still opens it). Chat is not voice history: a
 home-server chat is kept until it is deleted (see [Data at rest](#data-at-rest)).
 
+Names as a hint to speech-to-text: with each voice command's audio the house
+also sends the household's people's names and the rooms' names to the speech
+service (the home one it already sends the audio to), so it spells them right.
+Nothing else goes with them, nothing logs them, and the `stt_name_hints_enabled` setting (on by
+default) turns it off.
+
 | | |
 |---|---|
 | **What voice history is** | Every routed turn — what was said and what Domovoi answered (`conversation_log`: the Conversations and Sessions tabs read it) and its routing record with the transcript (`intents_log`; the dashboard's `[ui]` actions are rows there too, and so is the fast lane's own hearing, inside `timings`) — plus each room's short-term conversation (`sessions.context`: the last exchanges, the last answer for "say that again", what a turn parked waiting for a "yes") and the satellites' logs kept on the server (`~/.domovoi/satellite-logs/`, a `heard:` line for every utterance and the text of every reply). A turn said into the app's chat mic is one of these too (room `phone-<device id>`). |
@@ -4936,9 +4942,9 @@ its timer.
   service user may write, and `domovoi-cache-trim-now.path` starts the same
   trim. The file is a doorbell: its content is never read. The core can make
   the trim run sooner, nothing more: the same limit, the same skips (an
-  update running, a trim under 100 s ago), and at most 4 rings a minute
-  (`TriggerLimitBurst`; past it the path unit stops and the 2-minute timer
-  carries on).
+  update running, a trim under 100 s ago), and at most 10 rings a minute
+  (`TriggerLimitBurst`, a margin over the core's own once-a-minute limit;
+  past it the path unit stops and the 2-minute timer carries on).
 - **What it tells the core** is `/var/lib/domovoi-cache-trim/status.json`
   (root's, 0644): the cache size, the limit and the last trim. Numbers only;
   the core checks each field before Health shows it.

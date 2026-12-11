@@ -248,7 +248,8 @@ const BackupRestore = ({ st, reload, onStale, onRestoreStarted }) => {
       'Restore this backup? It replaces everything in this house: people, rooms, settings, chats and plugins. '
       + 'Media files that are on this house but not in the backup are kept; restore never deletes files. '
       + 'The admin sign-in ends during the restore; sign in again with the admin password of the house '
-      + 'you backed up.')) return;
+      + 'you backed up. A restore brings back everything the backup holds, including plugins that then run, '
+      + 'so only restore a backup you made.')) return;
     setBusy(true); setError(null);
     try {
       await apiPost(`/api/backup/${what}`, { path: pick.path, password: pick.encrypted ? pw : '' });

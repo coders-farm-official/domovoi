@@ -185,11 +185,14 @@ _DELETE_BATCH = {
     # still pointing at it lose the pointer (ON DELETE SET NULL). V030
     # indexes last_activity for this.
     # The call log (V001, grown by V114): every call that started before the
-    # cutoff. An open row that old is one a restart left behind (the core
-    # closes those at its start; this is the backstop), never a live call.
+    # cutoff, except a call still going (R8-SMARTMEM-3: "Delete all voice
+    # history" has a cutoff of NOW(), so a live call started before it). A
+    # row a restart left open is closed at the core's start (``failed``), so
+    # it is no longer "ringing" or "active" and goes like any other.
     "call_log": text(
         "DELETE FROM dropin_calls WHERE id = ANY(ARRAY("
         "SELECT id FROM dropin_calls WHERE started_at < :cutoff "
+        "AND (ended_at IS NOT NULL OR status NOT IN ('ringing', 'active')) "
         "ORDER BY started_at LIMIT :n))"
     ),
     "sessions_deleted": text(
@@ -327,7 +330,7 @@ _CLEAR_SHORT_TERM = text(
 async def delete_person_history(s: AsyncSession, person_id: int) -> dict[str, int]:
     """Delete what ``person_id`` said: every ``conversation_log`` and
     ``intents_log`` row voice identification attributed to them as the
-    SPEAKER, and the short-term conversation of each session those turns
+    SPEAKER, every call-log row where they called or were rung, and the short-term conversation of each session those turns
     were in (its entries carry no speaker, so they all go). Runs in the
     caller's transaction, BEFORE the person row is deleted (that sets
     ``person_id`` to NULL on whatever is left, and their turns could no
@@ -343,6 +346,14 @@ async def delete_person_history(s: AsyncSession, person_id: int) -> dict[str, in
     intents = await s.execute(
         text("DELETE FROM intents_log WHERE person_id = :pid"), {"pid": person_id}
     )
+    # The call log (R8-SMARTMEM-7): their calls, as caller or callee, go the
+    # same way. A call still going keeps its row (it ends normally; the
+    # person row going then blanks the ids on it).
+    calls = await s.execute(
+        text("DELETE FROM dropin_calls WHERE (caller_person_id = :pid OR callee_person_id = :pid) "
+             "AND (ended_at IS NOT NULL OR status NOT IN ('ringing', 'active'))"),
+        {"pid": person_id},
+    )
     cleared = 0
     if sids:
         res = await s.execute(
@@ -353,6 +364,7 @@ async def delete_person_history(s: AsyncSession, person_id: int) -> dict[str, in
     counts = {
         "conversation_log": conv.rowcount or 0,
         "intents_log": intents.rowcount or 0,
+        "call_log": calls.rowcount or 0,
         "sessions_cleared": cleared,
     }
     log.info(

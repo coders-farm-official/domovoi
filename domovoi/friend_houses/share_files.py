@@ -276,7 +276,7 @@ async def pick(s: Any, items: list[dict[str, Any]], *, strip_on: bool) -> Picked
                     pass
             flags = [file_flags.by_name(a) for _p, a in members]
             flags += ["nested" for _p, a in members if a.lower().endswith(".zip")]
-            location = ls.KEEPS if any(ls.line_for(a, strip_on=False) for _p, a in members) else None
+            location = ls.KEEPS if await asyncio.to_thread(_any_picture, members) else None
             out.items.append(Pick(lib, rel, target, True, sw.shorten_name(f"{target.name}.zip"), size,
                                   file_flags.worst(*flags), location, members))
             continue
@@ -288,13 +288,27 @@ async def pick(s: Any, items: list[dict[str, Any]], *, strip_on: bool) -> Picked
         except OSError:
             raise _err(f"{rel}: not found", 404) from None
         flag = await asyncio.to_thread(file_flags.of_file, target, target.name)
-        location = ls.line_for(target.name, strip_on=strip_on)
+        location = ls.line_for(target.name, strip_on=strip_on, head=await asyncio.to_thread(_head, target))
         if location == ls.REMOVED and not await asyncio.to_thread(_cleans, target, size):
             # The cleaner's own answer, so the sheet tells the truth: a .jpg
             # that is really something else, or too big, keeps its location.
             location = ls.KEEPS
         out.items.append(Pick(lib, rel, target, False, sw.shorten_name(target.name), size, flag, location))
     return out
+
+
+def _head(path: Path) -> bytes:
+    try:
+        with path.open("rb") as f:
+            return f.read(16)
+    except OSError:
+        return b""
+
+
+def _any_picture(members: list) -> bool:
+    """Whether any file in a folder is a picture or video (by name, else
+    by its first bytes: a JPEG named ``holiday`` still carries its location)."""
+    return any(ls.line_for(a, strip_on=False, head=_head(p)) for p, a in members)
 
 
 def _cleans(path: Path, size: int) -> bool:

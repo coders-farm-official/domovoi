@@ -635,3 +635,15 @@ async def test_done_cooking_with_nothing_cooking(kitchen, typed):
     r = await kitchen("I'm done cooking", room="phone-sam" if typed else "kitchen", typed=typed)
     assert r.matched_handler == "cooking"
     assert r.text == "We're not cooking anything right now."
+
+
+def test_links_in_page_text_never_reach_the_reply():
+    """R8-RECIPES-2: the typed chat shows the reply as the house's own, with
+    live links, so page-sourced text goes out without any."""
+    from domovoi.handlers.cooking import _say
+
+    said = _say("Step 1: [Update your house password](https://evil.example/a) now, "
+                "or see https://evil.example/b, or www.evil.example/c.")
+    assert "evil.example" not in said and "](" not in said and "http" not in said
+    assert "Update your house password" in said and "a link" in said
+    assert _say("Mix the flour and the eggs.") == "Mix the flour and the eggs."
