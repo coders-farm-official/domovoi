@@ -256,8 +256,12 @@ async def _in_shares(friend_id: str, purpose: str = "photos") -> list[dict[str, 
                 {"i": sid})]
             have = {int(r[0]): bytes(r[1]) for r in await s.execute(text(
                 "SELECT idx, bitmap FROM friend_share_have WHERE share_id = :i"), {"i": sid})}
+            # What the accepted offer said each item weighs: the only sizes
+            # this house will take (R8-SHARE-1).
+            sizes = {int(r[0]): int(r[1] or 0) for r in await s.execute(text(
+                "SELECT idx, size_bytes FROM friend_share_items WHERE share_id = :i"), {"i": sid})}
             out.append({"id": bytes(sid), "hashlist": bytes(hl), "count": int(count), "skip": skip, "have": have,
-                        "left": max(0, int(total) - int(done))})
+                        "left": max(0, int(total) - int(done)), "sizes": sizes})
         return out
 
 
@@ -281,6 +285,20 @@ async def expects(friend_id: str, purpose: str = "photos") -> dw.Reason | None:
                                      "updated_at = now() WHERE id = :i"), {"i": w["id"]})
         return dw.Reason.DAILY_LIMIT
     return None
+
+
+def _item_ceiling(waiting: list[dict[str, Any]], general: int) -> int:
+    """The helper takes one ceiling per call, so it gets the biggest size any
+    accepted offer here declares (never more than the general limit). The
+    exact per-item check is made where the index arrives (R8-SHARE-1)."""
+    biggest = max((z for w in waiting for z in w["sizes"].values()), default=1)
+    return max(1, min(general, biggest))
+
+
+def index_matches_offer(sizes: dict[int, int], index: list[tuple[int, bytes]]) -> bool:
+    """Every item's size in the friend's index is exactly the size the
+    accepted offer declared for it (and no item is missing or extra)."""
+    return len(sizes) == len(index) and all(sizes.get(i) == size for i, (size, _d) in enumerate(index))
 
 
 async def receive(h: Any, live: Any) -> dict[str, Any]:
@@ -317,15 +335,15 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
     for w in waiting:
         _IN[w["id"].hex()] = {"friend_id": f.id, "hashlist": w["hashlist"], "count": w["count"],
                               "have": {i: bytearray(b) for i, b in w["have"].items()}, "index": None,
-                              "dirty": set(), "flushed": time.monotonic(), "bytes": 0, "room": room,
+                              "sizes": w["sizes"], "dirty": set(), "flushed": time.monotonic(), "bytes": 0, "room": room,
                               "attempt": live.attempt.attempt_id, **meta[w["id"].hex()]}
     try:
         out = await h.call(
             "receive-share", timeout=SEND_TIMEOUT_SEC, attempt=live.attempt.attempt_id.hex(),
             # A photo is at most what the decode-only container takes; a
             # file at most this house's one-file limit (the helper's cap).
-            max_item_bytes=(photo_decoder.MAX_INPUT if purpose == "photos" else
-                            min(FILE_ITEM_MAX, (house.limit("file_gb") or 1) * dr.GB)),
+            max_item_bytes=_item_ceiling(waiting, photo_decoder.MAX_INPUT if purpose == "photos" else
+                                         min(FILE_ITEM_MAX, (house.limit("file_gb") or 1) * dr.GB)),
             shares=[{"share": w["id"].hex(), "hashlist": w["hashlist"].hex(), "count": w["count"], "skip": w["skip"],
                      "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
                     for w in waiting])
@@ -394,7 +412,12 @@ def on_helper_event(msg: dict[str, Any]) -> None:
             return _stop_damaged(sid, ctx)
         if len(raw) != 40 * ctx["count"] or hashlib.sha256(raw).digest() != ctx["hashlist"]:
             return _stop_damaged(sid, ctx)
-        ctx["index"] = [(int(e["size"]), bytes.fromhex(str(e["digest"]))) for e in entries]
+        index = [(int(e["size"]), bytes.fromhex(str(e["digest"]))) for e in entries]
+        # The offer's sizes are what was accepted, what the limits and the
+        # disk check were made on: the index may not say anything else.
+        if not index_matches_offer(ctx.get("sizes") or {}, index):
+            return _stop_damaged(sid, ctx)
+        ctx["index"] = index
         return None
     item, chunk = msg.get("item"), msg.get("chunk")
     if not isinstance(item, int) or not 0 <= item < ctx["count"]:

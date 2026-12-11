@@ -590,6 +590,7 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     good = hashlib.sha256(sw.index_bytes(entries)).digest()
     sid = secrets.token_bytes(16).hex()
     st._IN[sid] = {"friend_id": "fthem", "hashlist": good, "count": 2, "have": {}, "index": None,
+                   "sizes": {0: entries[0][0], 1: entries[1][0]},
                    "dirty": set(), "flushed": 1e18, "bytes": 0, "room": entries[1][0]}
     try:
         st.on_helper_event({"ev": "share-index", "share": sid,
@@ -612,6 +613,7 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     await _deliver(fh, env)
     bad = offer.share_id.hex()
     st._IN[bad] = {"friend_id": "fthem", "hashlist": offer.hashlist, "count": 1, "have": {}, "index": None,
+                   "sizes": {0: offer.items[0].size},
                    "dirty": set(), "flushed": 1e18, "bytes": 0, "room": 10 ** 12}
     try:
         st.on_helper_event({"ev": "share-index", "share": bad, "index": [{"size": 1, "digest": "00" * 32}]})
@@ -620,6 +622,74 @@ async def test_the_index_must_match_the_signed_offer_and_limits_pause(fh) -> Non
     finally:
         st._IN.pop(bad, None)
     assert (await _q("SELECT state, reason FROM friend_shares WHERE id = :i", i=offer.share_id))[0] == ("failed", "damaged")
+
+
+async def _index_try(fh, declared: list[int], sent: list[int], *, accepted: int | None = None):
+    """An accepted offer declaring ``declared`` sizes, then a friend's index
+    saying ``sent`` (signed to hash right: only the sizes differ from the
+    offer). Returns the live ctx and the share's state."""
+    import asyncio
+    import hashlib
+
+    datas = [_jpeg(color=(i, 9, 9)) for i in range(len(sent))]
+    digests = [pp.hashlist_digest(d) for d in datas]
+    entries = list(zip(sent, digests))
+    items = tuple(sw.Item(f"2025-07-04 10{i:02d}.jpg", "image/jpeg", declared[i], "none", secrets.token_bytes(16),
+                          1751624100, 0) for i in range(len(declared)))
+    offer = sw.Offer(secrets.token_bytes(16), "photos", b"\x07" * 16, "Ana", items, sum(declared),
+                     hashlib.sha256(sw.index_bytes(entries)).digest(), "", sw.NO_ID, True)
+    env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key, body=sw.encode_offer(offer),
+                    epoch=b"\x09" * 8, seq=1, sent_at=int(time.time()))
+    await _deliver(fh, env)
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    sizes = {w["id"]: w for w in await st._in_shares("fthem")}[offer.share_id]["sizes"]
+    assert sizes == dict(enumerate(declared))
+    sid = offer.share_id.hex()
+    st._IN[sid] = {"friend_id": "fthem", "hashlist": offer.hashlist, "count": len(sent), "have": {}, "index": None,
+                   "sizes": sizes, "dirty": set(), "flushed": 1e18, "bytes": 0, "room": 10 ** 12}
+    try:
+        st.on_helper_event({"ev": "share-index", "share": sid,
+                            "index": [{"size": n, "digest": d.hex()} for n, d in entries]})
+        ctx = dict(st._IN[sid])
+        await asyncio.gather(*list(st._LANDING))
+    finally:
+        st._IN.pop(sid, None)
+    state = (await _q("SELECT state, reason FROM friend_shares WHERE id = :i", i=offer.share_id))[0]
+    return ctx, state, offer
+
+
+async def test_r8_share_1_an_index_bigger_than_the_offer_is_refused(fh) -> None:
+    ctx, state, _o = await _index_try(fh, [1000], [10_000_000])
+    assert ctx["stopped"] and ctx["index"] is None
+    assert tuple(state) == ("failed", "damaged")
+
+
+async def test_r8_share_1_an_index_smaller_than_the_offer_is_refused(fh) -> None:
+    ctx, state, _o = await _index_try(fh, [1000, 2000], [1000, 5])
+    assert ctx["stopped"] and ctx["index"] is None
+    assert tuple(state) == ("failed", "damaged")
+
+
+async def test_r8_share_1_an_index_of_the_offered_sizes_is_taken(fh) -> None:
+    ctx, state, _o = await _index_try(fh, [1000, 2000], [1000, 2000])
+    assert not ctx.get("stopped") and [n for n, _d in ctx["index"]] == [1000, 2000]
+    assert state[0] != "failed"
+
+
+def test_r8_share_1_an_item_the_offer_doesnt_have_is_refused() -> None:
+    d = b"\x00" * 32
+    assert st.index_matches_offer({0: 5, 1: 6}, [(5, d), (6, d)])
+    assert not st.index_matches_offer({0: 5}, [(5, d), (6, d)])          # an extra item
+    assert not st.index_matches_offer({0: 5, 1: 6}, [(5, d)])            # a missing one
+    assert not st.index_matches_offer({0: 5, 2: 6}, [(5, d), (6, d)])    # not the offered position
+    assert not st.index_matches_offer({}, [(5, d)])
+
+
+def test_r8_share_1_the_helper_gets_no_more_than_the_biggest_accepted_size() -> None:
+    waiting = [{"sizes": {0: 700, 1: 4000}}, {"sizes": {0: 900}}]
+    assert st._item_ceiling(waiting, 10 ** 9) == 4000
+    assert st._item_ceiling(waiting, 3000) == 3000       # never over the general limit
+    assert st._item_ceiling([{"sizes": {}}], 10 ** 9) == 1
 
 
 # ─── events, the unread count, the data-cap line ─────────────────────────
