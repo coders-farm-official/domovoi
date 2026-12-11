@@ -314,7 +314,7 @@ async def test_a_late_yes_to_a_phone_names_its_person_never_its_id():
     from domovoi import dropin_common
 
     app = make_app()
-    for label, said in (("Mom", "Mom"), (None, "a phone")):
+    for label, said, back in (("Mom", "Mom", "Mom"), (None, "a phone", "them")):
         ask = dropin_common.note_ask(app, "kitchen", "phone-android-moma0001")
         r = await DropInHandler().handle_confirmation(
             "core.dropin_invite",
@@ -322,7 +322,7 @@ async def test_a_late_yes_to_a_phone_names_its_person_never_its_id():
              "expires_at": time.time() - 1},
             True, ctx_for("kitchen", app), None)
         assert r.dropin_action is None
-        assert r.text == f"That call from {said} has ended. If you want to talk, call {said} back."
+        assert r.text == f"That call from {said} has ended. If you want to talk, call {back} back."
         assert "moma0001" not in r.text
 
 
