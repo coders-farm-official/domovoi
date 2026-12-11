@@ -49,9 +49,8 @@ begun. Its changes will be listed as "(unreleased)" in the
   well under it. Friend Houses is for friends and family, not
   social-media-sized friend lists.
 - **Several hidden addresses for a house's friends,** 64 friends on each.
-  It uses the address change that friends' houses have followed since
-  1.5.0, so the protocol doesn't change and friends on older versions
-  notice nothing. Admins can see which address each friend uses, in a
+  It uses the address change that friends' houses already follow, so the
+  protocol doesn't change and friends on older versions notice nothing. Admins can see which address each friend uses, in a
   section that is closed by default, for when something needs fixing.
   1.6.0 ships only after a real test between two houses over Tor passes.
 - **Routines,** such as "Goodnight" and "Good morning": one phrase that
