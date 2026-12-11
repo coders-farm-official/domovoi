@@ -587,7 +587,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = { Pill(AWAY_MARKER, Tone.Brand) })
+        ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = {
+            Pill(AWAY_MARKER, Tone.Brand)
+        })
         com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
         val failedLast = entries.lastOrNull()?.let { it.failed != null || it.note != null } == true
         AwayText.withCountdown(awayTopLine(link, line, failedLast), secondsLeft)?.let {

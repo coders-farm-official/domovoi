@@ -30,6 +30,25 @@ class PhotoOrganizeModelsTest {
         assertEquals(3L, page.items.single().toItem().id)
     }
 
+    /** 1.6.0 (round 8, R8F-PHOTOS-3a): the line under an album shared with
+     *  friend houses, word for word as the iPhone's sharedWithLine. */
+    @Test fun anAlbumSharedWithFriendHousesSaysWhereTheirPhotosGo() {
+        val doc = json("""{"albums":[
+            {"id":3,"name":"Beach","count":4,"shared_with":["The Smiths","The Patels"],"shared_with_friends":[]},
+            {"id":4,"name":"Ours","count":1}],"can_create":true}""").decode<PhotoAlbums>()
+        assertEquals(listOf("The Smiths", "The Patels"), doc.albums[0].shared_with)
+        assertTrue(doc.albums[1].shared_with.isEmpty())
+        assertEquals(
+            "This album is shared with The Smiths, The Patels. Photos you add go to their house. " +
+                "Edits made after sharing go to friends only when you add them again.",
+            sharedWithLine(doc.albums[0].shared_with),
+        )
+        assertEquals(
+            "This album is shared with The Smiths. Photos you add go to their house. Edits made after sharing go to friends only when you add them again.",
+            sharedWithLine(listOf("The Smiths")),
+        )
+    }
+
     /** 1.6.0: an album that follows a friend's says so ("From <friend>"
      *  on its line, the web's words on its page), and a received photo's
      *  mark comes with the albums it is in. */

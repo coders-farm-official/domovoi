@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The real JNI ML-KEM path (DAC2), on an Android emulator: boots the AVD,
+# runs HybridKemEmulatorMain (src/test/.../HybridKemEmulatorMain.kt) with
+# app_process against the libdomovoi_tor.so the debug build fetched, and
+# shuts the emulator down.
+#
+#   cd android && ./gradlew assembleDebug compileDebugUnitTestKotlin
+#   bash scripts/hybrid-kem-emulator.sh [AVD-name]        (default: the first AVD)
+#
+# Needs the Android SDK (ANDROID_HOME or ~/Library/Android/sdk) with an arm64
+# or x86_64 AVD, build-tools (d8), javac not needed. Emulator only: it never
+# touches a real phone (it refuses a device that isn't an emulator).
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+adb=$sdk/platform-tools/adb
+avd=${1:-$("$sdk/emulator/emulator" -list-avds | head -1)}
+[ -n "$avd" ] || { echo "no AVD" >&2; exit 1; }
+apk=$here/app/build/outputs/apk/debug/app-debug.apk
+tests=$here/app/build/tmp/kotlin-classes/debugUnitTest
+main=$here/app/build/tmp/kotlin-classes/debug
+[ -f "$apk" ] && [ -d "$tests" ] && [ -d "$main" ] || { echo "build first: ./gradlew assembleDebug compileDebugUnitTestKotlin" >&2; exit 1; }
+work=$(mktemp -d)
+emu_pid=
+cleanup() {
+  "$adb" -e emu kill >/dev/null 2>&1 || true
+  [ -n "$emu_pid" ] && { for _ in $(seq 1 30); do kill -0 "$emu_pid" 2>/dev/null || break; sleep 1; done; kill "$emu_pid" 2>/dev/null || true; }
+  rm -rf "$work"
+}
+trap cleanup EXIT
+"$sdk/emulator/emulator" -avd "$avd" -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics >"$work/emulator.log" 2>&1 &
+emu_pid=$!
+"$adb" wait-for-device
+for _ in $(seq 1 180); do
+  [ "$("$adb" -e shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+  sleep 2
+done
+[ "$("$adb" -e shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || { echo "the emulator didn't boot" >&2; exit 1; }
+[ "$("$adb" -e shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ] || { echo "not an emulator" >&2; exit 1; }
+abi=$("$adb" -e shell getprop ro.product.cpu.abi | tr -d '\r')
+lib=$here/app/build/domovoi-tor/jniLibs/$abi/libdomovoi_tor.so
+[ -f "$lib" ] || { echo "no $lib (assembleDebug fetches it)" >&2; exit 1; }
+bt=$(ls -d "$sdk"/build-tools/* | LC_ALL=C sort | tail -1)
+platform=$(ls -d "$sdk"/platforms/android-* | LC_ALL=C sort | tail -1)
+"$bt/d8" --min-api 26 --lib "$platform/android.jar" --classpath "$main" --output "$work" \
+  $(find "$tests/com/domovoi/app/away" -maxdepth 1 \( -name 'HybridKemEmulatorMain*.class' -o -name 'FakeHouse*.class' -o -name 'TestKem*.class' \)) 2>"$work/d8.log" || { cat "$work/d8.log"; exit 1; }
+dest=/data/local/tmp/domovoi-hybrid-kem
+"$adb" -e shell "rm -rf $dest && mkdir -p $dest" >/dev/null
+"$adb" -e push "$work/classes.dex" "$dest/tests.dex" >/dev/null
+"$adb" -e push "$apk" "$dest/app.apk" >/dev/null
+"$adb" -e push "$lib" "$dest/" >/dev/null
+echo "device: $("$adb" -e shell getprop ro.product.model | tr -d '\r') abi $abi api $("$adb" -e shell getprop ro.build.version.sdk | tr -d '\r') (AVD $avd)"
+"$adb" -e shell "cd $dest && CLASSPATH=$dest/tests.dex:$dest/app.apk app_process -Djava.library.path=$dest /system/bin com.domovoi.app.away.HybridKemEmulatorMain" | tee "$work/out.txt"
+grep -q '"ok":true' "$work/out.txt"

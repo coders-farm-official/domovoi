@@ -51,10 +51,26 @@ class AwaySession(
      *  state is `ready` from now on). */
     private val onReady: () -> Unit = {},
     private val graceMs: Long = STOP_AFTER_MS,
-    private val opener: suspend (AwayStream, AwayEnrolment) -> AwayConnection = { stream, e ->
-        AwayConnection.open(stream, e.noisePrivateBytes(), e.housePublicBytes() ?: throw AwaySilence("no house key"), version)
-    },
+    /** Opens a connection to the house: (a way to open streams, the
+     *  enrolment, whether the house is pinned to DAC2). Null: [AwayDial]. */
+    private val opener: (suspend (suspend () -> AwayStream, AwayEnrolment, Boolean) -> AwayConnection)? = null,
+    /** Whether this house is pinned to DAC2 (a verified v2 document or an
+     *  earlier DAC2 handshake): DAC2 only, never DAC1. */
+    private val pinned: () -> Boolean = { false },
+    /** A DAC2 connection completed with a house not pinned yet: pin it. */
+    private val onHybrid: () -> Unit = {},
+    /** How a connection went: true DAC2, false DAC1 (for the Settings line). */
+    private val onConnected: (Boolean) -> Unit = {},
+    /** A pinned house closed before message 2 of DAC2: its pin is broken. */
+    private val onPinBroken: () -> Unit = {},
 ) {
+    private val _hybrid = MutableStateFlow(false)
+
+    /** Whether the chat's connection now is DAC2 (hybrid keys). For the
+     *  tests; the chat shows no mark for it (Settings' line comes from
+     *  [onConnected]). False whenever there is no open connection. */
+    val hybrid: StateFlow<Boolean> = _hybrid
+
     private val _link = MutableStateFlow<AwayLink>(AwayLink.Idle)
     val link: StateFlow<AwayLink> = _link
 
@@ -175,6 +191,7 @@ class AwaySession(
             current = null
         }
         _link.value = AwayLink.Idle
+        _hybrid.value = false
         _aiOff.value = false
         _aiOffNotice.value = null
         return queueStop(conn, unlessInUse)
@@ -212,7 +229,7 @@ class AwaySession(
         val e = enrolment() ?: throw AwayDropped("revoked")
         stopping?.join()
         return try {
-            opener(transport.open(e), e)
+            dial(e)
         } catch (x: kotlinx.coroutines.CancellationException) {
             throw x
         } catch (x: Throwable) {
@@ -248,8 +265,7 @@ class AwaySession(
         }
         val conn = try {
             try {
-                val stream = transport.open(e)
-                opener(stream, e)
+                dial(e) { inUse && !overtaken() }
             } catch (x: Throwable) {
                 // Tor may be up though the handshake failed: with the chat
                 // closed meanwhile, or a hard stop already done, nobody else
@@ -299,6 +315,7 @@ class AwaySession(
                 else -> true.also {
                     current = conn
                     _link.value = AwayLink.Connected
+                    _hybrid.value = conn.hybrid
                 }
             }
         }
@@ -312,7 +329,7 @@ class AwaySession(
         }
         scope.launch {
             val c = conn.closed.first { it != null } ?: return@launch
-            synchronized(this@AwaySession) { if (current === conn) current = null }
+            synchronized(this@AwaySession) { if (current === conn) { current = null; _hybrid.value = false } }
             when (c.code) {
                 "revoked", "away_off" -> {
                     onSilence(c.code)
@@ -324,6 +341,20 @@ class AwaySession(
             }
         }
         conn
+    }
+
+    private suspend fun dial(e: AwayEnrolment, mayRetry: () -> Boolean = { true }): AwayConnection {
+        val open: suspend () -> AwayStream = { transport.open(e) }
+        val isPinned = pinned()
+        val conn = try {
+            opener?.invoke(open, e, isPinned) ?: AwayDial.dial(open, e, version, isPinned, mayRetry)
+        } catch (x: Dac2Closed) {
+            if (isPinned) runCatching { onPinBroken() }
+            throw x
+        }
+        if (conn.hybrid && !isPinned) runCatching { onHybrid() }
+        runCatching { onConnected(conn.hybrid) }
+        return conn
     }
 
     private fun unreachable(starting: Boolean) = if (starting) AwayText.STARTING else AwayText.UNREACHABLE

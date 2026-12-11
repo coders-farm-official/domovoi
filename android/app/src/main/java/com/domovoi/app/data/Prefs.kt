@@ -162,6 +162,8 @@ class Prefs(
     private val kAwayRecheck = stringPreferencesKey("away_recheck")
     private val kAwayNotes = stringPreferencesKey("away_notes")
     private val kAwayOffered = stringPreferencesKey("away_offered")
+    private val kAwayPins = stringPreferencesKey("away_pq_pins")
+    private val kAwayPqStates = stringPreferencesKey("away_pq_states")
     /** Servers (by normalised address) whose registration last answered
      *  `device_key_ok: false` (core-0131): this phone needs an admin to
      *  reconnect it to its chats there. No key in it. */
@@ -268,6 +270,41 @@ class Prefs(
 
     private val _awayNotes = MutableStateFlow<Map<String, String>>(emptyMap())
     val awayNotes: StateFlow<Map<String, String>> = _awayNotes
+
+    /** Servers whose house is pinned to DAC2: "1", or "1:<commitment>". Not
+     *  a secret. Cleared only by [forgetAway] (what wipes away chat's keys
+     *  for good), never by turning chat from away off. */
+    private val _awayPins = MutableStateFlow<Map<String, String>>(emptyMap())
+    val awayPins: StateFlow<Map<String, String>> = _awayPins
+
+    /** How away chat last reached each house ("dac2", "dac1", "broken"): for
+     *  the Settings line only. Not a secret. */
+    private val _awayPqStates = MutableStateFlow<Map<String, String>>(emptyMap())
+    val awayPqStates: StateFlow<Map<String, String>> = _awayPqStates
+
+    override fun awayPqStateFor(server: String): com.domovoi.app.away.AwayPqState? =
+        when (_awayPqStates.value[ServerCredentials.normalize(server)]) {
+            "dac2" -> com.domovoi.app.away.AwayPqState.Dac2
+            "dac1" -> com.domovoi.app.away.AwayPqState.Dac1
+            "broken" -> com.domovoi.app.away.AwayPqState.PinBroken
+            else -> null
+        }
+
+    @Synchronized
+    override fun setAwayPqState(server: String, state: com.domovoi.app.away.AwayPqState?) {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return
+        val raw = when (state) {
+            com.domovoi.app.away.AwayPqState.Dac2 -> "dac2"
+            com.domovoi.app.away.AwayPqState.Dac1 -> "dac1"
+            com.domovoi.app.away.AwayPqState.PinBroken -> "broken"
+            null -> null
+        }
+        val next = ServerCredentials.withOwner(_awayPqStates.value, clean, raw)
+        if (next == _awayPqStates.value) return
+        _awayPqStates.value = next
+        scope.launch { context.dataStore.edit { it[kAwayPqStates] = ServerCredentials.encodeOwners(next) } }
+    }
 
     private val _awayOffered = MutableStateFlow<Set<String>>(emptySet())
     val awayOffered: StateFlow<Set<String>> = _awayOffered
@@ -469,6 +506,8 @@ class Prefs(
             _awayRecheck.value = ServerCredentials.decodeTrusted(p[kAwayRecheck])
             _awayNotes.value = ServerCredentials.decodeOwners(p[kAwayNotes])
             _awayOffered.value = ServerCredentials.decodeTrusted(p[kAwayOffered])
+            _awayPins.value = ServerCredentials.decodeOwners(p[kAwayPins])
+            _awayPqStates.value = ServerCredentials.decodeOwners(p[kAwayPqStates])
             _reconnectNeeded.value = ServerCredentials.decodeTrusted(p[kReconnectNeeded])
             _whoSnooze.value = ServerCredentials.decodeOwners(p[kWhoSnooze])
             _claimNotified.value = ServerCredentials.decodeOwners(p[kClaimNotified])
@@ -1304,6 +1343,36 @@ class Prefs(
     override fun awayEnrolmentFor(server: String): com.domovoi.app.away.AwayEnrolment? =
         com.domovoi.app.away.AwayKeys.decode(awayRecords[ServerCredentials.normalize(server)])
 
+    override fun awayPinFor(server: String): com.domovoi.app.away.AwayPin? {
+        val raw = _awayPins.value[ServerCredentials.normalize(server)] ?: return null
+        return com.domovoi.app.away.AwayPin(raw.removePrefix("1").removePrefix(":").ifEmpty { null })
+    }
+
+    @Synchronized
+    override fun clearAwayPin(server: String) {
+        val clean = ServerCredentials.normalize(server)
+        if (clean !in _awayPins.value) return
+        val next = ServerCredentials.withOwner(_awayPins.value, clean, null)
+        _awayPins.value = next
+        scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+    }
+
+    @Synchronized
+    override fun rememberAwayPin(server: String, pin: com.domovoi.app.away.AwayPin): Boolean {
+        val clean = ServerCredentials.normalize(server)
+        if (clean.isBlank()) return false
+        val held = awayPinFor(clean)
+        // Sticky: a commitment seen once is never replaced by another, and
+        // one is never forgotten for a pin that has none.
+        if (held?.commit != null && pin.commit != null && held.commit != pin.commit) return false
+        val commit = pin.commit ?: held?.commit
+        val next = ServerCredentials.withOwner(_awayPins.value, clean, if (commit == null) "1" else "1:$commit")
+        if (next == _awayPins.value) return true
+        _awayPins.value = next
+        scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+        return true
+    }
+
     /** Whether away chat is set up on this phone for [server]. */
     fun holdsAway(server: String): Boolean = awayEnrolmentFor(server) != null
 
@@ -1322,6 +1391,8 @@ class Prefs(
     override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (e == null) awayWipes++
+        // Any wipe of the enrolment (chat off, unpair, ...) resets the DAC2 pin.
+        if (e == null) clearAwayPin(clean)
         if (clean.isBlank()) return false
         val gone = if (e == null) awayEnrolmentFor(clean) else null
         // An enrolment that lands after the token went (an unpair, a forget)
@@ -1363,6 +1434,13 @@ class Prefs(
         // Even with nothing kept yet: an enrolment in flight is not kept.
         awayWipes++
         if (clean.isBlank()) return
+        // Pairing again starts over: the DAC2 pin goes with the keys.
+        setAwayPqState(clean, null)
+        if (clean in _awayPins.value) {
+            val next = ServerCredentials.withOwner(_awayPins.value, clean, null)
+            _awayPins.value = next
+            scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+        }
         if (clean in awayRecords) {
             val gone = awayEnrolmentFor(clean)
             // The record first, then the link (as above).

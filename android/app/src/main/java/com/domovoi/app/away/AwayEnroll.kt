@@ -33,6 +33,27 @@ class AwayHttpError(val status: Int, val body: String) : java.io.IOException("HT
 interface AwayKeyBook {
     fun awayEnrolmentFor(server: String): AwayEnrolment?
 
+    /** "This server's house speaks DAC2", pinned (null: not yet). Kept
+     *  apart from the enrolment: only what wipes away chat for the server
+     *  (unpairing, a new token, forgetting it) clears it, never turning
+     *  chat from away off and on, or enrolling again. */
+    fun awayPinFor(server: String): AwayPin?
+
+    /** Keep [pin] for [server] (sticky: it never replaces a commitment
+     *  with another; the callers check that first). */
+    fun rememberAwayPin(server: String, pin: AwayPin): Boolean
+
+    /** Forget the pin: a fresh enrolment at home starts it over (every wipe
+     *  of the enrolment does too, in the real book). */
+    fun clearAwayPin(server: String)
+
+    /** How away chat last reached this house (for the Settings line); null:
+     *  nothing yet. Defaults keep older books working. */
+    fun awayPqStateFor(server: String): AwayPqState? = null
+
+    /** Keep [state] for [server] (null: forget it). */
+    fun setAwayPqState(server: String, state: AwayPqState?) {}
+
     /** Keep [e] for [server] (null: wipe it). True once it is on disk. */
     fun rememberAwayEnrolment(server: String, e: AwayEnrolment?): Boolean
 
@@ -83,6 +104,11 @@ data class AwayStatusCheck(
     /** The signed status document's `calls` (1.6.0: 1 while the house can
      *  carry calls from away), only once it verified; null otherwise. */
     val houseCalls: Int? = null,
+    /** A verified v2 document's pin, when [keys] is [AwayKeyCheck.OURS]. */
+    val pin: AwayPin? = null,
+    /** The house signed a v1 document to a phone that pinned DAC2: it
+     *  answers only DAC1 now. No override ([AwayText.FUTURE_PROOF_LOST_LINE]). */
+    val houseNeedsUpdate: Boolean = false,
 )
 
 /** What the at-home check did. */
@@ -93,6 +119,11 @@ sealed interface HomeCheck {
 
     /** Couldn't be checked now: ask again later. [code] for the log. */
     data class NotChecked(val code: String) : HomeCheck
+
+    /** A pinned DAC2 house now signs v1 documents only, or signs another
+     *  commitment: its pin is broken
+     *  ([AwayText.FUTURE_PROOF_LOST_LINE]); nothing is changed, ask again later. */
+    data object PinBroken : HomeCheck
 
     /** The house held keys that aren't this phone's: they were removed and
      *  away chat was set up again ([result]). */
@@ -159,7 +190,26 @@ object AwayEnroll {
     /** A failed check of the house's enrolment answer: [code] for the log
      *  (never a key or the onion); [notOurKeys] when the house signed keys
      *  this phone didn't make. */
-    data class Unsafe(val code: String, val notOurKeys: Boolean = false)
+    data class Unsafe(val code: String, val notOurKeys: Boolean = false, val houseNeedsUpdate: Boolean = false)
+
+    /** [checkEnrolment]'s answer: what to keep, or why not, and the pin the
+     *  verified document taught (null: none). */
+    data class EnrolCheck(val enrolment: AwayEnrolment?, val unsafe: Unsafe?, val pin: AwayPin? = null)
+
+    /**
+     * How a verified document sits with what this phone already pinned
+     * ([kept]): a v1 document to a pinned house is a downgrade (the house
+     * needs updating), a different commitment is refused (sticky from first
+     * sight). Null: fine; [pinFor] is then what to keep.
+     */
+    internal fun pinProblem(doc: AwaySigned.Doc, kept: AwayPin?): Unsafe? = when {
+        kept == null -> null
+        !doc.pq -> Unsafe("pq_downgrade", houseNeedsUpdate = true)
+        kept.commit != null && kept.commit != doc.pqIdCommitment -> Unsafe("pq_commitment")
+        else -> null
+    }
+
+    internal fun pinFor(doc: AwaySigned.Doc): AwayPin? = if (doc.pq) AwayPin(doc.pqIdCommitment) else null
 
     /**
      * Check the house's enrolment [answer] (R7-TOR-1) and turn it into what
@@ -178,9 +228,11 @@ object AwayEnroll {
         challenge: String,
         nowS: Long,
         log: (String) -> Unit = ::logAway,
-    ): Pair<AwayEnrolment?, Unsafe?> {
-        fun unsafe(code: String, notOurs: Boolean = false) = null to Unsafe(code, notOurs)
-        val doc = when (val v = AwaySigned.verify(answer["signed"], AwaySigned.ENROLL_CONTEXT, AwaySigned.ENROLL_KIND, trust.pinnedKey, challenge)) {
+        /** What this phone already pinned for this house. */
+        kept: AwayPin? = null,
+    ): EnrolCheck {
+        fun unsafe(code: String, notOurs: Boolean = false) = EnrolCheck(null, Unsafe(code, notOurs))
+        val doc = when (val v = AwaySigned.verify(answer["signed"], AwaySigned.ENROLL_KIND, trust.pinnedKey, challenge)) {
             is AwaySigned.Verdict.Invalid -> return unsafe(v.code)
             is AwaySigned.Verdict.Valid -> v.doc
         }
@@ -198,13 +250,14 @@ object AwayEnroll {
         if (!AwayKeys.isOnion(onion) || doc.port !in 1..65535 || AwayKeys.unb64url(doc.houseNoisePub, 32) == null) {
             return unsafe("doc_shape")
         }
-        if (doc.proto != AwayWire.PROTO) return unsafe("proto")
+        if (doc.proto != (if (doc.pq) AwayWire.PROTO_PQ else AwayWire.PROTO)) return unsafe("proto")
+        pinProblem(doc, kept)?.let { return EnrolCheck(null, it) }
         val enc = Base64.getEncoder()
         return AwayEnrolment(
             torPrivate = enc.encodeToString(keys.torPrivate),
             noisePrivate = enc.encodeToString(keys.noisePrivate),
             onion = onion, port = doc.port, houseNoisePub = doc.houseNoisePub, proto = doc.proto, state = s("state"),
-        ) to null
+        ).let { EnrolCheck(it, null, pinFor(doc)) }
     }
 
     /**
@@ -237,7 +290,7 @@ object AwayEnroll {
             val code = codeOf(e.body)
             return EnrollResult.Refused(e.status, code, refusalLine(e.status, code))
         } ?: return EnrollResult.Refused(200, null, AwayText.WRONG)
-        val (e, unsafe) = checkEnrolment(answer, keys, trust, challenge, clock() / 1000, log)
+        val (e, unsafe, learned) = checkEnrolment(answer, keys, trust, challenge, clock() / 1000, log, null)
         if (e == null) {
             val why = unsafe ?: Unsafe("unknown")
             log("away chat: the house's enrolment answer was refused (${why.code}); nothing kept")
@@ -246,6 +299,7 @@ object AwayEnroll {
                 val told = runCatching { http.delete(ENROLL) }.isSuccess
                 log("away chat: asked the house to drop the keys it enrolled for this phone (${if (told) "done" else "no answer"})")
             }
+            if (why.houseNeedsUpdate) return EnrollResult.Refused(200, why.code, AwayText.FUTURE_PROOF_LOST_LINE)
             return EnrollResult.Refused(200, why.code, AwayText.NOT_SAFE, retry = why.notOurKeys)
         }
         if (!book.keepAwayEnrolmentUnlessWiped(server, e, wipesSeen)) {
@@ -255,6 +309,13 @@ object AwayEnroll {
             }
             return EnrollResult.Refused(200, "storage", AwayText.WRONG)
         }
+        // A fresh enrolment at home starts the pin over (an admin's new
+        // commitment is a legitimate change, as pairing again would be); what
+        // its verified document says is pinned. Away and status checks keep
+        // refusing a downgrade or a changed commitment.
+        book.clearAwayPin(server)
+        book.setAwayPqState(server, null)
+        if (learned != null && !book.rememberAwayPin(server, learned)) log("away chat: the DAC2 pin couldn't be kept")
         return EnrollResult.Ok(e, secondsLeftOf(answer))
     }
 
@@ -314,14 +375,19 @@ object AwayEnroll {
         kept: AwayEnrolment?,
         trust: AwayTrust,
         challenge: String = ServerIdentity.newChallenge(),
+        /** What this phone already pinned for this house. */
+        pinned: AwayPin? = null,
     ): AwayStatusCheck {
         val o = readStatus(http, challenge) ?: return AwayStatusCheck(null, AwayKeyCheck.NOT_CHECKED, "no_answer")
         val st = runCatching { statusOf(o) }.getOrNull() ?: return AwayStatusCheck(null, AwayKeyCheck.NOT_CHECKED, "no_answer")
         if (!st.enrolled) return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, "not_enrolled")
         if (kept == null) return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, "nothing_kept")
-        val doc = when (val v = AwaySigned.verify(o["signed"], AwaySigned.STATUS_CONTEXT, AwaySigned.STATUS_KIND, trust.pinnedKey, challenge)) {
+        val doc = when (val v = AwaySigned.verify(o["signed"], AwaySigned.STATUS_KIND, trust.pinnedKey, challenge)) {
             is AwaySigned.Verdict.Invalid -> return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, v.code)
             is AwaySigned.Verdict.Valid -> v.doc
+        }
+        pinProblem(doc, pinned)?.let {
+            return AwayStatusCheck(st, AwayKeyCheck.NOT_CHECKED, it.code, houseNeedsUpdate = it.houseNeedsUpdate)
         }
         val ours = runCatching {
             AwayKeys.base32(Curve25519.publicOf(kept.torPrivateBytes())) to AwayKeys.b64url(Curve25519.publicOf(kept.noisePrivateBytes()))
@@ -330,12 +396,18 @@ object AwayEnroll {
         val code = when {
             doc.torAuthPub != torPub || doc.noisePub != noisePub -> "keys_not_ours"
             doc.deviceId != trust.deviceId -> "device_id"
-            doc.onion != kept.onion || doc.port != kept.port || doc.houseNoisePub != kept.houseNoisePub || doc.proto != kept.proto ->
+            doc.onion != kept.onion || doc.port != kept.port || doc.houseNoisePub != kept.houseNoisePub || protoChanged(doc, kept) ->
                 "house_details_changed"
-            else -> return AwayStatusCheck(st, AwayKeyCheck.OURS, null, houseCalls = doc.calls)
+            else -> return AwayStatusCheck(st, AwayKeyCheck.OURS, null, houseCalls = doc.calls, pin = pinFor(doc))
         }
         return AwayStatusCheck(st, AwayKeyCheck.NOT_OURS, code)
     }
+
+    /** A house that upgraded to DAC2 since this phone enrolled signs proto 2
+     *  where it enrolled at 1: not a change to keys or the onion (the keys
+     *  are not wiped for it). Anything else that differs is. */
+    private fun protoChanged(doc: AwaySigned.Doc, kept: AwayEnrolment): Boolean =
+        doc.proto != kept.proto && !(doc.pq && kept.proto == AwayWire.PROTO && doc.proto == AwayWire.PROTO_PQ)
 
     /**
      * The at-home check (§4; on every start at home, and before away chat
@@ -352,9 +424,20 @@ object AwayEnroll {
         log: (String) -> Unit = ::logAway,
         enrolAgain: suspend () -> EnrollResult = { enroll(http, book, server, trust, log = log) },
     ): HomeCheck {
-        val c = checkStatus(http, book.awayEnrolmentFor(server), trust)
+        val c = checkStatus(http, book.awayEnrolmentFor(server), trust, pinned = book.awayPinFor(server))
+        if (c.houseNeedsUpdate || c.code == "pq_commitment") {
+            log("away chat: a house pinned to DAC2 answered with a v1 document or a changed commitment; the pin is broken")
+            book.setAwayPqState(server, AwayPqState.PinBroken)
+            return HomeCheck.PinBroken
+        }
         return when (c.keys) {
-            AwayKeyCheck.OURS -> HomeCheck.Fine(c.status!!, c.houseCalls)
+            AwayKeyCheck.OURS -> {
+                // The verified v2 document teaches the pin (sticky).
+                c.pin?.let { if (!book.rememberAwayPin(server, it)) log("away chat: the DAC2 pin couldn't be kept") }
+                // The check at home passed: a broken pin is mended, said by nothing until a DAC2 connection.
+                if (c.pin != null && book.awayPqStateFor(server) == AwayPqState.PinBroken) book.setAwayPqState(server, null)
+                HomeCheck.Fine(c.status!!, c.houseCalls)
+            }
             AwayKeyCheck.NOT_CHECKED -> {
                 val st = c.status
                 if (st != null && (c.code == "not_enrolled" || c.code == "nothing_kept")) {

@@ -26,6 +26,11 @@ import java.util.Base64
 object AwaySigned {
     const val ENROLL_CONTEXT = "domovoi-away-enroll-v1"
     const val STATUS_CONTEXT = "domovoi-away-status-v1"
+
+    /** 1.6.0: while the house speaks DAC2 its documents carry `"pq": 1` and
+     *  `pq_id_commitment` and are signed under these (docs/FRIEND_HOUSES_WIRE.md). */
+    const val ENROLL_CONTEXT_V2 = "domovoi-away-enroll-v2"
+    const val STATUS_CONTEXT_V2 = "domovoi-away-status-v2"
     const val ENROLL_KIND = "away_enroll"
     const val STATUS_KIND = "away_status"
 
@@ -46,6 +51,10 @@ object AwaySigned {
         /** Calls from away (1.6.0): 1 while the house can carry them (the
          *  status document only; the enrolment document never says it). */
         val calls: Int = 0,
+        /** 1.6.0: a verified v2 document: the house speaks DAC2. */
+        val pq: Boolean = false,
+        /** The v2 document's `pq_id_commitment` (base64 of 32 bytes), as signed. */
+        val pqIdCommitment: String? = null,
     ) {
         /** Never the keys or the onion (logs). */
         override fun toString(): String = "AwaySigned.Doc(port $port, proto $proto)"
@@ -79,7 +88,21 @@ object AwaySigned {
      * nothing can be verified), the doc [kind] and its [context], and the
      * [challenge] this phone sent. Never throws.
      */
+    fun verify(signed: JsonElement?, kind: String, pinnedKey: String?, challenge: String): Verdict {
+        val (v2, v1) = if (kind == ENROLL_KIND) ENROLL_CONTEXT_V2 to ENROLL_CONTEXT else STATUS_CONTEXT_V2 to STATUS_CONTEXT
+        // The context says which version it is, and the fields must agree
+        // with it. A v2 document with a field stripped no longer verifies
+        // under -v2, nor under -v1 (the signed bytes differ).
+        val asV2 = verify(signed, v2, kind, pinnedKey, challenge)
+        if (asV2 is Verdict.Valid || (asV2 as Verdict.Invalid).code != "signature") return asV2
+        return verify(signed, v1, kind, pinnedKey, challenge)
+    }
+
+    /** [verify] under exactly [context]: a `-v2` one needs `"pq": 1` and a
+     *  32-byte `pq_id_commitment` in the doc, any other (v1) one refuses a
+     *  doc that carries either. */
     fun verify(signed: JsonElement?, context: String, kind: String, pinnedKey: String?, challenge: String): Verdict {
+        val v2 = context.endsWith("-v2")
         val s = signed as? JsonObject ?: return Verdict.Invalid("unsigned")
         val pinned = pinnedKey?.let(::unb64)?.takeIf { it.size == Ed25519.KEY_SIZE }
             ?: return Verdict.Invalid("no_pinned_identity")
@@ -92,6 +115,14 @@ object AwaySigned {
         if (!Ed25519.verify(pinned, bytes, signature)) return Verdict.Invalid("signature")
         if (str(doc, "kind") != kind) return Verdict.Invalid("kind")
         if (str(doc, "challenge") != challenge) return Verdict.Invalid("challenge")
+        val carries = "pq" in doc || "pq_id_commitment" in doc
+        var commitment: String? = null
+        if (v2) {
+            if (int(doc, "pq") != 1L) return Verdict.Invalid("pq_fields")
+            commitment = str(doc, "pq_id_commitment")?.takeIf(::validCommitment) ?: return Verdict.Invalid("pq_fields")
+        } else if (carries) {
+            return Verdict.Invalid("pq_fields")
+        }
         val parsed = Doc(
             deviceId = str(doc, "device_id") ?: return Verdict.Invalid("doc_fields"),
             noisePub = str(doc, "noise_pub") ?: return Verdict.Invalid("doc_fields"),
@@ -102,6 +133,8 @@ object AwaySigned {
             proto = int(doc, "proto")?.takeIf { it in 0..Int.MAX_VALUE }?.toInt() ?: return Verdict.Invalid("doc_fields"),
             issuedAt = int(doc, "issued_at") ?: return Verdict.Invalid("doc_fields"),
             calls = int(doc, "calls")?.takeIf { it in 0..1 }?.toInt() ?: 0,
+            pq = v2,
+            pqIdCommitment = commitment,
         )
         return Verdict.Valid(parsed)
     }
@@ -113,6 +146,12 @@ object AwaySigned {
 
     private fun int(o: JsonObject, k: String): Long? =
         (o[k] as? JsonPrimitive)?.takeIf { !it.isString && INTEGER.matches(it.content) }?.content?.toLongOrNull()
+
+    /** Standard base64 of exactly 32 bytes, canonically written. */
+    private fun validCommitment(value: String): Boolean {
+        val raw = unb64(value) ?: return false
+        return raw.size == 32 && Base64.getEncoder().encodeToString(raw) == value
+    }
 
     private fun unb64(value: String): ByteArray? =
         if (value.length > 256) null else runCatching { Base64.getDecoder().decode(value) }.getOrNull()

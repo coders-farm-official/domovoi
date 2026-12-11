@@ -26,6 +26,7 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.away.AwayEnroll
 import com.domovoi.app.away.AwayHouseStatus
+import com.domovoi.app.away.AwayPqState
 import com.domovoi.app.away.AwayText
 import com.domovoi.app.away.EnrollResult
 import com.domovoi.app.away.HomeCheck
@@ -188,6 +189,8 @@ internal fun AwayChatCard() {
     val keysTick by app.prefs.deviceKeysChanged.collectAsState()
     val awayTick by app.prefs.awayChanged.collectAsState()
     val notes by app.prefs.awayNotes.collectAsState()
+    val pqStates by app.prefs.awayPqStates.collectAsState()
+    val pins by app.prefs.awayPins.collectAsState()
     val shared = LocalSharedScreen.current
     val enrolled = remember(server, awayTick) { app.prefs.holdsAway(server) }
     val hasKey = remember(server, keysTick) { app.prefs.holdsDeviceKey(server) }
@@ -245,6 +248,19 @@ internal fun AwayChatCard() {
             ),
             style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 6.dp),
         )
+        // One DAC2 line, by state; nothing while nothing is known.
+        if (enrolled) {
+            val key = com.domovoi.app.data.ServerCredentials.normalize(server)
+            val pqState = when (pqStates[key]) {
+                "dac2" -> AwayPqState.Dac2
+                "dac1" -> AwayPqState.Dac1
+                "broken" -> AwayPqState.PinBroken
+                else -> null
+            }
+            AwayText.pqLine(key in pins, pqState)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
     }
     if (offerRetry) {
         AwayRetryDialog(
@@ -331,6 +347,11 @@ internal fun AwayHomeHost(atHome: Boolean) {
                     return@LaunchedEffect
                 }
                 is HomeCheck.NotChecked -> kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
+                // A pinned DAC2 house that answers only DAC1: said, with no
+                // way around it here; asked again later in case it was updated.
+                is HomeCheck.PinBroken -> {
+                    kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
+                }
             }
         }
     }
