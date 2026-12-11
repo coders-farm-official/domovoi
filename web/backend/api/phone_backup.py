@@ -997,7 +997,10 @@ async def check(request: Request, body: CheckIn) -> dict[str, Any]:
                         out.update(status="upload", replaces=True)
                     except BackupRefused as e:
                         out.update(status="refused", code=e.code, detail=str(e.detail))
-                elif mine is None and file_total >= MAX_FILES_PER_PERSON:
+                elif file_total >= MAX_FILES_PER_PERSON:
+                    # Every link makes a row (a changed path two: its old
+                    # bytes are kept as an "earlier" row), so the cap is
+                    # checked whatever is there now (R8F-PHONEBAK-2a).
                     out.update(status="refused", code="limit_reached", detail=files_limit_message(),
                                max_files=MAX_FILES_PER_PERSON)
                 else:
@@ -1179,9 +1182,10 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
             raise BackupRefused(429, "too_many_uploads",
                                 f"This phone already has {MAX_OPEN_UPLOADS} files on their way. Finish or "
                                 "cancel one first.", retry_after=5)
-        if replaces is not None or await _manifest_row(s, folder.id, body.path) is None:
-            if await file_count(s, caller.person_id) >= MAX_FILES_PER_PERSON:
-                raise BackupRefused(403, "limit_reached", files_limit_message(), max_files=MAX_FILES_PER_PERSON)
+        # Every new upload can end in a row (a changed path in two), so the
+        # cap is checked for all of them; a resume answered above (R8F-PHONEBAK-2a).
+        if await file_count(s, caller.person_id) >= MAX_FILES_PER_PERSON:
+            raise BackupRefused(403, "limit_reached", files_limit_message(), max_files=MAX_FILES_PER_PERSON)
         limit, _ = await ensure_limit(s, caller.person_id, pictures)
         if not await person_has_sha(s, caller.person_id, sha, body.size):
             used = await used_bytes(s, caller.person_id)

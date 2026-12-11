@@ -715,6 +715,17 @@ async def test_a_person_has_a_most_files_limit(_db, db_session, house, monkeypat
         r = await c.post("/api/phone-backup/uploads", json={
             "folder_id": cam, "path": "d.jpg", "size": 5, "sha256": sha(b"hello")}, headers=phone["h"])
         assert r.status_code == 403 and r.json()["code"] == "limit_reached"
+        # Other bytes for a path already backed up would keep the old ones as
+        # an "earlier" row: at the cap that is refused too (R8F-PHONEBAK-2a).
         r = await c.post("/api/phone-backup/uploads", json={
             "folder_id": cam, "path": "a.jpg", "size": 5, "sha256": sha(b"hello")}, headers=phone["h"])
-        assert r.status_code == 200
+        assert r.status_code == 403 and r.json()["code"] == "limit_reached"
+        # And /check can't link the other copy's bytes onto a backed-up path
+        # (alternating two hashes on one path made a row and a file each time).
+        r = await c.post("/api/phone-backup/check", json={"folder_id": cam, "files": [
+            {"path": "a.jpg", "size": 5, "sha256": sha(b"hello")}]}, headers=phone["h"])
+        assert r.json()["files"][0]["status"] in ("refused", "upload")
+        r = await c.post("/api/phone-backup/check", json={"folder_id": wa, "files": [
+            {"path": "b.jpg", "size": 5, "sha256": sha(b"hello")}]}, headers=phone["h"])
+        out = r.json()["files"][0]
+        assert out["status"] == "refused" and out["code"] == "limit_reached"
