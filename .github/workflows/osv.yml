@@ -19,13 +19,15 @@
 # the one OpenSSF Scorecard's run reads. Also blocking, in its own step
 # with the root osv-scanner.toml: Friend Houses fast transfer's helper,
 # domovoi/fh_direct/package-lock.json (its 30 npm packages parse UDP from
-# the internet while it listens). That step skips with a note while the
-# lock isn't in the tree (main before 1.6.0 merges). And, blocking in its
+# the internet while it listens). That step skips with a note only while
+# the helper itself (domovoi/fh_direct/package.json) isn't in the tree
+# (main before 1.6.0 merges); once it is, a missing lock fails. And, blocking in its
 # own step, the calls library's C submodules (native/domovoi-calls/
 # third_party: libsodium, opus, libuv, libudx, in both phone apps), by
 # commit: scripts/dev/osv_submodules.py writes their gitlinks as the
-# scanner's custom lockfile, so they need no checkout; it skips the same
-# way while that folder isn't in the tree. Not
+# scanner's custom lockfile, so they need no checkout; it skips only while
+# the calls library (native/domovoi-calls) isn't in the tree, and fails
+# once it is if third_party yields no submodule. Not
 # blocking, printed in the job summary: the Android app's Gradle
 # verification metadata (it also lists build-tool jars such as lint's, and
 # there are no Gradle lock files to tell them apart).
@@ -113,29 +115,33 @@ jobs:
           done
           ./osv-scanner scan source --config "$dir/osv-scanner.toml" --no-resolve -L "Cargo.lock:$dir/Cargo.lock"
 
-      # Its own step too, with the root osv-scanner.toml. The helper's lock
-      # arrives with 1.6.0: until then there is nothing to scan, and the
-      # step says so rather than failing.
+      # Its own step too, with the root osv-scanner.toml. The helper arrives
+      # with 1.6.0: until then there is nothing to scan, and the step says
+      # so rather than failing. The skip keys on the helper, not the lock:
+      # with the helper in the tree, a moved or deleted lock fails.
       - name: Scan the fast-transfer helper, domovoi/fh_direct/package-lock.json (fails on any vulnerability)
         if: ${{ !cancelled() }}
         run: |
           f=domovoi/fh_direct/package-lock.json
-          if [ ! -f "$f" ]; then
-            echo "skipped: $f is not in this tree" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ ! -f domovoi/fh_direct/package.json ]; then
+            echo "skipped: the fast-transfer helper (domovoi/fh_direct) is not in this tree" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          [ -f "$f" ] || { echo "missing: $f (the helper is here, its lock is not)" >&2; exit 2; }
           ./osv-scanner scan source --config osv-scanner.toml --no-resolve -L "package-lock.json:$f"
 
       # The four C libraries are git submodules, pinned by commit: OSV
       # matches those commits against its commit-level advisories. The
-      # folder arrives with 1.6.0; until then the step says it skipped.
-      # A folder that is there but yields no submodule fails the step.
+      # library arrives with 1.6.0; until then the step says it skipped.
+      # The skip keys on native/domovoi-calls, not third_party: with the
+      # library in the tree, a third_party that yields no submodule (or a
+      # submodule with no URL) fails in osv_submodules.py.
       - name: Scan the calls library's C submodules, native/domovoi-calls/third_party (fails on any vulnerability)
         if: ${{ !cancelled() }}
         run: |
           dir=native/domovoi-calls/third_party
-          if [ -z "$(git ls-tree HEAD "$dir/")" ]; then
-            echo "skipped: $dir is not in this tree" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -z "$(git ls-tree HEAD native/domovoi-calls/)" ]; then
+            echo "skipped: the calls library (native/domovoi-calls) is not in this tree" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           python3 scripts/dev/osv_submodules.py "$dir" > "$RUNNER_TEMP/calls-submodules.json"

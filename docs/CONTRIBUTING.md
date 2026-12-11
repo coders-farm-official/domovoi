@@ -605,10 +605,11 @@ trainer), the wake trainer image's `requirements.lock` and
 `native/domovoi-tor/Cargo.lock` (Arti, built into both phone apps; its own
 step, with the `osv-scanner.toml` beside it), and Friend Houses fast
 transfer's helper, `domovoi/fh_direct/package-lock.json` (its own step,
-with the root `osv-scanner.toml`; it skips with a note in a tree without
-that lock), and the calls library's C submodules by commit
-(`scripts/dev/osv_submodules.py` turns their gitlinks into the scanner's
-custom lockfile; its own step, skipping the same way), against the OSV
+with the root `osv-scanner.toml`; it skips with a note only in a tree
+without the helper, and with the helper there a missing lock fails), and
+the calls library's C submodules by commit (`scripts/dev/osv_submodules.py`
+turns their gitlinks into the scanner's custom lockfile; its own step,
+skipping only in a tree without `native/domovoi-calls`), against the OSV
 database on every push to `main`, on pull
 requests that touch them, by hand, and **daily**, so a new advisory turns
 the job red the same day. It fails on any known vulnerability. The fix is a
