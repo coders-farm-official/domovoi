@@ -150,6 +150,9 @@ final class CloseFriendsTests: XCTestCase {
         return #"{"friends":[\#(rows)],"close_max":8,"friend_count":\#(all.count),"friend_max":150,"close_note":\#(note)\#(extra)}"#
     }
 
+    /// The admin session behind the last ``zone(_:friendsBody:)``.
+    @MainActor private var session: AdminSession?
+
     @MainActor
     private func zone(_ fh: FhHouse, friendsBody: String? = nil) async -> FriendHousesAdminModel {
         fh.answer("POST", "/api/auth/login", #"{"ok":true,"token":"\#(String(repeating: "a", count: 64))","idle_timeout_min":60}"#)
@@ -159,6 +162,7 @@ final class CloseFriendsTests: XCTestCase {
         let (container, _) = fhContainer(fh, server: server)
         let out = await container.admin.signIn(password: "right-password", label: "phone")
         XCTAssertEqual(.ok, out)
+        session = container.admin
         let z = FriendHousesAdminModel(admin: container.admin)
         await z.load(viaAct: false)
         return z
@@ -292,6 +296,7 @@ final class CloseFriendsTests: XCTestCase {
         let friend = try XCTUnwrap(z.friends.last)
         XCTAssertTrue(z.layout.grouped)
         z.forget()
+        session?.forget()
         XCTAssertFalse(z.layout.grouped)
         XCTAssertNil(z.closeNote)
         XCTAssertNil(z.friendCap)
