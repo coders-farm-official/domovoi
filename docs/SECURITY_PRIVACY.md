@@ -4703,6 +4703,13 @@ open one UDP port (6372 by default, changeable), only to this computer,
 backstop, and removes it after (owner decision, 2026-12-02). Never TCP,
 never a range. A port forward made by hand is never required.
 
+**The socket.** Only the router mapping is limited to a Test or a transfer.
+The helper's own UDP socket is bound on all interfaces from the moment fast
+transfer is turned on until it is turned off (or the internet answer is
+"No"), so a device on the home network can always send to that port in the
+meantime; a packet that is not a probe with the right MAC, or a reply to a
+question the helper asked, gets no answer.
+
 **The direct link.** For each attempt each house makes a fresh key pair
 and a random 32-byte token half, sent over Tor. The link is UDX (reliable
 streams over UDP) with secret-stream on top (a Noise handshake, then
@@ -6302,7 +6309,15 @@ its pin).
 Since 1.3.0 the server signs and checks signatures with
 [`cryptography`](https://cryptography.io/) (Apache-2.0 or BSD-3-Clause,
 OpenSSL inside), a core dependency pinned with its hashes in both server
-locks. Every call goes through one module, `domovoi/crypto_backend.py`:
+locks. The signing and signature checks below go through one module,
+`domovoi/crypto_backend.py`. Friend Houses and away chat call `cryptography`
+directly for what they need: X25519 and ChaCha20-Poly1305 (the Noise
+handshake, `friend_houses/noise.py`), and ML-KEM-768 and ML-DSA-65, which
+OpenSSL 3.5 or later does inside `cryptography` 47 or later
+(`friend_houses/pq.py`, `identity.py`). There is deliberately no pure-Python
+fallback for ML-KEM or ML-DSA: they touch secret data, and pure Python is not
+constant time. A house without them stays classical and says so (see
+[Future-proof connections](#future-proof-connections-160-post-quantum-hybrid)).
 
 | Where | What | Library |
 |---|---|---|
