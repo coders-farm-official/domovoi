@@ -18,6 +18,11 @@ the default: a test pins that in ``tor_config.render_torrc``.
 
 CLOSE_MAX = 8
 MAX_FRIENDS = 150
+# Friends per hidden address ("shard"; FRIEND-SHARDS design note). Counts the
+# active friends on a shard plus the requests and friend files that reserve
+# a place on it. A multiple of Tor's padding of 16 and far under the ~350 a
+# descriptor holds; a second address is made only when every one is full.
+SHARD_SIZE = 64
 
 CLOSE_FULL_WORDS = f"You can have up to {CLOSE_MAX} close friends. Remove one first."
 FRIENDS_FULL_WORDS = (f"This house has reached {MAX_FRIENDS} friends, the most Domovoi supports. "

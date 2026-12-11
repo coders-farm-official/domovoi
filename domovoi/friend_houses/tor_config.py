@@ -10,14 +10,17 @@ The folder (``<config dir>/friend-houses/tor``), as the daemon sees it::
 
     /var/lib/fh/torrc                       written here
     /var/lib/fh/tor/                        tor's DataDirectory
-    /var/lib/fh/hs-main/                    the house's onion (friends only)
-    /var/lib/fh/hs-main/authorized_clients/ one <friend>.auth per friend
+    /var/lib/fh/hs-main/                    the house's onion (friends only), shard 0
+    /var/lib/fh/hs-main/authorized_clients/ one <friend>.auth per friend on it
+    /var/lib/fh/hs-main-N/                  shard N: another friends-only onion
+    /var/lib/fh/hs-main-N/authorized_clients/ (N >= 1, made when every shard is full)
     /var/lib/fh/hs-pairing/                 the pairing onion (friend files)
     /var/lib/fh/hs-away/                    the away onion (phones: away chat)
     /var/lib/fh/hs-away/authorized_clients/ one <phone>.auth per enrolled phone
     /var/lib/fh/clientauth/                 one <friend>.auth_private per friend
     /run/fh/socks                           SOCKS, a unix socket
     /run/fh/listen/{main,pairing,away}.sock the listener's unix sockets
+    /run/fh/listen/main-N.sock              shard N's socket (answers with shard N's hello)
 
 Rules learned in spike S1 (spike-s1/RESULTS.md, kept outside the repo):
 
@@ -29,6 +32,20 @@ Rules learned in spike S1 (spike-s1/RESULTS.md, kept outside the repo):
   unreachable,** so reloads are batched by the caller, never per friend.
 * **The pairing onion is meant to be open**: it exists only while a friend
   file is outstanding, and its listener checks the invite secret.
+
+Shards (1.6.0, FRIEND-SHARDS): Tor keeps every authorized friend's key in the
+descriptor of the onion they use, and the descriptor has a size cap, so a house
+spreads its friends over several onions of its own, 64 each
+(:data:`~domovoi.friend_houses.limits.SHARD_SIZE`). ``hs-main`` stays shard 0, so
+nothing moves on upgrade; shards 1, 2, ... are ``hs-main-1``, ``hs-main-2``,
+each with its own onion key, its own ``authorized_clients`` and its own unix
+socket. The same S1 rules hold for each: a shard with no authorized client is
+never named in the torrc (it would be open), so a shard is configured only
+while a friend is on it, and a shard coming or going is a restart; its folder
+and key stay on disk, so the same address comes back when it is used again.
+Tor's reload is one signal for the whole process, so reloads can't be
+per-shard; what is per shard is the digest of each shard's client folder,
+which says which shards a reload is for (:meth:`TorFolder.shard_digests`).
 
 Away chat (1.5.0) adds a third onion, ``hs-away``, for the household's own
 phones (domovoi/away/). The same S1 rules apply to it: it isn't configured
@@ -68,6 +85,25 @@ AWAY_SOCKET = "away.sock"
 LISTEN_DIR = "listen"
 
 _FRIEND_ID = re.compile(r"^[a-z0-9]{1,32}\Z")
+_SHARD_DIR = re.compile(r"^hs-main-([1-9][0-9]{0,2})\Z")
+SHARD_MAX = 999  # far past what 150 friends need; keeps the folder names short
+
+
+def shard_dir(shard: int) -> str:
+    """The HiddenServiceDir name of a shard: ``hs-main`` for 0, then ``hs-main-N``."""
+    _check_shard(shard)
+    return "hs-main" if shard == 0 else f"hs-main-{shard}"
+
+
+def shard_socket_name(shard: int) -> str:
+    """The listener socket file of a shard: ``main.sock`` for 0, then ``main-N.sock``."""
+    _check_shard(shard)
+    return MAIN_SOCKET if shard == 0 else f"main-{shard}.sock"
+
+
+def _check_shard(shard: int) -> None:
+    if not isinstance(shard, int) or isinstance(shard, bool) or not 0 <= shard <= SHARD_MAX:
+        raise ValueError("a shard is a whole number from 0 up")
 
 
 @dataclass(frozen=True)
@@ -82,11 +118,14 @@ class Wanted:
     # Tor runs only to deliver a removal notice to a house this one removed:
     # outbound, no onion of this house's own (R8-FHCORE-1).
     outbound: bool = False
+    # The friends' onions to configure: the shards (0, 1, ...) that have at
+    # least one authorized friend. Empty unless ``main_onion``.
+    shards: tuple[int, ...] = ()
 
 
 def wanted(*, enabled: bool, internet_policy: str, friends: int, open_invites: int,
            disguise: tuple[str, ...] = (), away_on: bool = False, away_phones: int = 0,
-           outbound_only: int = 0) -> Wanted:
+           outbound_only: int = 0, shards: tuple[int, ...] | None = None) -> Wanted:
     """The daemon runs only when the internet answer isn't "never" and
     there's something to do. For Friend Houses: an admin turned it on, and
     there's a friend to reach or be reached by, or a friend file waiting to
@@ -97,7 +136,9 @@ def wanted(*, enabled: bool, internet_policy: str, friends: int, open_invites: i
     ``friends`` counts only houses that hold an authorized-client key here.
     ``outbound_only`` counts removed houses whose goodbye is still pending:
     they have no key, so they never make the main onion wanted (it would be
-    open), but Tor still runs outbound to deliver the notice (R8-FHCORE-1)."""
+    open), but Tor still runs outbound to deliver the notice (R8-FHCORE-1).
+    ``shards``: the shards that hold at least one such friend (default: just
+    shard 0, a house with one address)."""
     if internet_policy == "never":
         return Wanted(False, False, False)
     main = enabled and friends > 0
@@ -106,7 +147,9 @@ def wanted(*, enabled: bool, internet_policy: str, friends: int, open_invites: i
     outbound = enabled and outbound_only > 0
     if not (main or pairing or away or outbound):
         return Wanted(False, False, False)
-    return Wanted(True, main, pairing, disguise if (main or pairing or outbound) else (), away, outbound)
+    chosen = tuple(sorted(set(shards))) if shards else (0,)
+    return Wanted(True, main, pairing, disguise if (main or pairing or outbound) else (), away, outbound,
+                  chosen if main else ())
 
 
 def render_torrc(w: Wanted) -> str:
@@ -121,10 +164,14 @@ def render_torrc(w: Wanted) -> str:
         "Log notice stdout",
     ]
     if w.main_onion:
-        lines += [
-            f"HiddenServiceDir {DATA_MOUNT}/hs-main",
-            f"HiddenServicePort 80 unix:{RUN_MOUNT}/{LISTEN_DIR}/{MAIN_SOCKET}",
-        ]
+        # One onion per shard, each with its own folder (key and clients) and
+        # its own socket. No HiddenServiceNumIntroductionPoints line: Tor's
+        # default of 3 is what the 64-per-shard size assumes (limits.py).
+        for shard in w.shards or (0,):
+            lines += [
+                f"HiddenServiceDir {DATA_MOUNT}/{shard_dir(shard)}",
+                f"HiddenServicePort 80 unix:{RUN_MOUNT}/{LISTEN_DIR}/{shard_socket_name(shard)}",
+            ]
     if w.pairing_onion:
         lines += [
             f"HiddenServiceDir {DATA_MOUNT}/hs-pairing",
@@ -153,6 +200,10 @@ def plan_change(before: Wanted | None, after: Wanted) -> str:
     # file made, used or withdrawn restarted Tor, and the house's onion was
     # unreachable for a while after).
     if before.main_onion != after.main_onion or before.away_onion != after.away_onion:
+        return "restart"
+    # A shard coming or going is the same rule as the main onion (an onion
+    # with no authorized clients is open, S1).
+    if before.shards != after.shards:
         return "restart"
     if before.disguise != after.disguise:
         return "restart"
@@ -207,6 +258,8 @@ class TorFolder:
                   self.data / "hs-away" / "authorized_clients", self.run, self.listen):
             d.mkdir(parents=True, exist_ok=True)
             _chmod(d, 0o700)
+        for n in self.shards_on_disk() - {0}:  # shards made before: still 0700
+            self.ensure_shard(n)
 
     @property
     def socks_path(self) -> Path:
@@ -232,21 +285,53 @@ class TorFolder:
     def write_torrc(self, w: Wanted) -> None:
         _write_private(self.data / "torrc", render_torrc(w))
 
-    def authorize(self, friend_id: str, reach_public: bytes) -> None:
-        """Let a friend fetch this house's descriptor."""
+    def _clients(self, shard: int) -> Path:
+        return self.data / shard_dir(shard) / "authorized_clients"
+
+    def ensure_shard(self, shard: int) -> None:
+        """A shard's folders (0700), made before its first client key."""
+        for d in (self.data / shard_dir(shard), self._clients(shard)):
+            d.mkdir(parents=True, exist_ok=True)
+            _chmod(d, 0o700)
+
+    def shard_socket_path(self, shard: int) -> Path:
+        return self.listen / shard_socket_name(shard)
+
+    def shards_on_disk(self) -> set[int]:
+        """The shards that have a folder (shard 0 always counts)."""
+        found = {0}
+        if self.data.is_dir():
+            for p in self.data.iterdir():
+                m = _SHARD_DIR.match(p.name)
+                if m and p.is_dir():
+                    found.add(int(m.group(1)))
+        return found
+
+    def authorize(self, friend_id: str, reach_public: bytes, shard: int) -> None:
+        """Let a friend fetch the descriptor of the shard it is on (and of
+        no other: its key never goes in another shard's folder)."""
         _check_id(friend_id)
-        _write_private(
-            self.data / "hs-main" / "authorized_clients" / f"{friend_id}.auth",
+        self.ensure_shard(shard)
+        _write_if_changed(
+            self._clients(shard) / f"{friend_id}.auth",
             f"descriptor:x25519:{tor_b32(reach_public)}\n",
         )
 
-    def deauthorize(self, friend_id: str) -> None:
+    def deauthorize(self, friend_id: str, shard: int) -> None:
         _check_id(friend_id)
-        (self.data / "hs-main" / "authorized_clients" / f"{friend_id}.auth").unlink(missing_ok=True)
+        (self._clients(shard) / f"{friend_id}.auth").unlink(missing_ok=True)
 
-    def authorized(self) -> set[str]:
-        folder = self.data / "hs-main" / "authorized_clients"
-        return _friend_stems(folder, "*.auth")
+    def authorized(self, shard: int | None = None) -> set[str]:
+        """The friend ids that hold a key on ``shard``, or on any shard."""
+        if shard is not None:
+            return _friend_stems(self._clients(shard), "*.auth")
+        out: set[str] = set()
+        for n in self.shards_on_disk():
+            out |= _friend_stems(self._clients(n), "*.auth")
+        return out
+
+    def authorized_by_shard(self) -> dict[int, set[str]]:
+        return {n: _friend_stems(self._clients(n), "*.auth") for n in sorted(self.shards_on_disk())}
 
     # Away chat's phones: their own folder, never hs-main's.
 
@@ -275,7 +360,7 @@ class TorFolder:
         """Keep the key this house uses to reach a friend's onion."""
         _check_id(friend_id)
         address = fid.onion_address(onion_key)[: -len(".onion")]
-        _write_private(
+        _write_if_changed(
             self.data / "clientauth" / f"{friend_id}.auth_private",
             f"{address}:descriptor:x25519:{tor_b32(reach_private)}\n",
         )
@@ -287,6 +372,10 @@ class TorFolder:
     def held(self) -> set[str]:
         folder = self.data / "clientauth"
         return _friend_stems(folder, "*.auth_private")
+
+    def shard_onion(self, shard: int) -> bytes | None:
+        """A shard's onion key (its ``hostname``), or None before Tor made one."""
+        return self.onion_key(shard_dir(shard))
 
     def onion_key(self, service: str = "hs-main") -> bytes | None:
         """This house's onion key as tor wrote it (``hostname``), or None
@@ -311,7 +400,8 @@ class TorFolder:
     def config_digest(self) -> str:
         h = hashlib.sha256()
         files = [self.data / "torrc", self.data / "hs-away" / "hs_ed25519_secret_key"]
-        for folder, pattern in ((self.data / "hs-main" / "authorized_clients", "*.auth"),
+        folders = [(self._clients(n), "*.auth") for n in sorted(self.shards_on_disk())]
+        for folder, pattern in (*folders,
                                 (self.data / "hs-away" / "authorized_clients", "*.auth"),
                                 (self.data / "clientauth", "*.auth_private")):
             if folder.is_dir():
@@ -325,6 +415,22 @@ class TorFolder:
             h.update(len(name).to_bytes(4, "big") + name)
             h.update(b"\x00" if body is None else b"\x01" + len(body).to_bytes(8, "big") + body)
         return h.hexdigest()
+
+    def shard_digests(self) -> dict[int, str]:
+        """One digest per shard of the client keys it holds. Tor reloads
+        for the whole process, but this says which shards a reload is for:
+        a change to shard 1's clients leaves shard 0's digest as it was."""
+        out: dict[int, str] = {}
+        for n in sorted(self.shards_on_disk()):
+            h = hashlib.sha256()
+            for path in sorted(self._clients(n).glob("*.auth")) if self._clients(n).is_dir() else []:
+                try:
+                    body = path.read_bytes()
+                except OSError:
+                    continue
+                h.update(path.name.encode("utf-8") + b"\x00" + body)
+            out[n] = h.hexdigest()
+        return out
 
     def applied_digest(self) -> str | None:
         try:
@@ -367,6 +473,18 @@ def _chmod(path: Path, mode: int) -> None:
         os.chmod(path, mode)
     except OSError:  # pragma: no cover — Windows dev boxes
         pass
+
+
+def _write_if_changed(path: Path, text: str) -> None:
+    """:func:`_write_private`, unless the file already says exactly this
+    (the key folders are synced twice per reconcile, and a reload is only
+    wanted when something changed)."""
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return
+    except (OSError, UnicodeDecodeError):
+        pass
+    _write_private(path, text)
 
 
 def _write_private(path: Path, text: str | bytes) -> None:
