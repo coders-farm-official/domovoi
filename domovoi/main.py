@@ -11661,11 +11661,8 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
         )
         return
     peer = ws.client.host if ws.client else ""
-    try:
-        public = net_safety.is_public_address(peer)
-    except ValueError:
-        public = False
-    if public:
+    # Fail closed (R8-KIDS-3): an empty or unreadable address is not home.
+    if not net_safety.is_home_peer(peer):
         await _refuse_ws(ws, "not_home_network", f"/v1/kids-listen/{room_id} from a public address")
         return
     verdict = await admin_auth_mod.live_mic_websocket_admission(ws)

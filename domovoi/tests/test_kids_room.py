@@ -201,6 +201,19 @@ async def test_kids_listen_socket_refuses_before_anything_opens(db_session, monk
     assert up.error_code() == "not_home_network"
 
 
+async def test_kids_listen_socket_refuses_an_unreadable_client_address(db_session):
+    """R8-KIDS-3: the home check fails closed, like the calls sockets."""
+    from domovoi.main import kids_listen
+    from domovoi.tests.test_ws_gates import Upgrade
+
+    await _house(db_session)
+    for host in ("", "not-an-address", "203.0.113.9"):
+        up = Upgrade(headers={KEY_HEADER: "key-sam-phone"}, client_host=host)
+        up.disconnect()
+        await asyncio.wait_for(kids_listen(up.ws, "nursery"), timeout=5)
+        assert up.close_code == 1008 and up.error_code() == "not_home_network", host
+
+
 async def test_ordinary_dropin_into_a_kids_room_is_refused(db_session, monkeypatch):
     from fastapi import HTTPException
 
