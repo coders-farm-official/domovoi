@@ -600,7 +600,10 @@ build-tool requirement files (installer art, g2p training, wake-word
 trainer), the wake trainer image's `requirements.lock` and
 `torch-cpu.lock`, and away chat's Tor library,
 `native/domovoi-tor/Cargo.lock` (Arti, built into both phone apps; its own
-step, with the `osv-scanner.toml` beside it), against the OSV database on every push to `main`, on pull
+step, with the `osv-scanner.toml` beside it), and Friend Houses fast
+transfer's helper, `domovoi/fh_direct/package-lock.json` (its own step,
+with the root `osv-scanner.toml`; it skips with a note in a tree without
+that lock), against the OSV database on every push to `main`, on pull
 requests that touch them, by hand, and **daily**, so a new advisory turns
 the job red the same day. It fails on any known vulnerability. The fix is a
 bump of the lock (a regenerated lock, a new hash-pinned requirement; for

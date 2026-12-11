@@ -152,6 +152,29 @@ def test_the_android_report_does_not_fail_the_job():
     assert "wake_word" not in info["run"]
 
 
+HELPER_LOCK = "domovoi/fh_direct/package-lock.json"
+
+
+def test_the_fast_transfer_helper_s_npm_lock_blocks_when_it_is_there():
+    """The fast-transfer helper's npm packages parse UDP from the internet
+    (R8-SUPPLY-1). Its lock blocks in its own step with the root config. It
+    reaches main with 1.6.0, so a tree without it skips the step with a
+    note instead of failing; a tree with it is scanned."""
+    on = DOC.get("on", DOC.get(True))
+    assert HELPER_LOCK in on["pull_request"]["paths"]
+    (step,) = [s for s in _steps() if s.get("name", "").startswith("Scan the fast-transfer helper")]
+    run = step["run"]
+    assert f"f={HELPER_LOCK}" in run
+    assert '--config osv-scanner.toml --no-resolve -L "package-lock.json:$f"' in run
+    assert "|| true" not in run and not step.get("continue-on-error")
+    assert step["if"] == "${{ !cancelled() }}"
+    # The only way out without scanning is the lock being absent.
+    assert run.count("exit 0") == 1
+    assert run.index('[ ! -f "$f" ]') < run.index("exit 0") < run.index("./osv-scanner")
+    names = [s.get("name", "") for s in _steps()]
+    assert names.index(step["name"]) < next(i for i, n in enumerate(names) if n.startswith("Report"))
+
+
 def test_no_run_line_has_a_literal_backslash_n():
     """A ``\\n`` typed into a run block is not a line break: bash passed
     ``n`` to the scanner as a path, and the report it was in never ran."""

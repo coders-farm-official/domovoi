@@ -16,7 +16,11 @@
 # into both phone apps), scanned in its own step with the
 # osv-scanner.toml beside it: --config names that file, since --config
 # replaces the scanner's own per-folder lookup, and that per-folder file is
-# the one OpenSSF Scorecard's run reads. Not
+# the one OpenSSF Scorecard's run reads. Also blocking, in its own step
+# with the root osv-scanner.toml: Friend Houses fast transfer's helper,
+# domovoi/fh_direct/package-lock.json (its 30 npm packages parse UDP from
+# the internet while it listens). That step skips with a note while the
+# lock isn't in the tree (main before 1.6.0 merges). Not
 # blocking, printed in the job summary: the Android app's Gradle
 # verification metadata (it also lists build-tool jars such as lint's, and
 # there are no Gradle lock files to tell them apart).
@@ -45,6 +49,7 @@ on:
       - "android/gradle/verification-metadata.xml"
       - "native/domovoi-tor/Cargo.lock"
       - "native/domovoi-tor/osv-scanner.toml"
+      - "domovoi/fh_direct/package-lock.json"
   schedule:
     - cron: "23 6 * * *" # daily, 06:23 UTC
   workflow_dispatch:
@@ -99,6 +104,19 @@ jobs:
             [ -f "$f" ] || { echo "missing: $f" >&2; exit 2; }
           done
           ./osv-scanner scan source --config "$dir/osv-scanner.toml" --no-resolve -L "Cargo.lock:$dir/Cargo.lock"
+
+      # Its own step too, with the root osv-scanner.toml. The helper's lock
+      # arrives with 1.6.0: until then there is nothing to scan, and the
+      # step says so rather than failing.
+      - name: Scan the fast-transfer helper, domovoi/fh_direct/package-lock.json (fails on any vulnerability)
+        if: ${{ !cancelled() }}
+        run: |
+          f=domovoi/fh_direct/package-lock.json
+          if [ ! -f "$f" ]; then
+            echo "skipped: $f is not in this tree" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          ./osv-scanner scan source --config osv-scanner.toml --no-resolve -L "package-lock.json:$f"
 
       # Everything above passed or failed on its own: this step only reports.
       - name: Report the Android app (does not fail)
