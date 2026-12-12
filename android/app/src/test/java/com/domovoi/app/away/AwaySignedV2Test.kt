@@ -167,11 +167,11 @@ class AwaySignedV2Test {
         ).toString()
     }
 
-    private fun home(book: AwayEnrollTest.Book, keys: AwayKeyPairs, v2Doc: Boolean, commitment: String = commit, version: String? = null): HomeCheck {
+    private fun home(book: AwayEnrollTest.Book, keys: AwayKeyPairs, v2Doc: Boolean, commitment: String = commit, version: String? = null, pending: Boolean = false): HomeCheck {
         val http = Http { m, p, _ ->
             if (m == "GET") statusAnswer(keys, p.substringAfter("?challenge="), v2Doc, commitment) else """{"ok":true}"""
         }
-        return runBlocking { AwayEnroll.checkAtHome(http, book, server, trust, log = {}, houseVersion = version) }
+        return runBlocking { AwayEnroll.checkAtHome(http, book, server, trust, log = {}, houseVersion = version, versionPending = pending) }
     }
 
     @Test fun aV2StatusTeachesThePinAndAHouseUpgradeDoesNotWipeTheKeys() {
@@ -221,6 +221,53 @@ class AwaySignedV2Test {
             assertFalse(line.contains("PLACEHOLDER"))
         }
         assertEquals(1, JsonPrimitive(1).jsonPrimitive.content.toInt())
+    }
+
+    // ── capabilities arriving late (the home check runs before they load) ──
+
+    @Test fun aPinnedPhoneWaitsForTheVersionBeforeChoosingALine() {
+        val book = AwayEnrollTest.Book()
+        val keys = AwayKeyPairs.generate()
+        assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
+        // First pass: capabilities not loaded. No "used to have" line, nothing written.
+        assertEquals(HomeCheck.NotChecked(AwayEnroll.VERSION_PENDING), home(book, keys, v2Doc = false, pending = true))
+        assertNull("no pq state yet", book.pq[server])
+        assertEquals(AwayPin(commit), book.pins[server])
+        // They land (a 1.6.0 house): the self-check wording, never the plain line.
+        assertEquals(HomeCheck.PinBroken, home(book, keys, v2Doc = false, version = "1.6.0"))
+        assertEquals(AwayPqState.PinBrokenSelfCheck, book.pq[server])
+    }
+
+    @Test fun aNeverPinnedPhoneIsNotFineUntilTheVersionIsKnown() {
+        val book = AwayEnrollTest.Book()
+        val keys = AwayKeyPairs.generate()
+        assertTrue(enrol(book, false, keys = keys) is EnrollResult.Ok)
+        assertEquals(HomeCheck.NotChecked(AwayEnroll.VERSION_PENDING), home(book, keys, v2Doc = false, pending = true))
+        assertNull(book.pq[server])
+        assertTrue(home(book, keys, v2Doc = false, version = "1.6.0") is HomeCheck.Fine)
+        assertEquals(AwayPqState.SelfCheckFailed, book.pq[server])
+    }
+
+    @Test fun aPendingVersionNeverHoldsBackWhatDoesNotDependOnIt() {
+        val book = AwayEnrollTest.Book()
+        val keys = AwayKeyPairs.generate()
+        assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
+        // A verified v2 document is fine whatever the version.
+        assertTrue(home(book, keys, v2Doc = true, pending = true) is HomeCheck.Fine)
+        // A changed commitment breaks the pin whatever the version.
+        assertEquals(HomeCheck.PinBroken, home(book, keys, v2Doc = true, commitment = otherCommit, pending = true))
+    }
+
+    @Test fun turningChatOffClearsTheCardsPqStateWithTheEnrolment() {
+        val book = AwayEnrollTest.Book()
+        val keys = AwayKeyPairs.generate()
+        assertTrue(enrol(book, true, keys = keys) is EnrollResult.Ok)
+        book.pq[server] = AwayPqState.PinBroken
+        val http = Http { _, _, _ -> """{"ok":true}""" }
+        runBlocking { AwayEnroll.unenroll(http, book, server) }
+        assertNull(book.map[server])
+        assertNull(book.pq[server])
+        assertNull(book.pins[server])
     }
 
     // ── the self-check line: a 1.6.0+ house that still signs v1 ─────────

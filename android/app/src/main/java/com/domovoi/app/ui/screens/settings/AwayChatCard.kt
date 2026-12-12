@@ -323,14 +323,17 @@ internal fun AwayHomeHost(atHome: Boolean) {
     // never a reason to enrol again. Keyed on the server only: the wipe and
     // the new enrolment must not cancel it halfway.
     // The house's own version, for the check below (null: unknown).
-    val houseVersionState = androidx.compose.runtime.rememberUpdatedState(com.domovoi.app.net.LocalCapabilities.current.serverVersion)
-    LaunchedEffect(clean, atHome) {
+    val houseVersion = com.domovoi.app.net.LocalCapabilities.current.serverVersion
+    // Capabilities not loaded yet: the version says nothing, so the check
+    // decides nothing that depends on it, and runs again once they land.
+    val capsLoaded = com.domovoi.app.net.LocalCapabilitiesLoaded.current
+    LaunchedEffect(clean, atHome, capsLoaded) {
         if (!atHome || clean.isBlank() || clean in awayKeysChecked || !app.prefs.holdsAway(clean)) return@LaunchedEffect
         repeat(AWAY_KEY_CHECK_TRIES) {
             if (!app.prefs.holdsAway(clean) || app.prefs.serverUrl.value.let(com.domovoi.app.data.ServerCredentials::normalize) != clean) {
                 return@LaunchedEffect
             }
-            when (val r = AwayEnroll.checkAtHome(app.awayHttp(), app.prefs, clean, app.awayTrust(clean), enrolAgain = { enrollAway(app) }, houseVersion = houseVersionState.value)) {
+            when (val r = AwayEnroll.checkAtHome(app.awayHttp(), app.prefs, clean, app.awayTrust(clean), enrolAgain = { enrollAway(app) }, houseVersion = houseVersion, versionPending = !capsLoaded)) {
                 is HomeCheck.Fine -> {
                     awayKeysChecked += clean
                     // Calls from away (1.6.0): whether the house's signed status says it can carry them.
@@ -344,7 +347,10 @@ internal fun AwayHomeHost(atHome: Boolean) {
                     offerRetry = enrollOffersRetry(res)
                     return@LaunchedEffect
                 }
-                is HomeCheck.NotChecked -> kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
+                is HomeCheck.NotChecked ->
+                    // Waiting for the capabilities: this effect starts again when they land.
+                    if (r.code == AwayEnroll.VERSION_PENDING) return@LaunchedEffect
+                    else kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
                 // A pinned DAC2 house that answers only DAC1: said, with no
                 // way around it here; asked again later in case it was updated.
                 is HomeCheck.PinBroken -> {
