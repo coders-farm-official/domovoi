@@ -439,10 +439,12 @@ async def test_the_card_check_route(house, monkeypatch) -> None:
 
     ids = await _add(1)
     _fake_open(monkeypatch)
-    out = await main.admin_friend_houses_check(ids[0])
+    req = SimpleNamespace(client=SimpleNamespace(host="10.0.0.9"), headers={})   # the caller's own share
+    presence._CALLER_TIMES.clear()
+    out = await main.admin_friend_houses_check(ids[0], req)
     assert set(out) == {"online", "last_seen_at", "checked"} and out["checked"] is True
     with pytest.raises(HTTPException) as e:
-        await main.admin_friend_houses_check("nobody")
+        await main.admin_friend_houses_check("nobody", req)
     assert e.value.status_code == 404
 
 

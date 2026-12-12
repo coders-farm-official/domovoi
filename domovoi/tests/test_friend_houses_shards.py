@@ -679,6 +679,25 @@ async def test_a_change_on_shard_one_is_a_reload_and_leaves_shard_zeros_files_al
 
 
 @linux_only
+async def test_an_undone_move_takes_the_target_out_of_the_torrc_before_its_last_key_goes(two_shards) -> None:
+    """R8-SHARDMOVE-2: the move's target shard held only the mover; undone, the
+    friend is back on shard 0 and the emptied target is never named over an
+    empty client folder (the torrc without it is written first)."""
+    house = two_shards
+    house.enable()
+    mover = dataclasses.replace(_friend(2), shard=1, moving_from=0)
+    house.friends.extend([_on(_friend(1), 0), mover])
+    await svc.reconcile()
+    folder = tc.TorFolder(house.root / "friend-houses" / "tor")
+    assert folder.authorized(1) == {"f2"} and folder.authorized(0) == {"f1", "f2"}
+    house.friends[:] = [_on(_friend(1), 0), dataclasses.replace(mover, shard=0, moving_from=None)]
+    await svc.reconcile()
+    assert "hs-main-1" not in (house.tor / "torrc").read_text()
+    assert folder.authorized(1) == set() and folder.authorized(0) == {"f1", "f2"}
+    assert svc.shard_onions() == {0: house.onions["hs-main"]}
+
+
+@linux_only
 async def test_an_empty_shard_is_not_served_open_but_keeps_its_folder_and_key(two_shards) -> None:
     house = two_shards
     house.enable()
