@@ -244,7 +244,7 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
         await _caps_carried(f.id, caps[0])
     await saw(f.house_key, sess.peer.statement)
     async with _db() as s:  # it now has this house's address on the shard it was called on
-        await store.announced(s, f.house_key, f.shard, clear=stale)
+        await store.announced(s, f.house_key, f.address_shard, clear=stale)
     return True
 
 

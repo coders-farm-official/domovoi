@@ -406,6 +406,8 @@ class _Peer:
     # The address a friend is being moved off (V123): its key is on that
     # address too until it has called in on ``shard``.
     moving_from: int | None = None
+    # ...and whether Tor has loaded its key on ``shard`` (V123 move_ready_at).
+    move_ready: bool = False
 
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
@@ -419,7 +421,7 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
         invites = await store.open_invites(s)
     peers = [_Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key,
                    f.house_key, False, shard=f.shard,
-                   moving_from=f.moving_from) for f in friends]
+                   moving_from=f.moving_from, move_ready=f.move_ready) for f in friends]
     peers += [_Peer(r["id"], r["reach_public"], None, None, r["session_key"], r["house_key"], True,
                     shard=r["shard"])
               for r in asked if r["reach_public"] is not None]
@@ -770,6 +772,7 @@ async def _reconcile() -> None:
         except Exception:  # noqa: BLE001 — the notice is best-effort; the next reconcile looks again
             log.exception("Friend Houses: comparing the hidden addresses with the ones remembered failed")
     _STATE["pairing"] = await _wait_for_onion(folder, "hs-pairing") if w.pairing_onion else None
+    await _moves_ready(peers, onions)
     await write_listener_files(onion=onions or None)
     _LISTENER["want_shards"] = max(w.shards) + 1 if w.shards else 1
     await _ensure_listener(folder, mode=(fh_wanted, w.away_onion))
@@ -864,6 +867,39 @@ def _why_stopped(policy: str, friends: int) -> str:
     if friends == 0:
         return "No friends or friend files yet, so nothing needs to run."
     return "Stopped."
+
+
+async def _moves_ready(peers: list[_Peer], onions: dict[int, bytes]) -> None:
+    """The reconcile that wrote friends' keys on their new address has also
+    had Tor load them (the reload or restart completed, or Tor already had
+    this very config): those moves are ready, and from now on the friend is
+    told the new address, and the listener answers it with the new one even
+    on the old socket. Before this the friend keeps getting the OLD
+    address's statement: one that stored the new before it worked could not
+    reach this house at all."""
+    ids = [p.id for p in peers if p.moving_from is not None and not p.move_ready
+           and not p.outbound_only and p.shard in onions]
+    if not ids:
+        return
+    from sqlalchemy import text
+
+    from domovoi.db.session import session_scope
+
+    try:
+        async with session_scope() as s:
+            await s.execute(text(
+                "UPDATE friend_houses_friends SET move_ready_at = now() "
+                "WHERE id = ANY(:ids) AND moving_from IS NOT NULL AND move_ready_at IS NULL"), {"ids": ids})
+    except Exception:  # noqa: BLE001 — the next reconcile marks them
+        log.exception("Friend Houses: marking moves ready failed")
+        return
+    spawn(_after_reconcile_then(_tell_moved), "friend-houses-move-ready")
+
+
+async def _tell_moved() -> None:
+    from domovoi.friend_houses import presence
+
+    await presence.check_all()
 
 
 def _shards_in_use(peers: list[_Peer]) -> tuple[int, ...]:
@@ -1160,8 +1196,8 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None,
     for p in sorted((p for p in peers if not p.outbound_only), key=lambda p: not p.pending):  # pending first
         entry: dict[str, Any] = {"house": p.house_key.hex(), "pending": p.pending,
                                  "apps": [] if p.pending or p.leaving else sorted(set(p.apps))}
-        if p.moving_from is not None and not p.pending and not p.leaving:
-            # Being moved: the listener answers this friend with this
+        if p.moving_from is not None and p.move_ready and not p.pending and not p.leaving:
+            # Being moved, and Tor has its key on the new address: the listener answers this friend with this
             # address's statement even on the old address's socket (a call
             # there must never hand the old statement back).
             entry["shard"] = p.shard
@@ -1230,7 +1266,8 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                 pins, pins_unreadable = {}, True
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
-                       p.leaving, p.leaving_pins, p.leaving_until, p.shard, p.moving_from)
+                       p.leaving, p.leaving_pins, p.leaving_until, p.shard, p.moving_from,
+                       p.move_ready)
                  for p in peers]
         # The writes fsync each file, which can take seconds on a busy
         # disk: off the event loop, so the core keeps answering meanwhile
@@ -1389,12 +1426,14 @@ async def _shard_for(peer: Any) -> int | None:
 
         async with session_scope() as s:
             row = await store.friend(s, peer)
-        return row.shard if row is not None else None
+        return row.address_shard if row is not None else None
     if isinstance(peer, dict):
         if "shard" not in peer:
             raise TypeError("a row without its shard can't pick a hello")
         return int(peer["shard"])
-    shard = getattr(peer, "shard", None)
+    # A friend row: the address its statement names NOW (the old one while it
+    # is being moved and Tor hasn't loaded its key on the new one yet).
+    shard = getattr(peer, "address_shard", getattr(peer, "shard", None))
     if shard is None:
         raise TypeError("hello_for needs a friend id or a row with a shard")
     return int(shard)

@@ -86,6 +86,7 @@ async def _start_moves(s: Any, room: int) -> int:
                 continue
             await s.execute(text(
                 "UPDATE friend_houses_friends SET shard = :t, moving_from = :f, move_acked_at = NULL, "
+                "move_ready_at = NULL, "
                 "announce_needed = TRUE WHERE id = :i"), {"t": target, "f": shard, "i": fid_})
             started += 1
     return started
@@ -97,7 +98,8 @@ async def _end_overdue(s: Any) -> int:
     fails once and hears the new one on this house's next call)."""
     cutoff = _now() - timedelta(seconds=MOVE_DROP_AFTER_SEC)
     res = await s.execute(text(
-        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, announce_needed = TRUE "
+        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL, "
+        "announce_needed = TRUE "
         "WHERE state = 'active' AND moving_from IS NOT NULL AND move_acked_at IS NOT NULL "
         "AND move_acked_at <= :c"), {"c": cutoff})
     return int(res.rowcount or 0)
@@ -172,7 +174,7 @@ async def finish(s: Any, house_key: bytes, socket_shard: int) -> bool:
     ``socket_shard`` (it called in on that address's socket). The caller
     schedules the reconcile that takes the old key away."""
     res = await s.execute(text(
-        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL "
+        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL "
         "WHERE state = 'active' AND house_key = :h AND moving_from IS NOT NULL AND shard = :sh"),
         {"h": house_key, "sh": int(socket_shard)})
     if res.rowcount:
