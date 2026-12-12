@@ -508,7 +508,7 @@ Main's AWAY-CHAT-WIRE v1; the house's side is `domovoi/away/`.
   `DomovoiCallsFFI`) behind `DirectCallMedia`, bound in
   `DirectCallNative.swift`. **Shown only in a build that links it:**
   `AwayCallGate.phoneCarriesAudio` is `DirectCallNative.available`. A normal
-  build links it: SwiftPM fetches the published `domovoi-calls-1.0.0`
+  build links it: SwiftPM fetches the published `domovoi-calls-1.0.1`
   release and checks its checksum. A local build instead (Debug only):
   `export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip`
   after `native/domovoi-calls/build-ios.sh` (`ios/Vendor/README.md`). With

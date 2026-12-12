@@ -65,7 +65,7 @@ commit, all permissive) by `native/domovoi-calls/build-ios.sh`: a static
 library for the iPhone (`ios-arm64`) and a universal one for the Simulator
 (`ios-arm64_x86_64-simulator`), each with `domovoi_calls.h` as the module
 `DomovoiCallsFFI`. It is not in git. It is the
-`DomovoiCalls.xcframework.zip` asset of the `domovoi-calls-1.0.0` release of
+`DomovoiCalls.xcframework.zip` asset of the `domovoi-calls-1.0.1` release of
 github.com/coders-farm-official/domovoi-models, which is published:
 `Package.swift`'s `published` is true, so it is
 `.binaryTarget(url:checksum:)`, SwiftPM refuses any other bytes, and

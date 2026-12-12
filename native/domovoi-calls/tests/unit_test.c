@@ -100,7 +100,7 @@ static bool pub6(const char *t) {
 static void test_public_rule(void) {
   const char *no4[] = {"0.0.0.0", "10.0.0.1", "10.255.255.255", "127.0.0.1", "127.1.2.3", "100.64.0.1", "100.127.255.254",
                        "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.88.99.1",
-                       "192.168.0.239", "198.18.0.1", "198.19.255.255", "198.51.100.7", "203.0.113.9", "224.0.0.1",
+                       "192.168.1.20", "198.18.0.1", "198.19.255.255", "198.51.100.7", "203.0.113.9", "224.0.0.1",
                        "239.255.255.250", "240.0.0.1", "255.255.255.255"};
   for (size_t i = 0; i < sizeof(no4) / sizeof(no4[0]); i++) CHECK(!pub4(no4[i]), "IPv4 %s refused", no4[i]);
   const char *yes4[] = {"8.8.8.8", "1.1.1.1", "100.63.255.255", "100.128.0.1", "172.15.255.255", "172.32.0.1",
@@ -247,7 +247,7 @@ int main(void) {
   test_refused("private.test", "a name that resolves to 10.1.2.3");
   test_refused("cgnat.test", "a name that resolves to 100.64.1.1");
   test_refused("linklocal.test", "a name that resolves to 169.254.1.1");
-  test_refused("192.168.0.10", "the address 192.168.0.10");
+  test_refused("192.168.1.40", "the address 192.168.1.40");
   test_refused("127.0.0.1", "the address 127.0.0.1 (no loopback exception outside the tests)");
   test_deadline_covers_lookup();
   test_close_during_lookup(0, 700, false, "close at once, the lookup (a black hole for 400 ms) returns later");
