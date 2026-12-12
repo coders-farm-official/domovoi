@@ -151,6 +151,9 @@ SECURITY_TIER = [
     # the owner approves, so no pre-setup grace.
     ("POST", "/v1/admin/library/enrich/rematch"),
     ("POST", "/v1/admin/library/tag-changes/undo"),
+    # "This is the house now" (1.6.0): undoes a copy mark, so plugins may
+    # take their existing servers back (domovoi/house_copy_routes.py).
+    ("POST", "/v1/admin/docker-names/copy/clear"),
 ]
 
 # The reads beside them: the library's names as they were, and the job.
@@ -161,6 +164,8 @@ SECURITY_READ_TIER = [
     # last warnings and errors. Redacted, but they name rooms and what
     # failed, so nobody on the network reads them before an admin exists.
     ("GET", "/v1/admin/health/recent-problems"),
+    # Names the other house's folder.
+    ("GET", "/v1/admin/docker-names/copy"),
 ]
 
 # ADD-1 — an admin READ: the dashboard cookie may render it, nothing less.

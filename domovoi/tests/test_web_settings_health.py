@@ -304,6 +304,20 @@ _PROBLEMS = r"""
            copied: h.global('__copied') || null, text: h.text().join(' '), fetched: h.hookCalls };
 """
 
+# "This is the house now" (GET /api/docker-names/copy): drawn only for an
+# admin and only while the house is marked as a copy.
+_HOUSE_NOW = r"""
+  h.render(); await h.settle(); h.rerender(); await h.settle(); h.rerender();
+  const card = h.find((e) => e.props && e.props['data-health-house-now'] === 'card');
+  if (!card) return { card: false, fetched: h.hookCalls };
+  const button = !!h.find((e) => e.props && e.props['data-house-now-action'] === 'clear');
+  const state = h.find((e) => e.props && e.props['data-house-now']);
+  return { card: true, button, state: state ? state.props['data-house-now'] : null,
+           text: h.text().join(' '), fetched: h.hookCalls };
+"""
+HOUSE_MARKED = {"marked": True, "folder": "/home/pi/.domovoi", "original_here": False,
+                "open_question": False, "can_clear": True}
+
 API_GREEN = {
     "GET /api/config": {"internet_access": "always", "home_problems_visibility": "everyone"},
     "GET /api/health": HEALTH_OK,
@@ -406,6 +420,29 @@ SCENARIOS: dict[str, dict] = {
         "setup": "globalThis.Auth = { status: { setup_complete: true }, subscribe: () => () => {},"
                  " isLoggedIn: () => false, isPaired: () => true, headers: () => ({}) };",
         "api": {**API_GREEN, "GET /api/health/recent-problems": PROBLEMS}, "script": _PROBLEMS,
+    },
+    "house_now_marked": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "api": {**API_GREEN, "GET /api/docker-names/copy": HOUSE_MARKED}, "script": _HOUSE_NOW,
+    },
+    "house_now_original_still_there": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "api": {**API_GREEN, "GET /api/docker-names/copy": {**HOUSE_MARKED, "original_here": True,
+                                                            "can_clear": False}},
+        "script": _HOUSE_NOW,
+    },
+    "house_now_not_marked": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "api": {**API_GREEN, "GET /api/docker-names/copy": {"marked": False, "folder": None,
+                                                            "original_here": None,
+                                                            "open_question": False, "can_clear": False}},
+        "script": _HOUSE_NOW,
+    },
+    "house_now_household": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "setup": "globalThis.Auth = { status: { setup_complete: true }, subscribe: () => () => {},"
+                 " isLoggedIn: () => false, isPaired: () => true, headers: () => ({}) };",
+        "api": {**API_GREEN, "GET /api/docker-names/copy": HOUSE_MARKED}, "script": _HOUSE_NOW,
     },
     "panel_household_admins_only": {
         "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
@@ -799,3 +836,21 @@ def test_a_problem_names_the_room_as_the_dashboard_does(driven) -> None:
     # Without the names (a guest, or before the read answers): the ids.
     bad = {c["key"]: c for c in driven["checks"]["bad"]["checks"]}
     assert bad["offline"]["text"] == "kitchen is offline · it can't hear anyone right now"
+
+
+def test_this_is_the_house_now_card_shows_only_for_an_admin_of_a_marked_house(driven) -> None:
+    o = driven["house_now_marked"]
+    assert o["card"] is True and o["button"] is True and o["state"] is None
+    assert "This is the house now" in o["text"]
+    assert "a copy of another house on this machine (in /home/pi/.domovoi)" in o["text"]
+    assert "plugins may then take their existing servers back" in o["text"]
+    assert driven["house_now_not_marked"]["card"] is False
+    assert driven["house_now_household"]["card"] is False
+    assert "/api/docker-names/copy" not in driven["house_now_household"]["fetched"]
+
+
+def test_this_is_the_house_now_hides_the_button_while_the_other_house_is_there(driven) -> None:
+    o = driven["house_now_original_still_there"]
+    assert o["card"] is True and o["button"] is False and o["state"] == "still-there"
+    assert "The other house is still in /home/pi/.domovoi. Remove or rename that folder first" in o["text"]
+    assert "uninstalling a plugin in one could delete the other’s data" in o["text"]

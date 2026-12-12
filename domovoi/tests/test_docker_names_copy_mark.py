@@ -109,7 +109,7 @@ def test_the_three_automatic_paths_mark_the_copy() -> None:
 
     src = inspect.getsource(dn)
     # load, check_copy and check_home_copy: each proved the house a copy.
-    assert src.count("await reidentify(session_factory, file=file, copy=True)") == 3
+    assert src.count("await reidentify(session_factory, file=file, copy=True,") == 3
     # new-identity by hand: never marks.
     assert "await reidentify(file=p, new=new, keep_volumes=keep, former=old)" in src
 

@@ -1485,6 +1485,12 @@ from domovoi.recent_problems_routes import router as recent_problems_router  # n
 
 app.include_router(recent_problems_router)
 
+# "This is the house now": an admin undoes a wrong copy mark once the old
+# data folder is gone (domovoi/house_copy_routes.py).
+from domovoi.house_copy_routes import router as house_copy_router  # noqa: E402
+
+app.include_router(house_copy_router)
+
 # The model queue: the web's hold on a slot, and the Models page's status
 # line (domovoi/model_slots_routes.py).
 from domovoi.model_slots_routes import router as model_slots_router  # noqa: E402

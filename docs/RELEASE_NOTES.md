@@ -55,6 +55,15 @@ lands.
   UPnP on or a port forward; a call that can't connect says why, and the
   room is never disturbed. Settings → Drop-in → "Calls from away" turns it
   off.
+* **Moved a house by copying its folder? "This is the house now":** a
+  house moved by copying its data folder, with the old folder left in
+  place, looks like a copy: it takes its own Docker identity and its
+  plugins (Jellyfin, Kiwix, RomM) start new, empty servers. Remove or
+  rename the old folder before the new one first starts. If it already
+  happened, once the old folder is gone an admin presses **This is the
+  house now** (Settings → System → Health, shown only for a house marked as
+  a copy); the plugins take their servers back the next time Domovoi
+  starts. Domovoi refuses while the other house is still where it was.
 * **Is my house OK?** One sentence on Home, in Settings → System → Health
   and by voice or typed chat ("is my house OK?"), from what the house
   already tracks: database, freezes, speech, disk, rooms online, container

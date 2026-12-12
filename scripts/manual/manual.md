@@ -2965,6 +2965,14 @@ is still listed once.
 - The admin sign-in ends during the restore; sign in again with the admin
   password of the house you backed up.
 
+If you move a Linux house by copying its data folder by hand, remove or
+rename the old folder before the new one first starts. Otherwise the new
+house decides it is a copy and its plugins start empty servers instead of
+using the existing ones. Once the old folder is gone, an admin presses
+**This is the house now** in [Settings → System →
+Health](#settings/health) (it shows only in that case), and the plugins take their servers back the next time Domovoi
+starts.
+
 A server set up by the installers also saves the database before every
 update. [More detail](docs/FAQ.md#how-do-i-back-up-the-house-or-move-it-to-a-new-pc)
 

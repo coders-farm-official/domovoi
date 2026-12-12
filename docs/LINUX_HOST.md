@@ -3255,6 +3255,18 @@ proof), or when the copy's identity file was lost and made again. The copy
 then keeps the original's identity, and only a stamped container of the
 original (the doubt above) shows it; without one, give the copy an identity
 of its own (below).
+**Moving a house by copying its data folder: remove or rename the old
+folder before the new one's first start.** A move that leaves the old
+folder in place looks exactly like a copy. The new house then decides it is
+a copy, takes a Docker identity of its own, and its plugins (Jellyfin,
+Kiwix, RomM) start new, empty servers instead of using the ones they
+already had. If that happened, take the old folder away, then open
+Settings → System → Health → **This is the house now** (an admin; it shows
+only while the house is marked as a copy) and press it: Domovoi checks the
+other house is gone (it refuses, and says where the other one is, while it
+isn't), and the plugins may take their existing servers back the next time
+Domovoi starts. If the other copy is still running somewhere, both would
+use the same plugin servers.
 Moving a house's data folder is not a copy: the old folder is gone, and
 `docker-names.txt` travels with the house and keeps its salt (the stamp
 already hashes the folder's real path, so no copy in another folder can

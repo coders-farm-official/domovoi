@@ -992,6 +992,91 @@ const HealthLimitsCard = () => {
   );
 };
 
+/* "This is the house now" (admin only, and only while this house is marked as
+ * a copy of another on this machine): a house moved by copying its data
+ * folder, the old one left in place, is taken for a copy, so its plugins
+ * started new empty servers. Once the old folder is gone an admin says so
+ * here (POST /api/docker-names/copy/clear, security tier at both hops); the
+ * core refuses while the other house is still there, and the button is
+ * hidden then. Plugins decide again at their next start. Drawn at all only
+ * when GET /api/docker-names/copy says `marked`. */
+const HealthHouseNowCard = () => {
+  const r = useApiObject('/api/docker-names/copy', HEALTH_QUIET);
+  const [busy, setBusy] = React.useState(false);
+  const [done, setDone] = React.useState(null);
+  const [err, setErr] = React.useState(null);
+  const d = r.data;
+  if (!done && !(d && d.marked)) return null;
+  const where = d && d.folder ? d.folder : null;
+  const still = !!(d && d.original_here === true);
+  const open = !!(d && d.open_question);
+  const clear = async () => {
+    if (!await askConfirm(
+      'Make this the house now?\n\nPlugins that started new, empty servers because this house ' +
+      'looked like a copy may take their existing servers back the next time Domovoi starts. ' +
+      'If the other copy is still running somewhere, both would use the same plugin servers, ' +
+      'and removing a plugin in one could delete the other\u2019s data.' +
+      (where ? '' : '\n\nDomovoi did not record where the other house is, so it cannot check ' +
+        'that it is gone. Make sure it is.'),
+      { confirmLabel: 'Yes, this is the house now' })) return;
+    setBusy(true); setErr(null);
+    try {
+      setDone(await apiPost('/api/docker-names/copy/clear', {}));
+      r.refresh();
+    } catch (e) {
+      setErr((e && e.message) || 'Domovoi refused it');
+    } finally { setBusy(false); }
+  };
+  return (
+    <div data-settings-mark="house-now" data-health-house-now="card">
+      <Card title="This is the house now">
+        <div className="health-limits">
+          {done ? (
+            <div className="health-mem-facts" data-house-now="done" role="status">
+              Done: this house is no longer marked as a copy
+              {done.cleared ? ` (${done.cleared} plugin ${done.cleared === 1 ? 'choice' : 'choices'} cleared)` : ''}.
+              {' '}Restart Domovoi for plugins to take their servers back (<a className="home-link"
+                href="#settings/about">Settings, About &amp; updates</a>).
+            </div>
+          ) : (
+            <>
+              <p className="health-mem-note">
+                Domovoi found this house’s data folder is a copy of another house on this machine
+                {where ? ` (in ${where})` : ''}, so it gave this house its own identity and its
+                plugins started new, empty servers instead of using the existing ones.
+              </p>
+              {still ? (
+                <div className="health-mem-missing" data-house-now="still-there">
+                  The other house is still in {where}. Remove or rename that folder first: while
+                  both exist, letting this house use those servers would share them with the other
+                  house, and uninstalling a plugin in one could delete the other’s data.
+                </div>
+              ) : open ? (
+                <div className="health-mem-missing" data-house-now="open-question">
+                  Domovoi can’t yet tell whether this house is a copy of another one (see the
+                  lines above). Settle that first.
+                </div>
+              ) : (
+                <>
+                  <p className="health-mem-facts">
+                    If you moved this house and the old folder is gone, press below: plugins may
+                    then take their existing servers back the next time Domovoi starts.
+                  </p>
+                  <div className="health-limits-actions">
+                    <Button variant="primary" type="button" disabled={busy}
+                            data-house-now-action="clear" onClick={clear}>This is the house now</Button>
+                  </div>
+                </>
+              )}
+              {err && <div className="health-mem-missing" data-house-now="error">{err}</div>}
+            </>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+};
+
 /* Recent problems (admin only): the last warnings and errors the web and
  * the core logged, newest first (GET /api/health/recent-problems,
  * web/backend/api/recent_problems.py). A security-tier read: the admin's
@@ -1302,6 +1387,7 @@ const HealthPanel = ({ marks = [] }) => {
       {admin && <HealthLimitsCard/>}
       {/* Security tier (an admin's sign-in, 501 before setup): never before setup. */}
       {admin && !viewer.unclaimed && <HealthRecentProblems/>}
+      {admin && !viewer.unclaimed && <HealthHouseNowCard/>}
       {m.toastNode}
     </div>
   );
