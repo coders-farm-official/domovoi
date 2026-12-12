@@ -832,3 +832,16 @@ async def test_removing_a_friend_whose_new_address_isnt_loaded_says_goodbye_on_t
     assert await goodbye.queue("f1") is True
     row = next(r for r in await goodbye._pending() if bytes(r["house_key"]) == keys.house_key)
     assert row["shard"] == 0
+
+
+def test_a_house_still_a_friend_here_is_refused_with_what_to_do() -> None:
+    # Testing's real-Tor run: when a removal notice never arrived, both
+    # houses said "already friends" and nothing more. Both refusals (a
+    # friend file, an incoming request) now say what to do.
+    import inspect
+
+    assert "remove it here too, then add it again" in fr.STILL_FRIENDS
+    src = inspect.getsource(fr)
+    assert src.count("raise FriendingError(STILL_FRIENDS)") == 2
+    assert "You're already friends with that house." not in src
+
