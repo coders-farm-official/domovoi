@@ -1008,7 +1008,8 @@ const HealthHouseNowCard = () => {
   const d = r.data;
   if (!done && !(d && d.marked)) return null;
   const where = d && d.folder ? d.folder : null;
-  const still = !!(d && d.original_here === true);
+  const cantLook = !!(d && d.cant_look);
+  const still = !!(d && d.original_here === true) && !cantLook;
   const open = !!(d && d.open_question);
   const clear = async () => {
     if (!await askConfirm(
@@ -1045,7 +1046,13 @@ const HealthHouseNowCard = () => {
                 {where ? ` (in ${where})` : ''}, so it gave this house its own identity and its
                 plugins started new, empty servers instead of using the existing ones.
               </p>
-              {still ? (
+              {cantLook ? (
+                <div className="health-mem-missing" data-house-now="cant-look">
+                  Domovoi can’t look into {where}{d.cant_look_why ? ` (${d.cant_look_why})` : ''},
+                  so it can’t tell whether the other house is still there. Remove or rename that
+                  folder, or let this house read it, then come back here.
+                </div>
+              ) : still ? (
                 <div className="health-mem-missing" data-house-now="still-there">
                   The other house is still in {where}. Remove or rename that folder first: while
                   both exist, letting this house use those servers would share them with the other

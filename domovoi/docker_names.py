@@ -859,23 +859,79 @@ def _original_data_folder(copy_from: str | None) -> str | None:
     return path or None
 
 
-async def _original_still_there() -> bool | None:
-    """True when the recorded folder exists and its identity file still holds
-    the identity this house had before its own (the original is there);
-    False when the folder is gone or holds another identity; None when no
-    folder was recorded."""
+def _look_at_original_sync(folder: str) -> tuple[str, str | None]:
+    """``(state, why)`` for the recorded folder, examined strictly. Only three
+    answers mean the original is gone: the folder does not exist, its
+    identity file holds another identity, or the folder is readable and has
+    no identity file. Anything that can't be examined (no permission, a file
+    that isn't a regular one or can't be read, one without a readable
+    identity) is ``"cant_look"``, never ``"gone"`` (Security, R8F-DOCKER-1b:
+    a copy running under another account than its original must not read
+    the original as gone)."""
+    import stat
+
+    try:
+        st = os.stat(folder)
+    except FileNotFoundError:
+        return "gone", None
+    except PermissionError:
+        return "cant_look", "this house's account isn't allowed to look into it"
+    except OSError as e:
+        return "cant_look", f"it can't be read ({type(e).__name__})"
+    if not stat.S_ISDIR(st.st_mode):
+        return "cant_look", "it isn't a folder"
+    path = Path(folder) / IDENTITY_FILE_NAME
+    try:
+        names = os.listdir(folder)
+    except PermissionError:
+        return "cant_look", "this house's account isn't allowed to look into it"
+    except OSError as e:
+        return "cant_look", f"it can't be read ({type(e).__name__})"
+    if IDENTITY_FILE_NAME not in names:
+        return "gone", None                  # readable, and no Domovoi identity in it
+    try:
+        fst = os.stat(path)
+        if not stat.S_ISREG(fst.st_mode):
+            return "cant_look", f"its {IDENTITY_FILE_NAME} isn't a regular file"
+        with open(path, "rb") as f:
+            text = f.read(OTHER_FILE_MAX).decode("utf-8", errors="replace")
+    except PermissionError:
+        return "cant_look", f"this house's account isn't allowed to read its {IDENTITY_FILE_NAME}"
+    except (OSError, ValueError) as e:
+        return "cant_look", f"its {IDENTITY_FILE_NAME} can't be read ({type(e).__name__})"
+    iid = None
+    for line in text.splitlines():
+        key, _, value = line.strip().partition(" ")
+        if key == "instance_id" and _UUID_RE.match(value.strip()):
+            iid = value.strip()
+            break
+    if iid is None:
+        return "cant_look", f"its {IDENTITY_FILE_NAME} names no identity Domovoi can read"
+    if _STATE.found_copy_iid and iid == _STATE.found_copy_iid:
+        return "here", None
+    return "gone", None                      # it holds another identity
+
+
+async def _original_state() -> tuple[str, str | None]:
+    """``("here" | "gone" | "cant_look" | "unknown", why)``: the original's
+    recorded folder, looked at off the event loop with a short timeout (a
+    timeout is "cant_look"). ``"unknown"``: no folder was recorded."""
     folder = _original_data_folder(_STATE.found_copy_from)
     if folder is None:
-        return None
+        return "unknown", None
     try:
-        exists = await asyncio.wait_for(asyncio.to_thread(os.path.exists, folder),
-                                        timeout=OTHER_FILE_TIMEOUT_SEC)
+        return await asyncio.wait_for(asyncio.to_thread(_look_at_original_sync, folder),
+                                      timeout=OTHER_FILE_TIMEOUT_SEC)
     except asyncio.TimeoutError:
-        return True                      # can't tell: treated as there
-    if not exists:
-        return False
-    iid = await read_other_identity(Path(folder) / IDENTITY_FILE_NAME)
-    return bool(iid) and bool(_STATE.found_copy_iid) and iid == _STATE.found_copy_iid
+        return "cant_look", "it took too long to answer"
+
+
+async def _original_still_there() -> bool | None:
+    """True when the original is there OR its folder can't be examined (the
+    careful answer); False when it is gone; None when no folder was
+    recorded."""
+    state, _ = await _original_state()
+    return None if state == "unknown" else state != "gone"
 
 
 async def copy_status() -> dict[str, Any]:
@@ -884,12 +940,17 @@ async def copy_status() -> dict[str, Any]:
     there; False: gone; None: not known), ``open_question`` (a copy
     question is open), and ``can_clear``."""
     marked = _STATE.found_copy
-    here = await _original_still_there() if marked else None
+    state, why = await _original_state() if marked else ("unknown", None)
+    here = None if state == "unknown" else state != "gone"
     open_q = unresolved()
     return {
         "marked": marked,
         "folder": _original_data_folder(_STATE.found_copy_from) if marked else None,
         "original_here": here,
+        # True: Domovoi couldn't examine the folder (``cant_look_why`` says
+        # why); then it refuses, as for "still there".
+        "cant_look": state == "cant_look",
+        "cant_look_why": why,
         "open_question": open_q,
         "can_clear": marked and here is not True and not open_q,
     }
@@ -914,9 +975,14 @@ async def clear_copy_mark(session_factory: Callable[[], Any] | None = None, *,
         raise CopyMarkRefused("Domovoi can't yet tell whether this house is a copy of another "
                               "Domovoi on this machine (see Health). Settle that first.")
     folder = _original_data_folder(_STATE.found_copy_from)
-    if await _original_still_there():
+    state, why = await _original_state()
+    if state == "here":
         raise CopyMarkRefused(f"The other house is still in {folder}. Remove or rename that "
                               "folder first.")
+    if state == "cant_look":
+        raise CopyMarkRefused(f"Domovoi can't look into {folder} ({why}), so it can't tell the "
+                              "other house is gone. Remove or rename that folder, or let this "
+                              "house's account read it, then try again.")
     factory = session_factory or _session
     async with _lock():
         async with factory() as s:
