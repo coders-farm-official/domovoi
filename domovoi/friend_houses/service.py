@@ -1667,6 +1667,9 @@ def handle_event(event: dict) -> None:
     if kind == "away_pq_pin":
         _event(_away_pin(event), "away-pq-pin")
         return
+    if kind == "away_link":
+        _event(_away_link(event), "away-link")
+        return
     if kind in ("listening", "connected", "im_back"):
         house = str(event.get("house", ""))[:16]
         log.info("Friend Houses: %s%s", kind, f" ({house}…)" if house else "")
@@ -1856,6 +1859,22 @@ async def _away_pin(event: dict) -> None:
         how = event.get("how")
         log.info("away chat: a phone now uses the hybrid protocol (%s)", how if how in ("dac2", "version") else "?")
         listener_files_soon()
+
+
+async def _away_link(event: dict) -> None:
+    """A phone completed an away connection: record its protocol (only for
+    the Noise key it is enrolled with now)."""
+    import re
+
+    from domovoi.away import store as away_store
+    from domovoi.db.session import session_scope
+
+    device, noise, dac2 = str(event.get("device", "")), str(event.get("noise", "")), event.get("dac2")
+    if (not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", device) or not re.fullmatch(r"[0-9a-f]{64}", noise)
+            or dac2 not in ("0", "1")):
+        return
+    async with session_scope() as s:
+        await away_store.record_link(s, device, bytes.fromhex(noise), dac2 == "1")
 
 
 def _on_pq_event(event: dict) -> None:
