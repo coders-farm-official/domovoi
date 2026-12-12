@@ -87,7 +87,10 @@ class OfflineShellRestoreTest {
         val src = listOf("src/main/java", "app/src/main/java").map { File(it) }.first { it.isDirectory }
             .resolve("com/domovoi/app/ui/shell/AppShell.kt").readText()
         val offline = src.substringAfter("private fun OfflineShell(")
-        assertTrue(offline.contains("rememberSaveable(key = OFFLINE_TAB_KEY, saver = typedStateSaver(String::class))"))
-        assertTrue(offline.contains("rememberSaveable(key = OFFLINE_SETTINGS_KEY, saver = typedStateSaver(Boolean::class))"))
+        assertTrue(offline.contains("by rememberOfflineTab()"))
+        assertTrue(offline.contains("by rememberOfflineSettingsOpen()"))
+        assertTrue(!offline.contains("rememberSaveable("))
+        assertTrue(src.contains("rememberSaveable(key = OFFLINE_TAB_KEY, saver = typedStateSaver(String::class))"))
+        assertTrue(src.contains("rememberSaveable(key = OFFLINE_SETTINGS_KEY, saver = typedStateSaver(Boolean::class))"))
     }
 }
