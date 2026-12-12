@@ -1060,6 +1060,71 @@ async def test_dac2_round_trip_pins_the_phone_and_rekeys(tmp_path, monkeypatch) 
             "how": "dac2"} in state.events
 
 
+async def _closed(phone) -> bool:
+    """Whether the house closes the connection (reading until the end)."""
+    try:
+        while True:
+            head = await asyncio.wait_for(phone.r.readexactly(2), 5)
+            await phone.r.readexactly(struct.unpack(">H", head)[0])
+    except asyncio.IncompleteReadError:
+        return True
+
+
+async def test_a_rekey_before_it_is_due_closes_the_connection(tmp_path, monkeypatch) -> None:
+    """R8-DAC2-4: the wire note says a rekey is due after 65,536 frames or
+    10 minutes; the house closes on one sooner, and takes one when due."""
+    house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    state = _away_state(tmp_path, house, fid.public_bytes(phone_key))
+    server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+    async with server:
+        early = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(early) == wire.PONG
+        early.w.write(wire.frame(early.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        assert await _closed(early)
+        # Due by frames:
+        monkeypatch.setattr(pq, "REKEY_FRAMES", 3)
+        by_frames = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        for _ in range(3):
+            assert await _ping(by_frames) == wire.PONG
+        by_frames.w.write(wire.frame(by_frames.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        by_frames.t.rekey_send()
+        assert await _ping(by_frames) == wire.PONG
+        # ...and a second one at once is early again.
+        by_frames.w.write(wire.frame(by_frames.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        assert await _closed(by_frames)
+        # Due by time:
+        monkeypatch.setattr(pq, "REKEY_FRAMES", 10**9)
+        by_time = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(by_time) == wire.PONG
+        for conn in state.conns.values():
+            conn.rekeyed_recv_at -= pq.REKEY_SECONDS
+        by_time.w.write(wire.frame(by_time.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        by_time.t.rekey_send()
+        assert await _ping(by_time) == wire.PONG
+        by_time.w.close()
+
+
+async def test_a_hybrid_connection_past_24_hours_is_closed_by_the_house(tmp_path) -> None:
+    house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    state = _away_state(tmp_path, house, fid.public_bytes(phone_key))
+    server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+    async with server:
+        old = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(old) == wire.PONG
+        young = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(young) == wire.PONG
+        first = min(state.conns.values(), key=lambda c: c.id)
+        first.opened_at -= pq.MAX_CONNECTION_SECONDS + 1
+        state.watch_once()
+        assert await _closed(old)
+        assert await _ping(young) == wire.PONG  # the other one stays
+        # The check on a frame, not only on the watch:
+        for conn in state.conns.values():
+            conn.opened_at -= pq.MAX_CONNECTION_SECONDS + 1
+        young.w.write(wire.frame(young.t.encrypt(wire.encode_message(wire.PING, 0))))
+        assert await _closed(young)
+
+
 async def test_dac2_is_refused_while_the_house_does_not_speak_it(tmp_path) -> None:
     house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
     for pq_ok, pq_house in ((False, True), (True, False)):

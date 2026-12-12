@@ -188,6 +188,7 @@ async def test_a_phone_leaves_from_away_and_only_it(house, tmp_path, monkeypatch
             # Only the caller: its row is gone, the other phone's stays.
             assert not await _enrolled(p["id"]) and await _enrolled(q["id"])
             listed = json.loads((loop.folder / "phones.json").read_text())
+            listed.pop("pq_wait", None)  # "not ready for DAC2 yet": a fresh test process (R8-DAC2-1)
             assert listed == {"on": True, "phones": {public_bytes(q["noise"]).hex(): q["id"]}}
             kicked.fire()                                             # then Tor's keys
             assert kicked == [1]

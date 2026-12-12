@@ -125,6 +125,11 @@ BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced
 #: "can't": it closes a classical hello from a phone that must not get one
 #: instead of answering it (R8-DAC2-1; the friends' side: HELLO2_WAIT_SEC).
 PQ_WAIT_SEC = 600.0
+#: A phone's REKEY is due after pq.REKEY_FRAMES frames or pq.REKEY_SECONDS
+#: (the wire note, "Rekeying"); its clock started a round trip before ours
+#: and Tor jitters, so a REKEY this much early is still on time. Any
+#: earlier one closes the connection (R8-DAC2-4).
+REKEY_SLACK_SEC = 30.0
 #: A ring-only connection never lives longer than this, whatever the core
 #: says (the core's own limit is ``calls_ring_link_max_age_h``, 24 h, and
 #: waits for a live call to end).
@@ -274,6 +279,10 @@ class Conn:
     media_open: set[int] = field(default_factory=set)
     pings: Window = field(default_factory=lambda: Window(60.0, PINGS_PER_MINUTE))
     rekeyed_at: float = field(default_factory=time.monotonic)
+    # The phone's side of the same count (R8-DAC2-4): frames read since its
+    # last REKEY (or the start), and when that was.
+    recv_since_rekey: int = 0
+    rekeyed_recv_at: float = field(default_factory=time.monotonic)
     # Calls from away (1.6.0): requests seen on this connection (a ring-only
     # listen must be the first), and whether it is the ring-only link.
     requests_seen: int = 0
@@ -379,11 +388,23 @@ class AwayState:
             conn.push(wire.encode_message(wire.HOUSE_BYE, 0, wire.dump({"code": code})))
         conn.close()
 
+    @staticmethod
+    def _too_old(conn: Conn, now: float) -> bool:
+        """A hybrid connection older than pq.MAX_CONNECTION_SECONDS (24 h,
+        the wire note) is closed, so the phone dials again with a fresh
+        handshake; an open call's media request gets the ring-only grace
+        (R8-DAC2-4)."""
+        age = now - conn.opened_at
+        return conn.transport.hybrid and age >= pq.MAX_CONNECTION_SECONDS and (
+            not conn.media_open or age >= pq.MAX_CONNECTION_SECONDS + RING_ONLY_CALL_GRACE_SEC)
+
     def watch_once(self) -> None:
         now = time.monotonic()
         for conn in list(self.conns.values()):
             why = self.still_admitted(conn)
             age = now - conn.opened_at
+            if why is None and self._too_old(conn, now):
+                why = "max_age"
             if why is None and conn.ring_only and age >= RING_ONLY_HARD_MAX_SEC and (
                     not conn.media_open or age >= RING_ONLY_HARD_MAX_SEC + RING_ONLY_CALL_GRACE_SEC):
                 why = "max_age"
@@ -626,8 +647,21 @@ class AwayState:
             data = await asyncio.wait_for(reader.readexactly(size), IDLE_SEC)
             msg = wire.parse_message(conn.transport.decrypt(data), hybrid=conn.transport.hybrid)
             if msg.kind == wire.REKEY:
+                # Due only after pq.REKEY_FRAMES frames or pq.REKEY_SECONDS
+                # (the wire note); one sooner is a phone spending the
+                # house's time on key changes, and closes (R8-DAC2-4).
+                now = time.monotonic()
+                if conn.recv_since_rekey < pq.REKEY_FRAMES \
+                        and now - conn.rekeyed_recv_at < pq.REKEY_SECONDS - REKEY_SLACK_SEC:
+                    raise wire.ProtocolError("a rekey before it was due")
                 conn.transport.rekey_recv()  # the phone's sending key changes now
+                conn.recv_since_rekey = 0
+                conn.rekeyed_recv_at = now
                 continue
+            conn.recv_since_rekey += 1
+            if self._too_old(conn, time.monotonic()):
+                self.bye(conn, "max_age")
+                return
             why = self.still_admitted(conn)
             if why is not None:
                 self.bye(conn, why)
