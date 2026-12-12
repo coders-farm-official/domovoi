@@ -437,14 +437,15 @@ final class AwayCallsModelTests: XCTestCase {
         ]
     }
 
-    private func model(carriesAudio: Bool = true, permission: Bool = true) -> AwayCallsModel {
+    private func model(carriesAudio: Bool = true, permission: Bool = true,
+                       using other: (any AwayCallMemory)? = nil) -> AwayCallsModel {
         let media = self.media, ticker = self.ticker
         let server = self.server
         let m = AwayCallsModel(deps: AwayCallsDeps(
             carriesAudio: carriesAudio,
             makeMedia: { media },
             makeTicker: { ticker },
-            memory: memory,
+            memory: other ?? memory,
             server: { server },
             roomMode: { false },
             audio: audio,
@@ -539,6 +540,25 @@ final class AwayCallsModelTests: XCTestCase {
         await listening(m)
         XCTAssertEqual(link.ops(), ["call.listen"], "a link the chat holds is still listened on")
         XCTAssertTrue(m.canCall)
+    }
+
+    /// A phone updated from a build with no switch has no stored answer: the
+    /// real (UserDefaults) memory reads that as OFF, and the link is not held.
+    func testAnUpdateFromABuildWithNoSwitchIsOffOnTheRealMemory() async {
+        let suite = "ringaway-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // What an older build left: the status, the rooms, no "ringaway".
+        let old = DefaultsAwayCallMemory(defaults: defaults)
+        old.setCalls(1, for: server)
+        XCTAssertNil(defaults.object(forKey: "awaycalls.ringaway.\(ServerCredentials.normalize(server))"))
+        XCTAssertFalse(old.ringWhenAway(for: server))
+        let fresh = DefaultsAwayCallMemory(defaults: UserDefaults(suiteName: suite)!)
+        XCTAssertFalse(fresh.ringWhenAway(for: server))
+        let m = model(using: old)
+        m.update(away: true, active: true)
+        XCTAssertFalse(m.ringWhenAway)
+        XCTAssertFalse(m.wantsLink, "off after an update: nothing holds the away link for ringing")
     }
 
     func testTurningRingWhenAwayOnHoldsTheLinkAndOffLetsGo() async {
