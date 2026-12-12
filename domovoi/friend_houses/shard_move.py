@@ -107,10 +107,15 @@ async def _end_overdue(s: Any) -> int:
     friend is told its address once more (a friend that still dials the old
     one fails once and hears the new one on this house's next call).
 
-    NEVER told and past :data:`MOVE_UNDO_AFTER_SEC` since it began: undone in
-    ONE statement, the shard back to ``moving_from`` and every move column
-    cleared. The friend never learned the new address, so it is still where it
-    was; the next reconcile takes the target's key away (and the target out of
+    Not acknowledged (``move_acked_at`` empty: no call of THIS house's
+    carrying the new statement worked) and past :data:`MOVE_UNDO_AFTER_SEC`
+    since it began: undone in ONE statement, the shard back to
+    ``moving_from``, every move column cleared, and the friend marked to be
+    told its address again. "Not acknowledged" isn't "never learned": a
+    ready mover that called in was answered with the new statement by the
+    listener and may hold it (Security, R8F-SHARDMOVE-2a), so this house
+    calls it with its old address again once the statements are rebuilt.
+    The next reconcile takes the target's key away (and the target out of
     the torrc first when this move made it and it is now empty)."""
     now = _now()
     res = await s.execute(text(
@@ -121,7 +126,8 @@ async def _end_overdue(s: Any) -> int:
     n = int(res.rowcount or 0)
     res = await s.execute(text(
         "UPDATE friend_houses_friends SET shard = moving_from, moving_from = NULL, move_acked_at = NULL, "
-        "move_ready_at = NULL, move_loaded_at = NULL, move_started_at = NULL, move_undone_at = :now "
+        "move_ready_at = NULL, move_loaded_at = NULL, move_started_at = NULL, move_undone_at = :now, "
+        "announce_needed = TRUE "
         "WHERE state = 'active' AND moving_from IS NOT NULL AND move_acked_at IS NULL "
         "AND move_started_at IS NOT NULL AND move_started_at <= :c"),
         {"c": now - timedelta(seconds=MOVE_UNDO_AFTER_SEC), "now": now})

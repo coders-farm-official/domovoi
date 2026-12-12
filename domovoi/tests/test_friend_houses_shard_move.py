@@ -533,6 +533,9 @@ async def test_a_told_move_is_never_undone_and_an_undone_one_keeps_the_friend_on
         g = await store.friend(s, "f2")
     assert g.shard == 0 and g.moving_from is None and g.address_shard == 0
     assert (await svc.hello_for(g)).statement.onion_key == ONIONS[0]
+    # It may have learned the new address by calling in (R8F-SHARDMOVE-2a):
+    # it is marked to be told its old address again.
+    assert (await _row("f2"))["announce"] is True
 
 
 # ─── the announce: acked only for the statement of the shard it is on ─────

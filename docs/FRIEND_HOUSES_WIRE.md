@@ -257,11 +257,12 @@ friend running any earlier version sees an ordinary address.
   before it answers), so it never hands the old address back. The friend stays authorized on both
   shards until it has called in on the new one (an inbound session on the new shard's socket), or,
   if it never does, until seven days after the house first told it. A friend this house never
-  managed to tell (no call carrying the new statement worked) is not moved for ever: seven days after
-  the move began it is put back on its old address (it never learned the new one), and is not
-  picked again for another seven days, so a friend that is never reached cannot hold one of the
-  four places a house moves at once. When a move ends, the friend is marked to be told its address
-  again. To make a quiet friend call in,
+  managed to tell (no call of its own carrying the new statement worked) is not moved for ever:
+  seven days after the move began it is put back on its old address and is not picked again for
+  another seven days, so a friend that is never reached cannot hold one of the four places a house
+  moves at once. Such a friend may still have learned the new address by calling in (the listener
+  answers a ready mover with it), so whenever a move ends, finished or undone, the friend is marked
+  to be told its address again. To make a quiet friend call in,
   the house sends its `CAPS` in the call that delivers the new statement: a house that speaks plugin
   mail (1.5.0 and later) answers a `CAPS` by calling back. No frame or version changes.
 - **Backup.** Each shard's folder (its onion key and its clients) is in the whole-house backup. A
