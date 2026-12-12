@@ -4462,11 +4462,10 @@ learns no more than it already could by sending one.
 
 **At most 150 friends.** The house's friends-only Tor address admits only
 friends: each friend's key is listed, encrypted, in the address's published
-descriptor, and Tor limits a descriptor's size. By the Tor onion-service
-spec's arithmetic (a padded list of per-friend entries inside a layer padded
-to 10 KB) about 350 fit with Tor's default 3 introduction points, fewer with
-more; past the limit the descriptor stops publishing and no friend can reach
-the house at all. Domovoi stops well short of that: at most 150 friends,
+descriptor, and Tor limits a descriptor's size. Measured on the real Tor
+network, 368 friends fit on one address with Tor's default 3 introduction
+points (fewer with more); at 369 Tor stops publishing the descriptor and no
+friend can reach the house at all. Domovoi stops well short of that: at most 150 friends,
 counting requests sent and friend files not used yet. Adding one more is
 refused with "This house has reached 150 friends, the most Domovoi supports.
 Remove a friend to add another.", and a house asking to be friends is told
