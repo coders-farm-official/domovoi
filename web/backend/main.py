@@ -42,6 +42,7 @@ from web.backend.api import capabilities as capabilities_api
 from web.backend.api import chat as chat_api
 from web.backend.api import collab as collab_api
 from web.backend.api import help as help_api
+from web.backend.api import house_copy as house_copy_api
 from web.backend.api import recent_problems as recent_problems_api
 from web.backend.api import config as config_api
 from web.backend.api import containers as containers_api
@@ -667,6 +668,7 @@ app.include_router(help_api.router)
 # Settings → System → Health → Recent problems: this process's and the
 # core's last warnings and errors, an admin read.
 app.include_router(recent_problems_api.router)
+app.include_router(house_copy_api.router)
 app.include_router(models_api.router)
 app.include_router(news_api.router)
 app.include_router(stats_api.router)

@@ -6515,6 +6515,10 @@
     },
     {
      "type": "p",
+     "text": "If you move a Linux house by copying its data folder by hand, remove or rename the old folder before the new one first starts. Otherwise the new house decides it is a copy and its plugins start empty servers instead of using the existing ones. Once the old folder is gone, an admin presses **This is the house now** in [Settings → System → Health](route:settings/health) (it shows only in that case), and the plugins take their servers back the next time Domovoi starts."
+    },
+    {
+     "type": "p",
      "text": "A server set up by the installers also saves the database before every update."
     }
    ],

@@ -183,6 +183,10 @@ class _State:
     # gave it a new identity (house_identity.found_copy_at): no plugin may
     # adopt a bare name here (those objects are the original's).
     found_copy: bool = False
+    # Where the original is, and the identity this house had before its own
+    # (house_identity.found_copy_from / found_copy_iid; None: not known).
+    found_copy_from: str | None = None
+    found_copy_iid: str | None = None
     # Rooms held back until their older player is settled (room -> line),
     # their current player names, and the retry.
     room_holds: dict[str, str] = field(default_factory=dict)
@@ -730,11 +734,15 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
                     {"iid": file_iid or str(uuid.uuid4())},
                 )
             iid = (await s.execute(text("SELECT instance_id FROM house_identity WHERE id = 1"))).scalar()
-            found_copy = (await s.execute(text(
-                "SELECT found_copy_at IS NOT NULL FROM house_identity WHERE id = 1"))).scalar()
+            mark = (await s.execute(text(
+                "SELECT found_copy_at IS NOT NULL, found_copy_from, found_copy_iid "
+                "FROM house_identity WHERE id = 1"))).first()
+            found_copy = bool(mark and mark[0])
             rows = (await s.execute(text("SELECT owner, grp, adopted, bases FROM docker_adoptions"))).all()
         _STATE.instance_id = str(iid)
-        _STATE.found_copy = bool(found_copy)
+        _STATE.found_copy = found_copy
+        _STATE.found_copy_from = (mark[1] or None) if found_copy else None
+        _STATE.found_copy_iid = (mark[2] or None) if found_copy else None
         _STATE.decisions = {(str(o), str(g)): (bool(a), tuple(b or ())) for o, g, a, b in rows}
     folder_state = "here"
     if file is not None or _STATE.required:
@@ -757,7 +765,8 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
         # a copy never shares the original's names even when the original
         # has no labelled container to prove it.
         old = suffix()
-        await reidentify(session_factory, file=file, copy=True)
+        await reidentify(session_factory, file=file, copy=True,
+                         copy_from=read_home(file)[1], former_iid=_STATE.instance_id)
         _STATE.notice = ("This house was a copy of the Domovoi in another data folder (same "
                          f"identity), so it took a Docker identity of its own ({suffix()}); "
                          "its rooms' music players are made anew.")
@@ -831,6 +840,105 @@ async def wait_ready(timeout: float | None = None) -> None:
     while _STATE.required and not ready() and time.monotonic() < deadline:
         await asyncio.sleep(0.5)
     require()
+
+
+# ─── "This is the house now": undoing a copy mark ────────────────────────
+
+class CopyMarkRefused(RuntimeError):
+    """:func:`clear_copy_mark` won't, and why (in words an admin reads)."""
+
+
+def _original_data_folder(copy_from: str | None) -> str | None:
+    """The data folder the recorded place means: the folder itself, or, for
+    the Friend Houses folder a check saw mounted, the folder holding it."""
+    if not copy_from:
+        return None
+    path = copy_from.rstrip("/\\")
+    if re.search(r"[/\\]friend-houses(?:[/\\].*)?\Z", path):
+        path = re.split(r"[/\\]friend-houses(?:[/\\]|\Z)", path)[0]
+    return path or None
+
+
+async def _original_still_there() -> bool | None:
+    """True when the recorded folder exists and its identity file still holds
+    the identity this house had before its own (the original is there);
+    False when the folder is gone or holds another identity; None when no
+    folder was recorded."""
+    folder = _original_data_folder(_STATE.found_copy_from)
+    if folder is None:
+        return None
+    try:
+        exists = await asyncio.wait_for(asyncio.to_thread(os.path.exists, folder),
+                                        timeout=OTHER_FILE_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        return True                      # can't tell: treated as there
+    if not exists:
+        return False
+    iid = await read_other_identity(Path(folder) / IDENTITY_FILE_NAME)
+    return bool(iid) and bool(_STATE.found_copy_iid) and iid == _STATE.found_copy_iid
+
+
+async def copy_status() -> dict[str, Any]:
+    """What Settings -> System shows about the copy mark: ``marked``,
+    ``folder`` (the other house's, or None), ``original_here`` (True: still
+    there; False: gone; None: not known), ``open_question`` (a copy
+    question is open), and ``can_clear``."""
+    marked = _STATE.found_copy
+    here = await _original_still_there() if marked else None
+    open_q = unresolved()
+    return {
+        "marked": marked,
+        "folder": _original_data_folder(_STATE.found_copy_from) if marked else None,
+        "original_here": here,
+        "open_question": open_q,
+        "can_clear": marked and here is not True and not open_q,
+    }
+
+
+async def clear_copy_mark(session_factory: Callable[[], Any] | None = None, *,
+                          who: str = "an admin") -> dict[str, Any]:
+    """The admin's "This is the house now": the house was MOVED (copied
+    away, the old folder left), not copied. Clears the mark and the plugins'
+    DECLINED decisions (a plugin's adopted rows and the core's own stay), so
+    a plugin asks again; the identity stays. Raises :class:`CopyMarkRefused`
+    when the house isn't marked, a copy question is open, or the original
+    is still where it was recorded (letting a live copy adopt the original's
+    servers would share them). Returns ``{"cleared": n, "folder",
+    "folder_known"}``; ``n`` is the declined rows dropped."""
+    from sqlalchemy import text
+
+    require()
+    if not _STATE.found_copy:
+        raise CopyMarkRefused("This house isn't marked as a copy of another one.")
+    if unresolved():
+        raise CopyMarkRefused("Domovoi can't yet tell whether this house is a copy of another "
+                              "Domovoi on this machine (see Health). Settle that first.")
+    folder = _original_data_folder(_STATE.found_copy_from)
+    if await _original_still_there():
+        raise CopyMarkRefused(f"The other house is still in {folder}. Remove or rename that "
+                              "folder first.")
+    factory = session_factory or _session
+    async with _lock():
+        async with factory() as s:
+            await s.execute(text(
+                "UPDATE house_identity SET found_copy_at = NULL, found_copy_from = NULL, "
+                "found_copy_iid = NULL WHERE id = 1"))
+            gone = (await s.execute(text(
+                "DELETE FROM docker_adoptions WHERE owner LIKE 'plugin:%' AND adopted = false "
+                "RETURNING owner, grp"))).all()
+        for owner, grp in gone:
+            _STATE.decisions.pop((str(owner), str(grp)), None)
+        _STATE.found_copy = False
+        _STATE.found_copy_from = None
+        _STATE.found_copy_iid = None
+    when = time.strftime("%Y-%m-%d %H:%M")
+    log.warning("docker names: %s said this is the house now (%s): the copy mark is cleared, %d "
+                "declined plugin decision(s) dropped; plugins decide again at their next start",
+                who, when, len(gone))
+    _STATE.notice = (f"On {when} {who} said this is the house now, not a copy"
+                     f"{f' of the one in {folder}' if folder else ''}. Plugins decide again "
+                     "whether to use their existing servers when Domovoi next starts.")
+    return {"cleared": len(gone), "folder": folder, "folder_known": folder is not None}
 
 
 async def forget_owner(owner: str, session_factory: Callable[[], Any] | None = None) -> None:
@@ -1148,7 +1256,8 @@ async def check_copy(
         return False
     name, src = seen["other"][0]
     old = sfx
-    await reidentify(session_factory, file=file, copy=True)
+    await reidentify(session_factory, file=file, copy=True, copy_from=src,
+                     former_iid=_STATE.instance_id)
     _STATE.copy_problem = None
     _STATE.notice = (f"This house was a copy of the Domovoi whose files are in {src}, so it took a "
                      f"Docker identity of its own ({suffix()}); its rooms' music players are made "
@@ -1163,7 +1272,9 @@ async def check_copy(
 async def reidentify(session_factory: Callable[[], Any] | None = None, *,
                      file: Path | None = None, new: str | None = None,
                      keep_volumes: dict[str, str] | None = None,
-                     former: str | None = None, copy: bool = False) -> str:
+                     former: str | None = None, copy: bool = False,
+                     copy_from: str | None = None,
+                     former_iid: str | None = None) -> str:
     """A new identity: a new uuid (``new``: this one), no adoption decisions
     (they named the old identity's objects), and every room's player named
     for the new suffix. ``keep_volumes`` (room -> volume): rooms whose old
@@ -1175,7 +1286,10 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
     house's. ``copy``: the core proved this house a copy of another on this
     machine (the automatic paths, never ``new-identity`` by hand): it is
     marked so for good, and no plugin adopts a bare name here again
-    (:func:`decide`). Returns the new suffix."""
+    (:func:`decide`); ``copy_from`` (where the original is) and
+    ``former_iid`` (the identity this house had before) are recorded with
+    the mark, the first sighting winning (:func:`clear_copy_mark` looks
+    there). Returns the new suffix."""
     from sqlalchemy import text
 
     keep = dict(keep_volumes or {})
@@ -1188,8 +1302,12 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
                             {"iid": new})
             if copy:
                 await s.execute(text(
-                    "UPDATE house_identity SET found_copy_at = coalesce(found_copy_at, now()) "
-                    "WHERE id = 1"))
+                    "UPDATE house_identity SET found_copy_at = coalesce(found_copy_at, now()), "
+                    "found_copy_from = coalesce(found_copy_from, :f), "
+                    "found_copy_iid = coalesce(found_copy_iid, :i) WHERE id = 1"),
+                    {"f": copy_from or None, "i": former_iid or None})
+                mark = (await s.execute(text(
+                    "SELECT found_copy_from, found_copy_iid FROM house_identity WHERE id = 1"))).first()
             await s.execute(text("DELETE FROM docker_adoptions"))
             rooms = [str(r[0]) for r in (await s.execute(text("SELECT room_id FROM mpd_rooms"))).all()]
             if rooms:
@@ -1206,6 +1324,8 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
         _STATE.decisions = {}
         if copy:
             _STATE.found_copy = True
+            _STATE.found_copy_from = (mark[0] or None) if mark else None
+            _STATE.found_copy_iid = (mark[1] or None) if mark else None
         if former:
             _STATE.former_suffix = former
             _STATE.former_at = float(int(time.time()))
@@ -1433,7 +1553,8 @@ async def check_home_copy(
     if clear:
         name, other = clear
         old = sfx
-        await reidentify(session_factory, file=file, copy=True)
+        await reidentify(session_factory, file=file, copy=True, copy_from=other,
+                         former_iid=_STATE.instance_id)
         _STATE.home_problem = None
         _STATE.notice = (f"This house was a copy of the Domovoi in {other} (same identity), so it "
                          f"took a Docker identity of its own ({suffix()}); its rooms' music "
@@ -2322,6 +2443,8 @@ def set_for_tests(instance: str | None,
     _STATE.copy_problem = None
     _STATE.copy_doubt = False
     _STATE.found_copy = False
+    _STATE.found_copy_from = None
+    _STATE.found_copy_iid = None
     _STATE.home_problem = None
     _STATE.moved_from = None
     _STATE.home = home

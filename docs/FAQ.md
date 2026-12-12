@@ -621,6 +621,15 @@ in with the admin password of the house you backed up. Rooms and phones
 find the house again by themselves. A backup made by a newer Domovoi can't
 be restored on an older one: update first.
 
+**Moving a Linux house by copying its data folder by hand?** Remove or
+rename the old data folder before the new one starts for the first time.
+If the old one is still there, the new house decides it is a copy: it takes
+its own Docker identity and its plugins (Jellyfin, Kiwix, RomM) start new,
+empty servers instead of using the existing ones. Once the old folder is
+gone, an admin presses **This is the house now** (Settings → System →
+Health, shown only in that case), and the plugins take their servers back
+the next time Domovoi starts.
+
 - Media files that are on this house but not in the backup are kept;
   restore never deletes files.
 - The admin sign-in ends during the restore; sign in again with the admin
