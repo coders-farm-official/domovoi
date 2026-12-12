@@ -256,6 +256,21 @@ async def phone_for(s: Any, device_id: str, noise_pub: bytes) -> bool:
     return row is not None
 
 
+def phone_pq(*, house_pq: bool, current: bool, pinned: bool, sent: bool) -> str | None:
+    """What System → Chat from away says about one phone's future-proof
+    protection: ``"protected"`` (pinned to DAC2: it completed one, or said
+    an app version that speaks it), ``"needs_update"`` (not pinned, yet it
+    has connected since it enrolled: a DAC2 app is pinned on its first
+    connection, so this one is on DAC1, an older app), or None (it hasn't
+    connected, it no longer counts, or this house doesn't speak DAC2 itself:
+    the house's own line covers that)."""
+    if not house_pq or not current:
+        return None
+    if pinned:
+        return "protected"
+    return "needs_update" if sent else None
+
+
 async def list_for_admin(s: Any) -> list[dict[str, Any]]:
     """Every enrolment, for System → Chat from away: the device's name and
     platform, when it was set up, and whether it counts now (a device that
@@ -263,7 +278,12 @@ async def list_for_admin(s: Any) -> list[dict[str, Any]]:
     the household token last changed)."""
     rows = (await s.execute(text(
         "SELECT a.device_id, d.name, d.platform, a.created_at, a.updated_at, "
-        f"({_CURRENT}) AS current "
+        f"({_CURRENT}) AS current, a.pq_since IS NOT NULL AS pinned, "
+        # Away chat's only record of a phone having connected: a send since it
+        # last enrolled (kept for SEND_KEEP_HOURS). Nothing stores the app
+        # version or protocol of a connection.
+        "EXISTS (SELECT 1 FROM away_sends w WHERE w.device_id = a.device_id "
+        "AND w.created_at >= a.updated_at) AS sent "
         "FROM away_phones a JOIN devices d ON d.device_id = a.device_id "
         "ORDER BY a.created_at"
     ))).mappings().all()
@@ -272,7 +292,8 @@ async def list_for_admin(s: Any) -> list[dict[str, Any]]:
          "enrolled_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat(),
          # Its last enrolment (or key replacement): only enrolling writes the row.
          "last_enrolled_at": r["updated_at"].isoformat(),
-         "current": bool(r["current"])}
+         "current": bool(r["current"]),
+         "_pinned": bool(r["pinned"]), "_sent": bool(r["sent"])}
         for r in rows
     ]
 
