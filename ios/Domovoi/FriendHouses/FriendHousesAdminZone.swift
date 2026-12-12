@@ -53,6 +53,8 @@ struct FhConnectionsTab: View {
             FhMutedLine(text: FhAdminWords.onDashboard)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // A check can take minutes: it ends with the screen.
+        .onDisappear { zone?.cancelChecks() }
         .onAppear {
             if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin) }
         }
@@ -165,7 +167,7 @@ struct FhConnectionsTab: View {
                 if requests.isEmpty { FhMutedLine(text: FhAdminWords.noRequests) }
                 ForEach(Array(requests.enumerated()), id: \.element.id) { index, r in
                     if index > 0 { Divider() }
-                    FhRequestRow(request: r, busy: zone.busy) { name in
+                    FhRequestRow(request: r, busy: zone.busy, cap: zone.friendCap) { name in
                         run { await zone.accept(r, name: name) }
                     } onDecline: {
                         ask = FhAdminAsk(
@@ -175,14 +177,25 @@ struct FhConnectionsTab: View {
                     }
                 }
             }
+            if let note = zone.closeNote {
+                closeNote(note, zone: zone)
+            }
             card(FhAdminWords.friendsTitle) {
                 if zone.friends.isEmpty { FhMutedLine(text: FhAdminWords.noFriends) }
-                ForEach(Array(zone.friends.enumerated()), id: \.element.id) { index, f in
-                    if index > 0 { Divider() }
-                    friendRow(f, zone: zone)
-                    if byFriend.withMessages.contains(f.house) {
-                        conversationActions(FhConversationTarget(house: f.house, rawName: f.name), zone: zone)
+                let layout = zone.layout
+                if let header = layout.header {
+                    FhPlainText(text: header, font: .subheadline, weight: .semibold)
+                        .accessibilityAddTraits(.isHeader)
+                    if let full = layout.fullLine { FhMutedLine(text: full) }
+                    if let none = layout.noneYet { FhMutedLine(text: none) }
+                    friendRows(layout.closeFriends, zone: zone, withMessages: byFriend.withMessages)
+                    if let others = layout.friendsHeader {
+                        FhPlainText(text: others, font: .subheadline, weight: .semibold)
+                            .accessibilityAddTraits(.isHeader)
                     }
+                    friendRows(layout.others, zone: zone, withMessages: byFriend.withMessages)
+                } else {
+                    friendRows(layout.others, zone: zone, withMessages: byFriend.withMessages)
                 }
             }
             if !byFriend.former.isEmpty {
@@ -205,6 +218,51 @@ struct FhConnectionsTab: View {
                         blockedRow(b, zone: zone)
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func friendRows(_ list: [FhFriend], zone: FriendHousesAdminModel, withMessages: Set<String>) -> some View {
+        ForEach(Array(list.enumerated()), id: \.element.id) { index, f in
+            if index > 0 { Divider() }
+            friendRow(f, zone: zone)
+            if withMessages.contains(f.house) {
+                conversationActions(FhConversationTarget(house: f.house, rawName: f.name), zone: zone)
+            }
+        }
+    }
+
+    /// The one-time note about the close friends picked on upgrade.
+    private func closeNote(_ note: String, zone: FriendHousesAdminModel) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FhPlainText(text: note, font: .footnote)
+            Button(FhCloseWords.gotIt) {
+                Task { @MainActor in await zone.dismissCloseNote() }
+            }
+            .buttonStyle(InkOutlineButtonStyle(ink: .primary))
+            .disabled(zone.busy)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// A friend's presence line. Pressing it looks at that house once (a
+    /// friend who isn't close); a close friend's line is just said.
+    @ViewBuilder
+    private func presence(_ f: FhFriend, zone: FriendHousesAdminModel) -> some View {
+        let now = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        if let line = fhPresenceLine(f, check: zone.checks[f.id], nowMs: now) {
+            if zone.layout.canCheck(f) {
+                Button { zone.startCheck(f) } label: {
+                    FhPlainText(text: line, font: .footnote, colour: Color.fgMuted)
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: FhCloseWords.checkNow(FhAdminWords.houseName(f.name))))
+            } else {
+                FhMutedLine(text: line)
             }
         }
     }
@@ -239,6 +297,15 @@ struct FhConnectionsTab: View {
                     Button(FhAdminWords.block) { blocking = (blocking == f) ? nil : f }
                         .buttonStyle(InkOutlineButtonStyle(ink: .errInk))
                 }
+                .disabled(zone.busy)
+            }
+            presence(f, zone: zone)
+            if let label = zone.layout.toggle(for: f) {
+                Button(label) {
+                    run { await zone.setClose(f, close: !f.close) }
+                }
+                .buttonStyle(InkOutlineButtonStyle(ink: .primary))
+                .font(.subheadline)
                 .disabled(zone.busy)
             }
             // Block asks its two questions here, under the row: an alert
@@ -298,6 +365,8 @@ struct FhRequestRow: View {
 
     let request: FhRequest
     let busy: Bool
+    /// At the friend cap: this says so where accepting would be.
+    var cap: String?
     let onAccept: (String) -> Void
     let onDecline: () -> Void
 
@@ -312,17 +381,23 @@ struct FhRequestRow: View {
                 if let code = request.code {
                     FhMutedLine(text: FhAdminWords.code(code))
                 }
-                TextField(FhAdminWords.nameField, text: Binding(
-                    get: { typed },
-                    set: { name = String($0.prefix(60)) }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .disabled(busy)
-                .accessibilityLabel(Text(verbatim: FhAdminWords.nameField))
+                if let cap {
+                    FhMutedLine(text: cap)
+                } else {
+                    TextField(FhAdminWords.nameField, text: Binding(
+                        get: { typed },
+                        set: { name = String($0.prefix(60)) }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(busy)
+                    .accessibilityLabel(Text(verbatim: FhAdminWords.nameField))
+                }
                 HStack(spacing: 8) {
-                    Button(FhAdminWords.accept) { onAccept(typed) }
-                        .buttonStyle(BrandFillButtonStyle())
-                        .disabled(busy || typed.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if cap == nil {
+                        Button(FhAdminWords.accept) { onAccept(typed) }
+                            .buttonStyle(BrandFillButtonStyle())
+                            .disabled(busy || typed.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
                     Button(FhAdminWords.decline, action: onDecline)
                         .buttonStyle(InkOutlineButtonStyle(ink: .primary))
                         .disabled(busy)
