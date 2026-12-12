@@ -241,6 +241,27 @@ def away_pq_ready() -> bool:
         and _AWAY_PQ["commitment"] is not None
 
 
+_PROCESS_STARTED = time.monotonic()
+
+
+def away_pq_pending() -> bool:
+    """Whether away chat can speak DAC2 but is merely not ready YET: no
+    check has failed, and it is still within the first minutes after a
+    start (the same wait as the friends' DFH2 hello, R8-PQ-2c). A house
+    whose check failed for good is not pending: it answers classically,
+    and says so (R8-DAC2-1)."""
+    from domovoi.friend_houses import hybrid
+    from domovoi.away.listener import PQ_WAIT_SEC
+
+    if sys.platform == "win32" or away_pq_ready():
+        return False  # (no away chat on Windows)
+    if hybrid._HOUSE["core"] is False or hybrid._HOUSE["listener"] is False:
+        return False
+    if _AWAY_PQ["done"] and _AWAY_PQ["commitment"] is None:
+        return False
+    return time.monotonic() - _PROCESS_STARTED < PQ_WAIT_SEC
+
+
 async def _away_pq_start() -> None:
     """Once per process while away chat runs: the core's ML-KEM check and
     the ML-DSA key beside the server identity (made if missing, unless a
@@ -1315,6 +1336,11 @@ async def _write_phones(folder: Path) -> None:
         pinned = sorted(p.noise_pub.hex() for p in phones if p.pq)
         if away_pq_ready() or pinned:
             doc.update(pq_house=away_pq_ready(), pq=pinned)
+        if away_pq_pending():
+            # Not ready YET (R8-DAC2-1): the listener closes a classical
+            # hello from a pinned phone or a DAC2 app instead of answering
+            # it, and the phone dials again.
+            doc.update(pq_wait=True)
     from domovoi.away import listener as al
 
     await asyncio.to_thread(tc._write_private, folder / al.PHONES_FILE, json.dumps(doc))

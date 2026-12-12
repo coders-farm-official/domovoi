@@ -125,7 +125,7 @@ async def tell_core(request: Request | None) -> bool:
 
 #: What the core last said about the hybrid protocol (``pq`` in
 #: ``/v1/away/state``): only then are the signed documents v2 (PQ-HYBRID 5.3).
-_CORE: dict[str, bool] = {"pq": False, "calls": False}
+_CORE: dict[str, bool] = {"pq": False, "calls": False, "pq_pending": False}
 
 
 async def core_state(device_id: str) -> tuple[str | None, int | None]:
@@ -146,6 +146,10 @@ async def core_state(device_id: str) -> tuple[str | None, int | None]:
             said = r.json()
             _CORE["pq"] = said.get("pq") is True
             _CORE["calls"] = said.get("calls") is True
+            # The house can speak DAC2 but isn't ready yet (R8-DAC2-1): no
+            # v1 document is signed meanwhile, so a phone never reads a
+            # house that is only starting as one that "can't".
+            _CORE["pq_pending"] = said.get("pq_pending") is True and not _CORE["pq"]
             state = said.get("state")
             if state not in STATES:
                 return None, None
@@ -237,7 +241,9 @@ def _signed_proto(signed: dict[str, Any]) -> int:
         401: {"description": '{"code": "device_key_required"}, or the device tier\'s own answer'},
         403: {"description": '{"code": "lan_only"}: not called from the home network'},
         409: {"description": '{"code": "away_off" | "internet_off" | "guest"}'},
-        503: {"description": '{"code": "identity_unavailable"}: the server identity key can\'t be read, '
+        503: {"description": '{"code": "starting"}: the house can speak DAC2 but is still starting, so '
+                             'nothing was enrolled (a v1 answer would read as "can\'t"); or '
+                             '{"code": "identity_unavailable"}: the server identity key can\'t be read, '
                              'so nothing was enrolled (the answer must be signed)'},
     },
 )
@@ -276,6 +282,10 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
         if isinstance(caller, JSONResponse):
             return caller
         device_id, key_hash = caller
+        await core_state(device_id)  # refreshes what the core says about DAC2
+        if _CORE["pq_pending"]:
+            return _refused(503, "starting", "the house is still starting; nothing was set up, try again "
+                                             "in a few minutes")
         state = await away_store.house_state(s)
         if state != "on":
             detail = ("an admin turned Chat from away off for the house" if state == "away_off"
@@ -378,7 +388,8 @@ async def status(
         # Enrolled means both were made at its enrolment; should either be
         # unreadable (or the identity), the answer goes unsigned, which the
         # app treats as "can't check": never a signature over a guess.
-        if identity is not None and house_key is not None and seed is not None:
+        if identity is not None and house_key is not None and seed is not None \
+                and not _CORE["pq_pending"]:
             answer["signed"] = _signed(
                 identity, server_identity.AWAY_STATUS_KIND, found[0], stored,
                 away_keys.onion_address(seed), away_keys.b64url(away_keys.noise_public(house_key)),

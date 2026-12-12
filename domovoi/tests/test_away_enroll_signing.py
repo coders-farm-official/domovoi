@@ -273,3 +273,23 @@ async def test_no_readable_identity_enrols_nothing(away_db, told, monkeypatch) -
         async with session_scope() as s:
             assert await away_store.stored_keys(s, p["id"], current=False) is None
         assert (await c.get("/api/away/phones", headers=admin)).json()["log"] == []
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_house_still_starting_signs_no_v1_document(away_db, told, monkeypatch) -> None:
+    """R8-DAC2-1: while the house can speak DAC2 but isn't ready, enrolling
+    says "starting" (nothing stored) and a status answer carries no
+    signature, so a phone never reads a v1 document as "can't"."""
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        out = await enroll(c, p)  # ready house: signed, as before
+        assert out["signed"]["doc"]["kind"] == "away_enroll"
+        monkeypatch.setitem(away_api._CORE, "pq_pending", True)
+        r = await c.get("/api/away/status", headers=p["headers"])
+        assert r.json()["enrolled"] is True and "signed" not in r.json()
+        r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
+        assert r.status_code == 503 and r.json()["code"] == "starting"
+        monkeypatch.setitem(away_api._CORE, "pq_pending", False)
+        assert "signed" in (await c.get("/api/away/status", headers=p["headers"])).json()
