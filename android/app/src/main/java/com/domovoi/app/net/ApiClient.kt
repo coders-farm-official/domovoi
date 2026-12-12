@@ -477,6 +477,9 @@ class ApiClient(
         /** The whole call's limit (OkHttp's callTimeout), for a call that
          *  must not hang without end; null: the client's own timeouts. */
         callTimeoutMs: Long? = null,
+        /** A longer read timeout for the one call that waits minutes for an
+         *  answer (null: the client's own). */
+        readTimeoutMs: Long? = null,
     ): String =
         withContext(Dispatchers.IO) {
             // The server read ONCE: the onlyTo check and the URL are built from
@@ -516,7 +519,10 @@ class ApiClient(
                 .apply { if (pendingKey != null) tag(PendingDeviceKey::class.java, pendingKey) }
                 .method(method, body)
                 .build()
-            val client = callTimeoutMs?.let { http.newBuilder().callTimeout(it, TimeUnit.MILLISECONDS).build() } ?: http
+            val client = if (callTimeoutMs == null && readTimeoutMs == null) http else http.newBuilder().apply {
+                callTimeoutMs?.let { callTimeout(it, TimeUnit.MILLISECONDS) }
+                readTimeoutMs?.let { readTimeout(it, TimeUnit.MILLISECONDS) }
+            }.build()
             client.newCall(req).await().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -565,8 +571,9 @@ class ApiClient(
         headers: Map<String, String> = emptyMap(),
         onlyTo: String? = null,
         callTimeoutMs: Long? = null,
+        readTimeoutMs: Long? = null,
     ): JsonElement =
-        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo, callTimeoutMs = callTimeoutMs))
+        parse(raw("POST", path, jsonBody(body), headers = headers, onlyTo = onlyTo, callTimeoutMs = callTimeoutMs, readTimeoutMs = readTimeoutMs))
     suspend fun patch(
         path: String,
         body: JsonElement? = null,
