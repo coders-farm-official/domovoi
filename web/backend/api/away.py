@@ -431,7 +431,7 @@ async def list_phones() -> dict[str, Any]:
     house_pq = _CORE["heard"] and _CORE["pq"]
     for p in phones:
         p["pq"] = away_store.phone_pq(house_pq=house_pq, current=p["current"],
-                                      pinned=p.pop("_pinned"), sent=p.pop("_sent"))
+                                      pinned=p.pop("_pinned"), dac2=p.pop("_dac2"))
     return {"on": on, "house": house, "phones": phones, "log": lines}
 
 

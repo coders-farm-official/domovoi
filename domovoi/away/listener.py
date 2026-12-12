@@ -586,6 +586,8 @@ class AwayState:
             self.bye(dev.conns.pop(0), "replaced")
         dev.conns.append(conn)
         self.conns[conn.id] = conn
+        # Core records which protocol this phone last connected with.
+        self.emit("away_link", device=device, noise=caller.hex(), dac2="1" if hybrid else "0")
         return conn
 
     def _handshake_budget(self, device: str, now: float) -> bool:
