@@ -59,6 +59,8 @@ def told(monkeypatch):
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    # A core that has answered this web process (the stub stands in for it).
+    monkeypatch.setitem(away_api._CORE, "heard", True)
     # The core writes the listener's phone list on its Linux side.
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     return calls
@@ -97,6 +99,24 @@ async def test_a_v2_enrolment_says_proto_2_at_the_top_too(away_db, told, tmp_pat
         out = await enroll(c, p)
         assert out["signed"]["doc"]["proto"] == 2
         assert out["proto"] == 2
+
+
+async def test_a_web_that_hasnt_heard_from_the_core_signs_nothing(away_db, told, monkeypatch) -> None:
+    # Security, R8-DAC2-1 web gap: a web process the core hasn't answered yet
+    # (the core's HTTP comes up after the web's, or a 3 s timeout) answers as
+    # for "starting": no v1 document, which a pinned phone would read as a
+    # downgrade.
+    monkeypatch.setitem(away_api._CORE, "heard", False)
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
+        assert r.status_code == 503 and r.json()["code"] == "starting"
+    assert away_api._pq_unsettled() is True
+    monkeypatch.setitem(away_api._CORE, "heard", True)
+    assert away_api._pq_unsettled() is False
+    monkeypatch.setitem(away_api._CORE, "pq_pending", True)
+    assert away_api._pq_unsettled() is True
 
 
 async def test_enrolling_answers_the_onion_and_the_house_key(away_db, told, tmp_path) -> None:

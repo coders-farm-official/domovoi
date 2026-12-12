@@ -125,7 +125,16 @@ async def tell_core(request: Request | None) -> bool:
 
 #: What the core last said about the hybrid protocol (``pq`` in
 #: ``/v1/away/state``): only then are the signed documents v2 (PQ-HYBRID 5.3).
-_CORE: dict[str, bool] = {"pq": False, "calls": False, "pq_pending": False}
+_CORE: dict[str, bool] = {"pq": False, "calls": False, "pq_pending": False, "heard": False}
+
+
+def _pq_unsettled() -> bool:
+    """Whether this web process may not sign a v1 away document yet: the
+    core hasn't answered it since it started (``heard``), or said the house
+    can speak DAC2 but isn't ready (R8-DAC2-1). Until then it answers as for
+    "starting": a phone never reads a house it hasn't heard from as one that
+    "can't" (Security, R8-DAC2-1 web gap)."""
+    return not _CORE["heard"] or _CORE["pq_pending"]
 
 
 async def core_state(device_id: str) -> tuple[str | None, int | None]:
@@ -150,6 +159,7 @@ async def core_state(device_id: str) -> tuple[str | None, int | None]:
             # v1 document is signed meanwhile, so a phone never reads a
             # house that is only starting as one that "can't".
             _CORE["pq_pending"] = said.get("pq_pending") is True and not _CORE["pq"]
+            _CORE["heard"] = True
             state = said.get("state")
             if state not in STATES:
                 return None, None
@@ -283,7 +293,7 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
             return caller
         device_id, key_hash = caller
         await core_state(device_id)  # refreshes what the core says about DAC2
-        if _CORE["pq_pending"]:
+        if _pq_unsettled():
             return _refused(503, "starting", "the house is still starting; nothing was set up, try again "
                                              "in a few minutes")
         state = await away_store.house_state(s)
@@ -389,7 +399,7 @@ async def status(
         # unreadable (or the identity), the answer goes unsigned, which the
         # app treats as "can't check": never a signature over a guess.
         if identity is not None and house_key is not None and seed is not None \
-                and not _CORE["pq_pending"]:
+                and not _pq_unsettled():
             answer["signed"] = _signed(
                 identity, server_identity.AWAY_STATUS_KIND, found[0], stored,
                 away_keys.onion_address(seed), away_keys.b64url(away_keys.noise_public(house_key)),
