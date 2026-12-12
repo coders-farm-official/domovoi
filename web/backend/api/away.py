@@ -418,12 +418,20 @@ async def list_phones() -> dict[str, Any]:
     (``current``: false once the device lost the key it enrolled with, or
     became a shared screen). ``log``: one line per enrolment and key
     replacement, newest first (``{at, device_id, name, kind}``, ``kind``
-    ``enrolled`` or ``set_up_again``), so a surprise enrolment is seen."""
+    ``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.
+    ``pq`` per phone: ``protected``, ``needs_update`` or null
+    (``away_store.phone_pq``)."""
     async with session_scope() as s:
         on = await away_store.setting_on(s)
         house = await away_store.house_state(s)
         phones = await away_store.list_for_admin(s)
         lines = await away_store.enrolment_log(s)
+    if phones:
+        await core_state(phones[0]["device_id"])  # refreshes _CORE["pq"]: does the house speak DAC2 now
+    house_pq = _CORE["heard"] and _CORE["pq"]
+    for p in phones:
+        p["pq"] = away_store.phone_pq(house_pq=house_pq, current=p["current"],
+                                      pinned=p.pop("_pinned"), dac2=p.pop("_dac2"))
     return {"on": on, "house": house, "phones": phones, "log": lines}
 
 
