@@ -603,7 +603,8 @@ def two_shards(house, monkeypatch):
     inputs and one onion per hidden-service folder."""
     async def inputs():
         peers = [svc._Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key, f.house_key,
-                           False, shard=f.shard) for f in house.friends]
+                           False, shard=f.shard, moving_from=f.moving_from, move_ready=f.move_ready)
+                 for f in house.friends]   # as service._inputs builds them
         return peers, dict(house.invites)
 
     onions = {"hs-main": bytes([0x10]) * 32, "hs-main-1": bytes([0x11]) * 32, "hs-main-2": bytes([0x12]) * 32,
