@@ -21,7 +21,7 @@
 # the pin) is written out below, compiled with fixed flags, in a fixed
 # order, so a build anywhere with the pinned compiler gives the same bytes.
 
-DC_VERSION=1.0.0
+DC_VERSION=1.0.1
 
 #   name | repository | commit | what it is
 DC_PINS=(
