@@ -103,8 +103,18 @@ class CallsSettingsTest {
         val start = src("CallRingService.kt").substringAfter("override fun onStartCommand").substringBefore("return START_STICKY")
         val ask = start.indexOf("calls.serviceNeeded()")
         assertTrue("it asks", ask >= 0)
-        assertTrue("and stops without being sticky", start.substring(ask).substringBefore("}").contains("START_NOT_STICKY"))
-        for (later in listOf("goForeground(", "calls.startLine()", "calls.startAwayLink()")) {
+        val block = start.substring(ask).substringBefore("return START_NOT_STICKY")
+        assertTrue("and stops without being sticky", start.substring(ask).contains("return START_NOT_STICKY"))
+        // A system restart (null intent): no notification. A start through
+        // startForegroundService: startForeground first, then removed.
+        val nullBranch = block.substringAfter("if (intent == null) {").substringBefore("} else {")
+        assertTrue(nullBranch.contains("stopSelf()") && !nullBranch.contains("goForeground("))
+        val intentBranch = block.substringAfter("} else {")
+        val fg = intentBranch.indexOf("goForeground(")
+        val rm = intentBranch.indexOf("STOP_FOREGROUND_REMOVE")
+        val stop = intentBranch.indexOf("stopSelf()")
+        assertTrue("foreground, then removed, then stopped", fg in 0 until rm && rm < stop)
+        for (later in listOf("calls.startLine()", "calls.startAwayLink()")) {
             assertTrue("$later comes after the check", start.indexOf(later) > ask)
         }
         val c = src("CallsController.kt")
