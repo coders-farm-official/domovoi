@@ -849,3 +849,13 @@ def test_the_page_shows_the_addresses_in_a_closed_section_at_the_bottom_of_the_a
     assert zone.index("<FhBlockedCard") < zone.index("<FhShardsDetail")
     # The households' friends list never reads a shard.
     assert "f.shard" not in src and "friend.shard" not in src
+
+
+def test_the_test_override_can_only_lower_the_shard_size() -> None:
+    from domovoi.friend_houses import limits
+
+    assert limits._shard_size(None) == 64
+    assert limits._shard_size("1") == 1
+    assert limits._shard_size(" 2 ") == 2
+    for raw in ("0", "65", "500", "-1", "abc", ""):
+        assert limits._shard_size(raw) == 64, raw
