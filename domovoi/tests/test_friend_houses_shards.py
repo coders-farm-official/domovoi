@@ -910,3 +910,32 @@ def test_both_limits_stay_well_under_the_measured_tor_cliff() -> None:
     assert limits.SHARD_SIZE <= 350
     # One address holds everyone while a house has a single shard.
     assert limits.MAX_FRIENDS <= 350
+
+
+@linux_only
+async def test_a_tor_start_or_restart_flushes_the_outbox_and_says_im_back(two_shards, monkeypatch) -> None:
+    """Cycle 160, 9b: a send that failed while this house's own Tor was down
+    goes as soon as Tor is back, not at the next 5-minute pass."""
+    house = two_shards
+    spawned: list[str] = []
+
+    def spawn(coro, name, *a, **kw):
+        spawned.append(name)
+        coro.close()
+
+    monkeypatch.setattr(svc, "spawn", spawn)
+    house.enable()
+    house.friends.append(_on(_friend(1), 0))
+    await svc.reconcile()                                   # Tor starts: the house comes online
+    assert house.docker.calls[-1] == "start"
+    assert "friend-houses-im-back" in spawned             # say_im_back flushes the outbox itself
+    spawned.clear()
+    house.friends.append(_on(_friend(2), 1))                # a new shard: a restart
+    await svc.reconcile()
+    assert house.docker.calls[-1] == "restart"
+    assert "friend-houses-flush-after-restart" in spawned
+    spawned.clear()
+    house.friends.append(_on(_friend(3), 1))                # a key on a running shard: a reload only
+    await svc.reconcile()
+    assert "friend-houses-flush-after-restart" not in spawned
+
