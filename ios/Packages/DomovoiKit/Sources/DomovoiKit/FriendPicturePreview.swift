@@ -11,7 +11,7 @@ import Observation
 /// Apple's previewer (QuickLook, which decodes out of this process), and:
 ///
 /// * the size from the listing is checked **before** anything is fetched:
-///   over ``maxBytes``, nothing is fetched for a preview and the sheet offers
+///   missing, negative or over ``maxBytes``, nothing is fetched for a preview and the sheet offers
 ///   Save instead;
 /// * the bytes go to a temporary file, never into memory, with the same
 ///   ceiling enforced **while they stream** (the listing may have lied, or
@@ -31,10 +31,13 @@ public enum FriendPicturePreview {
         case tooBig
     }
 
-    /// Over the ceiling is too big. A size the listing didn't give is
-    /// fetched, under the streaming ceiling.
+    /// Only a listed size between 0 and the ceiling is fetched. A listing
+    /// with no size, a negative one or one over the ceiling gets Save only
+    /// (``Verdict/tooBig``): nothing is fetched for a preview on a size the
+    /// listing did not give. (A non-numeric size reads as no size:
+    /// ``FileEntry``.)
     public static func verdict(size: Int64?) -> Verdict {
-        guard let size else { return .fetch }
+        guard let size, size >= 0 else { return .tooBig }
         return size > maxBytes ? .tooBig : .fetch
     }
 }
