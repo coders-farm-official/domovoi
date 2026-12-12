@@ -39,6 +39,12 @@ pytestmark = [requires_db, pytest.mark.asyncio]
 REAL_CORE_STATE = away_api.core_state
 
 
+def _plain(doc: dict) -> dict:
+    """The file without the not-ready-yet flag (R8-DAC2-1), which a fresh test process always has."""
+    doc.pop("pq_wait", None)
+    return doc
+
+
 @pytest.fixture
 def told(monkeypatch):
     """Every time the web tells the core the phones changed."""
@@ -70,7 +76,7 @@ async def _listed(tmp_path) -> dict:
     folder = tmp_path / "listener"
     folder.mkdir(exist_ok=True)
     await svc._write_phones(folder)
-    return json.loads((folder / al.PHONES_FILE).read_text())
+    return _plain(json.loads((folder / al.PHONES_FILE).read_text()))
 
 
 # ─── enrolling ───────────────────────────────────────────────────────────
