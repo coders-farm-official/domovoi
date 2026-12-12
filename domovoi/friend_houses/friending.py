@@ -285,7 +285,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
     request_id = _new_id("r")
     async with _db() as s:
         if await store.friend_by_house(s, f.house_key):
-            raise FriendingError("You're already friends with that house.")
+            raise FriendingError(STILL_FRIENDS)
         if await store.request_by_house(s, "out", f.house_key):
             raise FriendingError("You've already asked that house. Wait for them to accept.")
         if await store.is_full(s):
@@ -540,6 +540,13 @@ async def on_invite_closed(event: dict[str, Any]) -> None:
         log.warning("Friend Houses: %s", INVITE_CLOSED_NOTICE)
 
 
+#: Refusing a friend file or a request from a house that is still a friend
+#: HERE. That house may have removed this one and its notice never reached
+#: it (testing, 2026-12-12): say what to do, never a dead end.
+STILL_FRIENDS = ("That house is still one of your friend houses here. If it removed you, "
+                 "remove it here too, then add it again.")
+
+
 # ─── 4. accepting (house A) ───────────────────────────────────────────────
 
 
@@ -561,7 +568,7 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
             # first: already friends (this used to be a 500, R6 FH-11).
             await store.delete_request(s, request_id)
     if already:
-        raise FriendingError("You're already friends with that house.")
+        raise FriendingError(STILL_FRIENDS)
     async with _db() as s:
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             raise FriendingError("That house's address clashes with another friend house's. "
