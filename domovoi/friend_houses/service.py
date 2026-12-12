@@ -432,6 +432,14 @@ class _Peer:
     # ...and whether Tor has loaded its key on ``shard`` (V123 move_ready_at).
     move_ready: bool = False
 
+    @property
+    def address_shard(self) -> int:
+        """The shard whose statement this friend is answered with (the same
+        rule as ``store.FriendRow.address_shard``)."""
+        if self.moving_from is not None and not self.move_ready:
+            return self.moving_from
+        return self.shard
+
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
     """The friends, the houses this one asked, and the open friend files."""
@@ -1224,11 +1232,13 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None,
     for p in sorted((p for p in peers if not p.outbound_only), key=lambda p: not p.pending):  # pending first
         entry: dict[str, Any] = {"house": p.house_key.hex(), "pending": p.pending,
                                  "apps": [] if p.pending or p.leaving else sorted(set(p.apps))}
-        if p.moving_from is not None and p.move_ready and not p.pending and not p.leaving:
-            # Being moved, and Tor has its key on the new address: the listener answers this friend with this
-            # address's statement even on the old address's socket (a call
-            # there must never hand the old statement back).
-            entry["shard"] = p.shard
+        if not p.pending and not p.leaving:
+            # Every friend is answered with the statement of the address this
+            # house WANTS it on, whichever socket it called on: its own shard,
+            # or the old one while a move isn't ready (Tor may still hold its
+            # key on another address for a while after a move ends, and a call
+            # there must never hand an address that is about to go back).
+            entry["shard"] = p.address_shard
         f = pins.get(p.session_key) if not p.pending else None
         if p.leaving:
             # Removed, its notice waiting for its word: CAPS and PING only,

@@ -90,6 +90,21 @@ async def _set(friend_id: str, **cols) -> None:
         await s.execute(text(f"UPDATE friend_houses_friends SET {sets} WHERE id = :i"), {**cols, "i": friend_id})
 
 
+async def _on_connected(event: dict) -> None:
+    """What the service does with the listener's "connected" event (service.on_event)."""
+    try:
+        house = bytes.fromhex(str(event.get("house", "")))
+    except ValueError:
+        return
+    if len(house) != 32:
+        return
+    try:
+        presence.note_socket(house, int(str(event["shard"])))
+    except (KeyError, ValueError):
+        pass
+    await presence.saw(house)
+
+
 def _finish_event(keys: fid.HouseKeys, shard: int) -> dict:
     return {"event": "connected", "house": keys.house_key.hex(), "shard": str(shard),
             "epoch": EPOCH.hex(), "statement": ""}
@@ -138,8 +153,8 @@ async def test_the_overflow_moves_a_few_at_a_time_to_the_lowest_shard_with_room(
     # Four are in flight: no more start however full shard 0 still is.
     assert await shard_move.step() == 0
     # Two finish; one place of the two over is still to move (shard 0 holds 2, size 1).
-    await shard_move.on_connected(_finish_event(mover.friends[1], 1))
-    await shard_move.on_connected(_finish_event(mover.friends[2], 2))
+    await _on_connected(_finish_event(mover.friends[1], 1))
+    await _on_connected(_finish_event(mover.friends[2], 2))
     assert await shard_move.step() == 1
     assert (await _row("f5"))["moving_from"] == 0 and (await _row("f5"))["shard"] == 5
     assert await shard_move.step() == 0         # shard 0 is back to its size: done
@@ -184,7 +199,7 @@ async def test_after_any_sequence_of_moves_no_shard_is_over_the_size_and_nobody_
             rows = [r for r in await store.active_friends(s) if r.moving_from is not None]
             assert len(rows) <= shard_move.MOVE_AT_ONCE
         for r in rows:
-            await shard_move.on_connected(_finish_event(mover.friends[int(r.id[1:])], r.shard))
+            await _on_connected(_finish_event(mover.friends[int(r.id[1:])], r.shard))
         if not in_flight and not rows:
             break
     async with fr._db() as s:
@@ -358,18 +373,54 @@ async def test_the_connected_event_names_the_socket_it_came_on(tmp_path, monkeyp
     assert [f["shard"] for e, f in events if e == "connected"] == ["0", "1"]
 
 
-@requires_db
-async def test_the_friend_list_names_the_new_address_only_for_a_moving_friend(mover, monkeypatch) -> None:
-    await _put(mover, 1, 0)
-    await _put(mover, 2, 1)
-    await _set("f1", shard=1, moving_from=0)
-    monkeypatch.setattr(svc, "_listener_folder", lambda: mover.tmp / "lf")
-    peers, _ = await svc._inputs()
+def _peer(n: int, shard: int, **kw) -> svc._Peer:
+    return svc._Peer(f"f{n}", bytes([n]) * 32, None, None, bytes([n + 20]) * 32, bytes([n + 40]) * 32,
+                     kw.pop("pending", False), shard=shard, **kw)
+
+
+def _friend_list(tmp_path, monkeypatch, peers) -> dict:
+    monkeypatch.setattr(svc, "_listener_folder", lambda: tmp_path / "lf")
     svc._write_friend_list(peers, {})
-    doc = json.loads((mover.tmp / "lf" / fl.FRIENDS_FILE).read_text())
-    by_house = {e["house"]: e for e in doc.values()}
-    assert by_house[mover.friends[1].house_key.hex()]["shard"] == 1
-    assert "shard" not in by_house[mover.friends[2].house_key.hex()]
+    doc = json.loads((tmp_path / "lf" / fl.FRIENDS_FILE).read_text())
+    return {e["house"]: e for e in doc.values()}
+
+
+def test_the_friend_list_names_every_friends_address(tmp_path, monkeypatch) -> None:
+    """R8F-SHARDMOVE-7a: not only a ready mover: every friend's address_shard, so
+    a friend whose move just ended is answered with the new address on the old socket."""
+    peers = [_peer(1, 1, moving_from=0, move_ready=True),    # ready: the new address
+             _peer(2, 1, moving_from=0, move_ready=False),   # before ready: still the OLD address
+             _peer(3, 1),                                    # a move that ended, or a friend placed here
+             _peer(4, 0, pending=True),                      # a request in flight: as today
+             _peer(5, 0, leaving=True, leaving_pins=(False, None, False), leaving_until=9e9)]
+    by_house = _friend_list(tmp_path, monkeypatch, peers)
+    shards = {n: by_house[peers[n - 1].house_key.hex()].get("shard") for n in range(1, 6)}
+    assert shards == {1: 1, 2: 0, 3: 1, 4: None, 5: None}
+
+
+async def test_after_a_move_ends_a_call_on_the_old_socket_gets_the_new_address(tmp_path) -> None:
+    us = fid.create(tmp_path / "us" / "house-keys.json")
+    them = fid.create(tmp_path / "them" / "house-keys.json")
+    state, servers = await _moving_listener(tmp_path, us, them, moving_to=1)   # the list after the move ended
+    try:
+        sess = await _call(servers, 0, us, them)
+        assert sess.peer.statement.onion_key == ONIONS[1]
+        await sess.close()
+    finally:
+        await _close(servers)
+
+
+async def test_any_friend_on_any_socket_is_answered_with_its_own_shards_statement(tmp_path) -> None:
+    us = fid.create(tmp_path / "us" / "house-keys.json")
+    them = fid.create(tmp_path / "them" / "house-keys.json")
+    state, servers = await _moving_listener(tmp_path, us, them, moving_to=0)   # not moving: just on shard 0
+    try:
+        for socket in (0, 1, 2):
+            sess = await _call(servers, socket, us, them)
+            assert sess.peer.statement.onion_key == ONIONS[0], socket
+            await sess.close()
+    finally:
+        await _close(servers)
 
 
 # ─── finishing: only a call in on the new address ends a move ─────────────
@@ -378,16 +429,17 @@ async def test_the_friend_list_names_the_new_address_only_for_a_moving_friend(mo
 @requires_db
 async def test_a_call_on_the_new_socket_finishes_the_move_and_one_on_the_old_does_not(mover) -> None:
     keys = await _put(mover, 1, 0)
-    await _set("f1", shard=1, moving_from=0, announce_needed=True, move_acked_at=None)
-    await shard_move.on_connected(_finish_event(keys, 0))     # it dialled the old address
+    await _set("f1", shard=1, moving_from=0, announce_needed=False, move_acked_at=None)
+    await _on_connected(_finish_event(keys, 0))     # it dialled the old address
     assert (await _row("f1"))["moving_from"] == 0 and mover.reconciles == []
-    await shard_move.on_connected(_finish_event(keys, 1))     # it used the new one
+    await _on_connected(_finish_event(keys, 1))     # it used the new one
     assert (await _row("f1"))["moving_from"] is None and mover.reconciles == ["reconcile"]
-    await shard_move.on_connected(_finish_event(keys, 1))     # nothing more to finish
+    assert (await _row("f1"))["announce"] is True   # told promptly that this is the address
+    await _on_connected(_finish_event(keys, 1))     # nothing more to finish
     assert mover.reconciles == ["reconcile"]
     for bad in ({"house": "zz", "shard": "1"}, {"house": keys.house_key.hex(), "shard": "x"},
                 {"house": "ab", "shard": "1"}, {"house": keys.house_key.hex()}):
-        await shard_move.on_connected(bad)                    # junk is ignored
+        await _on_connected(bad)                    # junk is ignored
 
 
 @requires_db
@@ -424,7 +476,7 @@ async def test_a_friend_offline_for_days_stays_on_both_until_it_is_told_and_call
     assert [d.me for d in dials if d.house == keys.house_key] == [ONIONS[1]] * 3   # each try: the new statement
     # It comes back: the call is delivered, and it finishes on its first call in on the new socket.
     monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc))
-    await shard_move.on_connected(_finish_event(keys, 1))
+    await _on_connected(_finish_event(keys, 1))
     assert (await _row("f1"))["moving_from"] is None
 
 
@@ -481,7 +533,7 @@ async def test_the_delivering_call_carries_our_caps_so_the_friend_calls_back(mov
     row = await _row("f1")
     assert row["acked"] is not None and row["announce"] is False and row["moving_from"] == 0
     # The friend answers by calling back on the address it now has: that finishes the move.
-    await shard_move.on_connected(_finish_event(keys, 1))
+    await _on_connected(_finish_event(keys, 1))
     assert (await _row("f1"))["moving_from"] is None
 
 
@@ -854,13 +906,13 @@ async def test_a_call_before_tor_has_the_key_carries_the_old_statement_and_is_no
 
 
 @requires_db
-async def test_the_listener_override_is_written_only_once_tor_has_the_key(mover, monkeypatch) -> None:
+async def test_the_listener_names_the_new_address_only_once_tor_has_the_key(mover, monkeypatch) -> None:
     await _moving_not_ready(mover)
     monkeypatch.setattr(svc, "_listener_folder", lambda: mover.tmp / "lf")
     path = mover.tmp / "lf" / fl.FRIENDS_FILE
     peers, _ = await svc._inputs()
     svc._write_friend_list(peers, {})
-    assert "shard" not in next(iter(json.loads(path.read_text()).values()))
+    assert next(iter(json.loads(path.read_text()).values()))["shard"] == 0     # still the OLD address, on any socket
     await _set("f1", move_ready_at=dt.datetime.now(dt.timezone.utc))
     peers, _ = await svc._inputs()
     svc._write_friend_list(peers, {})

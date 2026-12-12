@@ -20,7 +20,7 @@ ordinary address change (no new wire format):
    this house sends its CAPS in the same session: the friend answers a CAPS
    by calling back (plugin_mail.on_caps) on the address it now has.
 4. The move FINISHES when the friend calls in on the new address's socket
-   (:func:`on_connected`): only that proves it can reach the new onion. The
+   (``presence.saw`` calls :func:`finish`): only that proves it can reach the new onion. The
    old address's key then goes at the next reconcile. If it never does, the
    move ends anyway :data:`MOVE_DROP_AFTER_SEC` after the first delivery
    (never before one): no friend stays on two addresses forever.
@@ -150,31 +150,13 @@ async def nudge_quiet() -> int:
     return answered
 
 
-async def on_connected(event: dict) -> None:
-    """A friend called in (the listener's "connected" event, which names the
-    shard of the socket it came on). A friend being moved that calls on its
-    NEW address's socket has used it: the move is finished, and the next
-    reconcile takes its key off the old address. A call on the old
-    address's socket proves nothing and changes nothing."""
-    try:
-        house = bytes.fromhex(str(event.get("house", "")))
-        socket_shard = int(str(event.get("shard", "")))
-    except ValueError:
-        return
-    if len(house) != 32:
-        return
-    async with _db() as s:
-        done = await finish(s, house, socket_shard)
-    if done:
-        _service().schedule_reconcile()
-
-
 async def finish(s: Any, house_key: bytes, socket_shard: int) -> bool:
     """End the move of the friend ``house_key`` if it is being moved TO
     ``socket_shard`` (it called in on that address's socket). The caller
     schedules the reconcile that takes the old key away."""
     res = await s.execute(text(
-        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL "
+        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL, "
+        "announce_needed = TRUE "
         "WHERE state = 'active' AND house_key = :h AND moving_from IS NOT NULL AND shard = :sh"),
         {"h": house_key, "sh": int(socket_shard)})
     if res.rowcount:
