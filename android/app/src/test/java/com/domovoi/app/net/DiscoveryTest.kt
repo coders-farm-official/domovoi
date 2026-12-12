@@ -46,8 +46,8 @@ class DiscoveryTest {
     /** A well-formed advertised identity: the RFC 8032 test key. */
     private val seed = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
         .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    private val publicKey = java.util.Base64.getEncoder().encodeToString(Ed25519.publicKey(seed))
-    private val fingerprint = ServerIdentity.fingerprintOf(Ed25519.publicKey(seed))
+    private val publicKey = java.util.Base64.getEncoder().encodeToString(TestEd25519.publicKey(seed))
+    private val fingerprint = ServerIdentity.fingerprintOf(TestEd25519.publicKey(seed))
     private val identityBlock = """{"algorithm":"ed25519","public_key":"$publicKey","fingerprint":"$fingerprint"}"""
 
     @Test fun aProbeCarriesNoTokenEvenToTheActiveServer() = runBlocking {

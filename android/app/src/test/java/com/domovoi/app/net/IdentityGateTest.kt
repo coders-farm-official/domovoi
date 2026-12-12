@@ -79,13 +79,13 @@ class IdentityGateTest {
 
         fun healthBody(challenge: String?): String {
             val s = seed ?: return """{"status":"ok","stt":"ok"}"""
-            val pub = Ed25519.publicKey(s)
+            val pub = TestEd25519.publicKey(s)
             val b64 = Base64.getEncoder()
             val identity = buildString {
                 append("""{"algorithm":"ed25519","public_key":"${b64.encodeToString(pub)}",""")
                 append(""""fingerprint":"${ServerIdentity.fingerprintOf(pub)}"""")
                 if (challenge != null) {
-                    val sig = Ed25519.sign(s, ServerIdentity.healthMessage(challenge))
+                    val sig = TestEd25519.sign(s, ServerIdentity.healthMessage(challenge))
                     append(""","challenge":"$challenge","signature":"${b64.encodeToString(sig)}"""")
                 }
                 append("}")
@@ -96,7 +96,7 @@ class IdentityGateTest {
         val url: String get() = server.url("/").toString().trimEnd('/')
         fun probes() = requests.filter { it.path.orEmpty().startsWith("/api/health") }
         fun reads() = requests.filter { it.path == "/api/timers" }
-        fun fingerprint(): String = ServerIdentity.fingerprintOf(Ed25519.publicKey(seed!!))
+        fun fingerprint(): String = ServerIdentity.fingerprintOf(TestEd25519.publicKey(seed!!))
     }
 
     private class Pins : IdentityGate.PinStore {
@@ -175,7 +175,7 @@ class IdentityGateTest {
         // person said yes: Prefs pinned it then. The first network the phone
         // meets afterwards has a rogue at the address, proving its own key.
         pins.book[key()] = ServerIdentity.Pin(
-            java.util.Base64.getEncoder().encodeToString(Ed25519.publicKey(fake.seed!!)), fake.fingerprint(),
+            java.util.Base64.getEncoder().encodeToString(TestEd25519.publicKey(fake.seed!!)), fake.fingerprint(),
         )
         pins.decided += key()
         fake.seed = hex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")

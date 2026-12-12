@@ -434,6 +434,8 @@ class AppContainer(context: Context) {
         // A forgotten server's listens still waiting in the outbox go with
         // it (R7-APP-6), as on the iPhone.
         prefs.onServerForgotten { server -> listens.forgetServer(server) }
+        // Its calls opt-ins and notes go too (the ring key goes in Prefs).
+        prefs.onServerForgotten { server -> calls.forgetServer(server) }
         player.bookPositions = bookPositions
         // Up next on the phone itself (player/PhoneUpNext.kt): the server
         // the app talks to keeps a session for this phone's queue. Only
@@ -526,6 +528,10 @@ class AppContainer(context: Context) {
         com.domovoi.app.net.HouseholdLock.onChange { prefs.identityTouched() }
         // A room phone closes its ringing line (calls/).
         com.domovoi.app.net.HouseholdLock.onChange { calls.roomModeChanged() }
+        // A kids' room listen-in ends when this phone becomes a room, or
+        // moves to another server (R8-ANDROID-UI-B-2).
+        com.domovoi.app.net.HouseholdLock.onChange { kidsListen.roomModeChanged(com.domovoi.app.net.HouseholdLock.roomModeActive) }
+        scope.launch { prefs.serverUrl.collect { kidsListen.serverChanged(it) } }
         // The house says whose this phone is changed (an admin, another
         // device's claim): `{type, device_id, owner_person_id}`, the fields
         // at the frame's top level (ev.payload, StateBus). A frame naming

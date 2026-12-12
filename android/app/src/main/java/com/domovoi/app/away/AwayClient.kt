@@ -113,6 +113,11 @@ object AwayText {
      *  nothing was set up. */
     const val HOUSE_BUSY = "Your house is busy. Try again shortly."
 
+    /** The house is still starting (R8-DAC2-1: its checks aren't finished,
+     *  the first minutes after a start; enrol answers 503 `starting`).
+     *  Nothing was set up; not an error. */
+    const val HOUSE_STARTING_RETRY = "Your house is still starting. Try again in a minute."
+
     /** The house's own words for an ERR, per code (core-0094). */
     const val BUSY = "Your house is still answering your last message."
     const val RATE = "You're sending messages too fast. Wait a moment."

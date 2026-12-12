@@ -14,7 +14,9 @@ import java.security.MessageDigest
  * releases and the app runs from API 26; why not a library: the build is
  * offline-reproducible from a fixed dependency set and this is forty lines
  * of field arithmetic. Not constant-time — verification touches public
- * data only, and this phone never signs.
+ * data only. This object never signs: the ring key signs through
+ * [com.domovoi.app.calls.RingKeySigner] (Bouncy Castle), and unit tests sign
+ * with their own helper (TestEd25519, test sources only).
  */
 object Ed25519 {
     const val KEY_SIZE = 32
@@ -57,36 +59,6 @@ object Ed25519 {
         val lhs = scalarMult(BASE, s)
         val rhs = add(r, scalarMult(a, k))
         return encodePoint(lhs).contentEquals(encodePoint(rhs))
-    }
-
-    /**
-     * TESTS ONLY: the signing half, so a fake server in a unit test can
-     * answer a fresh challenge the way the core does. No key ever exists on
-     * the phone; the app never calls this. Same port of the core's
-     * `_ed25519.sign`.
-     */
-    internal fun publicKey(seed: ByteArray): ByteArray {
-        require(seed.size == KEY_SIZE) { "an ed25519 private seed is 32 bytes" }
-        return encodePoint(scalarMult(BASE, expand(seed).first))
-    }
-
-    internal fun sign(seed: ByteArray, message: ByteArray): ByteArray {
-        require(seed.size == KEY_SIZE) { "an ed25519 private seed is 32 bytes" }
-        val (a, prefix) = expand(seed)
-        val encodedA = encodePoint(scalarMult(BASE, a))
-        val r = littleEndian(sha512(prefix + message)).mod(L)
-        val encodedR = encodePoint(scalarMult(BASE, r))
-        val k = littleEndian(sha512(encodedR + encodedA + message)).mod(L)
-        val s = r.add(k.multiply(a)).mod(L)
-        return encodedR + toLittleEndian(s, 32)
-    }
-
-    private fun expand(seed: ByteArray): Pair<BigInteger, ByteArray> {
-        val h = sha512(seed)
-        var a = littleEndian(h.copyOfRange(0, 32))
-        a = a.and(TWO.pow(254).subtract(EIGHT))     // clear the low three bits and bit 255
-        a = a.setBit(254)
-        return a to h.copyOfRange(32, 64)
     }
 
     // ---- the arithmetic ---------------------------------------------------

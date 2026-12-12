@@ -276,6 +276,7 @@ class Prefs(
      *  for good), never by turning chat from away off. */
     private val _awayPins = MutableStateFlow<Map<String, String>>(emptyMap())
     val awayPins: StateFlow<Map<String, String>> = _awayPins
+    private val awayPinStore = AwayPinStore(context.dataStore, kAwayPins, _awayPins)
 
     /** How away chat last reached each house ("dac2", "dac1", "broken"): for
      *  the Settings line only. Not a secret. */
@@ -824,6 +825,10 @@ class Prefs(
         rememberDeviceOwner(url, null, null)
         setListenerPicks(ServerCredentials.withOwner(_listenerPicks.value, url, null))
         setCalendarKey(url, null)
+        // The ring key for calls (R8-ANDROID-CALLS-4): this server's seed
+        // leaves the Keystore-sealed vault; its opt-ins go with the calls
+        // hook below (CallsController.forgetServer).
+        rememberRingKey(url, null)
         // The device key and any id this phone started over under there: a
         // forgotten server is a new start (it never gets a key it can't
         // tell from a new one).
@@ -1342,9 +1347,7 @@ class Prefs(
     override fun clearAwayPin(server: String) {
         val clean = ServerCredentials.normalize(server)
         if (clean !in _awayPins.value) return
-        val next = ServerCredentials.withOwner(_awayPins.value, clean, null)
-        _awayPins.value = next
-        scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+        awayPinStore.set(clean, null)
     }
 
     @Synchronized
@@ -1356,22 +1359,18 @@ class Prefs(
         // one is never forgotten for a pin that has none.
         if (held?.commit != null && pin.commit != null && held.commit != pin.commit) return false
         val commit = pin.commit ?: held?.commit
-        val next = ServerCredentials.withOwner(_awayPins.value, clean, if (commit == null) "1" else "1:$commit")
-        if (next == _awayPins.value) return true
-        _awayPins.value = next
-        awayPinWrite = scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+        val value = if (commit == null) "1" else "1:$commit"
+        if (_awayPins.value[clean] == value) return true
+        awayPinStore.set(clean, value)
         return true
     }
-
-    /** The newest pin write in flight (for [rememberAwayPinDurably]). */
-    @Volatile private var awayPinWrite: kotlinx.coroutines.Job? = null
 
     /** [rememberAwayPin], returning only once the pin is on disk: a kill
      *  right after a DAC2 handshake must not lose it (a lost pin leaves the
      *  house open to a later downgrade to DAC1). */
     suspend fun rememberAwayPinDurably(server: String, pin: com.domovoi.app.away.AwayPin): Boolean {
         val kept = rememberAwayPin(server, pin)
-        awayPinWrite?.join()
+        awayPinStore.flush()
         return kept
     }
 
@@ -1439,9 +1438,7 @@ class Prefs(
         // Pairing again starts over: the DAC2 pin goes with the keys.
         setAwayPqState(clean, null)
         if (clean in _awayPins.value) {
-            val next = ServerCredentials.withOwner(_awayPins.value, clean, null)
-            _awayPins.value = next
-            scope.launch { context.dataStore.edit { it[kAwayPins] = ServerCredentials.encodeOwners(next) } }
+            awayPinStore.set(clean, null)
         }
         if (clean in awayRecords) {
             val gone = awayEnrolmentFor(clean)

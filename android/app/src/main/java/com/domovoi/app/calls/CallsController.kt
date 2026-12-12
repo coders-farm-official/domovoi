@@ -119,12 +119,8 @@ class CallsController(
         _ringAtHome.value = settings.getBoolean(KEY_RING_HOME + key, false)
         // Off whenever away calling can't show (an older house, this build).
         _ringWhenAway.value = settings.getBoolean(KEY_RING_AWAY + key, false) && awayCallingShown
-        settings.getString(KEY_HALTED + key, null)?.let { _status.value = it }
+        CallsSettings.clearStaleLatch(settings, key)
     }
-
-    /** Stopped for good until the person turns it off and on (a failed
-     *  proof: retrying on every app start would walk into the lockout). */
-    private fun halted(server: String): Boolean = settings.getString(KEY_HALTED + norm(server), null) != null
 
     /**
      * Turn "Ring this phone at home" on: a fresh ring key, registered with
@@ -402,7 +398,14 @@ class CallsController(
         if (on && !awayCallingShown) return@withContext AwayCallText.REASONS.getValue("helper_down")
         settings.edit().putBoolean(KEY_RING_AWAY + norm(serverKey()), on).apply()
         _ringWhenAway.value = on
-        if (on) ensureRunning() else stopAwayLink()
+        if (!on) stopAwayLink()
+        // Off with nothing else needing it: the service and its notification
+        // go now, not at the next app start.
+        when (CallsSettings.afterRingWhenAway(on, mayRunService())) {
+            CallsSettings.ServiceStep.START -> ensureRunning()
+            CallsSettings.ServiceStep.STOP -> CallRingService.stop(context)
+            CallsSettings.ServiceStep.LEAVE -> Unit
+        }
         null
     }
 
@@ -441,6 +444,8 @@ class CallsController(
             val line = link.run()
             _awayCallsReady.value = false
             if (line.isNotEmpty()) _status.value = line
+            // A stop that waited for a call to end: the service goes now.
+            if (!mayRunService()) CallRingService.stop(context)
         }
     }
 
@@ -468,8 +473,24 @@ class CallsController(
         (mayListen() || (_ringWhenAway.value && awayCallingShown)) && prefs.isPaired() && !HouseholdLock.roomModeActive
 
     private fun mayListen(): Boolean =
-        _ringAtHome.value && prefs.isPaired() && serverKey().isNotBlank() && !HouseholdLock.roomModeActive &&
-            !halted(serverKey())
+        _ringAtHome.value && prefs.isPaired() && serverKey().isNotBlank() && !HouseholdLock.roomModeActive
+
+    /** A server was forgotten (Prefs.onServerForgotten): its calls opt-ins and
+     *  notes go (its ring key goes with Prefs, in the same step). When it is
+     *  the server the line runs on, the line stops first. */
+    fun forgetServer(server: String) {
+        val key = norm(server)
+        if (key.isBlank()) return
+        if (key == norm(serverKey())) {
+            stopLine()
+            stopAwayLink()
+            _ringAtHome.value = false
+            _ringWhenAway.value = false
+            _status.value = null
+        }
+        CallsSettings.forget(settings, key)
+        if (!mayRunService()) CallRingService.stop(context)
+    }
 
     /** Room mode came or went: a room phone closes its ringing line. */
     fun roomModeChanged() {
@@ -509,7 +530,7 @@ class CallsController(
             if (!mayListen()) {
                 _status.value = when {
                     HouseholdLock.roomModeActive -> CallsText.ROOM_MODE
-                    else -> settings.getString(KEY_HALTED + norm(serverKey()), null)
+                    else -> null
                 }
                 if (!mayRunService()) CallRingService.stop(context)
                 return
@@ -537,16 +558,11 @@ class CallsController(
                 }
                 is LineNext.Stop -> {
                     _status.value = next.line
-                    // A failed proof is never retried on its own (each one
-                    // counts toward the house's lockout); a lockout waits it
-                    // out. The person's off-and-on starts over.
-                    // Not listening, so no notification says it is.
-                    val wait = next.retryAfterMs ?: run {
-                        settings.edit().putString(KEY_HALTED + norm(server), next.line).apply()
-                        if (!mayRunService()) CallRingService.stop(context)
-                        return
-                    }
-                    delay(wait)
+                    // Nothing the wire says latches ringing off (R8-ANDROID-
+                    // CALLS-2): the line says why and looks again later, a
+                    // failed proof only every 10 minutes (the lockout is 5
+                    // in 10).
+                    delay(next.retryAfterMs)
                     attempt = 0
                 }
             }
@@ -698,14 +714,14 @@ class CallsController(
 
     companion object {
         private const val TAG = "Calls"
-        private const val SETTINGS_FILE = "domovoi-calls"
-        private const val KEY_RING_HOME = "ring_home|"
-        private const val KEY_REGISTERED = "registered|"
-        private const val KEY_HALTED = "halted|"
-        private const val KEY_RING_AWAY = "ring_away|"
-        private const val KEY_HOUSE_CALLS = "house_calls|"
-        private const val KEY_ROOMS = "away_rooms|"
-        private const val KEY_STUN = "away_stun|"
+        private const val SETTINGS_FILE = CallsSettings.FILE
+        private const val KEY_RING_HOME = CallsSettings.RING_HOME
+        private const val KEY_REGISTERED = CallsSettings.REGISTERED
+        private const val KEY_HALTED = CallsSettings.HALTED
+        private const val KEY_RING_AWAY = CallsSettings.RING_AWAY
+        private const val KEY_HOUSE_CALLS = CallsSettings.HOUSE_CALLS
+        private const val KEY_ROOMS = CallsSettings.ROOMS
+        private const val KEY_STUN = CallsSettings.STUN
 
         /** The core's port: the house's own convention (6370). */
         const val CORE_PORT = 6370
