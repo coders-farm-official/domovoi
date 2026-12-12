@@ -27824,7 +27824,7 @@
             "description": "{\"code\": \"away_off\" | \"internet_off\" | \"guest\"}"
           },
           "503": {
-            "description": "{\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
+            "description": "{\"code\": \"starting\"}: the house can speak DAC2 but is still starting, so nothing was enrolled (a v1 answer would read as \"can't\"); or {\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
           },
           "422": {
             "description": "Validation Error",
