@@ -490,7 +490,7 @@ async def say_im_back() -> None:
 
         await presence.saw(f.house_key, sess.peer.statement)
         async with _db() as s:  # it now has this house's current address
-            await store.announced(s, f.house_key, f.shard)
+            await store.announced(s, f.house_key, f.address_shard)
 
     await asyncio.gather(*(one(f) for f in friends), return_exceptions=True)
     await flush_all()

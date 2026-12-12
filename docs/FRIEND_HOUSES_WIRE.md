@@ -242,7 +242,7 @@ friend running any earlier version sees an ordinary address.
   other frame are unchanged.
 - **Moving a friend is an ordinary address change.** A house that has more friends than a shard
   holds (it reached 1.6.0 with them all on shard 0) moves the extra ones, a few at a time. Its key
-  goes on the new shard before anything is sent; from then on every call to that friend carries the
+  goes on the new shard, and the house waits until Tor has loaded it (a reload or restart has completed) before it sends anything new: until then every call keeps carrying the old shard's statement. From then on every call to that friend carries the
   new shard's statement (v1 or v2, as for any friend), and a call that friend makes on the OLD
   shard's address is answered with the new statement too (the listener knows the caller's key
   before it answers), so it never hands the old address back. The friend stays authorized on both

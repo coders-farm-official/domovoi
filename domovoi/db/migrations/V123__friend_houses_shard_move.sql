@@ -20,9 +20,19 @@
 --                                     addresses forever. Never set without
 --                                     moving_from.
 --
+-- friend_houses_friends.move_ready_at when Tor had loaded the friend's key on
+--                                     the new address (a reload or restart
+--                                     that included it has completed). Until
+--                                     then every call to the friend keeps
+--                                     carrying the OLD address's statement:
+--                                     a friend that stored the new one could
+--                                     not reach this house at all.
+--
 -- IF NOT EXISTS throughout. No semicolon or double dash inside a
 -- statement: the test kits split this file naively.
 
 ALTER TABLE friend_houses_friends ADD COLUMN IF NOT EXISTS moving_from SMALLINT CHECK (moving_from >= 0);
 
 ALTER TABLE friend_houses_friends ADD COLUMN IF NOT EXISTS move_acked_at TIMESTAMPTZ;
+
+ALTER TABLE friend_houses_friends ADD COLUMN IF NOT EXISTS move_ready_at TIMESTAMPTZ;

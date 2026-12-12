@@ -44,16 +44,29 @@ class FriendRow:
     shard: int = 0
     # The address the friend is leaving while it is being moved (V123).
     moving_from: int | None = None
+    # Tor has loaded the friend's key on ``shard`` (move_ready_at, V123).
+    move_ready: bool = False
+
+    @property
+    def address_shard(self) -> int:
+        """The shard whose statement this house gives the friend now: its
+        own, except while it is being moved and Tor hasn't loaded its key on
+        the new one yet (then still the old: a friend that took the new
+        address before it works could not reach this house)."""
+        if self.moving_from is not None and not self.move_ready:
+            return self.moving_from
+        return self.shard
 
 
 _FRIEND_COLS = ("id, house_key, session_key, onion_key, reach_public, reach_private, "
-                "local_name, state, code, verified_at, added_at, alert, last_seen_at, close, shard, moving_from")
+                "local_name, state, code, verified_at, added_at, alert, last_seen_at, close, shard, moving_from, "
+                "move_ready_at IS NOT NULL")
 
 
 def _friend(r: Any) -> FriendRow:
     return FriendRow(str(r[0]), bytes(r[1]), bytes(r[2]), bytes(r[3]), bytes(r[4]), _b(r[5]),
                      str(r[6]), str(r[7]), r[8], r[9], r[10], str(r[11]), r[12], bool(r[13]), int(r[14]),
-                     None if r[15] is None else int(r[15]))
+                     None if r[15] is None else int(r[15]), bool(r[16]))
 
 
 async def active_friends(s: AsyncSession) -> list[FriendRow]:
@@ -151,7 +164,7 @@ async def announced(s: AsyncSession, house_key: bytes, shard: int, *, clear: boo
             "WHERE house_key = :h AND shard = :sh"), {"h": house_key, "sh": int(shard)})
     await s.execute(text(
         "UPDATE friend_houses_friends SET move_acked_at = COALESCE(move_acked_at, now()) "
-        "WHERE house_key = :h AND shard = :sh AND moving_from IS NOT NULL"),
+        "WHERE house_key = :h AND shard = :sh AND moving_from IS NOT NULL AND move_ready_at IS NOT NULL"),
         {"h": house_key, "sh": int(shard)})
 
 

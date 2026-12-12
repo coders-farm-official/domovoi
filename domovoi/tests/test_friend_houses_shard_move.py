@@ -81,6 +81,10 @@ async def _row(friend_id: str) -> dict:
 
 
 async def _set(friend_id: str, **cols) -> None:
+    """Update a friend row. A friend set up as moving is READY by default
+    (Tor has its key on the new address); pass ``move_ready_at=None`` for not yet."""
+    if cols.get("moving_from") is not None and "move_ready_at" not in cols:
+        cols["move_ready_at"] = dt.datetime.now(dt.timezone.utc)
     sets = ", ".join(f"{k} = :{k}" for k in cols)
     async with fr._db() as s:
         await s.execute(text(f"UPDATE friend_houses_friends SET {sets} WHERE id = :i"), {**cols, "i": friend_id})
@@ -409,6 +413,7 @@ async def test_a_friend_offline_for_days_stays_on_both_until_it_is_told_and_call
     await _put(mover, 2, 0)
     await shard_move.step()
     assert (await _row("f1"))["moving_from"] == 0
+    await _set("f1", move_ready_at=dt.datetime.now(dt.timezone.utc))   # Tor has its key on the new address
     # Days pass; every call fails (offline): it is never dropped, it is still to be told.
     monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30))
     for _ in range(3):
@@ -631,7 +636,7 @@ def test_the_mover_runs_in_the_retry_loop_and_never_in_the_start_up_path() -> No
 
     loop = inspect.getsource(svc._retry_loop)
     assert "shard_move.step" in loop and "_after_reconcile(shard_move.step)" in loop
-    assert "shard_move" not in inspect.getsource(svc.reconcile)
+    assert "shard_move" not in inspect.getsource(svc._reconcile)
     assert "shard_move" not in inspect.getsource(svc._start_retries)
 
 
@@ -715,3 +720,115 @@ async def test_on_demand_checks_are_capped_in_flight_and_per_minute_whatever_the
     assert (await presence.check_one("f9"))["checked"] is True
     presence._CHECKED_ONE.clear()
     presence._CHECK_ONE_TIMES.clear()
+
+
+# ─── not ready until Tor has the key: the old statement keeps going out ───
+
+
+async def _moving_not_ready(h, n: int = 1) -> fid.HouseKeys:
+    keys = await _put(h, n, 0)
+    await _set(f"f{n}", shard=1, moving_from=0, announce_needed=True, move_ready_at=None, peer_proto=2)
+    return keys
+
+
+@requires_db
+async def test_a_move_not_yet_loaded_by_tor_keeps_giving_the_old_statement_v1_and_v2(mover, monkeypatch) -> None:
+    monkeypatch.setattr(svc, "pq_ready", lambda: True)
+    await _moving_not_ready(mover)
+    async with fr._db() as s:
+        f = await store.friend(s, "f1")
+    assert f.shard == 1 and f.moving_from == 0 and f.move_ready is False and f.address_shard == 0
+    assert (await svc.hello_for(f)).statement.onion_key == ONIONS[0]
+    assert (await svc.hello_pq_for(f)).statement.onion_key == ONIONS[0]
+    assert (await svc.hello_for("f1")).statement.onion_key == ONIONS[0]      # by id too
+    await _set("f1", move_ready_at=dt.datetime.now(dt.timezone.utc))        # Tor loaded it
+    async with fr._db() as s:
+        f = await store.friend(s, "f1")
+    assert f.address_shard == 1
+    assert (await svc.hello_for(f)).statement.onion_key == ONIONS[1]
+    assert (await svc.hello_pq_for("f1")).statement.onion_key == ONIONS[1]
+
+
+@requires_db
+async def test_a_call_before_tor_has_the_key_carries_the_old_statement_and_is_no_ack(mover, monkeypatch) -> None:
+    keys = await _moving_not_ready(mover)
+    log: list = []
+    _answering(monkeypatch, keys, log)
+    assert await presence.check_all() == 1
+    assert ("dial", ONIONS[0]) in log and ("dial", ONIONS[1]) not in log     # the OLD address
+    row = await _row("f1")
+    assert row["acked"] is None and row["announce"] is True and row["moving_from"] == 0
+    # The friend is not nudged to call back on an address that doesn't work yet.
+    await _set("f1", move_ready_at=dt.datetime.now(dt.timezone.utc))
+    log.clear()
+    assert await presence.check_all() == 1
+    assert ("dial", ONIONS[1]) in log                                         # now the NEW address
+    row = await _row("f1")
+    assert row["acked"] is not None and row["announce"] is False
+
+
+@requires_db
+async def test_the_listener_override_is_written_only_once_tor_has_the_key(mover, monkeypatch) -> None:
+    await _moving_not_ready(mover)
+    monkeypatch.setattr(svc, "_listener_folder", lambda: mover.tmp / "lf")
+    path = mover.tmp / "lf" / fl.FRIENDS_FILE
+    peers, _ = await svc._inputs()
+    svc._write_friend_list(peers, {})
+    assert "shard" not in next(iter(json.loads(path.read_text()).values()))
+    await _set("f1", move_ready_at=dt.datetime.now(dt.timezone.utc))
+    peers, _ = await svc._inputs()
+    svc._write_friend_list(peers, {})
+    assert next(iter(json.loads(path.read_text()).values()))["shard"] == 1
+
+
+@requires_db
+async def test_the_reconcile_marks_a_move_ready_only_for_keys_it_wrote_on_a_running_shard(mover, monkeypatch) -> None:
+    await _moving_not_ready(mover, 1)
+    await _put(mover, 2, 0)
+    await _set("f2", shard=2, moving_from=0, move_ready_at=None)
+    spawned: list[str] = []
+    monkeypatch.setattr(svc, "spawn", lambda coro, name: (spawned.append(name), coro.close()))
+    peers, _ = await svc._inputs()
+    await svc._moves_ready(peers, {0: ONIONS[0], 1: ONIONS[1]})            # shard 2 isn't running
+    async with fr._db() as s:
+        ready = {f.id: f.move_ready for f in await store.active_friends(s)}
+    assert ready == {"f1": True, "f2": False} and spawned == ["friend-houses-move-ready"]
+    await svc._moves_ready(peers, {})                                       # nothing runs: nothing is ready
+    async with fr._db() as s:
+        assert (await store.friend(s, "f2")).move_ready is False
+
+
+def test_a_deferred_or_failed_reload_never_reaches_the_ready_mark() -> None:
+    import inspect
+
+    src = inspect.getsource(svc._reconcile)
+    deferred = src.index("_reload_later(wait)")
+    applied = src.index("await rt.reload()")
+    ready = src.index("await _moves_ready(peers, onions)")
+    assert deferred < applied < ready                 # past the deferred return and the awaited Tor action
+    assert src.count("_moves_ready") == 1
+
+
+@requires_db
+async def test_a_new_move_and_a_lost_key_start_not_ready(mover) -> None:
+    for n in (1, 2):
+        await _put(mover, n, 0)
+    await shard_move.step()
+    async with fr._db() as s:
+        moved = [f for f in await store.active_friends(s) if f.moving_from is not None]
+    assert moved and all(not f.move_ready and f.address_shard == 0 for f in moved)
+    await _set(moved[0].id, move_ready_at=dt.datetime.now(dt.timezone.utc))
+    a, b = bytes([1]) * 32, bytes([2]) * 32
+    await fr.note_shard_onions({0: a, 1: b})
+    await fr.note_shard_onions({0: a, 1: bytes([9]) * 32})                  # the new shard's key was lost
+    async with fr._db() as s:
+        assert (await store.friend(s, moved[0].id)).move_ready is False
+
+
+@requires_db
+async def test_removing_a_friend_whose_new_address_isnt_loaded_says_goodbye_on_the_old_one(mover, dials) -> None:
+    keys = await _moving_not_ready(mover)
+    await _set("f1", peer_caps=[plugin_wire.FEATURE_UNFRIEND])
+    assert await goodbye.queue("f1") is True
+    row = next(r for r in await goodbye._pending() if bytes(r["house_key"]) == keys.house_key)
+    assert row["shard"] == 0
