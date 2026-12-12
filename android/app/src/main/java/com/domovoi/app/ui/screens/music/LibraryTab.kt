@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.LocalApp
 import com.domovoi.app.net.PagedState
+import com.domovoi.app.net.errorTitle
 import com.domovoi.app.net.Pager
 import com.domovoi.app.player.CoverArt
 import com.domovoi.app.ui.components.CoverImage
@@ -83,7 +84,7 @@ internal fun LazyListScope.libraryTab(
     when {
         lib.loading && tracks.isEmpty() -> item(key = "lib-loading") { LoadingState() }
         lib.error != null && tracks.isEmpty() -> item(key = "lib-error") {
-            ErrorState(lib.error ?: "request failed", pager::retry)
+            ErrorState(lib.error ?: "request failed", pager::retry, title = errorTitle(lib.error))
         }
         tracks.isEmpty() -> item(key = "lib-empty") {
             if (filtered) {
