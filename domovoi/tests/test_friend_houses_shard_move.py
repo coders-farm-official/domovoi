@@ -142,7 +142,7 @@ async def test_a_house_at_or_under_the_size_everywhere_moves_nobody(mover, monke
 @requires_db
 async def test_the_overflow_moves_a_few_at_a_time_to_the_lowest_shard_with_room(mover) -> None:
     for n in range(1, 7):           # SHARD_SIZE is 1: six friends on shard 0
-        await _put(mover, n, 0, seen=n * 10)
+        await _put(mover, n, 0, seen=n * 3600)  # an hour apart: each insert reads its own now()
     assert await shard_move.step() == shard_move.MOVE_AT_ONCE == 4
     moved = {n: await _row(f"f{n}") for n in range(1, 7)}
     # The most recently seen go first (f1 is the freshest); each lands on the lowest shard with room.
@@ -488,7 +488,7 @@ async def test_four_never_reachable_friends_are_undone_after_the_bound_and_dont_
     bound: the friend is back on its old address, the places are free, and the
     same friends are not picked again at once."""
     for n in range(1, 7):                          # SHARD_SIZE 1: six friends on shard 0
-        await _put(mover, n, 0, seen=n * 10)
+        await _put(mover, n, 0, seen=n * 3600)
     assert await shard_move.step() == 4
     assert [(await _row(f"f{n}"))["moving_from"] for n in range(1, 7)] == [0, 0, 0, 0, None, None]
     assert await shard_move.step() == 0            # every place is held by a friend that never answers
