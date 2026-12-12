@@ -1623,9 +1623,10 @@ def handle_event(event: dict) -> None:
         direct_service.on_event(event)
         return
     if kind == "connected":
-        from domovoi.friend_houses import shard_move
+        if event.get("shard") is not None:  # which socket it came on (the listener says; a test's loopback doesn't)
+            from domovoi.friend_houses import shard_move
 
-        _event(shard_move.on_connected(event), "friend-houses-shard-move")
+            _event(shard_move.on_connected(event), "friend-houses-shard-move")
         try:
             house_key, epoch = bytes.fromhex(str(event.get("house", ""))), \
                 bytes.fromhex(str(event.get("epoch", "")))
