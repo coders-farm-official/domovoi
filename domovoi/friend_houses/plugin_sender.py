@@ -193,6 +193,15 @@ class _Sender:
         self.sess: fs.Session | None = None
         self.sess_caps: tuple[str, ...] | None = None   # what this connection's CAPS said
         self.last_used = 0.0
+        self.onion: str | None = None  # the onion this sender last dialled (to rotate its circuit)
+
+    def _route_failed(self) -> None:
+        """A held or half-open connection to the friend went quiet: its next
+        stream gets a new Tor circuit (connect.fresh_route), never the stuck one."""
+        if self.onion is not None:
+            from domovoi.friend_houses import connect as fc
+
+            fc.fresh_route(self.onion)
 
     def start(self) -> None:
         self.task = pm._track(self.run(), "friend-houses-plugin-sender")
@@ -210,6 +219,7 @@ class _Sender:
                 try:
                     wait = await asyncio.wait_for(self.round(), ROUND_SEC + ACK_SEC + CONNECT_SEC)
                 except asyncio.TimeoutError:
+                    self._route_failed()
                     self.drop()
                     wait = 5.0
                 if wait is None and self.sess is None:
@@ -383,11 +393,15 @@ class _Sender:
         wait = await self._note_dial()
         if wait:
             return wait
+        self.onion = fid.onion_address(friend["onion_key"])
         try:
-            sess = await asyncio.wait_for(DIAL(friend), CONNECT_SEC)
+            # A little longer than the dial's own bound, so that bound (which
+            # rotates the circuit) is the one that fires.
+            sess = await asyncio.wait_for(DIAL(friend), CONNECT_SEC + 5)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 — unreachable: the friend backs off
+            self._route_failed()
             log.info("Friend Houses: a friend house couldn't be reached for apps: %s", str(e)[:120])
             return await self._friend_backoff()
         _HELD["n"] += 1
@@ -483,13 +497,15 @@ class _Sender:
                              ttl_s=mail["ttl"], epoch=hello.epoch, seq=mail["seq"],
                              sent_at=int(time.time()), msg_id=mail["mail_id"],
                              version=mail.get("version", fe.PLUGIN_BODY_VERSION))
+        self.onion = fid.onion_address(friend["onion_key"])
         try:
-            await self.sess.send(fs.Kind.MESSAGE, env.to_bytes())
+            await asyncio.wait_for(self.sess.send(fs.Kind.MESSAGE, env.to_bytes()), ACK_SEC)
             answer = await pw.await_answer(self.sess, mail["mail_id"], deadline=ACK_SEC)
-        except (ConnectionError, OSError, fs.SessionRefused):
+        except (ConnectionError, OSError, fs.SessionRefused, asyncio.TimeoutError):
             answer = None
         self.last_used = time.monotonic()
         if answer is None:
+            self._route_failed()  # no answer: this circuit is suspect (cycle 160, 9c)
             await self._requeue(mail["id"])
             self.drop()
             return await self._friend_backoff()
