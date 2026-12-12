@@ -480,6 +480,61 @@ async def test_a_friend_offline_for_days_stays_on_both_until_it_is_told_and_call
     assert (await _row("f1"))["moving_from"] is None
 
 
+@requires_db
+async def test_four_never_reachable_friends_are_undone_after_the_bound_and_dont_block_a_fifth(
+        mover, monkeypatch) -> None:
+    """R8-SHARDMOVE-2: a move whose friend was never told is undone after the
+    bound: the friend is back on its old address, the places are free, and the
+    same friends are not picked again at once."""
+    for n in range(1, 7):                          # SHARD_SIZE 1: six friends on shard 0
+        await _put(mover, n, 0, seen=n * 10)
+    assert await shard_move.step() == 4
+    assert [(await _row(f"f{n}"))["moving_from"] for n in range(1, 7)] == [0, 0, 0, 0, None, None]
+    assert await shard_move.step() == 0            # every place is held by a friend that never answers
+    day = dt.timedelta(seconds=shard_move.MOVE_UNDO_AFTER_SEC)
+    monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc) + day + dt.timedelta(hours=1))
+    assert await shard_move.step() == 4 + 2        # four undone, then the two that were not tried start
+    for n in (1, 2, 3, 4):
+        r = await _row(f"f{n}")
+        assert r["shard"] == 0 and r["moving_from"] is None and r["acked"] is None    # reachable at the old address
+    assert (await _row("f5"))["moving_from"] == 0 and (await _row("f6"))["moving_from"] == 0
+    async with fr._db() as s:
+        row = (await s.execute(text(
+            "SELECT move_ready_at, move_loaded_at, move_started_at, move_undone_at FROM friend_houses_friends "
+            "WHERE id = 'f1'"))).first()
+    assert row[0] is None and row[1] is None and row[2] is None and row[3] is not None
+    # Later, once the same bound has passed since the undo, f1 may be tried again.
+    monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc) + 3 * day)
+    await shard_move.step()
+    assert (await _row("f1"))["moving_from"] in (0, None)
+
+
+@requires_db
+async def test_a_told_move_is_never_undone_and_an_undone_one_keeps_the_friend_on_its_old_address(
+        mover, monkeypatch) -> None:
+    await _put(mover, 1, 0)
+    await _put(mover, 2, 0)
+    await shard_move.step()
+    await _set("f1", move_acked_at=dt.datetime.now(dt.timezone.utc))      # it was told
+    monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(
+        seconds=shard_move.MOVE_UNDO_AFTER_SEC - 60))
+    await shard_move.step()
+    assert (await _row("f1"))["moving_from"] == 0 and (await _row("f1"))["shard"] == 1   # not undone, not ended yet
+    async with fr._db() as s:
+        f = await store.friend(s, "f1")
+    assert f.address_shard in (0, 1)
+    # Undone (never told): the friend is answered with the old address and its entry says so.
+    await _set("f2", shard=2, moving_from=0, move_acked_at=None, move_started_at=dt.datetime.now(dt.timezone.utc))
+    monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(
+        seconds=shard_move.MOVE_UNDO_AFTER_SEC + 60))
+    assert (await _row("f2"))["shard"] == 2
+    await shard_move.step()
+    async with fr._db() as s:
+        g = await store.friend(s, "f2")
+    assert g.shard == 0 and g.moving_from is None and g.address_shard == 0
+    assert (await svc.hello_for(g)).statement.onion_key == ONIONS[0]
+
+
 # ─── the announce: acked only for the statement of the shard it is on ─────
 
 
