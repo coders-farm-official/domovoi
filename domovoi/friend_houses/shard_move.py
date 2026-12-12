@@ -44,6 +44,10 @@ log = logging.getLogger(__name__)
 MOVE_AT_ONCE = 4
 #: A move ends this long after the friend was first told, call-in or not.
 MOVE_DROP_AFTER_SEC = 7 * 24 * 3600
+#: A move whose friend was never told the new address is undone this long
+#: after it began (the friend never learned the new address, so going back is
+#: safe); the same friend is not picked again for as long.
+MOVE_UNDO_AFTER_SEC = 7 * 24 * 3600
 #: Tor serves a key this long after the reload that included it: only then is
 #: the move "ready" and the friend told the new address (R8-SHARDMOVE-1).
 MOVE_SETTLE_SEC = 120
@@ -80,9 +84,10 @@ async def _start_moves(s: Any, room: int) -> int:
             continue
         rows = (await s.execute(text(
             "SELECT id FROM friend_houses_friends WHERE state = 'active' AND shard = :sh "
-            "AND moving_from IS NULL "
+            "AND moving_from IS NULL AND (move_undone_at IS NULL OR move_undone_at <= :undo_cut) "
             "ORDER BY close ASC, last_seen_at DESC NULLS LAST, id LIMIT :n"),
-            {"sh": shard, "n": min(excess, room - started)})).all()
+            {"sh": shard, "n": min(excess, room - started),
+             "undo_cut": _now() - timedelta(seconds=MOVE_UNDO_AFTER_SEC)})).all()
         for (fid_,) in rows:
             target = await store.assign_shard(s)
             if target == shard:  # no room anywhere else is not a thing (it makes a new one)
@@ -114,7 +119,15 @@ async def _end_overdue(s: Any) -> int:
         "WHERE state = 'active' AND moving_from IS NOT NULL AND move_acked_at IS NOT NULL "
         "AND move_acked_at <= :c"), {"c": now - timedelta(seconds=MOVE_DROP_AFTER_SEC)})
     n = int(res.rowcount or 0)
-    return n
+    res = await s.execute(text(
+        "UPDATE friend_houses_friends SET shard = moving_from, moving_from = NULL, move_acked_at = NULL, "
+        "move_ready_at = NULL, move_loaded_at = NULL, move_started_at = NULL, move_undone_at = :now "
+        "WHERE state = 'active' AND moving_from IS NOT NULL AND move_acked_at IS NULL "
+        "AND move_started_at IS NOT NULL AND move_started_at <= :c"),
+        {"c": now - timedelta(seconds=MOVE_UNDO_AFTER_SEC), "now": now})
+    if res.rowcount:
+        log.info("Friend Houses: %d friend(s) never reached in seven days stay on their old address", res.rowcount)
+    return n + int(res.rowcount or 0)
 
 
 async def settle() -> int:
