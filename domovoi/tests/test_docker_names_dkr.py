@@ -175,8 +175,8 @@ def _rows(*rows):
 def took(monkeypatch):
     seen: list[bool] = []
 
-    async def reidentify(session_factory=None, *, file=None):
-        seen.append(True)
+    async def reidentify(session_factory=None, *, file=None, copy=False):
+        seen.append(copy)  # the automatic paths always mark the copy
         dn._STATE.instance_id = "2b3c4d5e-0000-4000-8000-000000000003"
         return "2b3c4d5e"
 

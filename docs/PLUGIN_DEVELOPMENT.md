@@ -3001,6 +3001,13 @@ async def _names() -> None:
   `ctx.docker_name("domovoi-romm")` answers `domovoi-romm` from now on, and
   they count as this house's (Docker can't add a label to an existing
   container or volume, so the recorded decision is what makes them ours).
+* **In a house the core proved to be a copy** of another Domovoi on this
+  machine (restored beside its original; it took a Docker identity of its
+  own), `ours=True` is recorded as **declined** and `adopt_legacy` returns
+  False: the bare-named objects your restored settings point at are the
+  original's. This holds for good, for a plugin installed later too. The
+  core can't know a data folder copied by hand from a house older than
+  1.6.0 is a copy: there, your own judgement is the only test.
 * `ours=False` (nothing there: a fresh install; or what's there isn't this
   house's): `ctx.docker_name` suffixes them. Call it on a fresh install
   too, so the guard knows your declared containers carry the suffix.
