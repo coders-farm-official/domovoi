@@ -1061,3 +1061,11 @@ def test_a_house_still_a_friend_here_is_refused_with_what_to_do() -> None:
     assert src.count("raise FriendingError(STILL_FRIENDS)") == 2
     assert "You're already friends with that house." not in src
 
+
+
+def test_the_test_only_shard_size_logs_a_warning(caplog) -> None:
+    with caplog.at_level("WARNING", logger=limits.__name__):
+        assert limits.warn_if_test_size("2", size=2) is True
+    assert "only for test houses" in caplog.text and limits.SHARD_SIZE_ENV in caplog.text
+    caplog.clear()
+    assert limits.warn_if_test_size("999", size=limits.SHARD_SIZE_DEFAULT) is False   # ignored value: nothing in force
