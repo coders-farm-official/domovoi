@@ -32,8 +32,14 @@ internal object FriendPicture {
 
     enum class Verdict { Fetch, TooBig }
 
-    /** Over the ceiling is too big; a size the listing didn't give is fetched, under the streaming ceiling. */
-    fun verdict(size: Long?): Verdict = if (size != null && size > MAX_BYTES) Verdict.TooBig else Verdict.Fetch
+    /**
+     * Strict: only a listed size from 0 to [MAX_BYTES] is fetched. Over the
+     * ceiling, a negative size, or no size at all (missing, or not a number:
+     * the JSON reader turns that into null) is [Verdict.TooBig]: nothing is
+     * fetched for a preview or a share, and only Save is offered. (The
+     * streaming ceiling still applies to Save-less fetches.)
+     */
+    fun verdict(size: Long?): Verdict = if (size != null && size in 0..MAX_BYTES) Verdict.Fetch else Verdict.TooBig
 
     /** Whether the app's own viewer may show this file. Never one from a friend, whatever its extension says. */
     fun viewsInApp(received: Boolean, kind: String): Boolean = !received && kind == "image"
@@ -66,5 +72,26 @@ internal object FriendPicture {
             if (total > maxBytes) throw TooBigException()
             out.write(buf, 0, n)
         }
+    }
+}
+
+/**
+ * A listed size that never fails the listing: a number is read as one, and
+ * anything else (a string, an object, a float, null) is null, which
+ * [FriendPicture.verdict] treats as "no size": Save only.
+ */
+internal object LenientSize : kotlinx.serialization.KSerializer<Long?> {
+    override val descriptor: kotlinx.serialization.descriptors.SerialDescriptor =
+        kotlinx.serialization.descriptors.buildClassSerialDescriptor("LenientSize")
+
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): Long? {
+        val input = decoder as? kotlinx.serialization.json.JsonDecoder ?: return decoder.decodeLong()
+        val el = input.decodeJsonElement()
+        val prim = el as? kotlinx.serialization.json.JsonPrimitive ?: return null
+        return if (prim.isString) null else prim.content.toLongOrNull()
+    }
+
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: Long?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeLong(value)
     }
 }

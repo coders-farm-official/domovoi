@@ -232,7 +232,7 @@ internal data class MediaDetails(
     val library_id: String? = null,
     val library: String? = null,
     val path: String? = null,
-    val size_bytes: Long? = null,
+    @Serializable(with = com.domovoi.app.net.LenientSize::class) val size_bytes: Long? = null,
     val duration_s: Double? = null,
     val taken_at: String? = null,
     val date_from: String? = null,
