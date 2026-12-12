@@ -28,7 +28,9 @@ final class Round8IosTests: XCTestCase {
         XCTAssertEqual(FriendPicturePreview.verdict(size: 1_000), .fetch)
         XCTAssertEqual(FriendPicturePreview.verdict(size: FriendPicturePreview.maxBytes), .fetch)
         XCTAssertEqual(FriendPicturePreview.verdict(size: FriendPicturePreview.maxBytes + 1), .tooBig)
-        XCTAssertEqual(FriendPicturePreview.verdict(size: nil), .fetch, "no size listed: fetched under the streaming cap")
+        XCTAssertEqual(FriendPicturePreview.verdict(size: 0), .fetch)
+        XCTAssertEqual(FriendPicturePreview.verdict(size: nil), .tooBig, "no size listed: Save only")
+        XCTAssertEqual(FriendPicturePreview.verdict(size: -1), .tooBig, "a negative size: Save only")
     }
 
     private func friendPicture(size: Int64?) -> FileEntry {
@@ -87,10 +89,32 @@ final class Round8IosTests: XCTestCase {
         XCTAssertEqual(model.state, .idle)
     }
 
-    /// The listing lied (or gave no size): the stream's own ceiling says so,
-    /// and the answer is Save, not a failure.
+    /// No size, a negative one or a non-numeric one in the listing: nothing is
+    /// fetched for a preview and Save is the way.
+    func testAMissingNegativeOrNonNumericSizeIsNeverFetchedForPreview() async throws {
+        let json = #"[{"name":"a.jpg","rel":"a.jpg","kind":"image","from_friend":"Smiths"},"#
+            + #"{"name":"b.jpg","rel":"b.jpg","kind":"image","from_friend":"Smiths","size":-5},"#
+            + #"{"name":"c.jpg","rel":"c.jpg","kind":"image","from_friend":"Smiths","size":"big"},"#
+            + #"{"name":"d.jpg","rel":"d.jpg","kind":"image","from_friend":"Smiths","size":12.5}]"#
+        let entries = try JSONDecoder().decode([FileEntry].self, from: Data(json.utf8))
+        XCTAssertEqual(entries.count, 4, "a bad size does not drop the row")
+        for entry in entries {
+            let asked = Shared(0)
+            let model = previewModel(entry) { _, into, _ in
+                asked.set(asked.current + 1)
+                return into
+            }
+            model.start(from: "core:documents")
+            XCTAssertEqual(model.state, .tooBig, entry.name)
+            await Task.yield()
+            XCTAssertEqual(asked.current, 0, "\(entry.name): nothing fetched")
+        }
+    }
+
+    /// The listing was believed and then lied: the stream's own ceiling says
+    /// so, and the answer is Save, not a failure.
     func testAListingThatLiedEndsAtTheStreamingCeiling() async {
-        let model = previewModel(friendPicture(size: nil)) { _, _, _ in
+        let model = previewModel(friendPicture(size: 1_000)) { _, _, _ in
             throw DomovoiError.notPermitted(TransferStrings.overTheCap)
         }
         model.start(from: "core:documents")
