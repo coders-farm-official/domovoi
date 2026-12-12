@@ -477,6 +477,14 @@ class CallsController(
         if (mayRunService()) CallRingService.start(context) else CallRingService.stop(context)
     }
 
+    /** Whether the service is needed now, read afresh from the settings: the
+     *  service asks before it shows anything, so a system restart of it never
+     *  puts up a listening notification with nothing to listen for. */
+    fun serviceNeeded(): Boolean {
+        refreshSetting()
+        return mayRunService()
+    }
+
     /** The service runs for the line at home, the ring-only link away, or both. */
     private fun mayRunService(): Boolean = away.busy ||
         (mayListen() || (_ringWhenAway.value && awayCallingShown)) && prefs.isPaired() && !HouseholdLock.roomModeActive

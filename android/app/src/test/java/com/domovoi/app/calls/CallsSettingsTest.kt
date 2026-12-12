@@ -95,4 +95,20 @@ class CallsSettingsTest {
         val refresh = src.substringAfter("fun refreshSetting() {").substringBefore("\n    }\n")
         assertTrue("an off setting closes it", "if (!_ringWhenAway.value) stopAwayLink()" in refresh)
     }
+
+    @Test fun theServiceAsksIfItIsNeededBeforeAnyNotificationOrLink() {
+        fun src(n: String) = java.io.File(
+            listOf("src/main/java", "app/src/main/java").map { java.io.File(it, "com/domovoi/app/calls/$n") }.first { it.exists() }.path,
+        ).readText()
+        val start = src("CallRingService.kt").substringAfter("override fun onStartCommand").substringBefore("return START_STICKY")
+        val ask = start.indexOf("calls.serviceNeeded()")
+        assertTrue("it asks", ask >= 0)
+        assertTrue("and stops without being sticky", start.substring(ask).substringBefore("}").contains("START_NOT_STICKY"))
+        for (later in listOf("goForeground(", "calls.startLine()", "calls.startAwayLink()")) {
+            assertTrue("$later comes after the check", start.indexOf(later) > ask)
+        }
+        val c = src("CallsController.kt")
+        val needed = c.substringAfter("fun serviceNeeded(): Boolean {").substringBefore("\n    }\n")
+        assertTrue(needed.indexOf("refreshSetting()") in 0 until needed.indexOf("mayRunService()"))
+    }
 }

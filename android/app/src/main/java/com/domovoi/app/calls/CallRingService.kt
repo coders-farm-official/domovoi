@@ -42,6 +42,12 @@ class CallRingService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // A restart by the system (or a stale start) with nothing to listen
+        // for: no notification, no links (the same test as ensureRunning).
+        if (!calls.serviceNeeded()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!goForeground(calls.status.value ?: CallsText.CONNECTING, inCall = inCall(calls))) {
             stopSelf()
             return START_NOT_STICKY
