@@ -74,4 +74,5 @@ async def away_state(device: str | None = Query(None, max_length=64)) -> dict[st
     calls = bool(getattr(settings, "dropin_enabled", True) and getattr(settings, "calls_away_enabled", True)
                  and calls_away.audio_ready())
     return {"state": service.away_status(device), "seconds_left": service.away_seconds_left(device),
-            "pq": service.away_pq_ready(), "calls": calls}
+            "pq": service.away_pq_ready(), "pq_pending": service.away_pq_pending(),
+            "calls": calls}

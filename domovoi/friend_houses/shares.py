@@ -438,7 +438,7 @@ def _unchecked_line(p: Picked) -> str | None:
     if p.unchecked:
         n = len(p.unchecked)
         lines.append(f"{pp.count(n, 'photo hasn', 'photos haven')}'t been checked for faces. "
-                     f"An adult here checks {'it' if n == 1 else 'them'} before {'it goes' if n == 1 else 'they go'}.")
+                     f"An admin here checks {'it' if n == 1 else 'them'} before {'it goes' if n == 1 else 'they go'}.")
     if p.waiting:
         n = len(p.waiting)
         lines.append(f"{pp.count(n, 'photo hasn', 'photos haven')}'t been checked for faces yet. "
@@ -476,7 +476,7 @@ async def preview(actor: Actor, *, album_id: int | None = None, item_ids: list[i
         "too_big": p.too_big,
         "children": len(shows_child),
         "children_line": (f"{pp.count(len(shows_child), 'photo shows', 'photos show')} someone marked as a "
-                          f"child. An adult here checks {'it' if len(shows_child) == 1 else 'them'} before "
+                          f"child. An admin here checks {'it' if len(shows_child) == 1 else 'them'} before "
                           f"{'it goes' if len(shows_child) == 1 else 'they go'}." if faces and shows_child else
                           None if faces else "Check for photos of children before you send: Domovoi can't tell."),
         # Photos the face check hasn't looked at (R8-SHARE-3): held for an

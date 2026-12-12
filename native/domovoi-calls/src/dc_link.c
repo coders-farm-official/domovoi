@@ -57,7 +57,8 @@ typedef struct stun_req {
   /* loop side */
   uv_getaddrinfo_t gai;
   uv_timer_t resend, deadline;
-  int handles; /* timers still open */
+  int handles; /* timers still open, and the name lookup while libuv holds it */
+  bool gai_live; /* uv_getaddrinfo started and its callback has not run */
   int resend_i;
   struct sockaddr_in server;
   bool have_server;
@@ -501,14 +502,20 @@ static bool stun_parse(const uint8_t *b, size_t len, const uint8_t txid[12], dc_
   return true;
 }
 
-static void stun_handle_closed(uv_handle_t *h) {
-  stun_req *r = h->data;
+/* One of the request's holds on it is gone (a timer closed, or the name
+ * lookup's callback ran): the last one lets dc_link_stun free it. libuv
+ * owns r->gai until its callback has run, so r is never freed before. */
+static void stun_unref(stun_req *r) {
   if (--r->handles > 0) return;
   dc_link *l = r->link;
   uv_mutex_lock(&l->mu);
   r->finished = true;
   uv_cond_broadcast(&l->cond);
   uv_mutex_unlock(&l->mu);
+}
+
+static void stun_handle_closed(uv_handle_t *h) {
+  stun_unref(h->data);
 }
 
 static void stun_finish(stun_req *r, int result) {
@@ -524,6 +531,10 @@ static void stun_finish(stun_req *r, int result) {
   r->result = result;
   r->done = true;
   uv_mutex_unlock(&l->mu);
+  /* A name lookup still out: ask libuv to drop it. Its callback runs either
+   * way (UV_ECANCELED, or the answer if it was already running) and is the
+   * one that lets go of r (stun_unref), never before. */
+  if (r->gai_live) uv_cancel((uv_req_t *) &r->gai);
   uv_timer_stop(&r->resend);
   uv_timer_stop(&r->deadline);
   uv_close((uv_handle_t *) &r->resend, stun_handle_closed);
@@ -548,8 +559,7 @@ static void on_stun_deadline(uv_timer_t *t) {
   stun_finish(t->data, DC_ERR_TIMEOUT);
 }
 
-static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *res) {
-  stun_req *r = g->data;
+static void stun_resolved(stun_req *r, int status, struct addrinfo *res) {
   if (r->done) {
     if (res) uv_freeaddrinfo(res);
     return;
@@ -582,6 +592,13 @@ static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *r
   uv_timer_start(&r->deadline, on_stun_deadline, (uint64_t) r->timeout_ms, 0);
 }
 
+static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *res) {
+  stun_req *r = g->data;
+  r->gai_live = false; /* libuv is done with it: nothing left to cancel */
+  stun_resolved(r, status, res);
+  stun_unref(r); /* the lookup's hold on r (taken in stun_begin) */
+}
+
 static void stun_begin(dc_link *l, stun_req *r) {
   r->link = l;
   r->handles = 2;
@@ -598,7 +615,13 @@ static void stun_begin(dc_link *l, stun_req *r) {
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_DGRAM;
-  if (uv_getaddrinfo(&l->loop, &r->gai, on_stun_resolved, r->host, NULL, &hints) < 0) stun_finish(r, DC_ERR_INVALID);
+  if (uv_getaddrinfo(&l->loop, &r->gai, on_stun_resolved, r->host, NULL, &hints) < 0) {
+    stun_finish(r, DC_ERR_INVALID);
+    return;
+  }
+  /* started: libuv holds r->gai until on_stun_resolved, so r outlives it */
+  r->gai_live = true;
+  r->handles++;
 }
 
 static void on_stun_answer(dc_link *l, const uint8_t *buf, size_t len, const struct sockaddr *from) {

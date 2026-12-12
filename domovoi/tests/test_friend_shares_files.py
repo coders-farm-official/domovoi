@@ -620,3 +620,33 @@ async def test_r8_share_4_a_picture_not_scanned_yet_or_inside_a_folder_waits(ff,
     (ff.docs / "Notes").mkdir()
     (ff.docs / "Notes" / "a.txt").write_text("hi")
     assert (await sf.send(ff.adult, "fthem", _items("Notes")))["checking"] == 0
+
+
+async def test_r8f_share_4a_a_picture_under_an_unusual_or_no_name_is_held_like_any_other(ff, models_ready) -> None:
+    """The faces hold and the location cleaner tell a picture the same way:
+    a JPEG named .jfif (or .jpe, or with no extension) waits for an admin."""
+    await _faces_switch()
+    for name in ("shot.jfif", "shot.jpe", "shot.mpo", "shot"):
+        (ff.docs / name).write_bytes(_jpeg())
+        pre = await sf.preview(ff.adult, _items(name))
+        assert pre["checking"] == 1, name
+        got = await sf.send(ff.adult, "fthem", _items(name), accept_notice_now=True)
+        assert got["checking"] == 1 and await _state(got) == "checking", name
+    (ff.docs / "words").write_text("not a picture")
+    assert (await sf.preview(ff.adult, _items("words")))["checking"] == 0
+    # inside a folder too
+    (ff.docs / "Odd").mkdir()
+    (ff.docs / "Odd" / "pic").write_bytes(_jpeg())
+    assert (await sf.preview(ff.adult, _items("Odd")))["checking"] == 1
+
+
+def test_r8f_share_4a_one_picture_test_for_the_cleaner_and_the_hold() -> None:
+    from domovoi.friend_houses import location_strip as ls
+
+    jpeg = b"\xff\xd8\xff\xe0" + b"\0" * 12
+    assert ls.is_picture("a.jfif") and ls.is_picture("a.JPE") and ls.is_picture("a.heic") and ls.is_picture("a.gif")
+    assert ls.is_picture("noext", jpeg) and not ls.is_picture("noext")
+    assert not ls.is_picture("clip.mp4", jpeg) and not ls.is_picture("notes.txt", b"hello")
+    assert ls.is_picture("x", b"\0\0\0\x18ftypheic" + b"\0" * 4) and not ls.is_picture("x", b"\0\0\0\x18ftypmp42" + b"\0" * 4)
+    # whatever the cleaner treats as a picture by name, the hold does too
+    assert all(ls.is_picture("f" + e) for e in ls.CLEANABLE_EXTS)

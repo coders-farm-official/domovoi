@@ -832,6 +832,7 @@ async def test_r8_share_3_a_photo_not_scanned_yet_is_held_for_an_admin(fh, model
     assert [r[0] for r in held] == [b]
     pre = await shares.preview(fh.admin, item_ids=[a, b])
     assert pre["unchecked"] == 1 and "hasn't been checked for faces" in pre["unchecked_line"]
+    assert "An admin here checks it" in pre["unchecked_line"] and "adult" not in pre["unchecked_line"]
     assert pre["children"] == 0
 
 
@@ -1984,3 +1985,14 @@ async def test_r8_removing_the_friend_clears_what_its_albums_left(fh) -> None:
         await store.delete_friend(s, "fthem")
     assert await _ops_in(space_id) == 0
     assert not await _q("SELECT 1 FROM friend_shared_photos WHERE space_id = :s AND item_id IS NULL", s=space_id)
+
+
+def test_the_web_sheets_show_the_servers_hold_lines() -> None:
+    """R8-SHARE-3 / R8-SHARE-4: the lines the server sends about photos not
+    checked for faces are on screen (unchecked_line, checking_line), and
+    no sheet says "an adult" checks them: approving needs an admin."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "web" / "static" / "friend_shares.jsx").read_text(encoding="utf-8")
+    assert "pre.unchecked_line" in src and "pre.checking_line" in src and "pre.children_line" in src
+    assert "an adult to check" not in src

@@ -120,6 +120,16 @@ LIMITS = {
 PICTURE_BYTES_PER_HOUR = 20_000_000
 
 BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced", "max_age"})
+#: After a start, how long a house that CAN speak DAC2 (its own check
+#: passed) but isn't ready yet is treated as "not ready yet" and not as
+#: "can't": it closes a classical hello from a phone that must not get one
+#: instead of answering it (R8-DAC2-1; the friends' side: HELLO2_WAIT_SEC).
+PQ_WAIT_SEC = 600.0
+#: A phone's REKEY is due after pq.REKEY_FRAMES frames or pq.REKEY_SECONDS
+#: (the wire note, "Rekeying"); its clock started a round trip before ours
+#: and Tor jitters, so a REKEY this much early is still on time. Any
+#: earlier one closes the connection (R8-DAC2-4).
+REKEY_SLACK_SEC = 30.0
 #: A ring-only connection never lives longer than this, whatever the core
 #: says (the core's own limit is ``calls_ring_link_max_age_h``, 24 h, and
 #: waits for a live call to end).
@@ -204,6 +214,8 @@ class Phones:
     # keys) pinned to it.
     pq_house: bool = False
     pinned: frozenset[bytes] = frozenset()
+    # Core says the house is merely not ready for DAC2 yet (R8-DAC2-1).
+    pq_wait: bool = False
 
 
 def read_phones(path: Path) -> Phones:
@@ -221,7 +233,8 @@ def read_phones(path: Path) -> Phones:
         if not isinstance(raw_pins, list):
             raise ValueError("not a pin list")
         pinned = frozenset(bytes.fromhex(k) for k in raw_pins)
-        return Phones(doc.get("on") is True, by_key, doc.get("pq_house") is True, pinned)
+        return Phones(doc.get("on") is True, by_key, doc.get("pq_house") is True, pinned,
+                      doc.get("pq_wait") is True)
     except FileNotFoundError:
         return Phones()
     except (OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
@@ -266,6 +279,10 @@ class Conn:
     media_open: set[int] = field(default_factory=set)
     pings: Window = field(default_factory=lambda: Window(60.0, PINGS_PER_MINUTE))
     rekeyed_at: float = field(default_factory=time.monotonic)
+    # The phone's side of the same count (R8-DAC2-4): frames read since its
+    # last REKEY (or the start), and when that was.
+    recv_since_rekey: int = 0
+    rekeyed_recv_at: float = field(default_factory=time.monotonic)
     # Calls from away (1.6.0): requests seen on this connection (a ring-only
     # listen must be the first), and whether it is the ring-only link.
     requests_seen: int = 0
@@ -321,6 +338,7 @@ class AwayState:
     emit: Callable[..., None] = emit
     # This listener's own ML-KEM start-up check (M2); set by main.
     pq_ok: bool = False
+    started: float = field(default_factory=time.monotonic)
     _phones: Phones = field(default_factory=Phones)
     _stamp: tuple[int, int, int] | None = None
     # Connection ids start at a random 48- to 63-bit number in each listener
@@ -370,11 +388,23 @@ class AwayState:
             conn.push(wire.encode_message(wire.HOUSE_BYE, 0, wire.dump({"code": code})))
         conn.close()
 
+    @staticmethod
+    def _too_old(conn: Conn, now: float) -> bool:
+        """A hybrid connection older than pq.MAX_CONNECTION_SECONDS (24 h,
+        the wire note) is closed, so the phone dials again with a fresh
+        handshake; an open call's media request gets the ring-only grace
+        (R8-DAC2-4)."""
+        age = now - conn.opened_at
+        return conn.transport.hybrid and age >= pq.MAX_CONNECTION_SECONDS and (
+            not conn.media_open or age >= pq.MAX_CONNECTION_SECONDS + RING_ONLY_CALL_GRACE_SEC)
+
     def watch_once(self) -> None:
         now = time.monotonic()
         for conn in list(self.conns.values()):
             why = self.still_admitted(conn)
             age = now - conn.opened_at
+            if why is None and self._too_old(conn, now):
+                why = "max_age"
             if why is None and conn.ring_only and age >= RING_ONLY_HARD_MAX_SEC and (
                     not conn.media_open or age >= RING_ONLY_HARD_MAX_SEC + RING_ONLY_CALL_GRACE_SEC):
                 why = "max_age"
@@ -488,7 +518,14 @@ class AwayState:
 
     async def _handshake(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Conn | None:
         preface = await reader.readexactly(len(wire.PREFACE))
-        house_pq = self.pq_ok and self.phones().pq_house
+        phones0 = self.phones()
+        house_pq = self.pq_ok and phones0.pq_house
+        # Can speak DAC2 but isn't ready yet (core says so, this listener's
+        # own check passed, within the first minutes): the two refusals of
+        # a classical hello below still apply, and it is a close, not a
+        # classical answer. A house that failed for good answers classically.
+        waiting = (not house_pq and self.pq_ok and phones0.pq_wait
+                   and time.monotonic() - self.started < PQ_WAIT_SEC)
         hybrid = preface == wire.PREFACE_PQ and house_pq
         if preface != wire.PREFACE and not hybrid:
             raise wire.ProtocolError("unknown preface")  # DAC2 on a classical house too
@@ -521,11 +558,14 @@ class AwayState:
                 raise wire.ProtocolError("bad encapsulation key") from exc
         else:
             hello = wire.parse_phone_hello(payload)
-            if house_pq and caller in phones.pinned:
+            if (house_pq or waiting) and caller in phones.pinned:
                 raise wire.ProtocolError("a phone pinned to DAC2 called with DAC1")
-            if house_pq and wire.speaks_dac2(hello):
+            if (house_pq or waiting) and wire.speaks_dac2(hello):
                 # An app that speaks DAC2 said DAC1: someone cut its DAC2
-                # call. Pin it, close before message 2 (H1).
+                # call. Pin it, close before message 2 (H1). While merely
+                # not ready, close without pinning: the phone dials again.
+                if waiting:
+                    raise wire.ProtocolError("a DAC2 app called with DAC1 while the house starts")
                 self.emit("away_pq_pin", device=device, noise=caller.hex(), how="version")
                 raise wire.ProtocolError("a DAC2 app called with DAC1")
         # A phone already holding its two connections replaces its own
@@ -607,8 +647,21 @@ class AwayState:
             data = await asyncio.wait_for(reader.readexactly(size), IDLE_SEC)
             msg = wire.parse_message(conn.transport.decrypt(data), hybrid=conn.transport.hybrid)
             if msg.kind == wire.REKEY:
+                # Due only after pq.REKEY_FRAMES frames or pq.REKEY_SECONDS
+                # (the wire note); one sooner is a phone spending the
+                # house's time on key changes, and closes (R8-DAC2-4).
+                now = time.monotonic()
+                if conn.recv_since_rekey < pq.REKEY_FRAMES \
+                        and now - conn.rekeyed_recv_at < pq.REKEY_SECONDS - REKEY_SLACK_SEC:
+                    raise wire.ProtocolError("a rekey before it was due")
                 conn.transport.rekey_recv()  # the phone's sending key changes now
+                conn.recv_since_rekey = 0
+                conn.rekeyed_recv_at = now
                 continue
+            conn.recv_since_rekey += 1
+            if self._too_old(conn, time.monotonic()):
+                self.bye(conn, "max_age")
+                return
             why = self.still_admitted(conn)
             if why is not None:
                 self.bye(conn, why)
