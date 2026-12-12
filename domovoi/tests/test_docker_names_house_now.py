@@ -178,6 +178,56 @@ async def test_allowed_when_the_folder_is_gone_or_holds_another_identity(db_sess
 
 
 @requires_db
+@pytest.mark.parametrize("trouble", ["folder_denied", "file_denied", "no_id", "not_a_file", "slow"])
+async def test_a_folder_it_cant_look_into_is_never_gone(db_session, tmp_path, monkeypatch, trouble) -> None:
+    # Security R8F-DOCKER-1b: a copy running under another account than its
+    # original must not read the original as gone.
+    import os
+
+    a = _original(tmp_path)
+    await _marked_house(tmp_path, folder=a)
+    ident = a / dn.IDENTITY_FILE_NAME
+    real_stat, real_open = os.stat, open
+    if trouble == "folder_denied":
+        def stat(path, *args, **kw):
+            if str(path) == str(a):
+                raise PermissionError(13, "denied")
+            return real_stat(path, *args, **kw)
+        monkeypatch.setattr(dn.os, "stat", stat)
+    elif trouble == "file_denied":
+        def opener(path, *args, **kw):
+            if str(path) == str(ident):
+                raise PermissionError(13, "denied")
+            return real_open(path, *args, **kw)
+        monkeypatch.setattr("builtins.open", opener)
+    elif trouble == "no_id":
+        ident.write_text("# not an identity\n", encoding="utf-8")
+    elif trouble == "not_a_file":
+        ident.unlink()
+        ident.mkdir()
+    else:
+        def slow(_folder):
+            time.sleep(dn.OTHER_FILE_TIMEOUT_SEC + 1)
+            return "gone", None
+        monkeypatch.setattr(dn, "_look_at_original_sync", slow)
+    st = await dn.copy_status()
+    assert st["cant_look"] is True and st["cant_look_why"]
+    assert st["original_here"] is True and st["can_clear"] is False
+    with pytest.raises(dn.CopyMarkRefused, match="can't look into"):
+        await dn.clear_copy_mark()
+    assert dn._STATE.found_copy is True
+
+
+@requires_db
+async def test_a_readable_folder_without_an_identity_file_is_gone(db_session, tmp_path) -> None:
+    a = _original(tmp_path)
+    await _marked_house(tmp_path, folder=a)
+    (a / dn.IDENTITY_FILE_NAME).unlink()
+    st = await dn.copy_status()
+    assert st["cant_look"] is False and st["original_here"] is False and st["can_clear"] is True
+
+
+@requires_db
 async def test_an_unknown_folder_is_allowed_and_says_so(db_session, tmp_path) -> None:
     await _marked_house(tmp_path, folder=None)
     st = await dn.copy_status()
@@ -306,3 +356,6 @@ def test_the_card_is_only_drawn_when_the_house_is_marked() -> None:
     assert "{admin && !viewer.unclaimed && <HealthHouseNowCard/>}" in src
     assert "if the other copy is still running somewhere, both would use the same plugin servers".lower() \
         in src.lower().replace("\\n", " ")
+    # A folder Domovoi can't look into: its own line, and no button.
+    assert 'data-house-now="cant-look"' in src and "const still = !!(d && d.original_here === true) && !cantLook;" in src
+    assert src.index('data-house-now="cant-look"') < src.index('data-house-now-action="clear"')
