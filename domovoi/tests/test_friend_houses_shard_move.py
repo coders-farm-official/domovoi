@@ -365,6 +365,63 @@ async def test_the_old_socket_answers_a_moving_friend_with_the_new_statement(tmp
         await _close(servers)
 
 
+async def test_9d_a_call_on_the_old_address_is_logged_as_answered_with_the_new_statement(tmp_path, caplog) -> None:
+    us = fid.create(tmp_path / "us" / "house-keys.json")
+    them = fid.create(tmp_path / "them" / "house-keys.json")
+    state, servers = await _moving_listener(tmp_path, us, them, moving_to=1)
+    try:
+        with caplog.at_level("INFO", logger=fl.log.name):
+            sess = await _call(servers, 1, us, them)        # its new address: nothing to say
+            await sess.close()
+            assert "statement" not in caplog.text
+            sess = await _call(servers, 0, us, them)        # the old one: answered with address 1's
+            await sess.close()
+        assert f"answered {them.house_key.hex()[:8]} on address 0 with address 1's statement" in caplog.text
+        assert them.house_key.hex() not in caplog.text and ONIONS[1].hex() not in caplog.text  # prefixes only
+    finally:
+        await _close(servers)
+
+
+async def test_9d_the_tell_delay_holds_back_this_houses_calls_but_not_the_listeners_answer(
+        tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 600.0)
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def row(ready_ago: float | None, **kw):
+        return store.FriendRow("f1", b"\x01" * 32, b"\x02" * 32, b"\x03" * 32, b"\x04" * 32, None, "F", "active",
+                               shard=1, moving_from=0, move_ready=ready_ago is not None,
+                               move_ready_at=None if ready_ago is None else now - dt.timedelta(seconds=ready_ago), **kw)
+
+    held, past, early = row(30), row(700), row(None)
+    assert (held.tell_shard, held.address_shard) == (0, 1)      # calls say the old one; the listener says the new
+    assert (past.tell_shard, past.address_shard) == (1, 1)      # the delay is over
+    assert (early.tell_shard, early.address_shard) == (0, 0)    # not ready: both the old, as before
+    assert await svc._shard_for(held) == 0 and await svc._shard_for(past) == 1
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 0.0)
+    assert held.tell_shard == 1                                  # unset: nothing is held
+    # The listener never reads the delay: the old socket still answers with the new statement.
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 600.0)
+    us = fid.create(tmp_path / "us" / "house-keys.json")
+    them = fid.create(tmp_path / "them" / "house-keys.json")
+    state, servers = await _moving_listener(tmp_path, us, them, moving_to=1)
+    try:
+        sess = await _call(servers, 0, us, them)
+        assert sess.peer.statement.onion_key == ONIONS[1]
+        await sess.close()
+    finally:
+        await _close(servers)
+
+
+async def test_9d_the_tell_delay_setting_reads_seconds_in_range_only_and_warns(caplog) -> None:
+    for raw, want in (("0", 0.0), ("45", 45.0), ("3600", 3600.0), ("1.5", 1.5), ("3601", 0.0), ("-1", 0.0),
+                      ("soon", 0.0), ("nan", 0.0), ("", 0.0), (None, 0.0)):
+        assert limits._tell_delay(raw) == want, raw
+    with caplog.at_level("WARNING", logger=limits.__name__):
+        assert limits.warn_if_test_tell_delay("90", delay=90.0)
+    assert "only for test houses" in caplog.text and limits.MOVE_TELL_DELAY_ENV in caplog.text
+    assert not limits.warn_if_test_tell_delay(None, delay=0.0) and not limits.warn_if_test_tell_delay("0", delay=0.0)
+
+
 async def test_the_old_socket_answers_a_moving_dfh2_friend_with_the_new_v2_statement(tmp_path) -> None:
     us = fid.create(tmp_path / "us" / "house-keys.json")
     them = fid.create(tmp_path / "them" / "house-keys.json")
@@ -1124,3 +1181,28 @@ def test_the_test_only_shard_size_logs_a_warning(caplog) -> None:
     assert "only for test houses" in caplog.text and limits.SHARD_SIZE_ENV in caplog.text
     caplog.clear()
     assert limits.warn_if_test_size("999", size=limits.SHARD_SIZE_DEFAULT) is False   # ignored value: nothing in force
+
+
+async def test_9d_telling_a_ready_move_waits_for_the_delay(monkeypatch) -> None:
+    events: list = []
+    spawned: list = []
+    monkeypatch.setattr(svc, "spawn", lambda coro, name: spawned.append(coro))
+
+    async def after(fn):
+        events.append(("told", fn.__name__))
+
+    async def sleep(secs, *a, **k):
+        events.append(("slept", secs))
+
+    monkeypatch.setattr(svc, "_after_reconcile_then", after)
+    monkeypatch.setattr(svc.asyncio, "sleep", sleep)
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 0.0)
+    svc.tell_moved_soon()
+    await spawned.pop()
+    assert events == [("told", "_tell_moved")]                  # no delay: told at once, as before
+    events.clear()
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 600.0)
+    svc.tell_moved_soon()
+    assert events == []                                         # nothing yet
+    await spawned.pop()
+    assert events == [("slept", 600.0), ("told", "_tell_moved")]
