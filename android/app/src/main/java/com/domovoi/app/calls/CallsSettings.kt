@@ -34,6 +34,15 @@ object CallsSettings {
         if (settings.contains(HALTED + key)) settings.edit().remove(HALTED + key).apply()
     }
 
+    /**
+     * "Ring this phone when I'm away" for the server [key]: OFF unless the
+     * person turned it on for THIS house and away calling can show. A
+     * missing key (a fresh install, or an update from a build that had no
+     * switch) is OFF. While off, no away Tor link is opened for ringing.
+     */
+    fun ringWhenAway(settings: SharedPreferences, key: String, awayCallingShown: Boolean): Boolean =
+        settings.getBoolean(RING_AWAY + key, false) && awayCallingShown
+
     /** What the service must do after "Ring this phone when I'm away" was
      *  turned [on] or off, given whether anything still needs it ([mayRun]).
      *  Turned off with nothing else needing it: the service stops, and its

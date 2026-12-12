@@ -68,4 +68,31 @@ class CallsSettingsTest {
         assertEquals(CallsSettings.ServiceStep.LEAVE, CallsSettings.afterRingWhenAway(on = false, mayRun = true))
         assertEquals(CallsSettings.ServiceStep.START, CallsSettings.afterRingWhenAway(on = true, mayRun = true))
     }
+
+    // ── Security (a): no away Tor link for ringing unless the switch is on for this house ──
+
+    @Test fun ringWhenAwayIsOffWhenTheKeyIsMissingFreshInstallOrUpdatedFromABuildWithNoSwitch() {
+        val s = Fake()
+        assertFalse(CallsSettings.ringWhenAway(s, home, awayCallingShown = true))
+        s.edit().putBoolean(CallsSettings.RING_HOME + home, true).apply()
+        assertFalse("ring at home on does not turn the away ring on", CallsSettings.ringWhenAway(s, home, true))
+    }
+
+    @Test fun ringWhenAwayIsPerHouseAndNeedsAwayCallingToShow() {
+        val s = Fake()
+        s.edit().putBoolean(CallsSettings.RING_AWAY + home, true).apply()
+        assertTrue(CallsSettings.ringWhenAway(s, home, true))
+        assertFalse(CallsSettings.ringWhenAway(s, home, false))
+        assertFalse("another house is off", CallsSettings.ringWhenAway(s, ServerCredentials.normalize("http://192.168.1.30:6369"), true))
+    }
+
+    @Test fun aServerSwitchAndAnOffSettingBothCloseTheRingOnlyLink() {
+        val src = java.io.File(
+            listOf("src/main/java", "app/src/main/java").map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.exists() }.path,
+        ).readText()
+        val sw = src.substringAfter("if (before != null && before != now) {").substringBefore("ensureRunning()")
+        assertTrue("a server switch stops the old house's away link", "stopAwayLink()" in sw)
+        val refresh = src.substringAfter("fun refreshSetting() {").substringBefore("\n    }\n")
+        assertTrue("an off setting closes it", "if (!_ringWhenAway.value) stopAwayLink()" in refresh)
+    }
 }
