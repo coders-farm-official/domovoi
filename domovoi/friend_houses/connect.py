@@ -14,6 +14,7 @@ is not a general-purpose proxy client.
 from __future__ import annotations
 
 import asyncio
+import secrets
 import struct
 import sys
 import time
@@ -92,16 +93,55 @@ async def _readexactly(reader: asyncio.StreamReader, n: int) -> bytes:
         raise Unreachable("the Tor daemon closed the connection") from exc
 
 
+# Tor isolation per friend onion (Testing, the reload test, 2026-12-12):
+# Tor reuses an open rendezvous circuit for every new stream to the same
+# onion with the same SOCKS isolation, and after the other house's Tor
+# reloads that circuit can hang (120 s and more) while a new one works in
+# seconds. So each onion's streams carry a SOCKS username (Tor isolates by it:
+# IsolateSOCKSAuth is on by default), and a failure switches that onion to a
+# new one, so the next try builds a fresh circuit instead of waiting on the
+# stuck one. Normal sends keep reusing the open circuit (fast).
+_ISOLATION: dict[str, str] = {}
+
+
+def isolation_for(onion: str) -> str:
+    """This onion's current SOCKS isolation token (made on first use)."""
+    key = onion.lower()
+    token = _ISOLATION.get(key)
+    if token is None:
+        token = _ISOLATION[key] = secrets.token_hex(8)
+    return token
+
+
+def fresh_route(onion: str) -> None:
+    """Something failed reaching ``onion``: its next stream gets a new Tor
+    circuit (a new isolation token), never the one that may be stuck."""
+    _ISOLATION[onion.lower()] = secrets.token_hex(8)
+
+
 async def socks_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                        onion: str, port: int = 80) -> None:
-    """Ask the daemon, over an open stream, for a stream to ``onion:port``."""
+                        onion: str, port: int = 80, *, isolation: str | None = None) -> None:
+    """Ask the daemon, over an open stream, for a stream to ``onion:port``.
+    ``isolation``: a SOCKS username (RFC 1929) Tor isolates circuits by;
+    None: no authentication (one shared isolation)."""
     if fid.parse_onion(onion) is None:
         raise ValueError("not a v3 onion address")
     host = onion.lower().encode("ascii")
-    writer.write(b"\x05\x01\x00")  # version 5, one method: no authentication
-    await writer.drain()
-    if await _readexactly(reader, 2) != b"\x05\x00":
-        raise Unreachable("the Tor daemon refused the SOCKS greeting")
+    if isolation is None:
+        writer.write(b"\x05\x01\x00")  # version 5, one method: no authentication
+        await writer.drain()
+        if await _readexactly(reader, 2) != b"\x05\x00":
+            raise Unreachable("the Tor daemon refused the SOCKS greeting")
+    else:
+        user = isolation.encode("ascii")[:255]
+        writer.write(b"\x05\x01\x02")  # version 5, one method: username/password
+        await writer.drain()
+        if await _readexactly(reader, 2) != b"\x05\x02":
+            raise Unreachable("the Tor daemon refused the SOCKS greeting")
+        writer.write(b"\x01" + bytes([len(user)]) + user + b"\x01x")  # Tor takes any password
+        await writer.drain()
+        if (await _readexactly(reader, 2))[1] != 0:
+            raise Unreachable("the Tor daemon refused the SOCKS greeting")
     writer.write(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + struct.pack(">H", port))
     await writer.drain()
     head = await _readexactly(reader, 4)
@@ -134,7 +174,7 @@ async def open_stream(socks_path: Path, *, onion: str,
         except OSError as exc:
             raise Unreachable("the Tor daemon isn't running") from exc
         try:
-            await socks_connect(reader, writer, onion)
+            await socks_connect(reader, writer, onion, isolation=isolation_for(onion))
         except BaseException:
             writer.close()
             raise
@@ -143,9 +183,11 @@ async def open_stream(socks_path: Path, *, onion: str,
     try:
         out = await asyncio.wait_for(_dial(), timeout)
     except asyncio.TimeoutError as exc:
+        fresh_route(onion)
         tor_failed("timed out reaching the other house")
         raise Unreachable("timed out reaching the other house") from exc
     except Unreachable as exc:
+        fresh_route(onion)
         tor_failed(str(exc))
         raise
     tor_ok()
@@ -226,7 +268,7 @@ async def open_session(
         except OSError as exc:
             raise Unreachable("the Tor daemon isn't running") from exc
         try:
-            await socks_connect(reader, writer, onion)
+            await socks_connect(reader, writer, onion, isolation=isolation_for(onion))
         except BaseException:
             writer.close()
             raise
@@ -244,8 +286,12 @@ async def open_session(
     try:
         return await asyncio.wait_for(dial(_counted, keys=keys, me=me, friend=friend, plan=plan), timeout)
     except asyncio.TimeoutError as exc:
+        fresh_route(onion)
         tor_failed("timed out reaching the friend house")
         raise Unreachable("timed out reaching the friend house") from exc
+    except Exception:
+        fresh_route(onion)  # a refusal or a broken handshake: try a new circuit next time
+        raise
 
 
 async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend, plan: Any = None) -> fs.Session:

@@ -176,6 +176,7 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
             await sess.send(fs.Kind.CAPS, caps[1])
         await sess.ping(timeout=45)
     except (fs.SessionRefused, ConnectionError, OSError):
+        fc.fresh_route(fid.onion_address(f.onion_key))  # the next try: a new circuit
         return False
     finally:
         await sess.close()
