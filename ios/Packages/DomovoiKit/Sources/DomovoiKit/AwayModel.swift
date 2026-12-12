@@ -466,6 +466,11 @@ public final class AwayModel {
     /// The house's version (Capabilities `serverVersion`), asked at the home
     /// check. Nil: unknown. Set by the app once it has its shell.
     public var serverVersion: @MainActor () -> String? = { nil }
+    /// A home check met a signed v1 document (or a downgrade) before the
+    /// house's version was known: not decided, asked again once it arrives
+    /// (``serverVersionArrived()``). An unknown version never picks the
+    /// "used to have" path nor the "fine, no recheck" one.
+    private var awaitingVersion = false
     /// The offer right after pairing is up.
     public private(set) var offerUp = false
     /// The house's last answer to `GET /api/away/status`.
@@ -751,8 +756,15 @@ public final class AwayModel {
             // its own start-up DAC2 check failed (it signs v2 only once that
             // passes): the card says so. Below 1.6.0 or with no known version
             // the older wording stays.
-            let selfCheckFailed = AwayHouseVersion.atLeast160(serverVersion())
-            if let refusal = s.pqRefusal {
+            let version = serverVersion()
+            let versionKnown = !(version ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+            let selfCheckFailed = AwayHouseVersion.atLeast160(version)
+            // Which wording a v1 document or a downgrade gets depends on the
+            // house's version. Unknown (the capabilities haven't loaded yet):
+            // not decided, nothing marked, asked again when it arrives.
+            let undecided = !versionKnown && (s.signedV1 || s.pqRefusal == .downgrade)
+            awaitingVersion = undecided
+            if let refusal = s.pqRefusal, !(undecided && refusal == .downgrade) {
                 keys.markPinBroken(server: at, cause: refusal == .downgrade
                                    ? .homeV1Document(houseCheckFailed: selfCheckFailed) : .homeCommitmentChanged)
             } else if s.pqCommitment != nil {
@@ -761,7 +773,7 @@ public final class AwayModel {
                 keys.markHouseCheckFailed(server: at)
             }
             pqTick += 1
-            keys.clearRecheck()
+            if undecided { keys.markRecheck(at) } else { keys.clearRecheck() }
             if s.enrolled {
                 keys.noteState(s.state, server: at)
                 keys.clearMaybeLapsed()
@@ -792,6 +804,13 @@ public final class AwayModel {
         } catch {
             // Not answered: asked again next time.
         }
+    }
+
+    /// The house's version has loaded: a home check that couldn't choose a
+    /// line without it is run again now.
+    public func serverVersionArrived() async {
+        guard awaitingVersion, atHome else { return }
+        await checkAtHome(force: true)
     }
 
     /// The house's signed status holds keys this phone didn't make (an
@@ -855,6 +874,7 @@ public final class AwayModel {
         offerUp = false
         retryOffered = false
         keysChecked = nil
+        awaitingVersion = false
         keysMoved()
     }
 }

@@ -464,6 +464,9 @@ final class AwaySignedModelTests: XCTestCase {
         calls.house.holds(e, deviceID: me)
         calls.answer("GET /api/away/status", #"{"house":"on","enrolled":true,"state":"ready","seconds_left":null}"#)
         let m = model(calls, keys: keys, house: house)
+        // A known version: the signed v1 document is decided on the spot (an
+        // unknown one is asked again once it arrives).
+        m.serverVersion = { "1.6.0" }
         await m.checkAtHome()
         XCTAssertEqual(calls.seen, ["GET /api/away/status"])
         XCTAssertEqual(m.status?.keys, .ours)
