@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import text
@@ -50,6 +50,20 @@ class FriendRow:
     move_ready: bool = False
     # This house has delivered the new address to the friend (move_acked_at, V123).
     move_told: bool = False
+    # When the move became ready (move_ready_at): the test-only tell delay counts from it.
+    move_ready_at: datetime | None = None
+
+    @property
+    def tell_shard(self) -> int:
+        """The shard whose statement THIS house's own calls to the friend
+        carry: ``address_shard``, and until the test-only tell delay
+        (limits.MOVE_TELL_DELAY_SEC) has passed since the move became ready,
+        still the old one. The listener's answer (``address_shard``) is never
+        held, so a call the friend makes on the old address meanwhile is
+        answered with the new statement."""
+        if self.moving_from is not None and tell_held(self.move_ready_at):
+            return self.moving_from
+        return self.address_shard
 
     @property
     def address_shard(self) -> int:
@@ -71,15 +85,26 @@ class FriendRow:
         return self.shard
 
 
+def tell_held(ready_at: datetime | None) -> bool:
+    """Whether a move that became ready at ``ready_at`` is still inside the
+    test-only tell delay (never, unless that is set)."""
+    delay = limits.MOVE_TELL_DELAY_SEC
+    if delay <= 0 or ready_at is None:
+        return False
+    if ready_at.tzinfo is None:
+        ready_at = ready_at.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - ready_at).total_seconds() < delay
+
+
 _FRIEND_COLS = ("id, house_key, session_key, onion_key, reach_public, reach_private, "
                 "local_name, state, code, verified_at, added_at, alert, last_seen_at, close, shard, moving_from, "
-                "move_ready_at IS NOT NULL, move_acked_at IS NOT NULL")
+                "move_ready_at IS NOT NULL, move_acked_at IS NOT NULL, move_ready_at")
 
 
 def _friend(r: Any) -> FriendRow:
     return FriendRow(str(r[0]), bytes(r[1]), bytes(r[2]), bytes(r[3]), bytes(r[4]), _b(r[5]),
                      str(r[6]), str(r[7]), r[8], r[9], r[10], str(r[11]), r[12], bool(r[13]), int(r[14]),
-                     None if r[15] is None else int(r[15]), bool(r[16]), bool(r[17]))
+                     None if r[15] is None else int(r[15]), bool(r[16]), bool(r[17]), r[18])
 
 
 async def active_friends(s: AsyncSession) -> list[FriendRow]:

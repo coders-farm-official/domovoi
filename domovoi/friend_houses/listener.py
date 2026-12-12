@@ -656,6 +656,11 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
             target, target2 = state.hello(peer.shard), state.hello2(peer.shard)
             if target is None or (hello2 is not None and target2 is None):
                 raise fs.SessionRefused("this friend's new address isn't ready")
+            # Seen from the core's log (the listener's lines are forwarded): a
+            # call on one address answered with another's statement is a move
+            # being handled (cycle 160, item 9: Testing couldn't show it).
+            log.info("answered %s on address %d with address %d's statement",
+                     friend.house_key.hex()[:8], shard, peer.shard)
             return target, target2
         # One deadline for the preface and the whole handshake: a caller
         # that connects and says nothing gives its slot back soon (R6 FH-9).

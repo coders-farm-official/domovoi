@@ -276,8 +276,10 @@ def _friend(r: Any) -> dict[str, Any]:
     out = dict(zip(keys, r))
     # ``shard`` is the address whose statement this house gives the friend NOW
     # (the old one while it is being moved and Tor hasn't loaded its new key).
+    from domovoi.friend_houses import store
+
     moving_from, ready_at = out.pop("moving_from"), out.pop("move_ready_at")
-    if moving_from is not None and ready_at is None:
+    if moving_from is not None and (ready_at is None or store.tell_held(ready_at)):
         out["shard"] = moving_from
     for k in ("house_key", "peer_caps_epoch", "peer_epoch", "onion_key", "session_key"):
         out[k] = bytes(out[k]) if out[k] is not None else None

@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any
 
 from domovoi.friend_houses import identity as fid
+from domovoi.friend_houses import limits
 from domovoi.friend_houses import listener as fl
 from domovoi.friend_houses import session as fs
 from domovoi.friend_houses import tor_config as tc
@@ -942,8 +943,18 @@ async def _moves_ready(peers: list[_Peer], onions: dict[int, bytes]) -> None:
 
 
 def tell_moved_soon() -> None:
-    """Moves just became ready (shard_move.settle): tell those friends."""
-    spawn(_after_reconcile_then(_tell_moved), "friend-houses-move-ready")
+    """Moves just became ready (shard_move.settle): tell those friends
+    (after the test-only delay, limits.MOVE_TELL_DELAY_SEC, when it is set)."""
+    delay = limits.MOVE_TELL_DELAY_SEC
+    if delay <= 0:
+        spawn(_after_reconcile_then(_tell_moved), "friend-houses-move-ready")
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(delay)
+        await _after_reconcile_then(_tell_moved)
+
+    spawn(later(), "friend-houses-move-ready")
 
 
 async def _tell_moved() -> None:
@@ -1486,14 +1497,14 @@ async def _shard_for(peer: Any) -> int | None:
 
         async with session_scope() as s:
             row = await store.friend(s, peer)
-        return row.address_shard if row is not None else None
+        return row.tell_shard if row is not None else None
     if isinstance(peer, dict):
         if "shard" not in peer:
             raise TypeError("a row without its shard can't pick a hello")
         return int(peer["shard"])
     # A friend row: the address its statement names NOW (the old one while it
     # is being moved and Tor hasn't loaded its key on the new one yet).
-    shard = getattr(peer, "address_shard", getattr(peer, "shard", None))
+    shard = getattr(peer, "tell_shard", getattr(peer, "address_shard", getattr(peer, "shard", None)))
     if shard is None:
         raise TypeError("hello_for needs a friend id or a row with a shard")
     return int(shard)

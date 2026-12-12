@@ -61,6 +61,43 @@ def warn_if_test_size(raw: str | None = None, *, size: int | None = None) -> boo
 
 warn_if_test_size()
 
+# For throwaway test houses only (the real-Tor move run): hold back a ready
+# move's TELLING by this many seconds, so a friend's own call on the old
+# address can be watched being answered with the new one. The listener's
+# answer is never held. 0..3600 seconds; anything else is ignored.
+MOVE_TELL_DELAY_ENV = "DOMOVOI_FH_MOVE_TELL_DELAY_FOR_TESTS"
+MOVE_TELL_DELAY_MAX = 3600.0
+
+
+def _tell_delay(raw: str | None) -> float:
+    if raw is None:
+        return 0.0
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        return 0.0
+    return value if 0.0 <= value <= MOVE_TELL_DELAY_MAX else 0.0  # NaN fails the range test too
+
+
+MOVE_TELL_DELAY_SEC = _tell_delay(os.environ.get(MOVE_TELL_DELAY_ENV))
+
+
+def warn_if_test_tell_delay(raw: str | None = None, *, delay: float | None = None) -> bool:
+    """A WARNING when the test-only delay is in force: a live house would
+    leave a moved friend on the old address's statement for that long."""
+    raw = os.environ.get(MOVE_TELL_DELAY_ENV) if raw is None else raw
+    delay = MOVE_TELL_DELAY_SEC if delay is None else delay
+    if raw is None or delay <= 0:
+        return False
+    logging.getLogger(__name__).warning(
+        "Friend Houses: %s is set (%g s). It is only for test houses: a friend being moved to another "
+        "hidden address is told its new address that much later. Unset it on a house that is in use.",
+        MOVE_TELL_DELAY_ENV, delay)
+    return True
+
+
+warn_if_test_tell_delay()
+
 CLOSE_FULL_WORDS = f"You can have up to {CLOSE_MAX} close friends. Remove one first."
 FRIENDS_FULL_WORDS = (f"This house has reached {MAX_FRIENDS} friends, the most Domovoi supports. "
                       "Remove a friend to add another.")
