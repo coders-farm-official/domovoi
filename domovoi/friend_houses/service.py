@@ -1247,15 +1247,33 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         # shards) or {shard: onion key}.
         onions: dict[int, bytes] = ({0: bytes(onion)} if isinstance(onion, (bytes, bytearray))
                                     else dict(onion) if onion else {})
-        keys = fid.load() if onions else None
-        if not onions:
-            await asyncio.to_thread(_clear_hello_files, folder, ())
-            _STATE["hellos"], _STATE["hellos2"] = {}, {}
-            return
+        # A removed friend's notice is still on its way (goodbye.py) while the
+        # address it was on may no longer run (its last friend left, so the
+        # shard left the torrc: an onion with no clients is never served).
+        # The notice is called with that address's statement, which only
+        # needs the onion's name, still on disk: kept in memory, never as a
+        # listener file (no socket answers there).
+        dormant_shards = {p.shard for p in peers if p.id.startswith("bye")} - set(onions)
+        keys = fid.load() if (onions or dormant_shards) else None
         if keys is None:
+            if not onions:
+                await asyncio.to_thread(_clear_hello_files, folder, ())
+                _STATE["hellos"], _STATE["hellos2"] = {}, {}
             return
         now = int(time.time())
         epoch = await _current_epoch_locked()
+        dormant: dict[int, bytes] = {}
+        for n in sorted(dormant_shards):
+            o = await asyncio.to_thread(_folder().shard_onion, n)
+            if o is not None:
+                dormant[n] = o
+        if not onions:
+            await asyncio.to_thread(_clear_hello_files, folder, ())
+            v2_ = pq_ready() and keys.mldsa_seed is not None
+            _STATE["hellos"] = {n: fs.Hello(keys.address_statement(o, now), epoch) for n, o in dormant.items()}
+            _STATE["hellos2"] = ({n: fs.Hello(keys.address_statement_v2(o, now), epoch) for n, o in dormant.items()}
+                                 if v2_ else {})
+            return
         # One signed statement per shard: the same house key, session key and
         # flags, each with its own onion. The listener answers on shard N's
         # socket with shard N's file (hello.bin for 0, hello-N.bin).
@@ -1273,8 +1291,12 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                 hellos2[shard] = hello2
                 await asyncio.to_thread(tc._write_private, folder / fl.hello2_name(shard), hello2.to_bytes())
         await asyncio.to_thread(_clear_hello_files, folder, tuple(onions), v2)
+        fs.HOUSE["pq"] = bool(hellos2)  # the running addresses only
+        for n, o in dormant.items():
+            hellos[n] = fs.Hello(keys.address_statement(o, now), epoch)
+            if v2:
+                hellos2[n] = fs.Hello(keys.address_statement_v2(o, now), epoch)
         _STATE["hellos"], _STATE["hellos2"] = hellos, hellos2
-        fs.HOUSE["pq"] = bool(hellos2)
 
 
 def _clear_hello_files(folder: Path, keep: tuple[int, ...], keep_v2: bool = False) -> None:

@@ -633,3 +633,44 @@ def test_the_mover_runs_in_the_retry_loop_and_never_in_the_start_up_path() -> No
     assert "shard_move.step" in loop and "_after_reconcile(shard_move.step)" in loop
     assert "shard_move" not in inspect.getsource(svc.reconcile)
     assert "shard_move" not in inspect.getsource(svc._start_retries)
+
+
+# ─── R8-FHSCALE-1: a removed friend's notice outlives its address ─────────
+
+
+@requires_db
+async def test_a_removed_friend_alone_on_its_shard_still_gets_its_notice_with_that_shards_statement(
+        mover, dials, monkeypatch) -> None:
+    """Its shard left the torrc with it (an onion with no clients is never
+    served), but the notice is still tried for a week: the statement it
+    carries needs only the onion's name, kept on disk."""
+    keys = await _put(mover, 1, 1)                 # alone on shard 1
+    await _set("f1", peer_proto=2, peer_caps=[plugin_wire.FEATURE_UNFRIEND])
+    folder = tc.TorFolder(mover.tmp / "tor")
+    folder.ensure()
+    folder.ensure_shard(1)
+    (folder.data / "hs-main-1" / "hostname").write_text(fid.onion_address(ONIONS[1]) + "\n")
+    monkeypatch.setattr(svc, "_folder", lambda: folder)
+    monkeypatch.setattr(svc, "_listener_folder", lambda: mover.tmp / "lf")
+    monkeypatch.setattr(svc, "_write_phones", lambda f: asyncio.sleep(0))
+    assert await goodbye.queue("f1") is True
+    assert await fr.drop_friend("f1")
+    monkeypatch.setitem(svc._STATE, "hellos", {})
+    monkeypatch.setitem(svc._STATE, "hellos2", {})
+    # Only shard 0 runs now (shard 1 lost its last friend): the hellos are rebuilt.
+    await svc.write_listener_files(onion={0: ONIONS[0]})
+    assert set(svc._STATE["hellos"]) == {0, 1} and svc._STATE["hellos"][1].statement.onion_key == ONIONS[1]
+    assert not (mover.tmp / "lf" / fl.hello_name(1)).exists()        # no socket answers there: no listener file
+    row = next(r for r in await goodbye._pending() if bytes(r["house_key"]) == keys.house_key)
+    with pytest.raises(fc.Unreachable):
+        await goodbye._open(row)
+    assert [d.me for d in dials] == [ONIONS[1]]                        # tried, with that address's statement
+    # The very last friend: no address runs at all, the notice is still called with its address.
+    monkeypatch.setitem(svc._STATE, "hellos", {})
+    await svc.write_listener_files(onion=None)
+    assert svc._STATE["hellos"][1].statement.onion_key == ONIONS[1]
+    # Once it is delivered or given up, nothing is kept for it.
+    async with fr._db() as s:
+        await s.execute(text("DELETE FROM friend_houses_goodbyes"))
+    await svc.write_listener_files(onion=None)
+    assert svc._STATE["hellos"] == {}
