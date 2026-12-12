@@ -284,6 +284,7 @@ async def test_an_away_send_runs_under_the_web_import_guard(away_db, fake_model,
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     async with web_client() as c:
         base, _admin, _token = await away_kit.claimed(c)

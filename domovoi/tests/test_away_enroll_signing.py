@@ -132,6 +132,7 @@ def told(monkeypatch):
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
 
 

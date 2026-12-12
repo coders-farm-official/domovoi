@@ -54,6 +54,7 @@ def house(away_db, monkeypatch, tmp_path):
 
     monkeypatch.setattr(away_api, "tell_core", tell)
     monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setitem(away_api._CORE, "heard", True)  # a core that has answered (R8-DAC2-1 web)
     monkeypatch.setattr(svc, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(chat_api, "UPLOADS_DIR", tmp_path / "chat_uploads")
     gate = {"slow": None}
