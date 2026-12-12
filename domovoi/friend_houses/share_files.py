@@ -371,7 +371,7 @@ async def held_for_faces(s: Any, p: Picked) -> list[int]:
 
 def _held_line(n: int) -> str:
     return (f"{pp.count(n, 'file holds', 'files hold')} pictures that haven't been checked for faces, or that "
-            f"show someone marked as a child. An adult here checks {'it' if n == 1 else 'them'} before "
+            f"show someone marked as a child. An admin here checks {'it' if n == 1 else 'them'} before "
             f"{'it goes' if n == 1 else 'they go'}.")
 
 
