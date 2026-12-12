@@ -46,6 +46,7 @@ def mover(dbhouse, monkeypatch):
     calls: list[str] = []
     fake = SimpleNamespace(hello_for=svc.hello_for, hello_pq_for=svc.hello_pq_for,
                            schedule_reconcile=lambda: calls.append("reconcile"),
+                           tell_moved_soon=lambda: calls.append("tell"),
                            socks_path=lambda: dbhouse.tmp / "socks")
     monkeypatch.setattr(shard_move, "_service", lambda: fake)
     monkeypatch.setattr(presence, "_service", lambda: fake)
@@ -536,6 +537,8 @@ async def test_a_told_move_is_never_undone_and_an_undone_one_keeps_the_friend_on
     # It may have learned the new address by calling in (R8F-SHARDMOVE-2a):
     # it is marked to be told its old address again.
     assert (await _row("f2"))["announce"] is True
+    # ...and told after the reconcile that rebuilds the statements, as settle does.
+    assert mover.reconciles.index("reconcile") < len(mover.reconciles) and "tell" in mover.reconciles
 
 
 # ─── the announce: acked only for the statement of the shard it is on ─────
