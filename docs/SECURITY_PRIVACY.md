@@ -4562,9 +4562,12 @@ house over fast transfer. What protects each side:
   photo the face check has not scanned yet (no face rows is not the same as
   no faces). In a shared album such a photo is left out of the offer until
   it has been scanned, then goes if no child shows. A picture sent as a file,
-  or inside a folder, goes through the same check; one the house does not
-  catalogue as a photo (in Documents or on a drive) cannot be checked, so it
-  waits for an admin's OK too. Adding photos to an album that is already
+  or inside a folder, goes through the same check (a picture is told the same
+  way as when its location is cut out: by its name, else by what its first
+  bytes say); one the house does not catalogue as a photo (in Documents or on
+  a drive) cannot be checked, so it waits for an admin's OK too. Pictures
+  inside an archive (a .zip file the person picks) are not looked at: the
+  check sees the archive as one file. Adding photos to an album that is already
   shared with a friend house needs the same right as sharing (the "Only
   admins may share" setting, and the responsibility notice), and the record
   names the person who added them. A private album is shared only by its
