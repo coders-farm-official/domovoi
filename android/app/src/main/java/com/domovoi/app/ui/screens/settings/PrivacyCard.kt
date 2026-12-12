@@ -86,8 +86,9 @@ internal const val PRIVACY_BACKUP_POINT =
     "If you turn on Phone backup, the folders you choose (photos, videos and other files) are copied to your " +
         "Domovoi server, and nowhere else, only on your home Wi-Fi. HEIC photos also get a JPEG copy, a photo " +
         "you edit goes as an \"-edited\" copy, and photos keep the place they were taken only if you allow it. " +
-        "Everyone in your household can see the backups. Deleting something on this phone never deletes it " +
-        "from the house."
+        "The house stores them in its Pictures and Videos folders, where everyone in your household can see " +
+        "them and where its features (search, and face recognition when it is on) can use them. Deleting " +
+        "something on this phone never deletes it from the house."
 
 /** This install's points: the phone chats' only where they are in the app
  *  (64-bit installs, [AssistantSupport]). */

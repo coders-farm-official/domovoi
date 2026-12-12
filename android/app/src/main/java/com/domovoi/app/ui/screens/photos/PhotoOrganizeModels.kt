@@ -308,6 +308,9 @@ internal fun favoritesWho(picked: Long?, doc: FavoritePeople?): Long? = picked ?
 /** The albums "Add to album" offers: the ones this phone may add to. */
 internal fun albumsToAddTo(doc: PhotoAlbums?): List<PhotoAlbum> = doc?.albums.orEmpty().filter { it.can_change_items }
 
+/** Under an album's name in "Add to album": that it is shared with friend houses (the album page's line), or null. */
+internal fun addPickLine(a: PhotoAlbum): String? = a.shared_with.takeIf { it.isNotEmpty() }?.let(::sharedWithLine)
+
 /** "Add this photo" / "Add 3 photos". */
 internal fun addTitle(n: Int): String = if (n == 1) "Add this photo to an album" else "Add ${count(n)} photos to an album"
 

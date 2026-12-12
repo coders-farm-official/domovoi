@@ -100,6 +100,10 @@ data class LedgerData(
     val files: Map<String, FileEntry> = emptyMap(),
     /** Upload id → which file it is. */
     val open: Map<String, OpenUpload> = emptyMap(),
+    /** "<folder key>\u0000<path>\u0000<sha256>" → when (ms since 1970) the
+     *  house last said it has exactly those bytes there. Such a file is not
+     *  asked about again until [CONFIRMED_FOR_MS] has passed. */
+    val confirmed: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -111,7 +115,28 @@ class BackupLedger(private val file: File?, initial: LedgerData = LedgerData()) 
     private val folders = HashMap(initial.folders)
     private val files = HashMap(initial.files)
     private val open = HashMap(initial.open)
+    private val confirmed = HashMap(initial.confirmed)
     private var dirty = 0
+
+    /** The house said it has [sha] at [path] in [folder], at [now]. */
+    fun confirm(folder: String, path: String, sha: String, now: Long) = synchronized(lock) {
+        confirmed[confirmKey(folder, path, sha)] = now
+        dirty++
+    }
+
+    /** The house's answer says that file is gone (or never was): forget the confirmation. */
+    fun unconfirm(folder: String, path: String, sha: String) = synchronized(lock) {
+        if (confirmed.remove(confirmKey(folder, path, sha)) != null) dirty++
+    }
+
+    /** Confirmed by the house within [CONFIRMED_FOR_MS] before [now]. */
+    fun isConfirmed(folder: String, path: String, sha: String, now: Long): Boolean = synchronized(lock) {
+        val at = confirmed[confirmKey(folder, path, sha)] ?: return false
+        now - at in 0 until CONFIRMED_FOR_MS
+    }
+
+    /** How many files are confirmed (for the tests). */
+    fun confirmedCount(): Int = synchronized(lock) { confirmed.size }
 
     fun folderId(key: String): Long? = synchronized(lock) { folders[key] }
     fun setFolderId(key: String, id: Long) = synchronized(lock) { folders[key] = id; dirty++ }
@@ -134,7 +159,7 @@ class BackupLedger(private val file: File?, initial: LedgerData = LedgerData()) 
 
     fun entries(): Map<String, FileEntry> = synchronized(lock) { HashMap(files) }
 
-    fun snapshot(): LedgerData = synchronized(lock) { LedgerData(1, HashMap(folders), HashMap(files), HashMap(open)) }
+    fun snapshot(): LedgerData = synchronized(lock) { LedgerData(1, HashMap(folders), HashMap(files), HashMap(open), HashMap(confirmed)) }
 
     /** Copies this phone couldn't make, by reason (for the backup screen's lines). */
     fun copyFailures(): Map<String, Int> = synchronized(lock) {
@@ -154,6 +179,12 @@ class BackupLedger(private val file: File?, initial: LedgerData = LedgerData()) 
 
     companion object {
         private const val SAVE_EVERY = 50
+
+        /** A file the house confirmed isn't asked about again for a week; then it is, so a file
+         *  taken off the house is noticed and sent again. */
+        const val CONFIRMED_FOR_MS = 7L * 24 * 60 * 60 * 1000
+
+        fun confirmKey(folder: String, path: String, sha: String) = "$folder\u0000$path\u0000$sha"
         internal val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
 
         fun key(folder: String, path: String) = "$folder\u0000$path"

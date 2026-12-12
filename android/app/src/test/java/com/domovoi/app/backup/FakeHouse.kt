@@ -14,6 +14,8 @@ import java.security.MessageDigest
  */
 internal class FakeHouse(
     var limit: Long = Long.MAX_VALUE,
+    /** The most files the house keeps for this person (the real one: 200,000). */
+    var fileLimit: Int? = null,
     var videosFolder: Boolean = true,
     /** How long a chunk takes (so concurrent uploads overlap). */
     private val chunkDelayMs: Long = 0,
@@ -84,6 +86,8 @@ internal class FakeHouse(
                         CheckAnswer(f.path, "upload", replaces = true)
                     }
                 }
+                fileLimit != null && stored.values.sumOf { it.size } >= fileLimit!! ->
+                    CheckAnswer(f.path, "refused", "limit_reached", "You've reached the most files the house keeps for you.")
                 else -> CheckAnswer(f.path, "upload")
             }
         })

@@ -54,7 +54,8 @@ class BackupEngineTest {
         val again = engine(house, source, ledger).run(listOf(camera))
         assertEquals(0, again.uploaded)
         assertEquals(1203, again.alreadyThere)
-        assertEquals(listOf(500, 500, 203), house.checks.map { it.size })
+        // What the house confirmed isn't asked about again (R8-ANDROID-BACKUP-3).
+        assertTrue(house.checks.isEmpty())
     }
 
     @Test fun atMostFourUploadsAreOpenAtOnce() = runBlocking {
@@ -243,9 +244,9 @@ class BackupEngineTest {
         val copies = FakeCopies()
         val ledger = BackupLedger(null)
         engine(house, source, ledger, copies).run(listOf(camera))
-        engine(house, source, ledger, copies).run(listOf(camera))
+        // A week on, the second run checks the copy by its recorded hash.
+        engine(house, source, ledger, copies) { BackupLedger.CONFIRMED_FOR_MS }.run(listOf(camera))
         assertEquals(1, copies.made)
-        // The second run checked the copy by its recorded hash.
         assertTrue(house.checks.last().any { it.path == "IMG_1.jpg" })
     }
 
@@ -256,7 +257,8 @@ class BackupEngineTest {
         val ledger = BackupLedger(null)
         engine(house, source, ledger, copies).run(listOf(camera))
         house.stored.getValue(house.folders.getValue(camera.key)).remove("IMG_1.jpg")
-        engine(house, source, ledger, copies).run(listOf(camera))
+        // Within the week the confirmed copy isn't asked about; once it is, the loss shows.
+        engine(house, source, ledger, copies) { BackupLedger.CONFIRMED_FOR_MS }.run(listOf(camera))
         assertEquals(2, copies.made)
         assertTrue(house.files(camera.key).containsKey("IMG_1.jpg"))
     }
