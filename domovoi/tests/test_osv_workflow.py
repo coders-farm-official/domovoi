@@ -152,6 +152,60 @@ def test_the_android_report_does_not_fail_the_job():
     assert "wake_word" not in info["run"]
 
 
+HELPER_LOCK = "domovoi/fh_direct/package-lock.json"
+
+
+def test_the_fast_transfer_helper_s_npm_lock_blocks_when_it_is_there():
+    """The fast-transfer helper's npm packages parse UDP from the internet
+    (R8-SUPPLY-1). Its lock blocks in its own step with the root config. It
+    reaches main with 1.6.0, so a tree without it skips the step with a
+    note instead of failing; a tree with it is scanned."""
+    on = DOC.get("on", DOC.get(True))
+    assert HELPER_LOCK in on["pull_request"]["paths"]
+    (step,) = [s for s in _steps() if s.get("name", "").startswith("Scan the fast-transfer helper")]
+    run = step["run"]
+    assert f"f={HELPER_LOCK}" in run
+    assert '--config osv-scanner.toml --no-resolve -L "package-lock.json:$f"' in run
+    assert "|| true" not in run and not step.get("continue-on-error")
+    assert step["if"] == "${{ !cancelled() }}"
+    # The only way out without scanning is the helper being absent; with
+    # the helper there, a missing lock fails rather than skips.
+    assert run.count("exit 0") == 1
+    assert run.index("[ ! -f domovoi/fh_direct/package.json ]") < run.index("exit 0")
+    assert '[ ! -f "$f" ]' not in run
+    missing = '[ -f "$f" ] || {'
+    assert run.index("exit 0") < run.index(missing) < run.index("./osv-scanner")
+    assert "exit 2" in run[run.index(missing):]
+    names = [s.get("name", "") for s in _steps()]
+    assert names.index(step["name"]) < next(i for i, n in enumerate(names) if n.startswith("Report"))
+
+
+CALLS_DIR = "native/domovoi-calls/third_party"
+
+
+def test_the_calls_library_s_c_submodules_block_by_commit():
+    """libsodium, opus, libuv and libudx (R8-SUPPLY-1) are scanned by their
+    gitlink commits, written as the scanner's custom lockfile. The folder
+    reaches main with 1.6.0; a tree without it skips with a note."""
+    on = DOC.get("on", DOC.get(True))
+    paths = on["pull_request"]["paths"]
+    for p in (f"{CALLS_DIR}/**", ".gitmodules", "scripts/dev/osv_submodules.py"):
+        assert p in paths, p
+    (step,) = [s for s in _steps() if s.get("name", "").startswith("Scan the calls library's C submodules")]
+    run = step["run"]
+    assert f"dir={CALLS_DIR}" in run
+    assert 'python3 scripts/dev/osv_submodules.py "$dir"' in run
+    assert '--config osv-scanner.toml --no-resolve -L "osv-scanner:$RUNNER_TEMP/calls-submodules.json"' in run
+    assert "|| true" not in run and not step.get("continue-on-error")
+    assert step["if"] == "${{ !cancelled() }}"
+    # Skips only without the calls library; with it, the script fails on a
+    # third_party that yields nothing.
+    assert run.count("exit 0") == 1
+    assert run.index("git ls-tree HEAD native/domovoi-calls/") < run.index("exit 0") < run.index("osv_submodules.py")
+    assert 'git ls-tree HEAD "$dir/"' not in run
+    assert (REPO / "scripts/dev/osv_submodules.py").is_file()
+
+
 def test_no_run_line_has_a_literal_backslash_n():
     """A ``\\n`` typed into a run block is not a line break: bash passed
     ``n`` to the scanner as a path, and the report it was in never ran."""

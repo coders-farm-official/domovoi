@@ -737,8 +737,9 @@ jobs:
     runs-on: ubuntu-latest
     # The provision harness alone takes ~21 min, and the two images are
     # built fresh every run (2 to 19 min, by the mirrors' day): 30 cut
-    # green runs off mid-harness.
-    timeout-minutes: 45
+    # green runs off mid-harness. On 2026-12-10 the slow snapshot mirror
+    # took ~30 min to build the two images, and 45 cut green runs off too.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
