@@ -1,6 +1,7 @@
 package com.domovoi.app.calls
 
-import com.domovoi.app.net.Ed25519
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -39,7 +40,7 @@ object CallProof {
 
     /** `{"sig": …}` for [challenge] with the ring key [seed]. */
     fun answer(seed: ByteArray, context: String, subject: String, challenge: String, fingerprint: String): String =
-        buildJsonObject { put("sig", b64url(Ed25519.sign(seed, message(context, subject, challenge, fingerprint)))) }.toString()
+        buildJsonObject { put("sig", b64url(RingKeySigner.sign(seed, message(context, subject, challenge, fingerprint)))) }.toString()
 
     /** The challenge in a `challenge` frame, or null when [frame] isn't one
      *  (or its challenge isn't 32 bytes of unpadded base64url). */
@@ -57,7 +58,7 @@ object CallProof {
 
     /** The public half of [seed], unpadded base64url (43 characters), as
      *  `POST /api/calls/ring-key` takes it. */
-    fun publicKey(seed: ByteArray): String = b64url(Ed25519.publicKey(seed))
+    fun publicKey(seed: ByteArray): String = b64url(RingKeySigner.publicKey(seed))
 
     fun b64url(raw: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
 
@@ -66,5 +67,25 @@ object CallProof {
         if (value == null || value.contains('=')) return null
         val raw = runCatching { Base64.getUrlDecoder().decode(value) }.getOrNull() ?: return null
         return raw.takeIf { it.size == size }
+    }
+}
+
+/**
+ * The ring key's Ed25519 (RFC 8032), signed by Bouncy Castle, the library the
+ * app already ships for away chat. Deterministic, so the byte-exact proof
+ * vectors hold. The plain-Kotlin port in net/Ed25519 only verifies.
+ */
+object RingKeySigner {
+    fun publicKey(seed: ByteArray): ByteArray {
+        require(seed.size == 32) { "an ed25519 private seed is 32 bytes" }
+        return Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
+    }
+
+    fun sign(seed: ByteArray, message: ByteArray): ByteArray {
+        require(seed.size == 32) { "an ed25519 private seed is 32 bytes" }
+        val signer = Ed25519Signer()
+        signer.init(true, Ed25519PrivateKeyParameters(seed, 0))
+        signer.update(message, 0, message.size)
+        return signer.generateSignature()
     }
 }

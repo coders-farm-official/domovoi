@@ -1,5 +1,6 @@
 package com.domovoi.app.calls
 
+import com.domovoi.app.net.TestEd25519
 import com.domovoi.app.net.Ed25519
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,7 @@ import java.util.concurrent.TimeUnit
  */
 class RingLineClientTest {
     private val seed = ByteArray(32) { (it * 7).toByte() }
-    private val pub = Ed25519.publicKey(seed)
+    private val pub = TestEd25519.publicKey(seed)
     private val fp = "SHA256:pinned-fingerprint"
     private val device = "phone-0123456789ab"
     private val challenge = CallProof.b64url(ByteArray(32) { (it + 1).toByte() })

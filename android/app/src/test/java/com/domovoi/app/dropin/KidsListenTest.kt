@@ -247,7 +247,7 @@ class KidsListenTest {
         val start = client.substringAfter("fun start(roomId: String, roomName: String): Boolean {").substringBefore("\n    }\n")
         val take = start.indexOf("gate.take(roomId)")
         assertTrue("start takes the pass", take >= 0)
-        for (later in listOf("MicArbiter.tryAcquire", "KidsListenService.start", "open(roomId)")) {
+        for (later in listOf("MicArbiter.tryAcquire", "KidsListenService.start", "open(roomId, ")) {
             assertTrue("$later comes after the gate", start.indexOf(later) > take)
         }
         val ui = File(main, "ui/screens/satellites/KidsListenUi.kt").readText()

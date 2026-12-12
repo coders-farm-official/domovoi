@@ -212,15 +212,27 @@ sealed interface LineNext {
     /** Register the ring key again (on the home network), then retry once. */
     data object Reregister : LineNext
 
-    /** Stop, saying [line]; the person's own action (or [retryAfterMs],
-     *  when set) starts it again. */
-    data class Stop(val line: String, val retryAfterMs: Long? = null) : LineNext
+    /** Say [line], and look again after [retryAfterMs]. There is no stop that
+     *  only the person can undo: a close or a frame on the line is the
+     *  network's word, not a verified fact (R8-ANDROID-CALLS-2), so a refusal
+     *  only slows the line down. */
+    data class Stop(val line: String, val retryAfterMs: Long) : LineNext
 }
 
 /**
- * When a ringing line comes back. A failed proof is NEVER retried on its
- * own: each bad signature counts toward the house's lockout (5 in 10
- * minutes refuse the phone for 10 minutes), so the phone stops and says so.
+ * When a ringing line comes back. NOTHING the wire says stops home ringing
+ * for good: a forged 4401 close or `error` frame would otherwise turn
+ * ringing off until the person noticed (R8-ANDROID-CALLS-2). What is
+ * terminal is local only: the setting off, an unpaired phone, room mode (the
+ * controller's `mayListen`), and the person's own off-and-on.
+ *
+ * A refusal says its line and waits long: a failed proof 10 minutes (each
+ * bad signature counts toward the house's lockout, 5 in 10 minutes refuse
+ * the phone for 10 minutes, so one try per 10 minutes can never lock the
+ * phone out), a lockout the same, a refusal that rests on the house's
+ * state (not claimed, shared screen, no device key, a household token the
+ * house doesn't take) 5 minutes, so it comes back by itself once the house
+ * is put right.
  */
 object RingLinePolicy {
     private val BACKOFF_MS = longArrayOf(5_000, 15_000, 30_000, 60_000, 120_000, 300_000)
@@ -228,17 +240,18 @@ object RingLinePolicy {
     fun backoff(attempt: Int): Long = BACKOFF_MS[attempt.coerceIn(0, BACKOFF_MS.size - 1)]
 
     fun after(end: LineEnd, attempt: Int, reregistered: Boolean): LineNext = when (end) {
-        LineEnd.ProofFailed -> LineNext.Stop(CallsText.PROOF_FAILED)
+        LineEnd.ProofFailed -> LineNext.Stop(CallsText.PROOF_FAILED, LOCKOUT_MS)
         LineEnd.Replaced -> LineNext.Retry(backoff(maxOf(attempt, 2)))
         is LineEnd.NotHome -> LineNext.Retry(backoff(maxOf(attempt, 3)))
         is LineEnd.Dropped -> LineNext.Retry(backoff(attempt))
         is LineEnd.Refused -> when (end.code) {
-            "no_ring_key" -> if (reregistered) LineNext.Stop(CallsText.NO_RING_KEY) else LineNext.Reregister
-            "too_many_tries" -> LineNext.Stop(CallsText.TOO_MANY_TRIES, retryAfterMs = LOCKOUT_MS)
-            "not_claimed" -> LineNext.Stop(CallsText.NOT_CLAIMED)
-            "shared_screen" -> LineNext.Stop(CallsText.SHARED_SCREEN)
-            "device_key_missing" -> LineNext.Stop(CallsText.DEVICE_KEY)
-            "unauthorized", "setup_required", "cross_origin" -> LineNext.Stop(CallsText.UNAUTHORIZED)
+            "no_ring_key" ->
+                if (reregistered) LineNext.Stop(CallsText.NO_RING_KEY, SLOW_RETRY_MS) else LineNext.Reregister
+            "too_many_tries" -> LineNext.Stop(CallsText.TOO_MANY_TRIES, LOCKOUT_MS)
+            "not_claimed" -> LineNext.Stop(CallsText.NOT_CLAIMED, SLOW_RETRY_MS)
+            "shared_screen" -> LineNext.Stop(CallsText.SHARED_SCREEN, SLOW_RETRY_MS)
+            "device_key_missing" -> LineNext.Stop(CallsText.DEVICE_KEY, SLOW_RETRY_MS)
+            "unauthorized", "setup_required", "cross_origin" -> LineNext.Stop(CallsText.UNAUTHORIZED, SLOW_RETRY_MS)
             "not_home_network" -> LineNext.Retry(backoff(maxOf(attempt, 3)))
             // identity_unavailable, unavailable, anything new: the house
             // can't check now; try again later.
@@ -248,6 +261,9 @@ object RingLinePolicy {
 
     /** The house's lockout after failed proofs. */
     const val LOCKOUT_MS = 10 * 60_000L
+
+    /** How long a refusal that rests on the house's state is left alone. */
+    const val SLOW_RETRY_MS = 5 * 60_000L
 }
 
 /** What the app says about calls (the iPhone says the same). */

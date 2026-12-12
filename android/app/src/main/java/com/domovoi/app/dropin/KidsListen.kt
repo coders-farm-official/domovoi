@@ -490,3 +490,14 @@ object KidsListenLog {
             .withLocale(locale).withZone(zone).format(at)
     }.getOrNull()
 }
+
+
+/** When a running listen-in must end (R8-ANDROID-UI-B-2). Pure. */
+object ListenInRules {
+    /** A listen-in belongs to the house it started on. */
+    fun mustEndOnServerChange(active: Boolean, startedOn: String, now: String): Boolean =
+        active && startedOn.trim().trimEnd('/') != now.trim().trimEnd('/')
+
+    /** A room phone is no parent's phone: no listening in. */
+    fun mustEndInRoomMode(active: Boolean, roomMode: Boolean): Boolean = active && roomMode
+}

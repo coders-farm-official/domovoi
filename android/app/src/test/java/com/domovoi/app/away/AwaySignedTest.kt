@@ -340,4 +340,45 @@ class AwaySignedTest {
         assertEquals(HomeCheck.NotChecked("no_answer"), r)
         assertEquals(1, http.calls.size)
     }
+
+    // ── a house that is still starting (R8-DAC2-1) ──────────────────────
+
+    @Test fun anEnrolmentToAStartingHouseSaysSoKeepsNothingAndIsNotOffered() {
+        val (r, _, book) = enrolWith { _, _, _ -> 503 to """{"detail":"x","code":"starting"}""" }
+        r as EnrollResult.Refused
+        assertEquals("starting", r.code)
+        assertEquals("Your house is still starting. Try again in a minute.", r.line)
+        assertTrue(r.houseStarting)
+        assertFalse("not the unsafe-setup retry offer", r.retry)
+        assertTrue(book.map.isEmpty())
+        assertTrue(book.pins.isEmpty())
+        // Other 503s are not "starting".
+        val (busy, _, _) = enrolWith { _, _, _ -> 503 to """{"code":"identity_unavailable"}""" }
+        assertFalse((busy as EnrollResult.Refused).houseStarting)
+    }
+
+    @Test fun anUnsignedStatusFromAStartingHouseLeavesAPinnedPhoneAsItWas() {
+        val (book, keys) = enrolled()
+        book.pins[server] = AwayPin("commit-1")
+        book.pq[server] = AwayPqState.Dac2
+        val http = Recorder { _, path, _ ->
+            200 to house.statusAnswer(SignedHouse.DEVICE, keys.noisePub, keys.torAuthPub, challengeOf(path), unsigned = true)
+        }
+        val r = runBlocking { AwayEnroll.checkAtHome(http, book, server, trust, log = {}, houseVersion = "1.6.0") }
+        assertEquals(HomeCheck.NotChecked("unsigned"), r)
+        assertEquals(AwayPin("commit-1"), book.pins[server])
+        assertEquals("no pin break, no house-check-failed line", AwayPqState.Dac2, book.pq[server])
+    }
+
+    @Test fun aCloseAtAPinnedHouseNeverDropsThePinAndADac2ConnectionMendsTheLine() {
+        val (book, _) = enrolled()
+        book.pins[server] = AwayPin("commit-1")
+        // What AppContainer does when a pinned DAC2 dial is closed (onPinBroken).
+        book.pq[server] = AwayPqState.afterAwayClose(book.pq[server])
+        assertEquals(AwayPin("commit-1"), book.pins[server])
+        // The house comes up and DAC2 works again.
+        book.pq[server] = AwayPqState.afterConnection(book.pq[server], hybrid = true)
+        assertEquals(AwayPqState.Dac2, book.pq[server])
+        assertEquals(AwayText.FUTURE_PROOF_LINE, AwayText.pqLine(true, book.pq[server]))
+    }
 }

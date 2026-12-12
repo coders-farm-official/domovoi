@@ -55,6 +55,8 @@ class KidsListenClient(
     val talkBackMuted: StateFlow<Boolean> = audio.muted
 
     @Volatile private var ws: WebSocket? = null
+    /** The server this listen-in started on. */
+    @Volatile private var startedOn: String = ""
     @Volatile private var lease: MicOwnership.Lease? = null
 
     /**
@@ -76,18 +78,24 @@ class KidsListenClient(
             return false
         }
         lease = held
+        startedOn = prefs.serverUrl.value
         audio.setMuted(true)
         _state.value = KidsListenMachine.connecting(roomId, roomName)
         // The foreground service (and its notification) before the socket
         // and the microphone: Android lets a microphone run with the app in
         // the background only under it.
         KidsListenService.start(context)
-        scope.launch { open(roomId) }
+        val server = startedOn
+        scope.launch { open(roomId, server) }
         return true
     }
 
-    private suspend fun open(roomId: String) {
-        val server = prefs.serverUrl.value
+    private suspend fun open(roomId: String, server: String) {
+        // A switch between the press and here: this is not the house it was for.
+        if (server != prefs.serverUrl.value) {
+            move { KidsListenMachine.failed(it, KidsListenWords.CONNECTION_LOST) }
+            return
+        }
         val request = try {
             val info = api.get("/api/satellites/${pathSegment(roomId)}/dropin/phone-info", onlyTo = server).jsonObject
             val url = dropinSocketUrl(server, info, roomId, prefs.deviceId, socket = KidsListenProtocol.SOCKET)
@@ -151,6 +159,17 @@ class KidsListenClient(
             response?.let { api.notePossiblePairingRefusal(it.code, it.message) }
             move { KidsListenMachine.failed(it, KidsListenWords.CONNECTION_LOST) }
         }
+    }
+
+    /** The active server changed (a switch, a forget): a listen-in on the old
+     *  house ends, socket, service and microphone with it. */
+    fun serverChanged(now: String) {
+        if (ListenInRules.mustEndOnServerChange(_state.value.active, startedOn, now)) end()
+    }
+
+    /** Room mode came or went: a phone that is a room is not a parent's phone. */
+    fun roomModeChanged(roomMode: Boolean) {
+        if (ListenInRules.mustEndInRoomMode(_state.value.active, roomMode)) end()
     }
 
     /** Renew pressed: one tap, one renew. Never called on a timer. */

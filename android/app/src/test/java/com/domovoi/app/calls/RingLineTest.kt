@@ -156,12 +156,29 @@ class RingLineTest {
         assertTrue(m.onText("""{"type":"ring","call_id":"short"}""").isEmpty())
     }
 
-    @Test fun aFailedProofIsNeverRetriedByItself() {
+    @Test fun aFailedProofWaitsOutTheLockoutButNeverLatchesOff() {
         assertEquals(LineEnd.ProofFailed, LineEnd.ofClose(4401, "ring_key_proof"))
         val next = RingLinePolicy.after(LineEnd.ProofFailed, 0, false)
         assertTrue(next is LineNext.Stop)
-        assertNull((next as LineNext.Stop).retryAfterMs)
+        // One try per ten minutes can't reach the house's five in ten.
+        assertEquals(RingLinePolicy.LOCKOUT_MS, (next as LineNext.Stop).retryAfterMs)
         assertEquals(CallsText.PROOF_FAILED, next.line)
+    }
+
+    /** R8-ANDROID-CALLS-2: a forged 4401 or error frame must not turn home ringing off for good. */
+    @Test fun noWordFromTheWireStopsRingingForGood() {
+        val ends = listOf(LineEnd.ProofFailed, LineEnd.ofClose(4401, "anything"), LineEnd.Replaced, LineEnd.Dropped(1006, null),
+            LineEnd.NotHome("x")) +
+            listOf("no_ring_key", "too_many_tries", "not_claimed", "shared_screen", "device_key_missing", "unauthorized",
+                "setup_required", "cross_origin", "not_home_network", "unavailable", "identity_unavailable", "never-heard-of-it")
+                .map { LineEnd.Refused(it) }
+        for (end in ends) for (reregistered in listOf(false, true)) {
+            when (val next = RingLinePolicy.after(end, 0, reregistered)) {
+                is LineNext.Retry -> assertTrue("$end", next.afterMs > 0)
+                LineNext.Reregister -> Unit
+                is LineNext.Stop -> assertTrue("$end must come back by itself", next.retryAfterMs >= 60_000)
+            }
+        }
     }
 
     @Test fun aLockoutIsSaidPlainlyAndWaitedOut() {

@@ -165,7 +165,11 @@ sealed interface EnrollResult {
      *  Or the answer failed its signed checks ([AwayText.NOT_SAFE]): [retry]
      *  when the house had enrolled keys that weren't ours (they were removed:
      *  offer Try again). */
-    data class Refused(val status: Int, val code: String?, val line: String, val retry: Boolean = false) : EnrollResult
+    data class Refused(val status: Int, val code: String?, val line: String, val retry: Boolean = false) : EnrollResult {
+        /** 503 `starting` (R8-DAC2-1): the house is coming up, nothing was
+         *  kept, and the person is NOT counted as having been offered. */
+        val houseStarting: Boolean get() = status == 503 && code == "starting"
+    }
 }
 
 object AwayEnroll {
@@ -180,6 +184,7 @@ object AwayEnroll {
         code == "lan_only" -> "Set chat from away up on your home network."
         code == "device_key_required" -> "This phone needs to register with your house again first. Open the app at home and try again."
         code == "identity_unavailable" -> AwayText.HOUSE_BUSY
+        code == "starting" -> AwayText.HOUSE_STARTING_RETRY
         status == 501 -> "Your house isn't set up yet. An admin sets it up on the dashboard first."
         status == 404 || status == 405 -> "Your house doesn't have chat from away yet: it comes with Domovoi 1.5.0."
         status == 401 || status == 403 -> "Your house didn't accept this phone. Pair it again in Settings."

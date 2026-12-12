@@ -150,7 +150,8 @@ private fun noteStatus(app: AppContainer, server: String, st: AwayHouseStatus?) 
 internal suspend fun enrollAway(app: AppContainer): EnrollResult {
     val server = app.prefs.serverUrl.value
     val r = AwayEnroll.enroll(app.awayHttp(), app.prefs, server, app.awayTrust(server))
-    app.prefs.setAwayOffered(server, true)
+    // A house still starting set nothing up: the offer stays open for later.
+    if (!(r is EnrollResult.Refused && r.houseStarting)) app.prefs.setAwayOffered(server, true)
     if (r is EnrollResult.Ok) app.away.noteSecondsLeft(r.secondsLeft.takeIf { AwayText.starting(r.enrolment.state) })
     return r
 }
