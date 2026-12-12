@@ -137,7 +137,12 @@ final class PhoneBackupController {
         reloadChoice()
         phoneFreeBytes = Self.phoneFree()
         guard localGate == nil else { return }
-        let house = PhoneBackupClientHouse(client: model.container.client, server: server)
+        let house = PhoneBackupClientHouse(client: model.container.client, server: server, identity: model.container.identity)
+        if let why = await house.unprovedLine() {
+            statusRefusal = why
+            plan = await makePlan()
+            return
+        }
         do {
             status = try await house.status()
             statusRefusal = nil
@@ -255,7 +260,7 @@ final class PhoneBackupController {
         }
         let sources = sources()
         let server = self.server
-        let house = PhoneBackupClientHouse(client: model.container.client, server: server)
+        let house = PhoneBackupClientHouse(client: model.container.client, server: server, identity: model.container.identity)
         let lock = HouseholdLock.shared
         let engine = PhoneBackupEngine(
             house: house,

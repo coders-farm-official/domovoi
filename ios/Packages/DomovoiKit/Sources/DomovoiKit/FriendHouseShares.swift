@@ -351,6 +351,8 @@ public struct FhPhotoPreview: Equatable, Sendable, Decodable {
     public let count: Int
     public let leftOut: [String]
     public let childrenLine: String?
+    /// "1 photo hasn't been checked for faces", when the house says so.
+    public let uncheckedLine: String?
     public let estimateSmaller: Int64?
     public let estimateFull: Int64?
     public let whatLeaves: String?
@@ -359,17 +361,18 @@ public struct FhPhotoPreview: Equatable, Sendable, Decodable {
     /// The responsibility notice to tick, or nil when none is needed.
     public let notice: String?
 
-    public init(count: Int = 0, leftOut: [String] = [], childrenLine: String? = nil, estimateSmaller: Int64? = nil,
+    public init(count: Int = 0, leftOut: [String] = [], childrenLine: String? = nil, uncheckedLine: String? = nil, estimateSmaller: Int64? = nil,
                 estimateFull: Int64? = nil, whatLeaves: String? = nil, responsible: String? = nil,
                 repass: String? = nil, notice: String? = nil) {
         self.count = count; self.leftOut = leftOut; self.childrenLine = childrenLine
+        self.uncheckedLine = uncheckedLine
         self.estimateSmaller = estimateSmaller; self.estimateFull = estimateFull; self.whatLeaves = whatLeaves
         self.responsible = responsible; self.repass = repass; self.notice = notice
     }
 
     enum CodingKeys: String, CodingKey {
         case count, responsible, repass, notice
-        case leftOut = "left_out", childrenLine = "children_line", estimate = "estimate_bytes", whatLeaves = "what_leaves"
+        case leftOut = "left_out", childrenLine = "children_line", uncheckedLine = "unchecked_line", estimate = "estimate_bytes", whatLeaves = "what_leaves"
     }
 
     enum EstimateKeys: String, CodingKey { case smaller, full }
@@ -379,6 +382,7 @@ public struct FhPhotoPreview: Equatable, Sendable, Decodable {
         count = max(0, c.fhInt64(.count).map { Int(clamping: $0) } ?? 0)
         leftOut = (c.fhOptional([FhMaybe<String>].self, .leftOut) ?? []).compactMap(\.value)
         childrenLine = c.fhOptional(String.self, .childrenLine)
+        uncheckedLine = c.fhOptional(String.self, .uncheckedLine).flatMap { fhBlank($0) ? nil : $0 }
         let e = try? c.nestedContainer(keyedBy: EstimateKeys.self, forKey: .estimate)
         estimateSmaller = e?.fhInt64(.smaller)
         estimateFull = e?.fhInt64(.full)

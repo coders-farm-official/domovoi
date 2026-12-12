@@ -807,6 +807,16 @@ public enum PhotosRules {
         return "/api/media/search?q=\(enc(cut))&kind=image"
     }
 
+    /// The most "open full size" loads into memory: 50 MB. A picture over
+    /// it, or of a size the house didn't say, is saved to a file instead
+    /// (R8-IOS-BACKUP-B-4; no shared limit existed, so this is the app's own).
+    public static let maxFullSizeBytes: Int64 = 50 * 1024 * 1024
+
+    public static func fullSizeTooBig(_ sizeBytes: Int64?) -> Bool {
+        guard let sizeBytes, sizeBytes >= 0 else { return true }
+        return sizeBytes > maxFullSizeBytes
+    }
+
     /// A tile's picture: a photo's thumbnail at `size` (s, m, l, xl), a
     /// video's poster.
     public static func thumbPath(libraryID: String, path: String, video: Bool, size: String = "m") -> String {

@@ -241,6 +241,9 @@ public actor PhoneBackupEngine {
         public var keptBytesBudget: Int64
         /// JPEG copies on disk at once (HEIC-ON-PHONE: at most 2).
         public var tempSlots: Int
+        /// The most files one run asks the house about; at the limit the run
+        /// stops (R8-IOS-BACKUP-A-1) and the next one goes on.
+        public var maxFilesChecked: Int
 
         public init(
             sleep: @escaping @Sendable (Int64) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0)) * 1_000_000) },
@@ -249,7 +252,8 @@ public actor PhoneBackupEngine {
             report: @escaping @Sendable (PhoneBackupEvent) -> Void = { _ in },
             maxWaits: Int = 20,
             keptBytesBudget: Int64 = 512 * 1024 * 1024,
-            tempSlots: Int = 2
+            tempSlots: Int = 2,
+            maxFilesChecked: Int = PhoneBackupRules.maxFilesPerRun
         ) {
             self.sleep = sleep
             self.voiceTurn = voiceTurn
@@ -258,6 +262,7 @@ public actor PhoneBackupEngine {
             self.maxWaits = maxWaits
             self.keptBytesBudget = keptBytesBudget
             self.tempSlots = tempSlots
+            self.maxFilesChecked = max(1, maxFilesChecked)
         }
     }
 
@@ -292,6 +297,7 @@ public actor PhoneBackupEngine {
     private var maxCheck = PhoneBackupRules.maxCheckFiles
     private var openLimit = PhoneBackupRules.maxOpenUploads
     private var chunk = PhoneBackupRules.phoneChunkBytes
+    private var checkedFiles = 0
     private var inFlight: Set<String> = []
     private var cancelledStale = false
     private var unsaved = 0
@@ -314,6 +320,7 @@ public actor PhoneBackupEngine {
         done = 0
         total = 0
         inFlight = []
+        checkedFiles = 0
         cancelledStale = false
         tempGate = PhoneBackupGate(hooks.tempSlots)
         defer { for s in sources { s.cleanUp() } }
@@ -321,6 +328,10 @@ public actor PhoneBackupEngine {
             try going()
             hooks.report(.checking)
             let house = self.house
+            // R8-IOS-BACKUP-A-4: only a house that proved its pinned key.
+            if let why = await house.unprovedLine() {
+                throw End.notAllowed("house_not_proved", why)
+            }
             let status = try await ask { try await house.status() }
             hooks.report(.status(status))
             summary.usedBytes = status.usedBytes
@@ -466,7 +477,15 @@ public actor PhoneBackupEngine {
             var batch: [Prepared] = []
             var later: [Job] = []
             var kept: Int64 = 0
-            while index < work.count, batch.count < maxCheck, kept < hooks.keptBytesBudget {
+            // R8-IOS-BACKUP-A-1: a run asks about at most `maxFilesChecked`
+            // files, then stops with a plain line; what the house confirmed
+            // is remembered, so the next run goes on past it.
+            if checkedFiles >= hooks.maxFilesChecked {
+                throw End.stop("too_many_files", PhoneBackupStrings.tooManyFiles(hooks.maxFilesChecked))
+            }
+            let room = min(maxCheck, hooks.maxFilesChecked - checkedFiles)
+            var known: [Job] = []
+            while index < work.count, batch.count < room, kept < hooks.keptBytesBudget {
                 let w = work[index]
                 index += 1
                 guard w.original else {
@@ -474,11 +493,19 @@ public actor PhoneBackupEngine {
                     continue
                 }
                 if let p = try await prepare(source, w) {
-                    batch.append(p)
                     if p.export != nil { kept += p.file.size }
+                    if ledger.isConfirmed(source.key, path: p.file.path, sha256: p.file.sha256) {
+                        // The house confirmed these very bytes at this path.
+                        markOriginal(source, p.work.item, sent: true)
+                        summary.alreadyThere += 1
+                        known.append(Job(work: p.work, prepared: p, upload: false))
+                    } else {
+                        batch.append(p)
+                    }
                 }
             }
-            var jobs = later
+            checkedFiles += batch.count
+            var jobs = later + known
             if !batch.isEmpty {
                 let files = batch.map(\.file)
                 let answer = try await ask { try await house.check(folderID: folderID, files: files) }
@@ -488,10 +515,12 @@ public actor PhoneBackupEngine {
                         : answer.files.first { $0.path == p.file.path }
                     switch line?.status {
                     case "have", "linked":
+                        ledger.confirm(source.key, path: p.file.path, sha256: p.file.sha256)
                         markOriginal(source, p.work.item, sent: true)
                         summary.alreadyThere += 1
                         jobs.append(Job(work: p.work, prepared: p, upload: false))
                     case "upload":
+                        ledger.unconfirm(source.key, path: p.file.path)
                         jobs.append(Job(work: p.work, prepared: p, upload: true))
                     default:
                         let code = line?.code ?? "refused"
@@ -598,6 +627,7 @@ public actor PhoneBackupEngine {
                 step()
                 return
             }
+            ledger.confirm(source.key, path: file.path, sha256: file.sha256)
             markOriginal(source, item, sent: true)
             summary.uploaded += 1
         }
@@ -676,7 +706,10 @@ public actor PhoneBackupEngine {
                     e.copy?.tries = PhoneBackupLedger.maxTries
                 }
             }
-            if case .sent = sent { summary.copies += 1 }
+            if case .sent(let sha) = sent {
+                summary.copies += 1
+                ledger.confirm(source.key, path: path, sha256: sha)
+            }
             changed()
             await tempGate.release()
         } catch {
@@ -709,6 +742,7 @@ public actor PhoneBackupEngine {
         var outgoing = PhoneBackupFile(path: path, size: hashed.size, mtimeMs: mtimeMs, sha256: hashed.hex,
                                        replacesSha256: replaces)
         let checked = outgoing
+        checkedFiles += 1
         let answer = try await ask { try await house.check(folderID: folderID, files: [checked]) }
         let line = answer.files.first
         switch line?.status {
@@ -785,6 +819,7 @@ public actor PhoneBackupEngine {
                 // the old one goes, as on a Revert.
                 let house = self.house
                 _ = try? await ask { try await house.remove(folderID: folderID, path: oldPath, sha256: oldSha) }
+                ledger.unconfirm(source.key, path: oldPath)
             }
             ledger.update(source.key, item.id) { e in
                 switch sent {
@@ -802,7 +837,10 @@ public actor PhoneBackupEngine {
                     }
                 }
             }
-            if case .sent = sent { summary.edits += 1 }
+            if case .sent(let sha) = sent {
+                summary.edits += 1
+                ledger.confirm(source.key, path: path, sha256: sha)
+            }
             changed()
             await tempGate.release()
         } catch {
@@ -849,6 +887,7 @@ public actor PhoneBackupEngine {
         } catch let r as PhoneBackupRefusal {
             guard Self.removeForgets.contains(r.code) else { return }
         }
+        ledger.unconfirm(source.key, path: path)
         ledger.update(source.key, item.id) { $0.edit = nil }
         changed()
     }
@@ -890,6 +929,7 @@ public actor PhoneBackupEngine {
             ledger.opened(.init(uploadID: id, folderID: folderID, path: file.path, sha256: file.sha256))
             defer { inFlight.remove(id) }
             var received = begun.received
+            guard Self.validOffset(received, size: file.size) else { return await refuseOffset(id, file) }
             let handle: FileHandle
             do { handle = try FileHandle(forReadingFrom: url) } catch {
                 skip(file.path, "unreadable", PhoneBackupStrings.unreadable)
@@ -912,10 +952,14 @@ public actor PhoneBackupEngine {
                         return "changed"
                     }
                     do {
-                        received = try await ask { try await house.put(uploadID: id, offset: offset, bytes: bytes) }.received
+                        let said = try await ask { try await house.put(uploadID: id, offset: offset, bytes: bytes) }.received
+                        guard Self.validOffset(said, size: size) else { return await refuseOffset(id, file) }
+                        received = said
                     } catch let r as PhoneBackupRefusal {
                         switch PhoneBackupRules.action(for: r) {
-                        case .resume(let from): received = from
+                        case .resume(let from):
+                            guard Self.validOffset(from, size: size) else { return await refuseOffset(id, file) }
+                            received = from
                         case .restartFile: restart = true; break sending
                         default: throw End.failed(r.detail ?? PhoneBackupStrings.failedFallback)
                         }
@@ -934,6 +978,7 @@ public actor PhoneBackupEngine {
                 } catch let r as PhoneBackupRefusal {
                     switch PhoneBackupRules.action(for: r) {
                     case .resume(let from):
+                        guard Self.validOffset(from, size: size) else { return await refuseOffset(id, file) }
                         received = from
                         continue sending
                     case .restartFile:
@@ -959,6 +1004,20 @@ public actor PhoneBackupEngine {
                 }
             }
         }
+    }
+
+    /// An offset the house gives (`received`) must lie inside the file:
+    /// anything else is a house this phone can't trust with this file.
+    static func validOffset(_ offset: Int64, size: Int64) -> Bool { offset >= 0 && offset <= size }
+
+    /// The house gave an offset outside the file (R8-IOS-BACKUP-A-5): this
+    /// file is skipped with a line, its upload given back, and the run goes on.
+    func refuseOffset(_ uploadID: String, _ file: PhoneBackupFile) async -> String {
+        try? await house.cancel(uploadID: uploadID)
+        ledger.closed(uploadID)
+        changed()
+        skip(file.path, "bad_offset", PhoneBackupStrings.badOffset)
+        return "bad_offset"
     }
 
     // MARK: - asking the house

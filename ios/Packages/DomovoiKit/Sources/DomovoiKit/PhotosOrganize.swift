@@ -490,7 +490,7 @@ public enum PhotosOrganizeRules {
     public static func sentLine(_ s: FhPhotoSent) -> String {
         var out = "Sent: \(photosCount(s.count))."
         if s.checking > 0 {
-            out += " \(s.checking) \(s.checking == 1 ? "waits" : "wait") for an adult to check \(s.checking == 1 ? "it" : "them")."
+            out += " \(s.checking) \(s.checking == 1 ? "waits" : "wait") for an admin to approve \(s.checking == 1 ? "it" : "them")."
         }
         if !s.leftOut.isEmpty { out += " " + s.leftOut.joined(separator: " ") }
         return out
@@ -535,6 +535,12 @@ public enum PhotosOrganizeRules {
     }
 
     public static func addedLine(_ albumName: String) -> String { "added to \(albumName)" }
+
+    /// Under an album in "Add to album" that is shared with friend houses:
+    /// who it goes to (R8-IOS-BACKUP-B-2). Nil for an album that isn't.
+    public static func addToAlbumNote(_ album: PhotoAlbum) -> String? {
+        album.sharedWith.isEmpty ? nil : sharedWithLine(album.sharedWith)
+    }
     public static func removedLine(_ n: Int, _ albumName: String) -> String { "\(PhotosRules.count(n)) taken out of \(albumName)" }
 
     public static let deleteAlbumBody = "Only the album goes. The photos stay in Pictures and in their other albums."

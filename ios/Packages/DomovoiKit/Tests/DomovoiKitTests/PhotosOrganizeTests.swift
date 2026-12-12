@@ -334,6 +334,32 @@ final class PhotosOrganizeTests: XCTestCase {
         XCTAssertEqual([.home, .music], PhoneBar.decode(#"["Home","Faces","Music"]"#))
     }
 
+    func testOpenFullSizeFetchesNothingForAPictureOverTheLimitOrOfNoKnownSize() async {
+        let house = House()
+        house.on("GET /api/media/items/21/details",
+                 #"{"id":21,"kind":"image","size_bytes":83886080,"understanding":{"on":true},"albums":[]}"#)
+        house.on("GET /api/media/items/22/details",
+                 #"{"id":22,"kind":"image","understanding":{"on":true},"albums":[]}"#)
+        house.on("GET /api/media/items/23/details",
+                 #"{"id":23,"kind":"image","size_bytes":2048,"understanding":{"on":true},"albums":[]}"#)
+        let c = container(house)
+        var results: [Int64: Data?] = [:]
+        for id in [21, 22, 23] as [Int64] {
+            let item = PhotoItem(key: "i\(id)", id: id, libraryID: "l", path: "p\(id).jpg", name: "p\(id).jpg", video: false)
+            let details = PhotoDetailsModel(item: item, in: c)
+            details.start()
+            await settle("the details") { details.details != nil }
+            results[id] = await details.fullSize()
+            details.stop()
+        }
+        XCTAssertNil(results[21] ?? nil, "80 MB is over the limit")
+        XCTAssertNil(results[22] ?? nil, "no size said is not loaded into memory either")
+        XCTAssertNotNil(results[23] ?? nil, "a small picture still opens")
+        let raws = house.lines("GET /api/images/raw")
+        XCTAssertEqual(raws.count, 1, "only the small one was fetched: \(raws)")
+        XCTAssertTrue(raws.first?.contains("p23.jpg") == true)
+    }
+
     func testAVideosDetailsOfferNoHeartAndNoAlbum() async {
         let house = House()
         // Even from a house that still says yes, a video gets neither.
