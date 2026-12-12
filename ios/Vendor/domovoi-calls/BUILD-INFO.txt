@@ -1,4 +1,4 @@
-DomovoiCalls.xcframework (libdomovoi_calls.a) 1.0.0, built by native/domovoi-calls/build-ios.sh
+DomovoiCalls.xcframework (libdomovoi_calls.a) 1.0.1, built by native/domovoi-calls/build-ios.sh
 Xcode: Xcode 26.4 Build version 17E192
 clang: Apple clang version 21.0.0 (clang-2100.0.123.102)
 targets: arm64-apple-ios; arm64 and x86_64 Simulator (one universal Simulator library)

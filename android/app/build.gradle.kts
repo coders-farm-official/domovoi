@@ -615,7 +615,7 @@ tasks.withType<Test>().configureEach {
  * android/native/domovoi-calls/SHA256SUMS records for it, or the build stops.
  *
  * A normal build fetches the published release (domovoiCallsRelease,
- * domovoi-calls-1.0.0), so every build carries the library. Were
+ * domovoi-calls-1.0.1), so every build carries the library. Were
  * domovoiCallsRelease null (a new version not yet published), a build
  * without either property would package none: NativeCalls.available is then
  * false and away calling stays hidden.
@@ -753,7 +753,7 @@ abstract class DomovoiCallsLibsTask : DefaultTask() {
  *  library (native/domovoi-calls/README.md, "Releases"):
  *  "domovoi-calls-<version>", the one its SHA256SUMS records (null only
  *  while a new version isn't published yet). */
-val domovoiCallsRelease: String? = "domovoi-calls-1.0.0"
+val domovoiCallsRelease: String? = "domovoi-calls-1.0.1"
 val domovoiCallsUrl: String? = ((findProperty("domovoi.calls.url") as String?)?.trim()?.takeIf { it.isNotEmpty() }
     ?: domovoiCallsRelease?.let { "https://github.com/coders-farm-official/domovoi-models/releases/download/$it" })?.trimEnd('/')
 val domovoiCallsSource: File? = (findProperty("domovoi.calls.fromSource") as String?)?.trim()?.let { p ->
