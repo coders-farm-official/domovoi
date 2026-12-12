@@ -692,7 +692,25 @@ async def test_an_undone_move_takes_the_target_out_of_the_torrc_before_its_last_
     folder = tc.TorFolder(house.root / "friend-houses" / "tor")
     assert folder.authorized(1) == {"f2"} and folder.authorized(0) == {"f1", "f2"}
     house.friends[:] = [_on(_friend(1), 0), dataclasses.replace(mover, shard=0, moving_from=None)]
-    await svc.reconcile()
+    # The ORDER, not only the end state (Security's note): the torrc that no
+    # longer names shard 1 is written before shard 1's last key goes.
+    order: list[str] = []
+    real_write, real_deauth = tc.TorFolder.write_torrc, tc.TorFolder.deauthorize
+
+    def write_torrc(self, w):
+        order.append("torrc names 1" if 1 in tuple(w.shards) else "torrc without 1")
+        return real_write(self, w)
+
+    def deauthorize(self, friend_id, shard):
+        order.append(f"key {friend_id} off {shard}")
+        return real_deauth(self, friend_id, shard)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(tc.TorFolder, "write_torrc", write_torrc)
+        mp.setattr(tc.TorFolder, "deauthorize", deauthorize)
+        await svc.reconcile()
+    assert "key f2 off 1" in order and "torrc without 1" in order
+    assert order.index("torrc without 1") < order.index("key f2 off 1"), order
     assert "hs-main-1" not in (house.tor / "torrc").read_text()
     assert folder.authorized(1) == set() and folder.authorized(0) == {"f1", "f2"}
     assert svc.shard_onions() == {0: house.onions["hs-main"]}
