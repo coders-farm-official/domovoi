@@ -32511,6 +32511,46 @@
         }
       }
     },
+    "/api/docker-names/copy": {
+      "get": {
+        "tags": [
+          "docker-names"
+        ],
+        "summary": "Copy Status",
+        "description": "Whether this house is marked as a copy, where the other one was, and\nwhether it is still there (admin).",
+        "operationId": "copy_status_api_docker_names_copy_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/docker-names/copy/clear": {
+      "post": {
+        "tags": [
+          "docker-names"
+        ],
+        "summary": "Copy Clear",
+        "description": "\"This is the house now\" (admin): clear the copy mark so plugins can\ntake their existing servers back at their next start.",
+        "operationId": "copy_clear_api_docker_names_copy_clear_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/catalog": {
       "get": {
         "tags": [
