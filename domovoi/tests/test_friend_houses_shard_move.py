@@ -722,6 +722,46 @@ async def test_on_demand_checks_are_capped_in_flight_and_per_minute_whatever_the
     presence._CHECK_ONE_TIMES.clear()
 
 
+@requires_db
+async def test_one_device_cannot_take_the_whole_on_demand_budget(mover, monkeypatch) -> None:
+    """R8-SHARDMOVE-6: a caller gets 2 a minute and 1 in flight; another device's check still works."""
+    for n in range(1, 8):
+        await _put(mover, n, 0)
+    presence._CHECKED_ONE.clear()
+    presence._CHECK_ONE_TIMES.clear()
+    presence._CHECK_ONE_RUNNING["n"] = 0
+    presence._CALLER_TIMES.clear()
+    presence._CALLER_RUNNING.clear()
+    gate = asyncio.Event()
+    dialled: list[str] = []
+
+    async def dial(f, keys, hello, stale):
+        dialled.append(f.id)
+        await gate.wait()
+        return True
+
+    monkeypatch.setattr(presence, "_dial", dial)
+    # In flight: the hammering device gets one dial, its second request is the plain view.
+    first = asyncio.ensure_future(presence.check_one("f1", caller="10.0.0.5"))
+    await asyncio.sleep(0.2)
+    second = await presence.check_one("f2", caller="10.0.0.5")
+    assert second["checked"] is False and dialled == ["f1"]
+    # Another device is not starved: it dials while the first is still in flight.
+    other = asyncio.ensure_future(presence.check_one("f3", caller="10.0.0.6"))
+    await asyncio.sleep(0.2)
+    assert dialled == ["f1", "f3"]
+    gate.set()
+    assert (await first)["checked"] is True and (await other)["checked"] is True
+    # Per minute: the hammering device gets a second check, then no more; the other still can.
+    assert (await presence.check_one("f4", caller="10.0.0.5"))["checked"] is True
+    assert (await presence.check_one("f5", caller="10.0.0.5"))["checked"] is False
+    assert (await presence.check_one("f6", caller="10.0.0.6"))["checked"] is True
+    assert presence._CALLER_RUNNING == {}
+    presence._CHECKED_ONE.clear()
+    presence._CHECK_ONE_TIMES.clear()
+    presence._CALLER_TIMES.clear()
+
+
 # ─── not ready until Tor has the key: the old statement keeps going out ───
 
 

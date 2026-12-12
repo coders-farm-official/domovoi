@@ -208,6 +208,14 @@ CHECK_ONE_AT_ONCE = 2
 CHECK_ONE_PER_MINUTE = 6
 _CHECK_ONE_RUNNING = {"n": 0}
 _CHECK_ONE_TIMES: list[float] = []
+# ...and no one caller (a device, told apart by its source address, which the
+# web process forwards) may take the whole house-wide budget (R8-SHARDMOVE-6):
+# each gets at most this many a minute and this many in flight, under the caps
+# above.
+CHECK_ONE_PER_CALLER_PER_MINUTE = 2
+CHECK_ONE_PER_CALLER_AT_ONCE = 1
+_CALLER_TIMES: dict[str, list[float]] = {}
+_CALLER_RUNNING: dict[str, int] = {}
 
 
 async def _dial(f, keys, hello, stale: bool) -> bool:
@@ -279,12 +287,14 @@ async def check_all() -> int:
     return sum(1 for r in results if r is True)
 
 
-async def check_one(friend_id: str) -> dict[str, Any] | None:
+async def check_one(friend_id: str, caller: str | None = None) -> dict[str, Any] | None:
     """An on-demand check of one friend (opening their card): the same
     connect and ping as one step of :func:`check_all`, at most once per
     friend per :data:`CHECK_ONE_EVERY_SEC`; inside that, nothing is dialled
     and the current view is returned. ``{"online", "last_seen_at",
-    "checked"}``, or None for no such active friend."""
+    "checked"}``, or None for no such active friend. ``caller`` (the
+    device's source address) bounds one caller to its own share of the
+    house-wide budget; over it the current view comes back, unchecked."""
     async with _db() as s:
         f = await store.friend(s, friend_id)
         if f is None or f.state != "active":
@@ -301,6 +311,15 @@ async def check_one(friend_id: str) -> dict[str, Any] | None:
     _CHECK_ONE_TIMES[:] = [t for t in _CHECK_ONE_TIMES if now - t < 60]
     if _CHECK_ONE_RUNNING["n"] >= CHECK_ONE_AT_ONCE or len(_CHECK_ONE_TIMES) >= CHECK_ONE_PER_MINUTE:
         return {**view(f.last_seen_at), "checked": False}  # busy: the current view, nothing dialled
+    if caller is not None:
+        for c in [c for c, ts in _CALLER_TIMES.items() if not any(now - t < 60 for t in ts)]:
+            del _CALLER_TIMES[c]
+        mine = [t for t in _CALLER_TIMES.get(caller, []) if now - t < 60]
+        if (len(mine) >= CHECK_ONE_PER_CALLER_PER_MINUTE
+                or _CALLER_RUNNING.get(caller, 0) >= CHECK_ONE_PER_CALLER_AT_ONCE):
+            return {**view(f.last_seen_at), "checked": False}  # this caller's share is used
+        _CALLER_TIMES[caller] = [*mine, now]
+        _CALLER_RUNNING[caller] = _CALLER_RUNNING.get(caller, 0) + 1
     _CHECKED_ONE[friend_id] = now
     _CHECK_ONE_TIMES.append(now)
     _CHECK_ONE_RUNNING["n"] += 1
@@ -310,6 +329,12 @@ async def check_one(friend_id: str) -> dict[str, Any] | None:
         log.debug("Friend Houses: the on-demand check failed", exc_info=True)
     finally:
         _CHECK_ONE_RUNNING["n"] -= 1
+        if caller is not None:
+            left = _CALLER_RUNNING.get(caller, 1) - 1
+            if left > 0:
+                _CALLER_RUNNING[caller] = left
+            else:
+                _CALLER_RUNNING.pop(caller, None)
     async with _db() as s:
         f = await store.friend(s, friend_id)
     return {**view(f.last_seen_at if f else None), "checked": True}
