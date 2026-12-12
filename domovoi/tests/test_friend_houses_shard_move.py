@@ -1210,3 +1210,22 @@ async def test_9d_telling_a_ready_move_waits_for_the_delay(monkeypatch) -> None:
     assert events == []                                         # nothing yet
     await spawned.pop()
     assert events == [("slept", 600.0), ("told", "_tell_moved")]
+
+
+def test_fast_transfer_calls_follow_the_tell_delay_too(monkeypatch) -> None:
+    # Security's note on 9d: direct_service picked the shard by its own SQL
+    # and ignored the test-only tell delay; it now holds the old address the
+    # same way FriendRow.tell_shard does.
+    from domovoi.friend_houses import direct_service as ds
+
+    ready = dt.datetime.now(dt.timezone.utc)
+    row = ["f1", "n", b"h" * 32, b"s" * 32, b"o" * 32, 2, True, False, False, None, None,
+           None, None, None, None, None, 1, 0, ready]       # target 1, moving from 0, ready now
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 600.0)
+    assert ds._friend_info(row).shard == 0                  # held on the old address
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 0.0)
+    assert ds._friend_info(row).shard == 1
+    row[17] = None                                          # not moving: its own shard
+    monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 600.0)
+    assert ds._friend_info(row).shard == 1
+

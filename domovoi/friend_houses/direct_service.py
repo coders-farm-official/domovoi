@@ -172,7 +172,8 @@ class FriendInfo:
 _FRIEND_SQL = (
     "SELECT f.id, f.local_name, f.house_key, f.session_key, f.onion_key, f.peer_proto, f.apps_on, "
     "coalesce(d.enabled, FALSE), d.consent_at IS NOT NULL, d.peer_status, d.peer_status_at, "
-    "d.last_outcome, d.last_step, d.last_reason, d.last_kind, d.last_at, CASE WHEN f.moving_from IS NOT NULL AND f.move_ready_at IS NULL THEN f.moving_from ELSE f.shard END "
+    "d.last_outcome, d.last_step, d.last_reason, d.last_kind, d.last_at, CASE WHEN f.moving_from IS NOT NULL AND f.move_ready_at IS NULL THEN f.moving_from ELSE f.shard END, "
+    "f.moving_from, f.move_ready_at "
     "FROM friend_houses_friends f LEFT JOIN friend_houses_direct_friends d ON d.friend_id = f.id "
     "WHERE f.state = 'active'")
 
@@ -188,13 +189,17 @@ def _status_from_json(raw: Any) -> dw.Status | None:
 
 
 def _friend_info(r: Any) -> FriendInfo:
+    from domovoi.friend_houses import store
+
     return FriendInfo(
         id=str(r[0]), name=str(r[1]), house_key=bytes(r[2]), session_key=bytes(r[3]),
         onion_key=bytes(r[4]), peer_proto=r[5], apps_on=bool(r[6]), enabled=bool(r[7]),
         consent=bool(r[8]), peer_status=_status_from_json(r[9]), peer_status_at=r[10],
         last={"outcome": r[11], "step": r[12], "reason": r[13], "kind": r[14],
               "at": r[15].isoformat() if r[15] else None},
-        shard=int(r[16]),
+        # The address this house's own calls carry: as store.FriendRow.tell_shard
+        # (held on the old one during the test-only tell delay; Security note on 9d).
+        shard=int(r[17]) if r[17] is not None and store.tell_held(r[18]) else int(r[16]),
     )
 
 
