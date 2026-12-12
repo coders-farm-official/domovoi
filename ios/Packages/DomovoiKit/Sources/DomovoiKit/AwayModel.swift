@@ -593,7 +593,15 @@ public final class AwayModel {
     }
 
     /// "Set up again", after an unsigned "not enrolled" (R7F-IOS-ID-1): the
-    /// person's choice, so the kept keys go now and new ones are enrolled.
+    /// person's choice, and new keys are enrolled.
+    ///
+    /// **The kept keys are replaced only by an enrolment that was answered**
+    /// (``AwayKeyStore/keep(_:)`` replaces them and starts the pin over). They
+    /// used to be wiped first: a house just started answers the status
+    /// unsigned (so "may not be set up") and the enrolment 503 `starting`,
+    /// and the wipe then threw away keys and a pin the house still held
+    /// (R8-DAC2-1). Refused or not reached, nothing is lost and Set up again
+    /// is still there.
     public func setUpAgainHere() async {
         guard !busy else { return }
         let at = server()
@@ -601,8 +609,6 @@ public final class AwayModel {
         busy = true
         line = nil
         defer { busy = false }
-        keys.wipe(server: at)
-        keysMoved()
         _ = await enrol(at: at)
     }
 
