@@ -120,6 +120,11 @@ LIMITS = {
 PICTURE_BYTES_PER_HOUR = 20_000_000
 
 BYE_CODES = frozenset({"shutting_down", "away_off", "revoked", "idle", "replaced", "max_age"})
+#: After a start, how long a house that CAN speak DAC2 (its own check
+#: passed) but isn't ready yet is treated as "not ready yet" and not as
+#: "can't": it closes a classical hello from a phone that must not get one
+#: instead of answering it (R8-DAC2-1; the friends' side: HELLO2_WAIT_SEC).
+PQ_WAIT_SEC = 600.0
 #: A ring-only connection never lives longer than this, whatever the core
 #: says (the core's own limit is ``calls_ring_link_max_age_h``, 24 h, and
 #: waits for a live call to end).
@@ -204,6 +209,8 @@ class Phones:
     # keys) pinned to it.
     pq_house: bool = False
     pinned: frozenset[bytes] = frozenset()
+    # Core says the house is merely not ready for DAC2 yet (R8-DAC2-1).
+    pq_wait: bool = False
 
 
 def read_phones(path: Path) -> Phones:
@@ -221,7 +228,8 @@ def read_phones(path: Path) -> Phones:
         if not isinstance(raw_pins, list):
             raise ValueError("not a pin list")
         pinned = frozenset(bytes.fromhex(k) for k in raw_pins)
-        return Phones(doc.get("on") is True, by_key, doc.get("pq_house") is True, pinned)
+        return Phones(doc.get("on") is True, by_key, doc.get("pq_house") is True, pinned,
+                      doc.get("pq_wait") is True)
     except FileNotFoundError:
         return Phones()
     except (OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
@@ -321,6 +329,7 @@ class AwayState:
     emit: Callable[..., None] = emit
     # This listener's own ML-KEM start-up check (M2); set by main.
     pq_ok: bool = False
+    started: float = field(default_factory=time.monotonic)
     _phones: Phones = field(default_factory=Phones)
     _stamp: tuple[int, int, int] | None = None
     # Connection ids start at a random 48- to 63-bit number in each listener
@@ -488,7 +497,14 @@ class AwayState:
 
     async def _handshake(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Conn | None:
         preface = await reader.readexactly(len(wire.PREFACE))
-        house_pq = self.pq_ok and self.phones().pq_house
+        phones0 = self.phones()
+        house_pq = self.pq_ok and phones0.pq_house
+        # Can speak DAC2 but isn't ready yet (core says so, this listener's
+        # own check passed, within the first minutes): the two refusals of
+        # a classical hello below still apply, and it is a close, not a
+        # classical answer. A house that failed for good answers classically.
+        waiting = (not house_pq and self.pq_ok and phones0.pq_wait
+                   and time.monotonic() - self.started < PQ_WAIT_SEC)
         hybrid = preface == wire.PREFACE_PQ and house_pq
         if preface != wire.PREFACE and not hybrid:
             raise wire.ProtocolError("unknown preface")  # DAC2 on a classical house too
@@ -521,11 +537,14 @@ class AwayState:
                 raise wire.ProtocolError("bad encapsulation key") from exc
         else:
             hello = wire.parse_phone_hello(payload)
-            if house_pq and caller in phones.pinned:
+            if (house_pq or waiting) and caller in phones.pinned:
                 raise wire.ProtocolError("a phone pinned to DAC2 called with DAC1")
-            if house_pq and wire.speaks_dac2(hello):
+            if (house_pq or waiting) and wire.speaks_dac2(hello):
                 # An app that speaks DAC2 said DAC1: someone cut its DAC2
-                # call. Pin it, close before message 2 (H1).
+                # call. Pin it, close before message 2 (H1). While merely
+                # not ready, close without pinning: the phone dials again.
+                if waiting:
+                    raise wire.ProtocolError("a DAC2 app called with DAC1 while the house starts")
                 self.emit("away_pq_pin", device=device, noise=caller.hex(), how="version")
                 raise wire.ProtocolError("a DAC2 app called with DAC1")
         # A phone already holding its two connections replaces its own
