@@ -64,3 +64,12 @@ def test_release_runs_it_before_building() -> None:
     wf = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
     plan = wf[wf.index("\n  plan:"):wf.index("\n  build-app:")]
     assert "python3 scripts/release/check_dac2_floor.py" in plan
+
+
+def test_the_marker_files_exist_in_the_real_tree() -> None:
+    # The check holds an app to its floor only if its marker file exists:
+    # renaming or moving one must fail here, not turn the check off.
+    for app, (path, _pattern, marker) in chk.APPS.items():
+        assert (REPO / marker).is_file(), f"{app}: {marker} is gone; point APPS at the file that carries DAC2"
+        assert (REPO / path).is_file(), f"{app}: {path} is gone"
+
