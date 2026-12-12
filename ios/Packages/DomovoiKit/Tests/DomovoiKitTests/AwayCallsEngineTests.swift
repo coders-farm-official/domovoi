@@ -525,6 +525,49 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertFalse(third.wantsLink, "the signed status didn't say calls")
     }
 
+    // MARK: "Ring this phone when I'm away" (R8-IOS-CALLS-3)
+
+    /// OFF by default: nothing holds the away link up to wait for a ring.
+    /// On a link something else holds (the away chat), the phone still
+    /// listens, so the Call buttons and a ring work there.
+    func testRingWhenAwayIsOffByDefaultAndHoldsNoLink() async {
+        let m = model()
+        XCTAssertFalse(m.ringWhenAway)
+        XCTAssertTrue(m.offersRingWhenAway)
+        m.update(away: true, active: true)
+        XCTAssertFalse(m.wantsLink, "off: the Tor link is not held up for ringing")
+        await listening(m)
+        XCTAssertEqual(link.ops(), ["call.listen"], "a link the chat holds is still listened on")
+        XCTAssertTrue(m.canCall)
+    }
+
+    func testTurningRingWhenAwayOnHoldsTheLinkAndOffLetsGo() async {
+        let m = model()
+        m.update(away: true, active: true)
+        XCTAssertTrue(m.setRingWhenAway(true))
+        XCTAssertTrue(m.ringWhenAway)
+        XCTAssertTrue(m.wantsLink, "on: today's behaviour, the link is held")
+        XCTAssertTrue(memory.ringWhenAway(for: server), "remembered per server")
+        XCTAssertTrue(model().ringWhenAway, "and read back by the next launch")
+        XCTAssertTrue(m.setRingWhenAway(false))
+        XCTAssertFalse(m.wantsLink)
+        XCTAssertFalse(memory.ringWhenAway(for: server))
+    }
+
+    /// Where away calling can't work (the signed status didn't say calls, or
+    /// this build has no audio) the switch is neither offered nor turned on.
+    func testRingWhenAwayIsRefusedWhereCallingCannotWork() {
+        let noAudio = model(carriesAudio: false)
+        XCTAssertFalse(noAudio.offersRingWhenAway)
+        XCTAssertFalse(noAudio.setRingWhenAway(true))
+        XCTAssertFalse(noAudio.ringWhenAway)
+        memory.setCalls(0, for: server)
+        let noCalls = model()
+        XCTAssertFalse(noCalls.offersRingWhenAway)
+        XCTAssertFalse(noCalls.setRingWhenAway(true))
+        XCTAssertFalse(memory.ringWhenAway(for: server))
+    }
+
     /// The signed status is remembered only from a document this phone
     /// verified as its own.
     func testOnlyAVerifiedStatusIsRemembered() {

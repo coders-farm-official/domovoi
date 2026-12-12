@@ -85,7 +85,8 @@ public struct KidsRoomsMine: Equatable, Sendable {
                 asAdmin: asAdmin
             ))
         }
-        let limit = (object["limit_sec"] as? NSNumber)?.intValue ?? 1800
+        // Out of range or not a number: the usual half hour, never a crash.
+        let limit = HouseSeconds.whole(object["limit_sec"]) ?? 1800
         return KidsRoomsMine(rooms: rooms, reason: object["reason"] as? String,
                              limitSec: limit > 0 ? limit : 1800)
     }
@@ -214,6 +215,25 @@ public func kidsListenSocketURL(house: String, info: DropInPhoneInfo, roomID: St
     return url
 }
 
+/// A number of seconds the house sent, made safe before any arithmetic or
+/// `Date` math: whole, never negative, and capped at a day. A number that is
+/// not finite, or not a number (a Boolean included), is nil. Int.max, 1e30
+/// and the like land on the cap rather than trapping an `Int(_:)` or an
+/// addition downstream.
+public enum HouseSeconds {
+    /// A day: far above any real limit, far below anything that overflows.
+    public static let ceiling = 86_400
+
+    public static func whole(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        let d = n.doubleValue
+        guard d.isFinite else { return nil }
+        if d <= 0 { return 0 }
+        if d >= Double(ceiling) { return ceiling }
+        return Int(d.rounded(.down))
+    }
+}
+
 /// One text frame from the listen-in socket.
 public struct KidsListenFrame: Equatable, Sendable {
     public let type: String
@@ -251,8 +271,8 @@ public struct KidsListenFrame: Equatable, Sendable {
             reason: object["reason"] as? String,
             roomName: object["room_name"] as? String,
             chime: object["chime"] as? Bool,
-            limitSec: (object["limit_sec"] as? NSNumber)?.intValue,
-            secondsLeft: (object["seconds_left"] as? NSNumber)?.intValue
+            limitSec: HouseSeconds.whole(object["limit_sec"]).flatMap { $0 > 0 ? $0 : nil },
+            secondsLeft: HouseSeconds.whole(object["seconds_left"])
         )
     }
 }

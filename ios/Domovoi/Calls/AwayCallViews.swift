@@ -169,6 +169,7 @@ struct AwayCallsLifecycle: ViewModifier {
                 sync()
             }
             .onChange(of: calls.holdsLink) { _, _ in sync() }
+            .onChange(of: calls.ringWhenAway) { _, _ in sync() }
     }
 
     private func sync() {
