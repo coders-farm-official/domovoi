@@ -46,6 +46,8 @@ class FriendRow:
     moving_from: int | None = None
     # Tor has loaded the friend's key on ``shard`` (move_ready_at, V123).
     move_ready: bool = False
+    # This house has delivered the new address to the friend (move_acked_at, V123).
+    move_told: bool = False
 
     @property
     def address_shard(self) -> int:
@@ -57,16 +59,25 @@ class FriendRow:
             return self.moving_from
         return self.shard
 
+    @property
+    def known_shard(self) -> int:
+        """The address the friend itself knows: the one it is leaving while
+        it has not been told the new one (``move_acked_at`` empty), else its
+        own. A notice for it goes there (R8-SHARDMOVE-5)."""
+        if self.moving_from is not None and not self.move_told:
+            return self.moving_from
+        return self.shard
+
 
 _FRIEND_COLS = ("id, house_key, session_key, onion_key, reach_public, reach_private, "
                 "local_name, state, code, verified_at, added_at, alert, last_seen_at, close, shard, moving_from, "
-                "move_ready_at IS NOT NULL")
+                "move_ready_at IS NOT NULL, move_acked_at IS NOT NULL")
 
 
 def _friend(r: Any) -> FriendRow:
     return FriendRow(str(r[0]), bytes(r[1]), bytes(r[2]), bytes(r[3]), bytes(r[4]), _b(r[5]),
                      str(r[6]), str(r[7]), r[8], r[9], r[10], str(r[11]), r[12], bool(r[13]), int(r[14]),
-                     None if r[15] is None else int(r[15]), bool(r[16]))
+                     None if r[15] is None else int(r[15]), bool(r[16]), bool(r[17]))
 
 
 async def active_friends(s: AsyncSession) -> list[FriendRow]:

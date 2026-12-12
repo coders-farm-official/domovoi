@@ -582,9 +582,10 @@ async def test_blocking_a_friend_mid_move_frees_both_addresses_and_renews_both(m
 
 
 @requires_db
-async def test_removing_a_friend_mid_move_says_goodbye_with_the_new_address(mover, dials) -> None:
+async def test_removing_a_friend_mid_move_says_goodbye_with_the_new_address_once_it_was_told(mover, dials) -> None:
     keys = await _put(mover, 1, 0)
-    await _set("f1", shard=1, moving_from=0, peer_proto=2, peer_caps=[plugin_wire.FEATURE_UNFRIEND])
+    await _set("f1", shard=1, moving_from=0, peer_proto=2, peer_caps=[plugin_wire.FEATURE_UNFRIEND],
+               move_acked_at=dt.datetime.now(dt.timezone.utc))
     assert await goodbye.queue("f1") is True
     row = next(r for r in await goodbye._pending() if bytes(r["house_key"]) == keys.house_key)
     assert row["shard"] == 1
@@ -595,6 +596,27 @@ async def test_removing_a_friend_mid_move_says_goodbye_with_the_new_address(move
     peers, _ = await svc._inputs()
     bye = [p for p in peers if p.id.startswith("bye")]
     assert bye and all(p.outbound_only and p.moving_from is None and p.shard == 1 for p in bye)
+
+
+@requires_db
+async def test_removing_a_friend_ready_but_never_told_says_goodbye_on_the_address_it_knows(mover, dials) -> None:
+    """R8-SHARDMOVE-5: ready (Tor has the new key) but never told: the notice
+    and its 24-hour key go on the OLD address, not one the friend never knew."""
+    keys = await _put(mover, 1, 0)
+    await _set("f1", shard=1, moving_from=0, peer_proto=2, peer_caps=[plugin_wire.FEATURE_UNFRIEND])
+    async with fr._db() as s:
+        f = await store.friend(s, "f1")
+    assert f.move_ready and not f.move_told and f.address_shard == 1 and f.known_shard == 0
+    assert await goodbye.queue("f1") is True
+    row = next(r for r in await goodbye._pending() if bytes(r["house_key"]) == keys.house_key)
+    assert row["shard"] == 0
+    with pytest.raises(fc.Unreachable):
+        await goodbye._open(row)
+    assert [d.me for d in dials] == [ONIONS[0]]
+    assert await fr.drop_friend("f1")
+    peers, _ = await svc._inputs()
+    bye = [p for p in peers if p.id.startswith("bye")]
+    assert bye and all(p.outbound_only and p.shard == 0 for p in bye)
 
 
 @requires_db
