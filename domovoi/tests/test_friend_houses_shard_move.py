@@ -664,7 +664,11 @@ async def test_a_removed_friend_alone_on_its_shard_still_gets_its_notice_with_th
     monkeypatch.setitem(svc._STATE, "hellos2", {})
     # Only shard 0 runs now (shard 1 lost its last friend): the hellos are rebuilt.
     await svc.write_listener_files(onion={0: ONIONS[0]})
-    assert set(svc._STATE["hellos"]) == {0, 1} and svc._STATE["hellos"][1].statement.onion_key == ONIONS[1]
+    assert set(svc._STATE["hellos"]) == {0}                              # hello_for never answers for a shard that doesn't run
+    assert svc._STATE["dormant_hellos"][1].statement.onion_key == ONIONS[1]
+    assert await svc.hello_for({"shard": 1}) is None
+    assert svc.goodbye_hello_for({"shard": 1}).statement.onion_key == ONIONS[1]
+    assert svc.goodbye_hello_for({"shard": 0}).statement.onion_key == ONIONS[0]
     assert not (mover.tmp / "lf" / fl.hello_name(1)).exists()        # no socket answers there: no listener file
     row = next(r for r in await goodbye._pending() if bytes(r["house_key"]) == keys.house_key)
     with pytest.raises(fc.Unreachable):
@@ -673,12 +677,13 @@ async def test_a_removed_friend_alone_on_its_shard_still_gets_its_notice_with_th
     # The very last friend: no address runs at all, the notice is still called with its address.
     monkeypatch.setitem(svc._STATE, "hellos", {})
     await svc.write_listener_files(onion=None)
-    assert svc._STATE["hellos"][1].statement.onion_key == ONIONS[1]
+    assert svc._STATE["hellos"] == {} and await svc.hello_for({"shard": 1}) is None
+    assert svc.goodbye_hello_for({"shard": 1}).statement.onion_key == ONIONS[1]
     # Once it is delivered or given up, nothing is kept for it.
     async with fr._db() as s:
         await s.execute(text("DELETE FROM friend_houses_goodbyes"))
     await svc.write_listener_files(onion=None)
-    assert svc._STATE["hellos"] == {}
+    assert svc._STATE["hellos"] == {} and svc._STATE["dormant_hellos"] == {}
 
 
 # ─── R8-FHSCALE-3: the on-demand check is bounded house-wide ──────────────

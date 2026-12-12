@@ -296,7 +296,7 @@ async def _open(row: dict[str, Any]) -> Any:
     from domovoi.friend_houses import hybrid
 
     keys = fid.load()
-    hello = await _service().hello_for(row)  # the shard the removed friend was on
+    hello = _service().goodbye_hello_for(row)  # the shard the removed friend was on (may be dormant)
     if keys is None or hello is None:
         raise fc.Unreachable("no keys or address here yet")
     friend = _friend_of(row)
