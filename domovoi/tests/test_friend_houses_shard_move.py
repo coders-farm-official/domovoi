@@ -619,6 +619,25 @@ async def test_removing_a_friend_ready_but_never_told_says_goodbye_on_the_addres
     assert bye and all(p.outbound_only and p.shard == 0 for p in bye)
 
 
+async def test_a_block_mid_move_renews_every_running_address_the_friend_knew(monkeypatch) -> None:
+    """R8-SHARDMOVE-3: the target is a brand-new shard that doesn't run yet;
+    the address the friend knew (moving_from) still runs and must be renewed."""
+    asked: list[set] = []
+
+    async def reconcile():
+        asked.append(set(svc._STATE.get("new_address") or ()))
+        svc._STATE["onions"] = {0: b"\x09" * 32}   # the old address got its new onion
+
+    monkeypatch.setattr(svc, "reconcile", reconcile)
+    monkeypatch.setattr(svc, "tor_wanted", lambda: True)
+    monkeypatch.setitem(svc._STATE, "onions", {0: ONIONS[0]})
+    assert await svc.move_to_new_address(1, 0) is True    # target 1 is not running, 0 is
+    assert asked == [{0, 1}]
+    # Neither runs: nothing to renew.
+    monkeypatch.setitem(svc._STATE, "onions", {2: ONIONS[2]})
+    assert await svc.move_to_new_address(1, 0) is False and len(asked) == 1
+
+
 @requires_db
 async def test_a_restore_that_lost_a_shards_key_still_tells_a_moving_friend(mover) -> None:
     await _put(mover, 1, 0)
