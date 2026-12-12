@@ -159,7 +159,14 @@ async def step() -> int:
     (a move started or ended); a change schedules a reconcile."""
     changed = 0
     async with _db() as s:
-        changed += await _end_overdue(s)
+        ended = await _end_overdue(s)
+    changed += ended
+    if ended:
+        # Ended or undone moves are marked to be told their address again:
+        # told after the reconcile that rebuilds the statements, the way
+        # settle() does it (Security note on R8F-SHARDMOVE-2a).
+        _service().schedule_reconcile()
+        _service().tell_moved_soon()
     await settle()
     async with _db() as s:
         in_flight = int((await s.execute(text(
