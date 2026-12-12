@@ -16,13 +16,29 @@ ceiling (at 20, only about 112-128 fit), so the friends' onion must keep
 the default: a test pins that in ``tor_config.render_torrc``.
 """
 
+import os
+
 CLOSE_MAX = 8
 MAX_FRIENDS = 150
 # Friends per hidden address ("shard"; FRIEND-SHARDS design note). Counts the
 # active friends on a shard plus the requests and friend files that reserve
 # a place on it. A multiple of Tor's padding of 16 and far under the ~350 a
 # descriptor holds; a second address is made only when every one is full.
-SHARD_SIZE = 64
+SHARD_SIZE_DEFAULT = 64
+# For throwaway test houses only (the real-Tor sharding run): the
+# environment variable can LOWER the size, never raise it, so a test house
+# makes its second address after one or two friends. Anything else is
+# ignored.
+SHARD_SIZE_ENV = "DOMOVOI_FH_SHARD_SIZE_FOR_TESTS"
+
+
+def _shard_size(raw: str | None) -> int:
+    if raw is not None and raw.strip().isdigit() and 1 <= int(raw.strip()) <= SHARD_SIZE_DEFAULT:
+        return int(raw.strip())
+    return SHARD_SIZE_DEFAULT
+
+
+SHARD_SIZE = _shard_size(os.environ.get(SHARD_SIZE_ENV))
 
 CLOSE_FULL_WORDS = f"You can have up to {CLOSE_MAX} close friends. Remove one first."
 FRIENDS_FULL_WORDS = (f"This house has reached {MAX_FRIENDS} friends, the most Domovoi supports. "
