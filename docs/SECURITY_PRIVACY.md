@@ -4476,20 +4476,26 @@ at Tor's default introduction points, since more would lower the limit.
 **Several hidden addresses, 64 friends each.** To spread that limit, a house
 keeps its friends over several friends-only addresses of its own ("shards"),
 64 friends each, each with its own key and its own list of friends' keys. The
-first is the house's address from before, so no friend moves when a house
-updates; another is made only when every earlier one is full (and the 150 cap
-above stays, so a house reaches a second address only past 64 friends). A
-friend's key sits only on its own address, and a friend is only ever told its
-own address: no connection carries another address's signed statement. Nothing
+first is the house's address from before; another is made only when every
+earlier one is full (and the 150 cap above stays, so a house reaches a second
+address only past 64 friends). A friend's key sits on its own address (and,
+while it is being moved, on the one it is leaving too), and a friend is only
+ever told the address this house wants it on: no connection carries the
+signed statement of an address the friend is not meant to use, whichever
+address's socket it called on. Nothing
 on the wire changes, so friends on any earlier version see an ordinary
 address. Each address's key is in the whole-house backup; if one comes back
 missing after a restore, its friends are told the new address and the Friend
 Houses page says so. Admins can see the addresses, shut by default, under
 "Advanced" at the bottom of the page; nobody else is shown them. A house that
 has more friends on one address than it holds moves the extra ones, a few at a
-time and only on the house's own decision; the friend's key is on both
-addresses until it has called in on the new one, or for seven days after it
-was told, and then comes off the old one.
+time and only on the house's own decision. The friend is told the new
+address only two minutes after the reload that included its key (a time, not
+a check: the house knows the signal was delivered, not that Tor serves the
+key yet). Its key is on both addresses until it has called in on the new one,
+or for seven days after it was told, and then comes off the old one. A friend
+that was never told is put back on its old address after seven days, and is
+not picked again for seven days.
 
 **By voice.** "Any messages?" says how many are new and from which friend
 houses, never the text. "Read my messages" reads them aloud (five at a

@@ -235,8 +235,14 @@ friend running any earlier version sees an ordinary address.
   that friend's own shard's statement, never another's.
 - **The listener tells shards apart by socket.** Each shard is its own onion service with its own
   unix socket, so a call arriving on shard N's socket is from a friend whose key is authorized on
-  shard N, and is answered with shard N's statement. Noise IK authenticates the friend as before.
-- **Shard 0 is the house's existing address**, so no existing friend moves on upgrade. A new
+  shard N. It is answered with the statement of the address this house wants that friend on (its
+  own shard, which is N except while a move is under way or has just ended), whichever socket it
+  called on, so an address a friend is leaving or its key may still be loaded on is never handed
+  back. If that address's statement isn't available the call is refused, never answered with
+  another. Noise IK authenticates the friend as before.
+- **Shard 0 is the house's existing address.** A house that reached 1.6.0 with more friends than a
+  shard holds keeps them all there and moves the extra ones (next point); every other friend stays
+  where it is. A new
   shard is made only when every earlier one is full; a friend file reserves its place on a shard
   when it is made, and the friend made from it stays there. The friend's pairing, `CAPS` and every
   other frame are unchanged.
@@ -250,7 +256,12 @@ friend running any earlier version sees an ordinary address.
   shard's address is answered with the new statement too (the listener knows the caller's key
   before it answers), so it never hands the old address back. The friend stays authorized on both
   shards until it has called in on the new one (an inbound session on the new shard's socket), or,
-  if it never does, until seven days after the house first told it. To make a quiet friend call in,
+  if it never does, until seven days after the house first told it. A friend this house never
+  managed to tell (no call carrying the new statement worked) is not moved for ever: seven days after
+  the move began it is put back on its old address (it never learned the new one), and is not
+  picked again for another seven days, so a friend that is never reached cannot hold one of the
+  four places a house moves at once. When a move ends, the friend is marked to be told its address
+  again. To make a quiet friend call in,
   the house sends its `CAPS` in the call that delivers the new statement: a house that speaks plugin
   mail (1.5.0 and later) answers a `CAPS` by calling back. No frame or version changes.
 - **Backup.** Each shard's folder (its onion key and its clients) is in the whole-house backup. A
