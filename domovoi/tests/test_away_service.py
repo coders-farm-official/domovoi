@@ -271,6 +271,9 @@ async def test_the_web_asking_twice_queues_one_reconcile(monkeypatch) -> None:
 async def test_the_state_route_says_what_the_core_knows(monkeypatch) -> None:
     from domovoi.away import routes
 
+    # Not within the start-up wait (R8-DAC2-1): a young test process would
+    # otherwise say pq_pending (CI 49037144771).
+    monkeypatch.setattr(svc, "away_pq_pending", lambda: False)
     monkeypatch.setitem(svc._AWAY, "state", "ready")
     monkeypatch.setitem(svc._AWAY, "authorized", frozenset({_phone(1).file_id, _phone(2).file_id}))
     monkeypatch.setitem(svc._AWAY, "publishing", {_phone(2).file_id: (svc.time.monotonic() + 60, "")})

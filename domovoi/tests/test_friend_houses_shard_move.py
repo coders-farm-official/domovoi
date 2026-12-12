@@ -957,6 +957,10 @@ async def test_on_demand_checks_are_capped_in_flight_and_per_minute_whatever_the
     presence._CHECKED_ONE.clear()
     presence._CHECK_ONE_TIMES.clear()
     presence._CHECK_ONE_RUNNING["n"] = 0
+    # The per-caller shares too (R8-SHARDMOVE-6): another test in this
+    # worker may have left a caller's times (CI 49037144771).
+    presence._CALLER_TIMES.clear()
+    presence._CALLER_RUNNING.clear()
     gate = asyncio.Event()
     dialled: list[str] = []
 
