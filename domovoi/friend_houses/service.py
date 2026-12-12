@@ -85,7 +85,9 @@ _STATE: dict[str, Any] = {
     "onion": None,          # the lowest running shard's onion: "Tor serves this house"
     "onions": {},           # shard -> onion key, for every shard Tor runs
     "pairing": None,
-    "hellos": {},           # shard -> this house's hello (v1 statement) on that shard's onion
+    "hellos": {},           # shard -> this house's hello (v1 statement) on that shard's onion (running shards only)
+    "dormant_hellos": {},   # shard -> statement kept only for a pending removal notice (no socket answers there)
+    "dormant_hellos2": {},
     "hellos2": {},          # shard -> the DFH2 hello (v2 statement), while this house speaks DFH2
 }
 _LISTENER: dict[str, Any] = {"proc": None, "task": None, "stopping": False, "image": None,
@@ -1317,6 +1319,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
             if not onions:
                 await asyncio.to_thread(_clear_hello_files, folder, ())
                 _STATE["hellos"], _STATE["hellos2"] = {}, {}
+                _STATE["dormant_hellos"], _STATE["dormant_hellos2"] = {}, {}
             return
         now = int(time.time())
         epoch = await _current_epoch_locked()
@@ -1328,9 +1331,10 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         if not onions:
             await asyncio.to_thread(_clear_hello_files, folder, ())
             v2_ = pq_ready() and keys.mldsa_seed is not None
-            _STATE["hellos"] = {n: fs.Hello(keys.address_statement(o, now), epoch) for n, o in dormant.items()}
-            _STATE["hellos2"] = ({n: fs.Hello(keys.address_statement_v2(o, now), epoch) for n, o in dormant.items()}
-                                 if v2_ else {})
+            _STATE["hellos"], _STATE["hellos2"] = {}, {}
+            _STATE["dormant_hellos"] = {n: fs.Hello(keys.address_statement(o, now), epoch) for n, o in dormant.items()}
+            _STATE["dormant_hellos2"] = ({n: fs.Hello(keys.address_statement_v2(o, now), epoch)
+                                          for n, o in dormant.items()} if v2_ else {})
             return
         # One signed statement per shard: the same house key, session key and
         # flags, each with its own onion. The listener answers on shard N's
@@ -1350,10 +1354,11 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                 await asyncio.to_thread(tc._write_private, folder / fl.hello2_name(shard), hello2.to_bytes())
         await asyncio.to_thread(_clear_hello_files, folder, tuple(onions), v2)
         fs.HOUSE["pq"] = bool(hellos2)  # the running addresses only
-        for n, o in dormant.items():
-            hellos[n] = fs.Hello(keys.address_statement(o, now), epoch)
-            if v2:
-                hellos2[n] = fs.Hello(keys.address_statement_v2(o, now), epoch)
+        # The statements of shards that don't run live in their own map: only a
+        # pending removal notice reads them (R8-SHARDMOVE-4), never hello_for.
+        _STATE["dormant_hellos"] = {n: fs.Hello(keys.address_statement(o, now), epoch) for n, o in dormant.items()}
+        _STATE["dormant_hellos2"] = ({n: fs.Hello(keys.address_statement_v2(o, now), epoch)
+                                      for n, o in dormant.items()} if v2 else {})
         _STATE["hellos"], _STATE["hellos2"] = hellos, hellos2
 
 
@@ -1473,6 +1478,15 @@ async def hello_for(peer: Any) -> fs.Hello | None:
     return None if shard is None else (_STATE.get("hellos") or {}).get(shard)
 
 
+def goodbye_hello_for(row: dict) -> fs.Hello | None:
+    """The hello for a removal notice (goodbye.py), called on ``row["shard"]``:
+    the address of a running shard, or, when its last friend left and the
+    shard no longer runs, the statement kept just for the notice. Only the
+    notice reads the dormant map; no friend is ever answered from it."""
+    shard = int(row["shard"])
+    return (_STATE.get("hellos") or {}).get(shard) or (_STATE.get("dormant_hellos") or {}).get(shard)
+
+
 async def hello_pq_for(peer: Any) -> fs.Hello | None:
     """``peer``'s shard's DFH2 hello (a v2 statement), or None while this
     house doesn't speak DFH2 or that shard has no onion."""
@@ -1488,9 +1502,11 @@ async def hello_pq_matching(hello: fs.Hello) -> fs.Hello | None:
     the same address."""
     if not pq_ready():
         return None
-    for shard, h in (_STATE.get("hellos") or {}).items():
-        if h.statement.onion_key == hello.statement.onion_key:
-            return (_STATE.get("hellos2") or {}).get(shard)
+    for hs, hs2 in ((_STATE.get("hellos"), _STATE.get("hellos2")),
+                    (_STATE.get("dormant_hellos"), _STATE.get("dormant_hellos2"))):
+        for shard, h in (hs or {}).items():
+            if h.statement.onion_key == hello.statement.onion_key:
+                return (hs2 or {}).get(shard)
     return None
 
 
