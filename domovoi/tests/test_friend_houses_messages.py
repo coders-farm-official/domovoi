@@ -244,7 +244,9 @@ async def house(tmp_path, monkeypatch, db_session):
     def spawn(coro, name):
         spawned.append(coro)
 
-    fake = SimpleNamespace(spawn=spawn, hello_for=hello_for, socks_path=lambda: tmp_path / "socks")
+    fake = SimpleNamespace(spawn=spawn, hello_for=hello_for, socks_path=lambda: tmp_path / "socks",
+                           goodbye_hello_for=lambda row: fs.Hello(
+                               us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8))
     monkeypatch.setattr(fm, "_service", lambda: fake)
 
     class _Speech:

@@ -5291,13 +5291,14 @@ async def admin_friend_houses_close(friend_id: str, body: _FhCloseBody) -> dict[
 
 
 @app.post("/v1/admin/friend-houses/friends/{friend_id}/check", dependencies=_FH_HOUSEHOLD)
-async def admin_friend_houses_check(friend_id: str) -> dict[str, Any]:
+async def admin_friend_houses_check(friend_id: str, request: Request) -> dict[str, Any]:
     """Is this friend's house on right now? One connect and ping, at most
     once per friend per 10 minutes (inside that, the answer is what is
     already known and ``checked`` is false)."""
     from domovoi.friend_houses import presence
 
-    out = await presence.check_one(friend_id)
+    # Each device gets its own share of the house-wide budget (R8-SHARDMOVE-6).
+    out = await presence.check_one(friend_id, caller=admin_auth_mod.request_source(request))
     if out is None:
         raise HTTPException(status_code=404, detail="No such friend house.")
     return out

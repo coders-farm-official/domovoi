@@ -148,7 +148,9 @@ lands.
   see SECURITY_PRIVACY, Friend Houses. A house that updates with more
   than 64 friends on its first address moves the extra ones to other
   addresses a few at a time, each as an ordinary address change; a friend
-  keeps working on the old address until it has used the new one.
+  keeps working on the old address until it has used the new one, or for
+  seven days after it was told. A friend that was never reached in seven days
+  is put back on its old address and tried again later.
 * **Plugins and friends who aren't close friends (SDK 1.28):** a plugin
   still sees every friend with its "Apps with this friend" on: a friend
   that isn't a close friend keeps `has_plugin` from the last time its house
