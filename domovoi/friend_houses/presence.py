@@ -123,6 +123,32 @@ async def _caps_to_carry(friend_id: str) -> tuple[tuple[str, ...], bytes] | None
     return slugs, plugin_wire.encode_caps(slugs)
 
 
+async def _caps_for_nudge(friend_id: str) -> tuple[tuple[str, ...], bytes] | None:
+    """This house's CAPS for a friend being moved to another address, or
+    None. The friend answers a CAPS by calling this house back (its own
+    inbound connection to the address it now has) when its own CAPS last
+    went out more than 10 minutes ago (plugin_mail.on_caps), whether or not
+    apps are on: that call arriving on the new address's socket finishes
+    the move. Only for a friend known to speak plugin mail (``peer_proto``
+    2+, 1.5.0 and later); an older one never answers, and the move's time
+    bound (shard_move.MOVE_DROP_AFTER_SEC) ends it instead."""
+    from domovoi.friend_houses import plugin_mail, plugin_wire
+
+    try:
+        async with _db() as s:
+            friend = await plugin_mail.friend_row(s, friend_id=friend_id)
+            if friend is None or (friend["peer_proto"] or 0) < 2:
+                return None
+            slugs = tuple(await plugin_mail.caps_slugs(s, friend))
+    except Exception:  # noqa: BLE001 — the nudge is a courtesy
+        return None
+    return slugs, plugin_wire.encode_caps(slugs)
+
+
+#: friend id -> when this house last nudged it to call back (monotonic).
+NUDGED: dict[str, float] = {}
+
+
 async def _caps_carried(friend_id: str, slugs: tuple[str, ...]) -> None:
     """The PING after the CAPS was answered: clear ``caps_needed`` when that
     is still what this house wants to say."""
@@ -169,6 +195,13 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
     except (fc.Unreachable, fs.SessionRefused):
         return False
     caps = await _caps_to_carry(f.id)
+    if caps is None and f.moving_from is not None:
+        # A friend being moved to another address: this call carries the new
+        # address's statement; our CAPS in the same session makes it call
+        # back on that address (see _caps_for_nudge).
+        caps = await _caps_for_nudge(f.id)
+        if caps is not None:
+            NUDGED[f.id] = time.monotonic()
     try:
         if caps is not None:
             # A carrier of this house's CAPS (§6.8): only to a friend
@@ -183,11 +216,8 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
     if caps is not None:
         await _caps_carried(f.id, caps[0])
     await saw(f.house_key, sess.peer.statement)
-    if stale:
-        async with _db() as s:
-            await s.execute(text(
-                "UPDATE friend_houses_friends SET announce_needed = FALSE WHERE house_key = :h"),
-                {"h": f.house_key})
+    async with _db() as s:  # it now has this house's address on the shard it was called on
+        await store.announced(s, f.house_key, f.shard, clear=stale)
     return True
 
 

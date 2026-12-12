@@ -403,6 +403,9 @@ class _Peer:
     leaving_until: float = 0.0   # unix seconds: the listener refuses it after (24 h wait)
     # Which of this house's hidden addresses holds the peer's key (V120).
     shard: int = 0
+    # The address a friend is being moved off (V123): its key is on that
+    # address too until it has called in on ``shard``.
+    moving_from: int | None = None
 
 
 async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
@@ -415,7 +418,8 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
         asked = await store.requests(s, direction="out", states=("unsent", "sent"))
         invites = await store.open_invites(s)
     peers = [_Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key,
-                   f.house_key, False, shard=f.shard) for f in friends]
+                   f.house_key, False, shard=f.shard,
+                   moving_from=f.moving_from) for f in friends]
     peers += [_Peer(r["id"], r["reach_public"], None, None, r["session_key"], r["house_key"], True,
                     shard=r["shard"])
               for r in asked if r["reach_public"] is not None]
@@ -551,7 +555,8 @@ async def _reconcile() -> None:
     n_friends = sum(1 for p in peers if not p.outbound_only)
     # One onion per shard that holds a friend's key (an empty shard isn't
     # named in the torrc: it would be open, S1; its folder and key stay).
-    active_shards = tuple(sorted({p.shard for p in peers if not p.outbound_only}))
+    # A friend being moved is on two (V123): both are served until it is done.
+    active_shards = _shards_in_use(peers)
     w = tc.wanted(enabled=enabled, internet_policy=policy, friends=n_friends,
                   open_invites=len(invites), away_on=away_on, away_phones=len(phones),
                   outbound_only=len(peers) - n_friends, shards=active_shards)
@@ -626,10 +631,10 @@ async def _reconcile() -> None:
     # the blocked friend's shard so Tor makes a new one, restart rather than
     # reload, and come online again so every friend on it is told the new
     # address. The other shards keep theirs.
-    moving = _STATE.pop("new_address", None)
-    new_address = moving is not None and moving in w.shards
-    if moving is not None:
-        folder.forget_onion(tc.shard_dir(int(moving)))
+    moving = _STATE.pop("new_address", None) or set()
+    new_address = any(m in w.shards for m in moving)
+    for m in moving:
+        folder.forget_onion(tc.shard_dir(int(m)))
     if new_address:
         _STATE["was_on"] = False
         if action == "reload":
@@ -757,11 +762,11 @@ async def _reconcile() -> None:
     onion = onions[min(onions)] if onions else None
     _STATE["onions"] = onions
     _STATE["onion"] = onion
-    if onions or moving is not None:
+    if onions or moving:
         try:
             from domovoi.friend_houses import friending
 
-            await friending.note_shard_onions(onions, moved=int(moving) if moving is not None else None)
+            await friending.note_shard_onions(onions, moved=(next(iter(moving)) if len(moving) == 1 else sorted(moving)) if moving else None)
         except Exception:  # noqa: BLE001 — the notice is best-effort; the next reconcile looks again
             log.exception("Friend Houses: comparing the hidden addresses with the ones remembered failed")
     _STATE["pairing"] = await _wait_for_onion(folder, "hs-pairing") if w.pairing_onion else None
@@ -801,15 +806,16 @@ def _restart_why(before: tc.Wanted | None, w: tc.Wanted, new_address: bool) -> s
     return "an onion added or changed"
 
 
-async def move_to_new_address(shard: int) -> bool:
-    """Give one of this house's addresses (the blocked friend's ``shard``)
-    a new onion (after a block); the others keep theirs. False when the
-    private connection isn't running that onion right now; the friends on
-    it marked announce_needed are told on its next start either way."""
+async def move_to_new_address(shard: int, *also: int) -> bool:
+    """Give one of this house's addresses (the blocked friend's ``shard``,
+    and ``also`` the one it was being moved off) a new onion (after a
+    block); the others keep theirs. False when the private connection isn't
+    running that onion right now; the friends on it marked announce_needed
+    are told on its next start either way."""
     old = (_STATE.get("onions") or {}).get(shard)
     if not tor_wanted() or old is None:
         return False
-    _STATE["new_address"] = int(shard)
+    _STATE["new_address"] = {int(shard), *map(int, also)}
     await reconcile()
     return (_STATE.get("onions") or {}).get(shard) not in (None, old)
 
@@ -860,6 +866,13 @@ def _why_stopped(policy: str, friends: int) -> str:
     return "Stopped."
 
 
+def _shards_in_use(peers: list[_Peer]) -> tuple[int, ...]:
+    """The shards Tor must serve: each one a friend's key is on (a friend
+    being moved is on its old shard too, until it has called in on the new)."""
+    return tuple(sorted({n for p in peers if not p.outbound_only
+                         for n in (p.shard, p.moving_from) if n is not None}))
+
+
 def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer], *, remove: bool = True) -> None:
     """Make Tor's key folders say exactly what the friend list says: each
     friend's key in the folder of its own shard and no other. ``remove``
@@ -869,6 +882,8 @@ def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer], *, remove: bool = 
     wanted_by_shard: dict[int, set[str]] = {}
     for p in members:
         wanted_by_shard.setdefault(p.shard, set()).add(p.id)
+        if p.moving_from is not None:  # being moved: its key is on the old address too
+            wanted_by_shard.setdefault(p.moving_from, set()).add(p.id)
     held_ids = {p.id for p in peers if p.reach_private is not None and p.onion_key is not None}
     if remove:
         for shard, ids in folder.authorized_by_shard().items():
@@ -879,6 +894,8 @@ def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer], *, remove: bool = 
     for p in peers:
         if not p.outbound_only:
             folder.authorize(p.id, p.reach_public, p.shard)
+            if p.moving_from is not None:
+                folder.authorize(p.id, p.reach_public, p.moving_from)
         if p.id in held_ids:
             assert p.reach_private is not None and p.onion_key is not None
             folder.hold_key_for(p.id, p.onion_key, p.reach_private)
@@ -1143,6 +1160,11 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None,
     for p in sorted((p for p in peers if not p.outbound_only), key=lambda p: not p.pending):  # pending first
         entry: dict[str, Any] = {"house": p.house_key.hex(), "pending": p.pending,
                                  "apps": [] if p.pending or p.leaving else sorted(set(p.apps))}
+        if p.moving_from is not None and not p.pending and not p.leaving:
+            # Being moved: the listener answers this friend with this
+            # address's statement even on the old address's socket (a call
+            # there must never hand the old statement back).
+            entry["shard"] = p.shard
         f = pins.get(p.session_key) if not p.pending else None
         if p.leaving:
             # Removed, its notice waiting for its word: CAPS and PING only,
@@ -1208,7 +1230,7 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
                 pins, pins_unreadable = {}, True
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
-                       p.leaving, p.leaving_pins, p.leaving_until, p.shard)
+                       p.leaving, p.leaving_pins, p.leaving_until, p.shard, p.moving_from)
                  for p in peers]
         # The writes fsync each file, which can take seconds on a busy
         # disk: off the event loop, so the core keeps answering meanwhile
@@ -1579,6 +1601,9 @@ def handle_event(event: dict) -> None:
         direct_service.on_event(event)
         return
     if kind == "connected":
+        from domovoi.friend_houses import shard_move
+
+        _event(shard_move.on_connected(event), "friend-houses-shard-move")
         try:
             house_key, epoch = bytes.fromhex(str(event.get("house", ""))), \
                 bytes.fromhex(str(event.get("epoch", "")))
@@ -1937,6 +1962,12 @@ async def _retry_loop() -> None:
         # still waiting for this house's new address (after a block).
         await _after_reconcile(presence.check_all)
         await _after_reconcile(friending.announce_held)
+        # Friends being moved to another hidden address (shard_move.py): a
+        # few more start, the quiet ones are nudged to call in, and a move
+        # past its time bound ends. Never part of start-up.
+        from domovoi.friend_houses import shard_move
+
+        await _after_reconcile(shard_move.step)
 
 
 #: Shares are looked at every this many shared-list passes (30 s).
