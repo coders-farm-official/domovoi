@@ -541,7 +541,8 @@ def _read_friends(path: Path) -> dict[bytes, Peer]:
 
 
 def _read_shard(entry: dict) -> int | None:
-    """A friend entry's ``shard`` (set only while it is being moved), or None.
+    """A friend entry's ``shard`` (the address this house answers it with,
+    whichever socket it called on), or None.
     Anything else reads as none: the friend is then answered with the
     statement of the socket it called on, as any friend is."""
     raw = entry.get("shard")
@@ -645,10 +646,11 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
         hello2 = state.hello2(shard)
 
         def answer_for(friend: fs.Friend) -> tuple[fs.Hello, fs.Hello | None] | None:
-            """A friend being moved is answered with its NEW address's
-            statement whichever socket it called on (a call on the old one
-            must not undo the move). No file for that address yet: refuse
-            (the caller tries again), never the old statement."""
+            """A friend is answered with the statement of the address this
+            house wants it on, whichever socket it called on (so a call on
+            an address its key is still loaded on, or one being left, never
+            hands that address back). No file for that address: refuse (the
+            caller tries again), never another address."""
             if peer is None or peer.shard is None or peer.shard == shard:
                 return None
             target, target2 = state.hello(peer.shard), state.hello2(peer.shard)
