@@ -115,6 +115,9 @@ data class FhFriend(
     val online: Boolean? = null,
     /** When their house was last heard from; null: not reached yet. */
     @SerialName("last_seen_at") val lastSeenAt: String? = null,
+    /** A close friend: Domovoi keeps an eye on whether their house is on.
+     *  False from a house that has no close friends at all. */
+    val close: Boolean = false,
 )
 
 @Serializable
@@ -124,6 +127,15 @@ data class FhFriends(
      *  null; absent on an older server. Kept raw and read by
      *  [fhQuietHours]: a malformed value must never fail the friends read. */
     @SerialName("quiet_hours") val quietHours: JsonElement? = null,
+    /** The most close friends (8 today). Null: an older house, which has no
+     *  close friends: no toggle and no groups. Never hard-coded here. */
+    @SerialName("close_max") val closeMax: Int? = null,
+    /** Friends, requests sent and friend files out, counted against [friendMax]. */
+    @SerialName("friend_count") val friendCount: Int? = null,
+    /** The most friends a house can have (150 today). */
+    @SerialName("friend_max") val friendMax: Int? = null,
+    /** Show the one-time note about the close friends picked on upgrade. */
+    @SerialName("close_note") val closeNote: Boolean = false,
 )
 
 /** Quiet hours in force now, in the house's time: [rooms] is `all` or
@@ -287,6 +299,15 @@ object FhPaths {
     /** DELETE removes the friend. */
     fun friend(id: String): String = "$FRIENDS/${id(id)}"
 
+    /** PUT `{close: bool}` (admin). */
+    fun closeFriend(id: String): String = "${friend(id)}/close"
+
+    /** POST (household): one on-demand "is this house on?". */
+    fun checkFriend(id: String): String = "${friend(id)}/check"
+
+    /** POST (admin): clear the one-time close-friends note. */
+    const val CLOSE_NOTE_DISMISS = "$STATUS/close-note/dismiss"
+
     fun blockFriend(id: String): String = "${friend(id)}/block"
 
     /** DELETE unblocks the house. */
@@ -366,6 +387,18 @@ class FriendHousesAdminApi(private val api: ApiClient) {
         api.delete(FhPaths.blocked(house), null, headers, onlyTo = onlyTo)
     }
 
+    /** Make a friend a close friend or not; the server's answer (`close`).
+     *  A 409 carries the sentence to show ([fhProblem]). */
+    suspend fun setClose(friendId: String, close: Boolean, headers: Map<String, String>, onlyTo: String): Boolean {
+        val r = api.put(FhPaths.closeFriend(friendId), buildJsonObject { put("close", close) }, headers, onlyTo = onlyTo) as? JsonObject
+        return (r?.get("close") as? JsonPrimitive)?.content?.let { it == "true" } ?: close
+    }
+
+    /** "Got it": the one-time close-friends note is not shown again. */
+    suspend fun dismissCloseNote(headers: Map<String, String>, onlyTo: String) {
+        api.post(FhPaths.CLOSE_NOTE_DISMISS, buildJsonObject { }, headers, onlyTo = onlyTo)
+    }
+
     /** A conversation as the server's file, as it sent it (Save a copy). */
     suspend fun conversationFile(house: String, headers: Map<String, String>, onlyTo: String): String =
         api.raw("GET", FhPaths.conversationFile(house), headers = headers, onlyTo = onlyTo)
@@ -437,7 +470,8 @@ fun fhStatusLine(status: FhStatus): String? = when (status.status) {
 fun fhProblem(action: String, e: Throwable): String {
     if (e is ApiException) {
         if (e.status == 403) return FH_ADMIN_ONLY
-        if (e.status == 400 || e.status == 404) detailOf(e.body)?.let { return it }
+        // 409: a limit (8 close friends, 150 friends), in the server's own sentence.
+        if (e.status == 400 || e.status == 404 || e.status == 409) detailOf(e.body)?.let { return it }
         // core-0090: never the status.
         return "$action failed. Try again."
     }
@@ -457,6 +491,19 @@ fun fhLength(text: String): Int = text.codePointCount(0, text.length)
 /** Whether [text] may be sent: something besides spaces, at most
  *  [FH_MESSAGE_MAX] characters. */
 fun fhSendable(text: String): Boolean = text.isNotBlank() && fhLength(text) <= FH_MESSAGE_MAX
+
+/** What an on-demand check of one friend's house says. [checked] is false
+ *  when the house was dialled in the last 10 minutes: this is then the
+ *  current view, with no new dial. */
+@Serializable
+data class FhCheckResult(
+    val online: Boolean = false,
+    @SerialName("last_seen_at") val lastSeenAt: String? = null,
+    val checked: Boolean = false,
+)
+
+/** A check can take minutes (a Tor connect); the dashboard waits 240 s. */
+const val FH_CHECK_TIMEOUT_MS = 250_000L
 
 /** The household routes, over the app's one client. */
 class FriendHousesApi(private val api: ApiClient) {
@@ -480,6 +527,14 @@ class FriendHousesApi(private val api: ApiClient) {
     /** The friends payload whole: the friends and the house's quiet hours
      *  ([fhQuietHours]). */
     suspend fun roster(): FhFriends = decode(FhPaths.FRIENDS, FhFriends.serializer())
+
+    /** Look at one friend's house now (household). Slow: up to minutes. The
+     *  caller keeps its screen usable and cancels this when it goes away. */
+    suspend fun check(friendId: String): FhCheckResult {
+        require(FhPaths.isFriendId(friendId)) { "not a friend id" }
+        val r = api.post(FhPaths.checkFriend(friendId), buildJsonObject { }, callTimeoutMs = FH_CHECK_TIMEOUT_MS, readTimeoutMs = FH_CHECK_TIMEOUT_MS)
+        return DomovoiJson.decodeFromJsonElement(FhCheckResult.serializer(), r)
+    }
 
     suspend fun inbox(): FhInbox = decode(FhPaths.CONVERSATIONS, FhInbox.serializer())
 
