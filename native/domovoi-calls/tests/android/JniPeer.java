@@ -37,6 +37,9 @@ public class JniPeer {
     check(NativeCalls.nativeOpusDecodeFec(codec, pkt, n0, out) == 0 && NativeCalls.nativeOpusConceal(codec, out) == 0, "fec/plc");
     check(NativeCalls.nativeOpusDecode(codec, pkt, 0, out) == NativeCalls.ERR_CODEC, "empty packet refused");
     check(NativeCalls.nativeLinkSend(link, pkt, 0, 10) == NativeCalls.ERR_STATE, "send before connect");
+    check(NativeCalls.nativeLinkSend(link, pkt, Integer.MAX_VALUE, Integer.MAX_VALUE) == NativeCalls.ERR_INVALID
+        && NativeCalls.nativeLinkSend(link, pkt, Integer.MAX_VALUE, 1) == NativeCalls.ERR_INVALID
+        && NativeCalls.nativeLinkSend(link, pkt, 0x7fffff00, 0x200) == NativeCalls.ERR_INVALID, "send: off + len can't overflow");
     check(NativeCalls.nativeLinkRecv(link, new byte[1024], 0) == NativeCalls.ERR_TIMEOUT, "recv timeout");
     String[] own = NativeCalls.nativeLinkLocalAddresses(link);
     System.out.println("{\"pub\":\"" + hex(pub) + "\",\"token\":\"" + hex(token) + "\",\"port\":" + NativeCalls.nativeLinkPort(link)
