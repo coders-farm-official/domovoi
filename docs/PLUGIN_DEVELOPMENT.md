@@ -3008,6 +3008,12 @@ async def _names() -> None:
   original's. This holds for good, for a plugin installed later too. The
   core can't know a data folder copied by hand from a house older than
   1.6.0 is a copy: there, your own judgement is the only test.
+  **Make no mark of your own in Docker (a claim volume, a label) before
+  `adopt_legacy` has answered**, or undo it when the answer is False: a
+  mark the copy leaves on the original's objects locks the original out.
+  `ctx.legacy_adoptable()` answers beforehand, read-only: False in such a
+  copy, True otherwise, None while the identity isn't known (on a core
+  before 1.6.0 it doesn't exist: `getattr(ctx, "legacy_adoptable", None)`).
 * `ours=False` (nothing there: a fresh install; or what's there isn't this
   house's): `ctx.docker_name` suffixes them. Call it on a fresh install
   too, so the guard knows your declared containers carry the suffix.

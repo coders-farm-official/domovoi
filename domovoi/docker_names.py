@@ -316,6 +316,14 @@ def adopted_bases(owner: str | None = None) -> frozenset[str]:
     )
 
 
+def adoptable() -> bool:
+    """Whether a plugin may adopt a bare name in this house at all: False in
+    a house the core proved to be a copy of another on this machine
+    (:func:`decide` declines there). Read-only, for a plugin to ask before
+    it makes any mark of its own in Docker."""
+    return not _STATE.found_copy
+
+
 def decision(owner: str, group: str) -> bool | None:
     """True adopted, False declined, None not decided yet (or unknown)."""
     d = _STATE.decisions.get((owner, group))
