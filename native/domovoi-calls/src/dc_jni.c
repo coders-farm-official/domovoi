@@ -230,7 +230,7 @@ FN(jstring, nativeLinkResultStep)(JNIEnv *env, jclass cls, jlong link) {
 
 FN(jint, nativeLinkSend)(JNIEnv *env, jclass cls, jlong link, jbyteArray msg, jint off, jint len) {
   uint8_t b[DC_MESSAGE_MAX];
-  if (!link || !msg || off < 0 || len < 1 || len > DC_MESSAGE_MAX || off + len > (*env)->GetArrayLength(env, msg))
+  if (!link || !msg || len > DC_MESSAGE_MAX || !dc_region_ok((*env)->GetArrayLength(env, msg), off, len))
     return DC_ERR_INVALID;
   (*env)->GetByteArrayRegion(env, msg, off, len, (jbyte *) b);
   return dc_link_send(L(link), b, (size_t) len);

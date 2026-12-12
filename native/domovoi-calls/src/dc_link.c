@@ -452,6 +452,46 @@ static void on_probe(dc_link *l, int family, const uint8_t *buf, size_t len, con
 
 /* ── STUN (stun.js) ───────────────────────────────────────────────────── */
 
+/* A STUN server the house names must be a public, globally routable
+ * address once resolved (R8-IOS-CALLS-1): a name that resolves to a home
+ * network's address (private, loopback, link-local, CGNAT, ULA, documentation,
+ * multicast, reserved, v4-mapped...) is refused, so the phone never sends
+ * from the call's socket into the home network or to the phone's own host.
+ * One check for both apps (it runs here, after the lookup). IPv6 is allowed
+ * only from the global unicast block 2000::/3 less the ranges that aren't
+ * public. Internal: declared in dc_internal.h, for the tests. */
+bool dc_stun_address_public(const struct sockaddr *a) {
+  if (!a) return false;
+  if (a->sa_family == AF_INET) {
+    uint32_t ip = ntohl(((const struct sockaddr_in *) a)->sin_addr.s_addr);
+    uint8_t b0 = (uint8_t) (ip >> 24), b1 = (uint8_t) (ip >> 16), b2 = (uint8_t) (ip >> 8);
+    if (b0 == 0 || b0 == 10 || b0 == 127) return false;             /* this, private, loopback */
+    if (b0 >= 224) return false;                                    /* multicast, reserved, broadcast */
+    if (b0 == 100 && (b1 & 0xc0) == 64) return false;               /* 100.64/10 CGNAT */
+    if (b0 == 169 && b1 == 254) return false;                       /* link-local */
+    if (b0 == 172 && (b1 & 0xf0) == 16) return false;               /* 172.16/12 */
+    if (b0 == 192 && b1 == 168) return false;                       /* 192.168/16 */
+    if (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) return false; /* 192.0.0/24, 192.0.2/24 */
+    if (b0 == 192 && b1 == 88 && b2 == 99) return false;            /* 6to4 relay */
+    if (b0 == 198 && (b1 & 0xfe) == 18) return false;               /* 198.18/15 benchmarking */
+    if (b0 == 198 && b1 == 51 && b2 == 100) return false;           /* documentation */
+    if (b0 == 203 && b1 == 0 && b2 == 113) return false;            /* documentation */
+    return true;
+  }
+  if (a->sa_family == AF_INET6) {
+    const uint8_t *r = ((const struct sockaddr_in6 *) a)->sin6_addr.s6_addr;
+    /* only 2000::/3: never ::, ::1, ::ffff:v4, 64:ff9b::, fc00::/7, fe80::/10, ff00::/8 */
+    if ((r[0] & 0xe0) != 0x20) return false;
+    if (r[0] == 0x20 && r[1] == 0x01 && (r[2] & 0xfe) == 0) return false;            /* 2001::/23 protocol assignments, Teredo */
+    if (r[0] == 0x20 && r[1] == 0x01 && r[2] == 0x0d && r[3] == 0xb8) return false;  /* 2001:db8::/32 documentation */
+    if (r[0] == 0x20 && r[1] == 0x02) return false;                                  /* 2002::/16 6to4 */
+    if (r[0] == 0x3f && r[1] == 0xff && (r[2] & 0xf0) == 0) return false;            /* 3fff::/20 documentation */
+    return true;
+  }
+  return false;
+}
+
+
 static bool stun_looks(const uint8_t *b, size_t len) {
   if (len < 20 || len > STUN_MAX || (b[0] & 0xc0) != 0) return false;
   uint32_t c = ((uint32_t) b[4] << 24) | ((uint32_t) b[5] << 16) | ((uint32_t) b[6] << 8) | b[7];
@@ -573,8 +613,10 @@ static void stun_resolved(stun_req *r, int status, struct addrinfo *res) {
   }
   memcpy(&r->server, res->ai_addr, sizeof(struct sockaddr_in));
   r->server.sin_port = htons(r->port);
-  /* nat.usable: never loopback etc. (loopback only for tests) */
-  if (!usable((struct sockaddr *) &r->server, r->link->allow_loopback)) {
+  /* Public addresses only, whatever the name was (the loopback exception
+   * is the tests': dc_link_config.allow_loopback). */
+  const struct sockaddr *to = (const struct sockaddr *) &r->server;
+  if (!dc_stun_address_public(to) && !(r->link->allow_loopback && is_loopback(to))) {
     stun_finish(r, DC_ERR_INVALID);
     return;
   }
@@ -589,8 +631,9 @@ static void stun_resolved(stun_req *r, int status, struct addrinfo *res) {
   memcpy(r->packet + 8, r->txid, 12);
   stun_fire(r);
   r->resend_i = 0;
-  if (STUN_RESEND_MS[0] < r->timeout_ms) uv_timer_start(&r->resend, on_stun_resend, (uint64_t) STUN_RESEND_MS[0], 0);
-  uv_timer_start(&r->deadline, on_stun_deadline, (uint64_t) r->timeout_ms, 0);
+  /* the deadline has been running since the lookup began */
+  uint64_t left = uv_timer_get_due_in(&r->deadline);
+  if (STUN_RESEND_MS[0] < left) uv_timer_start(&r->resend, on_stun_resend, (uint64_t) STUN_RESEND_MS[0], 0);
 }
 
 static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *res) {
@@ -613,6 +656,9 @@ static void stun_begin(dc_link *l, stun_req *r) {
     stun_finish(r, DC_ERR_CLOSED);
     return;
   }
+  /* One deadline for the whole lookup, the name's resolution included
+   * (R8-CALLSNATIVE-2). */
+  uv_timer_start(&r->deadline, on_stun_deadline, (uint64_t) r->timeout_ms, 0);
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_INET;
