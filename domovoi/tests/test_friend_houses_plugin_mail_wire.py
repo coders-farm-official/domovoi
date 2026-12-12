@@ -741,3 +741,14 @@ async def test_l13d_a_decoded_image_stays_in_the_row_across_a_restart(house, tmp
     await pm.recover_after_start()
     assert (await q("SELECT image_png, state FROM friend_houses_plugin_inbox")) == [(png, "decoded")]
     assert "octet_length(image_png)" in pm._BYTES["inbox"]     # it counts toward the inbox's bytes
+
+
+async def test_9c_a_plugin_sender_that_loses_its_route_rotates_the_onions_circuit() -> None:
+    from domovoi.friend_houses import connect as fc
+
+    sender = ps._Sender("f-route")
+    sender._route_failed()  # nothing dialled yet: nothing to rotate, no error
+    sender.onion = fid.onion_address(bytes([0x5C]) * 32)
+    before = fc.isolation_for(sender.onion)
+    sender._route_failed()
+    assert fc.isolation_for(sender.onion) != before
