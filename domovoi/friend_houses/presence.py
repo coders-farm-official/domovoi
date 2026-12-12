@@ -181,6 +181,14 @@ def view(last_seen_at: datetime | None) -> dict[str, Any]:
 CHECK_AT_ONCE = 4
 CHECK_ONE_EVERY_SEC = 10 * 60
 _CHECKED_ONE: dict[str, float] = {}
+# The per-friend rule above lives in memory only, and the route is open to the
+# whole household, so the on-demand checks are also bounded house-wide
+# (R8-FHSCALE-3): at most this many dialling at once, and this many in any
+# minute, whatever the friends' own clocks say (a restart forgets those).
+CHECK_ONE_AT_ONCE = 2
+CHECK_ONE_PER_MINUTE = 6
+_CHECK_ONE_RUNNING = {"n": 0}
+_CHECK_ONE_TIMES: list[float] = []
 
 
 async def _dial(f, keys, hello, stale: bool) -> bool:
@@ -271,11 +279,18 @@ async def check_one(friend_id: str) -> dict[str, Any] | None:
     hello = await _service().hello_for(f)
     if keys is None or hello is None:
         return {**view(f.last_seen_at), "checked": False}
+    _CHECK_ONE_TIMES[:] = [t for t in _CHECK_ONE_TIMES if now - t < 60]
+    if _CHECK_ONE_RUNNING["n"] >= CHECK_ONE_AT_ONCE or len(_CHECK_ONE_TIMES) >= CHECK_ONE_PER_MINUTE:
+        return {**view(f.last_seen_at), "checked": False}  # busy: the current view, nothing dialled
     _CHECKED_ONE[friend_id] = now
+    _CHECK_ONE_TIMES.append(now)
+    _CHECK_ONE_RUNNING["n"] += 1
     try:
         await _dial(f, keys, hello, announce)
     except Exception:  # noqa: BLE001 — a check never fails the card
         log.debug("Friend Houses: the on-demand check failed", exc_info=True)
+    finally:
+        _CHECK_ONE_RUNNING["n"] -= 1
     async with _db() as s:
         f = await store.friend(s, friend_id)
     return {**view(f.last_seen_at if f else None), "checked": True}
