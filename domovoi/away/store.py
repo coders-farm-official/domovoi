@@ -120,7 +120,7 @@ async def enroll(s: Any, device_id: str, device_key_hash: str, tor_auth_pub: str
             "ON CONFLICT (device_id) DO UPDATE SET device_key_hash = EXCLUDED.device_key_hash, "
             "tor_auth_pub = EXCLUDED.tor_auth_pub, noise_pub = EXCLUDED.noise_pub, updated_at = now(), "
             # New keys, set up at home: the DAC2 pin starts again (PQ-HYBRID 5.3).
-            "pq_since = NULL, last_link_at = NULL, last_link_dac2 = NULL"
+            "pq_since = NULL, last_link_dac2 = NULL"
         ),
         {"d": device_id, "h": device_key_hash, "t": tor_auth_pub, "n": noise_pub},
     )
@@ -250,7 +250,7 @@ async def record_link(s: Any, device_id: str, noise_pub: bytes, dac2: bool) -> b
     """A phone completed an away connection, on DAC2 or DAC1: remember it
     (only for the Noise key it is enrolled with now). True when a row changed."""
     res = await s.execute(text(
-        "UPDATE away_phones SET last_link_at = now(), last_link_dac2 = :p "
+        "UPDATE away_phones SET last_link_dac2 = :p "
         "WHERE device_id = :d AND noise_pub = :n"), {"d": device_id, "n": noise_pub, "p": dac2})
     return bool(res.rowcount)
 

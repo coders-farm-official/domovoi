@@ -80,7 +80,10 @@ async def test_the_phones_list_carries_pq(away_db, house_says) -> None:  # noqa:
                                   "dac2": dac2})
         # Ages with no sends and no pruning: still said.
         async with engine.begin() as conn:
-            await conn.execute(text("UPDATE away_phones SET last_link_at = now() - interval '9 days'"))
+            # No time is kept for it (R8F-AWAYLINK-1): nothing to age.
+            cols = {r[0] for r in await conn.execute(text(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'away_phones'"))}
+            assert "last_link_at" not in cols and "last_link_dac2" in cols
             await conn.execute(text("DELETE FROM away_sends"))
 
         async def listed() -> dict[str, object]:
