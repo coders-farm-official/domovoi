@@ -989,12 +989,13 @@ def test_friend_file_v3(tmp_path) -> None:
 # ─── away chat: DAC2 ──────────────────────────────────────────────────────
 
 
-def _away_state(tmp_path, house_key, phone_pub, *, pq_ok=True, pq_house=True, pinned=()) -> al.AwayState:
+def _away_state(tmp_path, house_key, phone_pub, *, pq_ok=True, pq_house=True, pinned=(),
+                pq_wait=False) -> al.AwayState:
     folder = tmp_path / ("away-" + os.urandom(3).hex())
     folder.mkdir()
     (folder / al.PHONES_FILE).write_text(json.dumps({
         "on": True, "phones": {phone_pub.hex(): "dev1"}, "pq_house": pq_house,
-        "pq": [p.hex() for p in pinned]}))
+        "pq": [p.hex() for p in pinned], **({"pq_wait": True} if pq_wait else {})}))
     events: list = []
     state = al.AwayState(folder, house_key, emit=lambda ev, **kw: events.append({"event": ev, **kw}))
     state.pq_ok = pq_ok
@@ -1059,6 +1060,71 @@ async def test_dac2_round_trip_pins_the_phone_and_rekeys(tmp_path, monkeypatch) 
             "how": "dac2"} in state.events
 
 
+async def _closed(phone) -> bool:
+    """Whether the house closes the connection (reading until the end)."""
+    try:
+        while True:
+            head = await asyncio.wait_for(phone.r.readexactly(2), 5)
+            await phone.r.readexactly(struct.unpack(">H", head)[0])
+    except asyncio.IncompleteReadError:
+        return True
+
+
+async def test_a_rekey_before_it_is_due_closes_the_connection(tmp_path, monkeypatch) -> None:
+    """R8-DAC2-4: the wire note says a rekey is due after 65,536 frames or
+    10 minutes; the house closes on one sooner, and takes one when due."""
+    house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    state = _away_state(tmp_path, house, fid.public_bytes(phone_key))
+    server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+    async with server:
+        early = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(early) == wire.PONG
+        early.w.write(wire.frame(early.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        assert await _closed(early)
+        # Due by frames:
+        monkeypatch.setattr(pq, "REKEY_FRAMES", 3)
+        by_frames = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        for _ in range(3):
+            assert await _ping(by_frames) == wire.PONG
+        by_frames.w.write(wire.frame(by_frames.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        by_frames.t.rekey_send()
+        assert await _ping(by_frames) == wire.PONG
+        # ...and a second one at once is early again.
+        by_frames.w.write(wire.frame(by_frames.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        assert await _closed(by_frames)
+        # Due by time:
+        monkeypatch.setattr(pq, "REKEY_FRAMES", 10**9)
+        by_time = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(by_time) == wire.PONG
+        for conn in state.conns.values():
+            conn.rekeyed_recv_at -= pq.REKEY_SECONDS
+        by_time.w.write(wire.frame(by_time.t.encrypt(wire.encode_message(wire.REKEY, 0))))
+        by_time.t.rekey_send()
+        assert await _ping(by_time) == wire.PONG
+        by_time.w.close()
+
+
+async def test_a_hybrid_connection_past_24_hours_is_closed_by_the_house(tmp_path) -> None:
+    house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    state = _away_state(tmp_path, house, fid.public_bytes(phone_key))
+    server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+    async with server:
+        old = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(old) == wire.PONG
+        young = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(young) == wire.PONG
+        first = min(state.conns.values(), key=lambda c: c.id)
+        first.opened_at -= pq.MAX_CONNECTION_SECONDS + 1
+        state.watch_once()
+        assert await _closed(old)
+        assert await _ping(young) == wire.PONG  # the other one stays
+        # The check on a frame, not only on the watch:
+        for conn in state.conns.values():
+            conn.opened_at -= pq.MAX_CONNECTION_SECONDS + 1
+        young.w.write(wire.frame(young.t.encrypt(wire.encode_message(wire.PING, 0))))
+        assert await _closed(young)
+
+
 async def test_dac2_is_refused_while_the_house_does_not_speak_it(tmp_path) -> None:
     house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
     for pq_ok, pq_house in ((False, True), (True, False)):
@@ -1069,6 +1135,87 @@ async def test_dac2_is_refused_while_the_house_does_not_speak_it(tmp_path) -> No
             phone = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=False)
             assert await _ping(phone) == wire.PONG  # DAC1 as before
             phone.w.close()
+
+
+async def test_a_house_not_ready_yet_closes_a_classical_hello_that_must_not_get_one(tmp_path, monkeypatch) -> None:
+    """R8-DAC2-1: while the house can speak DAC2 but is merely not ready, a
+    pinned phone and an app at or above the floor get a close (and dial
+    again), not a classical answer; an older app is still answered."""
+    house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    pub = fid.public_bytes(phone_key)
+    monkeypatch.setitem(wire.DAC2_FIRST_VERSION, "android", "1.6.0")
+    state = _away_state(tmp_path, house, pub, pq_house=False, pq_wait=True, pinned=[pub])
+    server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+    async with server:
+        assert await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=False) is None  # pinned
+        assert await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True) is None
+    state = _away_state(tmp_path, house, pub, pq_house=False, pq_wait=True)
+    server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+    async with server:
+        assert await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=False,
+                            version="1.6.0") is None
+        older = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=False, version="1.5.0")
+        assert await _ping(older) == wire.PONG
+        older.w.close()
+    assert not [e for e in state.events if e["event"] == "away_pq_pin"]  # closed, not pinned
+
+
+async def test_a_house_that_failed_for_good_answers_classically(tmp_path, monkeypatch) -> None:
+    """The other two states: this listener's own check failed, or core
+    says nothing is pending (or the wait is over): classical, as the phone's
+    card then says."""
+    house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    pub = fid.public_bytes(phone_key)
+    monkeypatch.setitem(wire.DAC2_FIRST_VERSION, "android", "1.6.0")
+    for kw, aged in (({"pq_ok": False, "pq_wait": True}, False), ({"pq_wait": False}, False),
+                     ({"pq_wait": True}, True)):
+        state = _away_state(tmp_path, house, pub, pq_house=False, pinned=[pub], **kw)
+        if aged:
+            state.started -= al.PQ_WAIT_SEC + 1
+        server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+        async with server:
+            p1 = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=False, version="1.6.0")
+            assert await _ping(p1) == wire.PONG
+            p1.w.close()
+
+
+async def test_a_ready_house_still_refuses_as_before(tmp_path) -> None:
+    house, phone_key = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    pub = fid.public_bytes(phone_key)
+    state = _away_state(tmp_path, house, pub, pq_wait=True, pinned=[pub])  # ready wins over the wait flag
+    server = await asyncio.start_server(state.handle, "127.0.0.1", 0)
+    async with server:
+        assert await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=False) is None
+        phone = await _phone(_port(server), fid.public_bytes(house), phone_key, hybrid=True)
+        assert await _ping(phone) == wire.PONG
+        phone.w.close()
+
+
+def test_away_pq_pending_tells_not_ready_yet_from_failed_for_good(monkeypatch) -> None:
+    from types import SimpleNamespace as NS
+
+    from domovoi.friend_houses import hybrid
+    from domovoi.friend_houses import service as svc
+
+    monkeypatch.setattr(svc, "sys", NS(platform="linux"))
+    monkeypatch.setattr(svc, "_PROCESS_STARTED", svc.time.monotonic())
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": None, "listener": None, "key_problem": None})
+    monkeypatch.setattr(svc, "_AWAY_PQ", {"commitment": None, "missing": False, "done": False})
+    assert svc.away_pq_pending() is True  # checks not in yet
+    hybrid._HOUSE.update(core=True, listener=True)
+    assert svc.away_pq_pending() is True  # commitment not made yet
+    svc._AWAY_PQ.update(commitment="c", done=True)
+    assert svc.away_pq_pending() is False  # ready
+    svc._AWAY_PQ.update(commitment=None, missing=True)
+    assert svc.away_pq_pending() is False  # key missing: for good
+    svc._AWAY_PQ.update(commitment=None, done=False)
+    hybrid._HOUSE.update(core=False)
+    assert svc.away_pq_pending() is False  # core's check failed
+    hybrid._HOUSE.update(core=True, listener=False)
+    assert svc.away_pq_pending() is False  # listener's check failed
+    hybrid._HOUSE.update(listener=None)
+    monkeypatch.setattr(svc, "_PROCESS_STARTED", svc.time.monotonic() - al.PQ_WAIT_SEC - 1)
+    assert svc.away_pq_pending() is False  # waited long enough
 
 
 async def test_dac1_from_a_pinned_phone_is_refused(tmp_path) -> None:

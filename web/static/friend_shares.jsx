@@ -67,7 +67,7 @@ const FhShareSheet = ({ albumId = null, itemIds = null, onClose }) => {
         : await apiPost('/api/photos/send-to-friend', { ...body, item_ids: itemIds });
       const left = (r.left_out || []).join(' ');
       const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
-      onClose(`${albumId ? 'Shared' : 'Sent'}: ${n(r.count, 'photo', 'photos')}.${r.checking ? ` ${n(r.checking, 'waits', 'wait')} for an adult to check ${r.checking === 1 ? 'it' : 'them'}.` : ''}${left ? ` ${left}` : ''}`);
+      onClose(`${albumId ? 'Shared' : 'Sent'}: ${n(r.count, 'photo', 'photos')}.${r.checking ? ` ${n(r.checking, 'waits', 'wait')} for an admin to check ${r.checking === 1 ? 'it' : 'them'}.` : ''}${left ? ` ${left}` : ''}`);
     } catch (e) {
       setMsg(fhShareErr(e));
     } finally { setBusy(false); }
@@ -91,6 +91,7 @@ const FhShareSheet = ({ albumId = null, itemIds = null, onClose }) => {
         {pre && <div className="photos-muted">{pre.what_leaves}</div>}
         {pre && (pre.left_out || []).map((l) => <div key={l} className="photos-muted">{l}</div>)}
         {pre && pre.children_line && <div className="photos-muted">{pre.children_line}</div>}
+        {pre && pre.unchecked_line && <div className="photos-muted">{pre.unchecked_line}</div>}
         {pre && <div className="photos-muted">{pre.repass}</div>}
         {pre && pre.notice && (
           <label><input type="checkbox" checked={notice} onChange={(e) => setNotice(e.target.checked)}/> {pre.notice}</label>
@@ -256,6 +257,7 @@ const FhShareFilesSheet = ({ items, onClose }) => {
         )}
         {pre && <div>{pre.count.toLocaleString()} {pre.count === 1 ? 'item' : 'items'}, {pre.total_text} in all.</div>}
         {pre && (pre.left_out || []).map((l) => <div key={l} className="photos-muted">{l}</div>)}
+        {pre && pre.checking_line && <div className="photos-muted">{pre.checking_line}</div>}
         {pre && (pre.flags || []).length > 0 && (
           <div className="photos-muted">{friend ? friend.name : 'Your friend'} will see: {pre.flags.join('; ')}.</div>
         )}

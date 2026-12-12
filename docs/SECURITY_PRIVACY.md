@@ -4008,6 +4008,11 @@ that enrolment off and sets away chat up again. And **every enrolment and
 every key replacement writes a line** admins see on System → Chat from
 away ("Away chat was turned on for Pixel 8, 21:31", "…set up again"),
 with each phone's last setup time, so a surprise one is seen and removed.
+Per phone the house also keeps whether its last away connection used the
+future-proof handshake (one yes or no, no time), which that page shows as
+"Chat from away is future-proof on this phone." or "This phone needs an
+app update for future-proof protection."; setting the phone up again
+clears it.
 What's left, accepted for 1.5.0: someone on the home network at setup
 who also intercepts every later status check at home can keep keys of
 their own enrolled for that phone until its first clean check (or an
@@ -4476,16 +4481,26 @@ at Tor's default introduction points, since more would lower the limit.
 **Several hidden addresses, 64 friends each.** To spread that limit, a house
 keeps its friends over several friends-only addresses of its own ("shards"),
 64 friends each, each with its own key and its own list of friends' keys. The
-first is the house's address from before, so no friend moves when a house
-updates; another is made only when every earlier one is full (and the 150 cap
-above stays, so a house reaches a second address only past 64 friends). A
-friend's key sits only on its own address, and a friend is only ever told its
-own address: no connection carries another address's signed statement. Nothing
+first is the house's address from before; another is made only when every
+earlier one is full (and the 150 cap above stays, so a house reaches a second
+address only past 64 friends). A friend's key sits on its own address (and,
+while it is being moved, on the one it is leaving too), and a friend is only
+ever told the address this house wants it on: no connection carries the
+signed statement of an address the friend is not meant to use, whichever
+address's socket it called on. Nothing
 on the wire changes, so friends on any earlier version see an ordinary
 address. Each address's key is in the whole-house backup; if one comes back
 missing after a restore, its friends are told the new address and the Friend
 Houses page says so. Admins can see the addresses, shut by default, under
-"Advanced" at the bottom of the page; nobody else is shown them.
+"Advanced" at the bottom of the page; nobody else is shown them. A house that
+has more friends on one address than it holds moves the extra ones, a few at a
+time and only on the house's own decision. The friend is told the new
+address only two minutes after the reload that included its key (a time, not
+a check: the house knows the signal was delivered, not that Tor serves the
+key yet). Its key is on both addresses until it has called in on the new one,
+or for seven days after it was told, and then comes off the old one. A friend
+that was never told is put back on its old address after seven days, and is
+not picked again for seven days.
 
 **By voice.** "Any messages?" says how many are new and from which friend
 houses, never the text. "Read my messages" reads them aloud (five at a
@@ -4562,9 +4577,12 @@ house over fast transfer. What protects each side:
   photo the face check has not scanned yet (no face rows is not the same as
   no faces). In a shared album such a photo is left out of the offer until
   it has been scanned, then goes if no child shows. A picture sent as a file,
-  or inside a folder, goes through the same check; one the house does not
-  catalogue as a photo (in Documents or on a drive) cannot be checked, so it
-  waits for an admin's OK too. Adding photos to an album that is already
+  or inside a folder, goes through the same check (a picture is told the same
+  way as when its location is cut out: by its name, else by what its first
+  bytes say); one the house does not catalogue as a photo (in Documents or on
+  a drive) cannot be checked, so it waits for an admin's OK too. Pictures
+  inside an archive (a .zip file the person picks) are not looked at: the
+  check sees the archive as one file. Adding photos to an album that is already
   shared with a friend house needs the same right as sharing (the "Only
   admins may share" setting, and the responsibility notice), and the record
   names the person who added them. A private album is shared only by its

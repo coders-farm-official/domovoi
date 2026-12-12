@@ -989,7 +989,7 @@ async def test_r23_houses_that_removed_each_other_give_their_notices_up(house, m
     monkeypatch.setattr(fc, "open_session", refused)
     real = fm._service()
     monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
-        reconcile=reconcile, hello_for=real.hello_for, socks_path=real.socks_path))
+        reconcile=reconcile, hello_for=real.hello_for, goodbye_hello_for=real.goodbye_hello_for, socks_path=real.socks_path))
     await _a_notice(house)
     for n in range(1, goodbye.REFUSED_MAX + 1):
         async with fm._db() as s:
@@ -1058,7 +1058,7 @@ async def test_r24_unreachable_after_a_refusal_counts_toward_the_refusal_limit(h
     monkeypatch.setattr(fc, "open_session", refused_then_gone)
     real = fm._service()
     monkeypatch.setattr(goodbye, "_service", lambda: SimpleNamespace(
-        reconcile=reconcile, hello_for=real.hello_for, socks_path=real.socks_path))
+        reconcile=reconcile, hello_for=real.hello_for, goodbye_hello_for=real.goodbye_hello_for, socks_path=real.socks_path))
     caplog.set_level(logging.INFO, logger="domovoi.friend_houses")
     await _a_notice(house)
     for n in range(1, goodbye.REFUSED_MAX + 1):

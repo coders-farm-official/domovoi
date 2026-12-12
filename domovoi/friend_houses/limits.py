@@ -19,6 +19,7 @@ ceiling (at 20, only about 112-128 fit), so the friends' onion must keep
 the default: a test pins that in ``tor_config.render_torrc``.
 """
 
+import logging
 import os
 
 CLOSE_MAX = 8
@@ -43,6 +44,22 @@ def _shard_size(raw: str | None) -> int:
 
 
 SHARD_SIZE = _shard_size(os.environ.get(SHARD_SIZE_ENV))
+
+
+def warn_if_test_size(raw: str | None = None, *, size: int | None = None) -> bool:
+    """A WARNING when the test-only shard size is in force: on a live house it
+    would move nearly every friend to other addresses. True when it warned."""
+    raw = os.environ.get(SHARD_SIZE_ENV) if raw is None else raw
+    if raw is None or (SHARD_SIZE if size is None else size) >= SHARD_SIZE_DEFAULT:
+        return False
+    logging.getLogger(__name__).warning(
+        "Friend Houses: %s is set (friends per address: %d). It is only for test houses: it moves friends "
+        "to other hidden addresses. Unset it on a house that is in use.", SHARD_SIZE_ENV,
+        SHARD_SIZE if size is None else size)
+    return True
+
+
+warn_if_test_size()
 
 CLOSE_FULL_WORDS = f"You can have up to {CLOSE_MAX} close friends. Remove one first."
 FRIENDS_FULL_WORDS = (f"This house has reached {MAX_FRIENDS} friends, the most Domovoi supports. "

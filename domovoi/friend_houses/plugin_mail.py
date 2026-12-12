@@ -268,12 +268,17 @@ def has_plugin(friend: dict[str, Any], slug: str, now: float | None = None) -> b
 
 _FRIEND_COLS = ("id, house_key, state, apps_on, caps_needed, caps_sent_at, peer_proto, peer_caps, "
                 "peer_caps_at, peer_caps_epoch, probe_at, probe_closes, first_close_at, peer_epoch, "
-                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at, close, shard")
+                "peer_epochs_retired, local_name, onion_key, session_key, last_seen_at, apps_on_at, close, shard, moving_from, move_ready_at")
 
 
 def _friend(r: Any) -> dict[str, Any]:
     keys = [c.strip() for c in _FRIEND_COLS.split(",")]
     out = dict(zip(keys, r))
+    # ``shard`` is the address whose statement this house gives the friend NOW
+    # (the old one while it is being moved and Tor hasn't loaded its new key).
+    moving_from, ready_at = out.pop("moving_from"), out.pop("move_ready_at")
+    if moving_from is not None and ready_at is None:
+        out["shard"] = moving_from
     for k in ("house_key", "peer_caps_epoch", "peer_epoch", "onion_key", "session_key"):
         out[k] = bytes(out[k]) if out[k] is not None else None
     out["peer_epochs_retired"] = [bytes(e) for e in (out["peer_epochs_retired"] or [])]

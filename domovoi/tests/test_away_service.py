@@ -26,6 +26,12 @@ from domovoi.tests.test_friend_houses_service import _friend, house  # noqa: F40
 TOR_KEY = "A" * 52
 
 
+def _plain(doc: dict) -> dict:
+    """The file without the not-ready-yet flag (R8-DAC2-1), which a fresh test process always has."""
+    doc.pop("pq_wait", None)
+    return doc
+
+
 def _phone(n: int) -> Phone:
     return Phone(f"android-{n}", TOR_KEY[:-1] + "ABCDEFGH"[n % 8], bytes([n]) * 32)
 
@@ -156,7 +162,7 @@ async def test_the_first_phone_starts_tor_with_its_key_already_there(away) -> No
     # BEFORE Tor first starts: never an open onion.
     assert (tor / "hs-away" / "authorized_clients" / f"{_phone(1).file_id}.auth").exists()
     assert (tor / "hs-away" / "hostname").read_text().strip() == away_keys.onion_address(away_keys.onion_seed())
-    phones = json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text())
+    phones = _plain(json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text()))
     assert phones == {"on": True, "phones": {(bytes([1]) * 32).hex(): "android-1"}}
     # Tor has its key; the descriptor carrying it is still on its way.
     assert svc.away_status("android-1") == "publishing" and svc.away_status("android-2") == "starting"
@@ -232,7 +238,7 @@ async def test_the_listener_files_say_nobody_when_the_database_fails(away, monke
     folder.mkdir(parents=True)
     monkeypatch.setattr(svc, "_away_inputs", down)
     await svc._write_phones(folder)
-    assert json.loads((folder / al.PHONES_FILE).read_text()) == {"on": False, "phones": {}}
+    assert _plain(json.loads((folder / al.PHONES_FILE).read_text())) == {"on": False, "phones": {}}
 
 
 # ─── the core's two routes for the web ───────────────────────────────────
@@ -268,13 +274,13 @@ async def test_the_state_route_says_what_the_core_knows(monkeypatch) -> None:
     monkeypatch.setitem(svc._AWAY, "state", "ready")
     monkeypatch.setitem(svc._AWAY, "authorized", frozenset({_phone(1).file_id, _phone(2).file_id}))
     monkeypatch.setitem(svc._AWAY, "publishing", {_phone(2).file_id: (svc.time.monotonic() + 60, "")})
-    assert await routes.away_state("android-1") == {"state": "ready", "seconds_left": None, "pq": False, "calls": False}
+    assert await routes.away_state("android-1") == {"state": "ready", "seconds_left": None, "pq": False, "pq_pending": False, "calls": False}
     said = await routes.away_state("android-2")
     assert said["state"] == "publishing" and type(said["seconds_left"]) is int and 59 <= said["seconds_left"] <= 60
-    assert await routes.away_state("android-9") == {"state": "starting", "seconds_left": None, "pq": False, "calls": False}  # waits for a reload
+    assert await routes.away_state("android-9") == {"state": "starting", "seconds_left": None, "pq": False, "pq_pending": False, "calls": False}  # waits for a reload
     monkeypatch.setitem(svc._AWAY, "state", None)
-    assert await routes.away_state("android-1") == {"state": None, "seconds_left": None, "pq": False, "calls": False}
-    assert await routes.away_state(None) == {"state": None, "seconds_left": None, "pq": False, "calls": False}
+    assert await routes.away_state("android-1") == {"state": None, "seconds_left": None, "pq": False, "pq_pending": False, "calls": False}
+    assert await routes.away_state(None) == {"state": None, "seconds_left": None, "pq": False, "pq_pending": False, "calls": False}
 
 
 
@@ -407,7 +413,7 @@ async def test_the_last_phone_leaving_restarts_tor_without_hs_away(away) -> None
     assert away.docker.calls == ["start", "restart"]                 # never a reload
     assert "hs-away" not in (_tor(away) / "torrc").read_text()
     assert tc.TorFolder(_tor(away).parent).phones_authorized() == set()
-    phones = json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text())
+    phones = _plain(json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text()))
     assert phones == {"on": True, "phones": {}}
 
 

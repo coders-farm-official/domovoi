@@ -285,7 +285,7 @@ async def send_request(text: str, *, local_name: str, by: str | None = None) -> 
     request_id = _new_id("r")
     async with _db() as s:
         if await store.friend_by_house(s, f.house_key):
-            raise FriendingError("You're already friends with that house.")
+            raise FriendingError(STILL_FRIENDS)
         if await store.request_by_house(s, "out", f.house_key):
             raise FriendingError("You've already asked that house. Wait for them to accept.")
         if await store.is_full(s):
@@ -461,20 +461,20 @@ SHARD_KEY_LOST_NOTICE = ("One of this house's hidden addresses came back with a 
                          "Check that the backup you restored includes every address folder.")
 
 
-async def note_shard_onions(onions: dict[int, bytes], *, moved: int | None = None) -> list[int]:
+async def note_shard_onions(onions: dict[int, bytes], *, moved: Any = None) -> list[int]:
     """Remember each hidden address this house runs, and say so when one
     comes back as a different onion than the one remembered: its key file
     was lost (a backup restored without it), so the friends on it hold a
     dead address. They are marked to be told the new one, and the page shows
-    a notice (the same honesty as a missing hybrid key). ``moved``: a shard
-    this house moved on purpose (a block): not a loss. Returns the shards
+    a notice (the same honesty as a missing hybrid key). ``moved``: the shards
+    this house moved on purpose (a block; one number or several): not a loss. Returns the shards
     found lost."""
     lost: list[int] = []
     async with _db() as s:
         current = await store.household_settings(s)
         known = dict(current.get("shard_onions") or {})
-        if moved is not None:
-            known.pop(str(moved), None)  # a new address on purpose: remember the new one
+        for m in ([] if moved is None else [moved] if isinstance(moved, int) else moved):
+            known.pop(str(m), None)  # a new address on purpose: remember the new one
         for n, onion in sorted(onions.items()):
             now = onion.hex()
             before = known.get(str(n))
@@ -483,8 +483,11 @@ async def note_shard_onions(onions: dict[int, bytes], *, moved: int | None = Non
             known[str(n)] = now
         if lost:
             await s.execute(text(
-                "UPDATE friend_houses_friends SET announce_needed = TRUE "
-                "WHERE state = 'active' AND shard = ANY(:sh)"), {"sh": lost})
+                "UPDATE friend_houses_friends SET announce_needed = TRUE, "
+                "move_acked_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_acked_at END, "
+                "move_ready_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_ready_at END, "
+                "move_loaded_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_loaded_at END "
+                "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"), {"sh": lost})
             current["notice"] = {"kind": "shard_key_lost", "text": SHARD_KEY_LOST_NOTICE,
                                  "at": datetime.now(timezone.utc).isoformat()}
         if known != (current.get("shard_onions") or {}) or lost:
@@ -538,6 +541,13 @@ async def on_invite_closed(event: dict[str, Any]) -> None:
         log.warning("Friend Houses: %s", INVITE_CLOSED_NOTICE)
 
 
+#: Refusing a friend file or a request from a house that is still a friend
+#: HERE. That house may have removed this one and its notice never reached
+#: it (testing, 2026-12-12): say what to do, never a dead end.
+STILL_FRIENDS = ("That house is still one of your friend houses here. If it removed you, "
+                 "remove it here too, then add it again.")
+
+
 # ─── 4. accepting (house A) ───────────────────────────────────────────────
 
 
@@ -559,7 +569,7 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
             # first: already friends (this used to be a 500, R6 FH-11).
             await store.delete_request(s, request_id)
     if already:
-        raise FriendingError("You're already friends with that house.")
+        raise FriendingError(STILL_FRIENDS)
     async with _db() as s:
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             raise FriendingError("That house's address clashes with another friend house's. "
@@ -856,17 +866,21 @@ async def list_friends() -> list[dict[str, Any]]:
 async def shards_view() -> list[dict[str, Any]]:
     """This house's hidden addresses, for an admin's detail only (the
     friends list is read by the whole household, so it never carries
-    these): ``[{"shard", "onion", "friends", "size"}]``. ``onion`` is the
+    these): ``[{"shard", "onion", "friends", "size", "moving"}]``. ``onion`` is the
     address Tor runs now, or None while that one isn't running (an empty
     address is kept but not served). Shard 0 is always listed."""
     from domovoi.friend_houses import service
 
     async with _db() as s:
         counts = await store.shard_summary(s)
+        leaving = await store.shard_moving(s)
     onions = service.shard_onions()
-    numbers = sorted({0} | set(counts) | set(onions))
+    numbers = sorted({0} | set(counts) | set(onions) | set(leaving))
+    # ``moving``: friends being moved off this address (they hold a key on it
+    # until they have called in on their new one; shard_move.py).
     return [{"shard": n, "onion": fid.onion_address(onions[n]) if n in onions else None,
-             "friends": counts.get(n, 0), "size": limits.SHARD_SIZE} for n in numbers]
+             "friends": counts.get(n, 0), "size": limits.SHARD_SIZE, "moving": leaving.get(n, 0)}
+            for n in numbers]
 
 
 async def friend_limits() -> dict[str, Any]:

@@ -1604,7 +1604,7 @@ const FhShardsDetail = ({ shards }) => {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8 }}>
         {list.map((a, i) => (
           <div key={a.shard} style={{ overflowWrap: 'anywhere' }}>
-            {`Address ${i + 1} of ${list.length}: ${a.onion || 'not running now'} — ${a.friends} of ${a.size} friends`}
+            {`Address ${i + 1} of ${list.length}: ${a.onion || 'not running now'} — ${a.friends} of ${a.size} friends`}{a.moving ? `, moving: ${a.moving}` : ''}
           </div>
         ))}
       </div>

@@ -603,7 +603,8 @@ def two_shards(house, monkeypatch):
     inputs and one onion per hidden-service folder."""
     async def inputs():
         peers = [svc._Peer(f.id, f.reach_public, f.reach_private, f.onion_key, f.session_key, f.house_key,
-                           False, shard=f.shard) for f in house.friends]
+                           False, shard=f.shard, moving_from=f.moving_from, move_ready=f.move_ready)
+                 for f in house.friends]   # as service._inputs builds them
         return peers, dict(house.invites)
 
     onions = {"hs-main": bytes([0x10]) * 32, "hs-main-1": bytes([0x11]) * 32, "hs-main-2": bytes([0x12]) * 32,
@@ -676,6 +677,25 @@ async def test_a_change_on_shard_one_is_a_reload_and_leaves_shard_zeros_files_al
     house.friends.remove(next(f for f in house.friends if f.id == "f3"))
     await svc.reconcile()
     assert house.docker.calls == ["start", "reload", "reload"] and folder.authorized(1) == {"f2"}
+
+
+@linux_only
+async def test_an_undone_move_takes_the_target_out_of_the_torrc_before_its_last_key_goes(two_shards) -> None:
+    """R8-SHARDMOVE-2: the move's target shard held only the mover; undone, the
+    friend is back on shard 0 and the emptied target is never named over an
+    empty client folder (the torrc without it is written first)."""
+    house = two_shards
+    house.enable()
+    mover = dataclasses.replace(_friend(2), shard=1, moving_from=0)
+    house.friends.extend([_on(_friend(1), 0), mover])
+    await svc.reconcile()
+    folder = tc.TorFolder(house.root / "friend-houses" / "tor")
+    assert folder.authorized(1) == {"f2"} and folder.authorized(0) == {"f1", "f2"}
+    house.friends[:] = [_on(_friend(1), 0), dataclasses.replace(mover, shard=0, moving_from=None)]
+    await svc.reconcile()
+    assert "hs-main-1" not in (house.tor / "torrc").read_text()
+    assert folder.authorized(1) == set() and folder.authorized(0) == {"f1", "f2"}
+    assert svc.shard_onions() == {0: house.onions["hs-main"]}
 
 
 @linux_only
@@ -805,7 +825,7 @@ async def test_the_shards_view_lists_each_address_and_how_full_it_is(dbhouse, mo
 @requires_db
 async def test_shard_zero_is_listed_even_before_any_friend(dbhouse, monkeypatch) -> None:
     monkeypatch.setitem(svc._STATE, "onions", {})
-    assert await fr.shards_view() == [{"shard": 0, "onion": None, "friends": 0, "size": 1}]
+    assert await fr.shards_view() == [{"shard": 0, "onion": None, "friends": 0, "size": 1, "moving": 0}]
 
 
 def _core_route(path: str, method: str = "GET"):

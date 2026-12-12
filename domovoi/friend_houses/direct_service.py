@@ -172,7 +172,7 @@ class FriendInfo:
 _FRIEND_SQL = (
     "SELECT f.id, f.local_name, f.house_key, f.session_key, f.onion_key, f.peer_proto, f.apps_on, "
     "coalesce(d.enabled, FALSE), d.consent_at IS NOT NULL, d.peer_status, d.peer_status_at, "
-    "d.last_outcome, d.last_step, d.last_reason, d.last_kind, d.last_at, f.shard "
+    "d.last_outcome, d.last_step, d.last_reason, d.last_kind, d.last_at, CASE WHEN f.moving_from IS NOT NULL AND f.move_ready_at IS NULL THEN f.moving_from ELSE f.shard END "
     "FROM friend_houses_friends f LEFT JOIN friend_houses_direct_friends d ON d.friend_id = f.id "
     "WHERE f.state = 'active'")
 

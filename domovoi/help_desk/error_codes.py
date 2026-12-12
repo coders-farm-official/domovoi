@@ -702,6 +702,12 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "Settings → System, or use Report a problem.",
         "chat",
     ),
+    "starting": _e(
+        "The house is still starting",
+        "The house has just started and is still finishing its checks, so it didn't set up chat from "
+        "away yet and nothing was changed. Try again in a few minutes.",
+        "chat",
+    ),
 }
 
 

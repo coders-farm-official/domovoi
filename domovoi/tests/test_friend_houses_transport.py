@@ -184,6 +184,46 @@ async def test_socks_refusals_read_as_plain_words() -> None:
         writer.close()
 
 
+async def test_socks_with_an_isolation_token_authenticates_with_it() -> None:
+    seen: list = []
+    onion = fid.onion_address(bytes(range(32)))
+
+    async def handler(reader, writer):
+        assert await reader.readexactly(3) == b"\x05\x01\x02"   # username/password only
+        writer.write(b"\x05\x02")
+        ver, ulen = await reader.readexactly(2)
+        user = await reader.readexactly(ulen)
+        plen = (await reader.readexactly(1))[0]
+        await reader.readexactly(plen)
+        seen.append((ver, user.decode(), plen))
+        writer.write(b"\x01\x00")
+        head = await reader.readexactly(5)
+        host = await reader.readexactly(head[4])
+        await reader.readexactly(2)
+        seen.append(host.decode())
+        writer.write(bytes([5, 0, 0, 1]) + b"\x00" * 6)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    async with server:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+        await fc.socks_connect(reader, writer, onion, isolation="abc123")
+        writer.close()
+    assert seen == [(1, "abc123", 1), onion]
+
+
+def test_a_failure_moves_that_onion_to_a_new_circuit_and_only_that_one() -> None:
+    a = fid.onion_address(bytes(range(32)))
+    b = fid.onion_address(bytes(range(1, 33)))
+    first_a, first_b = fc.isolation_for(a), fc.isolation_for(b)
+    assert fc.isolation_for(a) == first_a            # normal sends reuse the open circuit
+    assert first_a != first_b                        # each friend has its own
+    fc.fresh_route(a)
+    assert fc.isolation_for(a) != first_a            # after a failure: a fresh one
+    assert fc.isolation_for(b) == first_b
+
+
 async def test_socks_refuses_anything_but_an_onion() -> None:
     reader = asyncio.StreamReader()
     with pytest.raises(ValueError):
