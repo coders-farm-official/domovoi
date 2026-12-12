@@ -642,6 +642,9 @@ public final class AwayModel {
         } catch {
             line = error.line
             if case .notOurKeys = error { retryOffered = true }
+            // A house still starting stored nothing: said plainly, and "Try
+            // again" is offered for when it has finished.
+            if error == .starting { retryOffered = true }
             if error == .awayOff || error == .internetOff {
                 status = AwayStatus(house: error == .awayOff ? "away_off" : "internet_off", enrolled: false, state: nil)
             }

@@ -62,6 +62,9 @@ public enum AwayStrings {
     /// 400 `bad_challenge` or 503 `identity_unavailable` on the enrolment:
     /// the house can't sign an answer just now. Shared with Android exactly.
     public static let houseBusy = "Your house is busy. Try again shortly."
+    /// 503 `starting` on the enrolment (or an unsigned status): the house is
+    /// still starting. Nothing was set up; not an error.
+    public static let houseStarting = "Your house is still starting. Try again in a minute."
     /// The signed status showed keys this phone didn't make: they were
     /// dropped and away chat set up again. Shared with Android exactly.
     public static let setUpAgainForPhone = "Away chat was set up again for this phone."
