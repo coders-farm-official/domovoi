@@ -1623,10 +1623,6 @@ def handle_event(event: dict) -> None:
         direct_service.on_event(event)
         return
     if kind == "connected":
-        if event.get("shard") is not None:  # which socket it came on (the listener says; a test's loopback doesn't)
-            from domovoi.friend_houses import shard_move
-
-            _event(shard_move.on_connected(event), "friend-houses-shard-move")
         try:
             house_key, epoch = bytes.fromhex(str(event.get("house", ""))), \
                 bytes.fromhex(str(event.get("epoch", "")))
@@ -1649,6 +1645,14 @@ def handle_event(event: dict) -> None:
         except ValueError:
             house_key, statement = b"", None
         if len(house_key) == 32:
+            try:
+                socket_shard = int(str(event["shard"])) if kind == "connected" else None
+            except (KeyError, ValueError):
+                socket_shard = None
+            # A friend being moved that called on its new address has
+            # finished (shard_move.py), settled with its presence.
+            if socket_shard is not None:
+                presence.note_socket(house_key, socket_shard)
             _event(presence.saw(house_key, statement), "friend-houses-presence")
     elif kind == "accepted":
         # Answered like a message (Testing r26 F2): the listener sends

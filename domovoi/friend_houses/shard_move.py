@@ -162,11 +162,19 @@ async def on_connected(event: dict) -> None:
     if len(house) != 32:
         return
     async with _db() as s:
-        res = await s.execute(text(
-            "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL "
-            "WHERE state = 'active' AND house_key = :h AND moving_from IS NOT NULL AND shard = :sh"),
-            {"h": house, "sh": socket_shard})
-        done = bool(res.rowcount)
+        done = await finish(s, house, socket_shard)
     if done:
-        log.info("Friend Houses: a friend called in on its new address; its old address's key goes")
         _service().schedule_reconcile()
+
+
+async def finish(s: Any, house_key: bytes, socket_shard: int) -> bool:
+    """End the move of the friend ``house_key`` if it is being moved TO
+    ``socket_shard`` (it called in on that address's socket). The caller
+    schedules the reconcile that takes the old key away."""
+    res = await s.execute(text(
+        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL "
+        "WHERE state = 'active' AND house_key = :h AND moving_from IS NOT NULL AND shard = :sh"),
+        {"h": house_key, "sh": int(socket_shard)})
+    if res.rowcount:
+        log.info("Friend Houses: a friend called in on its new address; its old address's key goes")
+    return bool(res.rowcount)

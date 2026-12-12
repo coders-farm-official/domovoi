@@ -53,9 +53,22 @@ def _service():
     return service
 
 
+#: house key -> the address's socket an inbound session from it came in on,
+#: noted by the service's event handler and taken by the next :func:`saw` for
+#: that house (a friend being moved to that address has used it: its move ends).
+INBOUND_SOCKET: dict[bytes, int] = {}
+
+
+def note_socket(house_key: bytes, shard: int) -> None:
+    if len(INBOUND_SOCKET) < 4096:
+        INBOUND_SOCKET[house_key] = int(shard)
+
+
 async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None = None) -> None:
     """Record that ``house_key`` was just heard from, and take its address
     statement when it is newer than the one kept."""
+    socket_shard = INBOUND_SOCKET.pop(house_key, None)
+    finished = False
     parsed = statement if isinstance(statement, fid.AddressStatement) else (
         fid.AddressStatement.parse(statement) if statement else None)
     moved = False
@@ -67,6 +80,10 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             return
         await s.execute(text(
             "UPDATE friend_houses_friends SET last_seen_at = now() WHERE id = :i"), {"i": row[0]})
+        if socket_shard is not None:
+            from domovoi.friend_houses import shard_move
+
+            finished = await shard_move.finish(s, house_key, socket_shard)
         if parsed is not None and parsed.house_key == house_key and parsed.issued_at > int(row[1]):
             # 1.6.0 (PQ-HYBRID 3, H2): the version only goes up, and the
             # ML-DSA commitment is sticky from first sight, whatever the
@@ -95,6 +112,8 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
                 "statement_at = :at WHERE id = :i"),
                 {"o": parsed.onion_key, "k": parsed.session_key, "st": parsed.to_bytes(),
                  "at": parsed.issued_at, "i": row[0]})
+    if finished and not moved:
+        _service().schedule_reconcile()  # the old address's key goes
     if moved:
         log.info("Friend Houses: a friend house moved to a new address; following it")
         _service().schedule_reconcile()  # Tor's key file names the onion
