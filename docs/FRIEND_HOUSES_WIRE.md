@@ -240,6 +240,16 @@ friend running any earlier version sees an ordinary address.
   shard is made only when every earlier one is full; a friend file reserves its place on a shard
   when it is made, and the friend made from it stays there. The friend's pairing, `CAPS` and every
   other frame are unchanged.
+- **Moving a friend is an ordinary address change.** A house that has more friends than a shard
+  holds (it reached 1.6.0 with them all on shard 0) moves the extra ones, a few at a time. Its key
+  goes on the new shard, and the house waits until Tor has loaded it (a reload or restart has completed) before it sends anything new: until then every call keeps carrying the old shard's statement. From then on every call to that friend carries the
+  new shard's statement (v1 or v2, as for any friend), and a call that friend makes on the OLD
+  shard's address is answered with the new statement too (the listener knows the caller's key
+  before it answers), so it never hands the old address back. The friend stays authorized on both
+  shards until it has called in on the new one (an inbound session on the new shard's socket), or,
+  if it never does, until seven days after the house first told it. To make a quiet friend call in,
+  the house sends its `CAPS` in the call that delivers the new statement: a house that speaks plugin
+  mail (1.5.0 and later) answers a `CAPS` by calling back. No frame or version changes.
 - **Backup.** Each shard's folder (its onion key and its clients) is in the whole-house backup. A
   shard restored without its key comes back as a different onion; the house says so, and tells the
   friends on it the new address.

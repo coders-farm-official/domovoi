@@ -53,9 +53,22 @@ def _service():
     return service
 
 
+#: house key -> the address's socket an inbound session from it came in on,
+#: noted by the service's event handler and taken by the next :func:`saw` for
+#: that house (a friend being moved to that address has used it: its move ends).
+INBOUND_SOCKET: dict[bytes, int] = {}
+
+
+def note_socket(house_key: bytes, shard: int) -> None:
+    if len(INBOUND_SOCKET) < 4096:
+        INBOUND_SOCKET[house_key] = int(shard)
+
+
 async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None = None) -> None:
     """Record that ``house_key`` was just heard from, and take its address
     statement when it is newer than the one kept."""
+    socket_shard = INBOUND_SOCKET.pop(house_key, None)
+    finished = False
     parsed = statement if isinstance(statement, fid.AddressStatement) else (
         fid.AddressStatement.parse(statement) if statement else None)
     moved = False
@@ -67,6 +80,10 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             return
         await s.execute(text(
             "UPDATE friend_houses_friends SET last_seen_at = now() WHERE id = :i"), {"i": row[0]})
+        if socket_shard is not None:
+            from domovoi.friend_houses import shard_move
+
+            finished = await shard_move.finish(s, house_key, socket_shard)
         if parsed is not None and parsed.house_key == house_key and parsed.issued_at > int(row[1]):
             # 1.6.0 (PQ-HYBRID 3, H2): the version only goes up, and the
             # ML-DSA commitment is sticky from first sight, whatever the
@@ -95,6 +112,8 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
                 "statement_at = :at WHERE id = :i"),
                 {"o": parsed.onion_key, "k": parsed.session_key, "st": parsed.to_bytes(),
                  "at": parsed.issued_at, "i": row[0]})
+    if finished and not moved:
+        _service().schedule_reconcile()  # the old address's key goes
     if moved:
         log.info("Friend Houses: a friend house moved to a new address; following it")
         _service().schedule_reconcile()  # Tor's key file names the onion
@@ -121,6 +140,32 @@ async def _caps_to_carry(friend_id: str) -> tuple[tuple[str, ...], bytes] | None
     except Exception:  # noqa: BLE001 — presence never fails on apps
         return None
     return slugs, plugin_wire.encode_caps(slugs)
+
+
+async def _caps_for_nudge(friend_id: str) -> tuple[tuple[str, ...], bytes] | None:
+    """This house's CAPS for a friend being moved to another address, or
+    None. The friend answers a CAPS by calling this house back (its own
+    inbound connection to the address it now has) when its own CAPS last
+    went out more than 10 minutes ago (plugin_mail.on_caps), whether or not
+    apps are on: that call arriving on the new address's socket finishes
+    the move. Only for a friend known to speak plugin mail (``peer_proto``
+    2+, 1.5.0 and later); an older one never answers, and the move's time
+    bound (shard_move.MOVE_DROP_AFTER_SEC) ends it instead."""
+    from domovoi.friend_houses import plugin_mail, plugin_wire
+
+    try:
+        async with _db() as s:
+            friend = await plugin_mail.friend_row(s, friend_id=friend_id)
+            if friend is None or (friend["peer_proto"] or 0) < 2:
+                return None
+            slugs = tuple(await plugin_mail.caps_slugs(s, friend))
+    except Exception:  # noqa: BLE001 — the nudge is a courtesy
+        return None
+    return slugs, plugin_wire.encode_caps(slugs)
+
+
+#: friend id -> when this house last nudged it to call back (monotonic).
+NUDGED: dict[str, float] = {}
 
 
 async def _caps_carried(friend_id: str, slugs: tuple[str, ...]) -> None:
@@ -155,6 +200,14 @@ def view(last_seen_at: datetime | None) -> dict[str, Any]:
 CHECK_AT_ONCE = 4
 CHECK_ONE_EVERY_SEC = 10 * 60
 _CHECKED_ONE: dict[str, float] = {}
+# The per-friend rule above lives in memory only, and the route is open to the
+# whole household, so the on-demand checks are also bounded house-wide
+# (R8-FHSCALE-3): at most this many dialling at once, and this many in any
+# minute, whatever the friends' own clocks say (a restart forgets those).
+CHECK_ONE_AT_ONCE = 2
+CHECK_ONE_PER_MINUTE = 6
+_CHECK_ONE_RUNNING = {"n": 0}
+_CHECK_ONE_TIMES: list[float] = []
 
 
 async def _dial(f, keys, hello, stale: bool) -> bool:
@@ -169,6 +222,13 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
     except (fc.Unreachable, fs.SessionRefused):
         return False
     caps = await _caps_to_carry(f.id)
+    if caps is None and f.moving_from is not None:
+        # A friend being moved to another address: this call carries the new
+        # address's statement; our CAPS in the same session makes it call
+        # back on that address (see _caps_for_nudge).
+        caps = await _caps_for_nudge(f.id)
+        if caps is not None:
+            NUDGED[f.id] = time.monotonic()
     try:
         if caps is not None:
             # A carrier of this house's CAPS (§6.8): only to a friend
@@ -183,11 +243,8 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
     if caps is not None:
         await _caps_carried(f.id, caps[0])
     await saw(f.house_key, sess.peer.statement)
-    if stale:
-        async with _db() as s:
-            await s.execute(text(
-                "UPDATE friend_houses_friends SET announce_needed = FALSE WHERE house_key = :h"),
-                {"h": f.house_key})
+    async with _db() as s:  # it now has this house's address on the shard it was called on
+        await store.announced(s, f.house_key, f.address_shard, clear=stale)
     return True
 
 
@@ -241,11 +298,18 @@ async def check_one(friend_id: str) -> dict[str, Any] | None:
     hello = await _service().hello_for(f)
     if keys is None or hello is None:
         return {**view(f.last_seen_at), "checked": False}
+    _CHECK_ONE_TIMES[:] = [t for t in _CHECK_ONE_TIMES if now - t < 60]
+    if _CHECK_ONE_RUNNING["n"] >= CHECK_ONE_AT_ONCE or len(_CHECK_ONE_TIMES) >= CHECK_ONE_PER_MINUTE:
+        return {**view(f.last_seen_at), "checked": False}  # busy: the current view, nothing dialled
     _CHECKED_ONE[friend_id] = now
+    _CHECK_ONE_TIMES.append(now)
+    _CHECK_ONE_RUNNING["n"] += 1
     try:
         await _dial(f, keys, hello, announce)
     except Exception:  # noqa: BLE001 — a check never fails the card
         log.debug("Friend Houses: the on-demand check failed", exc_info=True)
+    finally:
+        _CHECK_ONE_RUNNING["n"] -= 1
     async with _db() as s:
         f = await store.friend(s, friend_id)
     return {**view(f.last_seen_at if f else None), "checked": True}

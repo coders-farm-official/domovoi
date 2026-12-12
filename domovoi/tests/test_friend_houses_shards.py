@@ -805,7 +805,7 @@ async def test_the_shards_view_lists_each_address_and_how_full_it_is(dbhouse, mo
 @requires_db
 async def test_shard_zero_is_listed_even_before_any_friend(dbhouse, monkeypatch) -> None:
     monkeypatch.setitem(svc._STATE, "onions", {})
-    assert await fr.shards_view() == [{"shard": 0, "onion": None, "friends": 0, "size": 1}]
+    assert await fr.shards_view() == [{"shard": 0, "onion": None, "friends": 0, "size": 1, "moving": 0}]
 
 
 def _core_route(path: str, method: str = "GET"):
