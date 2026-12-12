@@ -110,6 +110,8 @@ from __future__ import annotations
 #         adopted), ctx.docker_labels() (org.domovoi.house), ctx.house_suffix,
 #         ctx.adopt_legacy(bases, ours, group=None) recorded once per group,
 #         ctx.legacy_decision(group), ctx.docker_owned(name, labels).
+#         (1.6.0, still 1.27's surface) ctx.legacy_adoptable(): False in a
+#         house proved to be a copy of another (adopt_legacy declines there).
 #         And @device_endpoint(by_url=True) (R7F-WEB-3): marks a device-tier
 #         GET a dashboard page loads BY URL (<img>, <audio>, download link);
 #         feature-detect with sdk.DEVICE_ENDPOINT_BY_URL.

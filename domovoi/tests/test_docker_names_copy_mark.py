@@ -112,3 +112,22 @@ def test_the_three_automatic_paths_mark_the_copy() -> None:
     assert src.count("await reidentify(session_factory, file=file, copy=True)") == 3
     # new-identity by hand: never marks.
     assert "await reidentify(file=p, new=new, keep_volumes=keep, former=old)" in src
+
+
+@requires_db
+async def test_a_plugin_can_ask_beforehand_read_only(db_session, tmp_path) -> None:
+    from domovoi.plugins_runtime.loader import PluginContext
+
+    ctx = PluginContext.__new__(PluginContext)
+    ctx.slug = "jellyfin"
+    dn.set_for_tests(None, required=True)                 # a running core, identity not read yet
+    assert ctx.legacy_adoptable() is None
+    dn.reset_for_tests()
+    await _reset_row()
+    await dn.load()
+    assert ctx.legacy_adoptable() is True
+    await dn.reidentify(file=tmp_path / "docker-names.txt", copy=True)
+    assert ctx.legacy_adoptable() is False
+    async with dn._session() as s:                        # asking recorded nothing
+        n = (await s.execute(text("SELECT count(*) FROM docker_adoptions"))).scalar()
+    assert n == 0

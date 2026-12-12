@@ -283,6 +283,21 @@ class PluginContext:
             docker_names.plugin_owner(self.slug), group or bases[0], bases, bool(ours),
         )
 
+    def legacy_adoptable(self) -> bool | None:
+        """Whether :meth:`adopt_legacy` can answer True in this house at all:
+        False in a house Domovoi proved to be a copy of another on this
+        machine (the bare-named objects are the original's), True otherwise,
+        None while the house's identity isn't known yet. Read-only: ask it
+        before making any mark of your own in Docker (a claim volume), so a
+        copy never leaves one on the original's objects."""
+        from domovoi import docker_names
+
+        try:
+            docker_names.require()
+        except docker_names.IdentityUnknown:
+            return None
+        return docker_names.adoptable()
+
     def legacy_decision(self, group: str) -> bool | None:
         """The recorded :meth:`adopt_legacy` decision for ``group`` (None:
         not decided yet, or the house's identity isn't known yet), so a
