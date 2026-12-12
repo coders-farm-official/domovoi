@@ -19,6 +19,21 @@ public enum PhoneBackupRules {
     /// The house's own limits, used until `/status` says otherwise.
     public static let maxCheckFiles = 500
     public static let maxOpenUploads = 4
+    /// The most files one run asks the house about. At it the run stops, and
+    /// the next goes on (what the house confirmed is not asked again).
+    public static let maxFilesPerRun = 200_000
+
+    /// Nil only for a house that proved the key this phone pinned; else why
+    /// not, in plain words (R8-IOS-BACKUP-A-4).
+    public static func unprovedLine(_ verdict: IdentityVerdict?) -> String? {
+        switch verdict {
+        case .verified: return nil
+        case .legacy: return PhoneBackupStrings.notPinned
+        case .mismatch: return PhoneBackupStrings.notTheSameHouse
+        case .unavailable: return PhoneBackupStrings.houseNotUp
+        case .unproven, nil: return PhoneBackupStrings.notProved
+        }
+    }
     public static let chunkMaxBytes: Int64 = 16 * 1024 * 1024
     /// What the phone sends per PUT: smaller than the house allows, so four
     /// uploads at once hold at most 16 MB of bytes in memory.
