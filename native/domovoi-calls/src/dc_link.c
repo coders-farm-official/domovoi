@@ -607,7 +607,7 @@ static void on_stun_deadline(uv_timer_t *t) {
 
 static void stun_resolved(stun_req *r, int status, struct addrinfo *res) {
   if (r->done) return;
-  if (status < 0 || !res || res->ai_family != AF_INET || res->ai_addrlen < sizeof(struct sockaddr_in)) {
+  if (status < 0 || !res || res->ai_family != AF_INET || (size_t) res->ai_addrlen < sizeof(struct sockaddr_in)) {
     stun_finish(r, DC_ERR_INVALID);
     return;
   }
