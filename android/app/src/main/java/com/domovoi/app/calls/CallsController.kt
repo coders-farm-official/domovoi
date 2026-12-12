@@ -102,6 +102,8 @@ class CallsController(
                 last = now
                 if (before != null && before != now) {
                     stopLine()
+                    // The ring-only link was the old house's; the new house's own switch decides.
+                    stopAwayLink()
                     _status.value = null
                     ensureRunning()
                 }
@@ -118,7 +120,9 @@ class CallsController(
         val key = norm(serverKey())
         _ringAtHome.value = settings.getBoolean(KEY_RING_HOME + key, false)
         // Off whenever away calling can't show (an older house, this build).
-        _ringWhenAway.value = settings.getBoolean(KEY_RING_AWAY + key, false) && awayCallingShown
+        _ringWhenAway.value = CallsSettings.ringWhenAway(settings, key, awayCallingShown)
+        // Off for this house: the old house's ring-only link must not stay up.
+        if (!_ringWhenAway.value) stopAwayLink()
         CallsSettings.clearStaleLatch(settings, key)
     }
 
