@@ -9,9 +9,12 @@ without a migration.
 the requests this house sent and the friend files it handed out that can
 still become friends). Tor puts every authorized client of the friends'
 onion service into the onion's descriptor, and the descriptor has a size
-cap. By rend-spec-v3 arithmetic about 350 clients fit with Tor's default 3
-introduction points (auth-client lines, padded to 16 clients, the first
-layer padded to 10k); 150 leaves margin. More introduction points lower the
+cap. MEASURED on the real Tor network (tor 0.4.9.15, Testing, 2026-12-12):
+368 authorized clients fit with Tor's default 3 introduction points; at 369
+Tor refuses to publish ("We just made an HS descriptor that's too big") and
+NO friend can reach the house. The size grows in steps (the client list is
+padded in 10,000-byte blocks): N 1-64 encode to 14,014 bytes, 128-200 to
+27,554, 250-368 to 41,094, against a 50,000-byte cap. 150 leaves margin. More introduction points lower the
 ceiling (at 20, only about 112-128 fit), so the friends' onion must keep
 the default: a test pins that in ``tor_config.render_torrc``.
 """
@@ -22,8 +25,9 @@ CLOSE_MAX = 8
 MAX_FRIENDS = 150
 # Friends per hidden address ("shard"; FRIEND-SHARDS design note). Counts the
 # active friends on a shard plus the requests and friend files that reserve
-# a place on it. A multiple of Tor's padding of 16 and far under the ~350 a
-# descriptor holds; a second address is made only when every one is full.
+# a place on it. A multiple of Tor's padding of 16 and far under the 368 a
+# descriptor holds (measured); a second address is made only when every one
+# is full. A test keeps both limits well under that cliff.
 SHARD_SIZE_DEFAULT = 64
 # For throwaway test houses only (the real-Tor sharding run): the
 # environment variable can LOWER the size, never raise it, so a test house

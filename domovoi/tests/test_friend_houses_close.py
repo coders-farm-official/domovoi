@@ -41,7 +41,7 @@ def test_the_limits_and_their_words() -> None:
     assert limits.FRIENDS_FULL_WORDS == FULL_WORDS
     assert limits.CLOSE_FULL_WORDS == CLOSE_WORDS
     assert limits.OTHER_HOUSE_FULL_WORDS == "That house has reached the most friends Domovoi supports."
-    assert "350" in (limits.__doc__ or "") and "intro" in (limits.__doc__ or "")
+    assert "368" in (limits.__doc__ or "") and "intro" in (limits.__doc__ or "")  # measured
 
 
 def test_the_friends_onion_keeps_tors_default_introduction_points() -> None:
