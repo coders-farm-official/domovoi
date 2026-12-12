@@ -674,3 +674,44 @@ async def test_a_removed_friend_alone_on_its_shard_still_gets_its_notice_with_th
         await s.execute(text("DELETE FROM friend_houses_goodbyes"))
     await svc.write_listener_files(onion=None)
     assert svc._STATE["hellos"] == {}
+
+
+# ─── R8-FHSCALE-3: the on-demand check is bounded house-wide ──────────────
+
+
+@requires_db
+async def test_on_demand_checks_are_capped_in_flight_and_per_minute_whatever_the_friends_clocks_say(
+        mover, monkeypatch) -> None:
+    for n in range(1, 11):
+        await _put(mover, n, 0)
+    presence._CHECKED_ONE.clear()
+    presence._CHECK_ONE_TIMES.clear()
+    presence._CHECK_ONE_RUNNING["n"] = 0
+    gate = asyncio.Event()
+    dialled: list[str] = []
+
+    async def dial(f, keys, hello, stale):
+        dialled.append(f.id)
+        await gate.wait()
+        return True
+
+    monkeypatch.setattr(presence, "_dial", dial)
+    monkeypatch.setattr(svc, "hello_for", svc.hello_for)
+    # Every friend at once: only two dial, the rest answer with the current view and no check.
+    tasks = [asyncio.ensure_future(presence.check_one(f"f{n}")) for n in range(1, 6)]
+    await asyncio.sleep(0.2)
+    assert len(dialled) == presence.CHECK_ONE_AT_ONCE == 2
+    gate.set()
+    out = await asyncio.gather(*tasks)
+    assert sorted(o["checked"] for o in out) == [False, False, False, True, True]
+    # A restart forgets the per-friend rule: the house-wide minute still holds.
+    presence._CHECKED_ONE.clear()
+    more = [await presence.check_one(f"f{n}") for n in range(1, 11)]
+    assert sum(1 for o in more if o["checked"]) == presence.CHECK_ONE_PER_MINUTE - 2
+    assert len(dialled) == presence.CHECK_ONE_PER_MINUTE
+    # The minute passes: checks work again.
+    presence._CHECK_ONE_TIMES[:] = [t - 61 for t in presence._CHECK_ONE_TIMES]
+    presence._CHECKED_ONE.clear()
+    assert (await presence.check_one("f9"))["checked"] is True
+    presence._CHECKED_ONE.clear()
+    presence._CHECK_ONE_TIMES.clear()
