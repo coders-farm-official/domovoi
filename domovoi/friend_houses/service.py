@@ -833,17 +833,22 @@ def _restart_why(before: tc.Wanted | None, w: tc.Wanted, new_address: bool) -> s
 
 
 async def move_to_new_address(shard: int, *also: int) -> bool:
-    """Give one of this house's addresses (the blocked friend's ``shard``,
-    and ``also`` the one it was being moved off) a new onion (after a
-    block); the others keep theirs. False when the private connection isn't
-    running that onion right now; the friends on it marked announce_needed
-    are told on its next start either way."""
-    old = (_STATE.get("onions") or {}).get(shard)
-    if not tor_wanted() or old is None:
+    """Give every address the blocked friend knew (its ``shard``, and
+    ``also`` the one it was being moved off) a new onion (after a block); the
+    others keep theirs. Each of them that runs is renewed, whichever of the
+    two it is (a block mid-move onto a shard that doesn't run yet still
+    renews the address the friend actually knew; R8-SHARDMOVE-3). False when
+    the private connection isn't running any of them right now; the friends
+    on them marked announce_needed are told on its next start either way."""
+    shards = {int(shard), *map(int, also)}
+    before = dict(_STATE.get("onions") or {})
+    running = {n for n in shards if before.get(n) is not None}
+    if not tor_wanted() or not running:
         return False
-    _STATE["new_address"] = {int(shard), *map(int, also)}
+    _STATE["new_address"] = shards
     await reconcile()
-    return (_STATE.get("onions") or {}).get(shard) not in (None, old)
+    now = _STATE.get("onions") or {}
+    return any(now.get(n) not in (None, before[n]) for n in running)
 
 
 #: Friend Houses' status line while a copy question is open.
