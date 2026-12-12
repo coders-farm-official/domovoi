@@ -322,10 +322,6 @@ def _cleans(path: Path, size: int) -> bool:
         return False
 
 
-_IMAGE_EXT = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
-                        ".avif"})
-
-
 async def held_for_faces(s: Any, p: Picked) -> list[int]:
     """Which picked items (by position) wait for an admin's OK, as photos
     do (R8-SHARE-4): with face recognition on, a picture sent as a file, or
@@ -337,17 +333,22 @@ async def held_for_faces(s: Any, p: Picked) -> list[int]:
 
     if not (await switches.read(s))["faces"]:
         return []
-    wanted: list[tuple[int, Any, str]] = []      # (position, library, rel path of one picture)
-    for pos, x in enumerate(p.items):
-        if x.folder:
-            for path, _arc in x.members:
-                if path.suffix.lower() in _IMAGE_EXT:
-                    try:
-                        wanted.append((pos, x.library, path.relative_to(x.library.root_path).as_posix()))
-                    except ValueError:
-                        wanted.append((pos, x.library, ""))
-        elif Path(x.name).suffix.lower() in _IMAGE_EXT:
-            wanted.append((pos, x.library, x.rel))
+
+    def collect() -> list[tuple[int, Any, str]]:
+        wanted: list[tuple[int, Any, str]] = []  # (position, library, rel path of one picture)
+        for pos, x in enumerate(p.items):
+            if x.folder:
+                for path, _arc in x.members:
+                    if ls.is_picture(path.name, _head(path)):
+                        try:
+                            wanted.append((pos, x.library, path.relative_to(x.library.root_path).as_posix()))
+                        except ValueError:
+                            wanted.append((pos, x.library, ""))
+            elif ls.is_picture(x.path.name, _head(x.path)):
+                wanted.append((pos, x.library, x.rel))
+        return wanted
+
+    wanted = await asyncio.to_thread(collect)
     held: set[int] = set()
     by_lib: dict[str, list[tuple[int, str]]] = {}
     for pos, lib, rel in wanted:

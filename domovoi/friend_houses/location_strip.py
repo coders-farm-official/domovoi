@@ -37,6 +37,14 @@ KEEPS_LOCATION_EXTS: frozenset[str] = frozenset({
     ".hif", ".jxl", ".jp2", ".j2k", ".jpf", ".jpx",
     ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".3gp", ".wmv", ".mts", ".m2ts",
 })
+#: The videos among those: they carry a location too, but are not pictures
+#: (the faces hold looks only at pictures).
+_VIDEO_EXTS: frozenset[str] = frozenset({
+    ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mpg", ".mpeg", ".3gp", ".wmv", ".mts", ".m2ts"})
+#: Every extension that names a picture, cleanable or not.
+PICTURE_EXTS: frozenset[str] = frozenset({*CLEANABLE_EXTS, *(KEEPS_LOCATION_EXTS - _VIDEO_EXTS), ".gif", ".bmp"})
+#: ``ftyp`` brands of the picture kinds (HEIC, HEIF, AVIF).
+_PICTURE_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis")
 #: The biggest picture cleaned in memory; a bigger one goes as it is and
 #: is said to keep its location.
 MAX_CLEAN_BYTES = 200 * 1024 * 1024
@@ -72,6 +80,21 @@ def sniff(head: bytes) -> str | None:
             or (head[:4] == b"RIFF" and head[8:12] == b"AVI ")):
         return "other"
     return None
+
+
+def is_picture(name: str, head: bytes | None = None) -> bool:
+    """Whether a file is a picture: by its extension, else (an unknown or
+    missing one, ``head`` the first bytes) by its content. The one test the
+    location cleaner's sheet and the faces hold both use, so a file that
+    is cleaned as a picture is also held as one (R8F-SHARE-4a)."""
+    ext = ext_of(name)
+    if ext in PICTURE_EXTS:
+        return True
+    if ext in _VIDEO_EXTS or head is None:
+        return False
+    if sniff(head) in ("jpeg", "png", "webp") or head[:4] in (b"GIF8", b"II*\x00", b"MM\x00*"):
+        return True
+    return head[4:8] == b"ftyp" and head[8:12] in _PICTURE_BRANDS
 
 
 def line_for(name: str, *, strip_on: bool, head: bytes | None = None) -> str | None:
