@@ -1,0 +1,87 @@
+"""System → Chat from away says, under each phone, whether its chat from
+away is future-proof (``pq`` in ``GET /api/away/phones``; web/static/away_chat.jsx)."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import text
+
+import web.backend.api.away as away_api
+from domovoi.away import store as away_store
+from domovoi.db.session import engine
+from domovoi.friend_houses import pq_labels
+from domovoi.tests.auth_testkit import _db, web_client  # noqa: F401 — fixture
+from domovoi.tests.away_kit import away_db, claimed, enroll, phone  # noqa: F401 — fixture
+from domovoi.tests.conftest import requires_db
+
+JSX = Path(__file__).resolve().parents[2] / "web" / "static" / "away_chat.jsx"
+
+
+@pytest.mark.parametrize(("house_pq", "current", "pinned", "sent", "want"), [
+    (True, True, True, False, "protected"),
+    (True, True, True, True, "protected"),
+    (True, True, False, True, "needs_update"),
+    (True, True, False, False, None),
+    (True, False, True, True, None),
+    (False, True, True, True, None),
+    (False, True, False, True, None),
+])
+def test_phone_pq_states(house_pq, current, pinned, sent, want) -> None:
+    assert away_store.phone_pq(house_pq=house_pq, current=current, pinned=pinned, sent=sent) == want
+
+
+def test_the_page_words_are_the_labels() -> None:
+    src = JSX.read_text(encoding="utf-8")
+    m = re.search(r"AWAY_PHONE_PQ_LINES = \{\s*protected: '([^']*)',\s*needs_update: '([^']*)',\s*\}", src)
+    assert m is not None
+    assert m.group(1) == pq_labels.PHONE_PROTECTED_LINE
+    assert m.group(2) == pq_labels.PHONE_NEEDS_UPDATE
+    # Shown under the name, and only for a phone that has a line.
+    assert "AWAY_PHONE_PQ_LINES[p.pq] && (" in src
+
+
+@pytest.fixture
+def house_says(monkeypatch):
+    async def state(_device):
+        return "ready", None
+
+    monkeypatch.setattr(away_api, "core_state", state)
+
+    def say(pq: bool, heard: bool = True) -> None:
+        monkeypatch.setitem(away_api._CORE, "pq", pq)
+        monkeypatch.setitem(away_api._CORE, "heard", heard)
+
+    return say
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_phones_list_carries_pq(away_db, house_says) -> None:  # noqa: F811
+    async with web_client() as c:
+        base, admin, _ = await claimed(c)
+        house_says(True)
+        pinned, old, fresh = [await phone(c, base) for _ in range(3)]
+        for p in (pinned, old, fresh):
+            await enroll(c, p)
+        async with engine.begin() as conn:
+            await conn.execute(text("UPDATE away_phones SET pq_since = now() WHERE device_id = :d"),
+                               {"d": pinned["id"]})
+            await conn.execute(text(
+                "INSERT INTO away_sends (device_id, client_id, thread_id, message_id) "
+                "VALUES (:d, CAST(:c AS uuid), 1, 1)"), {"d": old["id"], "c": str(uuid.uuid4())})
+
+        async def listed() -> dict[str, object]:
+            r = (await c.get("/api/away/phones", headers=admin)).json()
+            assert all("_pinned" not in x and "_sent" not in x for x in r["phones"])
+            return {x["device_id"]: x["pq"] for x in r["phones"]}
+
+        house_says(True)
+        assert await listed() == {pinned["id"]: "protected", old["id"]: "needs_update", fresh["id"]: None}
+        house_says(False)  # the house itself doesn't speak DAC2: its own line covers that
+        assert set((await listed()).values()) == {None}
+        house_says(True, heard=False)
+        assert set((await listed()).values()) == {None}
