@@ -120,6 +120,8 @@ class AwayRingLink(
     private val onEvent: (AwayCallEvent) -> Unit,
     private val inCall: () -> Boolean,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
+    /** Where a refusal's line is said while the link waits to try again. */
+    private val say: (String) -> Unit = {},
 ) {
     @Volatile private var stopWanted = false
     @Volatile private var current: CallLink? = null
@@ -130,7 +132,9 @@ class AwayRingLink(
     /** What to do after a ring-only listen ended. */
     sealed interface Next {
         data class Reconnect(val afterMs: Long) : Next
-        data class Stop(val line: String) : Next
+        /** Say [line], and look again after [retryAfterMs]: nothing the wire
+         *  says (a BYE, an ERR) latches the link off for good. */
+        data class Stop(val line: String, val retryAfterMs: Long) : Next
     }
 
     /** Stop the link: now, or once the call on it is over. */
@@ -169,7 +173,11 @@ class AwayRingLink(
                 if (stopWanted) break
                 if (refusedByPhone) return@coroutineScope AwayCallText.REASONS.getValue("helper_down")
                 when (val next = after(end, attempt)) {
-                    is Next.Stop -> return@coroutineScope next.line
+                    is Next.Stop -> {
+                        say(next.line)
+                        sleep(next.retryAfterMs)
+                        attempt = 0
+                    }
                     is Next.Reconnect -> {
                         attempt = if (next.afterMs == 0L) 0 else attempt + 1
                         if (next.afterMs > 0) sleep(next.afterMs)
@@ -185,6 +193,10 @@ class AwayRingLink(
     }
 
     companion object {
+        /** A refusal or a BYE that rests on the house's state: left alone for
+         *  10 minutes (as a failed proof at home, RingLinePolicy.LOCKOUT_MS). */
+        const val SLOW_RETRY_MS = 10 * 60_000L
+
         private val BACKOFF_MS = longArrayOf(5_000, 15_000, 30_000, 60_000, 120_000, 300_000)
 
         fun backoff(attempt: Int): Long = BACKOFF_MS[attempt.coerceIn(0, BACKOFF_MS.size - 1)]
@@ -194,7 +206,7 @@ class AwayRingLink(
             // The house's 24 hours are up: a fresh handshake, at once.
             is StreamEnd.Dropped -> when (end.byeCode) {
                 "max_age" -> Next.Reconnect(0)
-                "revoked", "away_off" -> Next.Stop(AwayText.forBye(end.byeCode))
+                "revoked", "away_off" -> Next.Stop(AwayText.forBye(end.byeCode), SLOW_RETRY_MS)
                 else -> Next.Reconnect(backoff(attempt))
             }
             // Another listen of this phone took over (its line at home, say):
@@ -203,7 +215,7 @@ class AwayRingLink(
             is StreamEnd.Refused -> when (end.code) {
                 "rate", "unavailable", "busy" ->
                     Next.Reconnect(end.retryAfter?.let { (it * 1000).coerceIn(5_000, 3_600_000) } ?: backoff(maxOf(attempt, 2)))
-                else -> Next.Stop(end.line)
+                else -> Next.Stop(end.line, SLOW_RETRY_MS)
             }
         }
     }
