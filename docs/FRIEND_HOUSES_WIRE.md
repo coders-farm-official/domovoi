@@ -235,11 +235,36 @@ friend running any earlier version sees an ordinary address.
   that friend's own shard's statement, never another's.
 - **The listener tells shards apart by socket.** Each shard is its own onion service with its own
   unix socket, so a call arriving on shard N's socket is from a friend whose key is authorized on
-  shard N, and is answered with shard N's statement. Noise IK authenticates the friend as before.
-- **Shard 0 is the house's existing address**, so no existing friend moves on upgrade. A new
+  shard N. It is answered with the statement of the address this house wants that friend on (its
+  own shard, which is N except while a move is under way or has just ended), whichever socket it
+  called on, so an address a friend is leaving or its key may still be loaded on is never handed
+  back. If that address's statement isn't available the call is refused, never answered with
+  another. Noise IK authenticates the friend as before.
+- **Shard 0 is the house's existing address.** A house that reached 1.6.0 with more friends than a
+  shard holds keeps them all there and moves the extra ones (next point); every other friend stays
+  where it is. A new
   shard is made only when every earlier one is full; a friend file reserves its place on a shard
   when it is made, and the friend made from it stays there. The friend's pairing, `CAPS` and every
   other frame are unchanged.
+- **Moving a friend is an ordinary address change.** A house that has more friends than a shard
+  holds (it reached 1.6.0 with them all on shard 0) moves the extra ones, a few at a time. Its key
+  goes on the new shard, and the house waits before it sends anything new: it counts the key as ready only
+  two minutes after a Tor reload or restart that included it completed. That is a time, not a check: the house
+  knows the reload signal was delivered, not that Tor already serves the key. Until then every call keeps carrying
+  the old shard's statement. From then on every call to that friend carries the
+  new shard's statement (v1 or v2, as for any friend), and a call that friend makes on the OLD
+  shard's address is answered with the new statement too (the listener knows the caller's key
+  before it answers), so it never hands the old address back. The friend stays authorized on both
+  shards until it has called in on the new one (an inbound session on the new shard's socket), or,
+  if it never does, until seven days after the house first told it. A friend this house never
+  managed to tell (no call of its own carrying the new statement worked) is not moved for ever:
+  seven days after the move began it is put back on its old address and is not picked again for
+  another seven days, so a friend that is never reached cannot hold one of the four places a house
+  moves at once. Such a friend may still have learned the new address by calling in (the listener
+  answers a ready mover with it), so whenever a move ends, finished or undone, the friend is marked
+  to be told its address again. To make a quiet friend call in,
+  the house sends its `CAPS` in the call that delivers the new statement: a house that speaks plugin
+  mail (1.5.0 and later) answers a `CAPS` by calling back. No frame or version changes.
 - **Backup.** Each shard's folder (its onion key and its clients) is in the whole-house backup. A
   shard restored without its key comes back as a different onion; the house says so, and tells the
   friends on it the new address.

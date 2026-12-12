@@ -27824,7 +27824,7 @@
             "description": "{\"code\": \"away_off\" | \"internet_off\" | \"guest\"}"
           },
           "503": {
-            "description": "{\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
+            "description": "{\"code\": \"starting\"}: the house can speak DAC2 but is still starting, so nothing was enrolled (a v1 answer would read as \"can't\"); or {\"code\": \"identity_unavailable\"}: the server identity key can't be read, so nothing was enrolled (the answer must be signed)"
           },
           "422": {
             "description": "Validation Error",
@@ -27921,7 +27921,7 @@
           "away-chat"
         ],
         "summary": "List Phones",
-        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when it first did (``enrolled_at``), when it last enrolled\nor replaced its keys (``last_enrolled_at``), and whether it counts now\n(``current``: false once the device lost the key it enrolled with, or\nbecame a shared screen). ``log``: one line per enrolment and key\nreplacement, newest first (``{at, device_id, name, kind}``, ``kind``\n``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.",
+        "description": "The house setting and every phone that set away chat up: its name,\nplatform, when it first did (``enrolled_at``), when it last enrolled\nor replaced its keys (``last_enrolled_at``), and whether it counts now\n(``current``: false once the device lost the key it enrolled with, or\nbecame a shared screen). ``log``: one line per enrolment and key\nreplacement, newest first (``{at, device_id, name, kind}``, ``kind``\n``enrolled`` or ``set_up_again``), so a surprise enrolment is seen.\n``pq`` per phone: ``protected``, ``needs_update`` or null\n(``away_store.phone_pq``).",
         "operationId": "list_phones_api_away_phones_get",
         "responses": {
           "200": {
