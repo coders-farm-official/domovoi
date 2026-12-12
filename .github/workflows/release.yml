@@ -189,6 +189,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # R8-DAC2-2: an app that carries the future-proof away chat handshake
+      # ships at or above its first DAC2 version (domovoi/away/wire.py), or
+      # the house never pins it.
+      - name: DAC2 floors
+        run: python3 scripts/release/check_dac2_floor.py
+
       - name: Plan
         id: plan
         env:
