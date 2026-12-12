@@ -147,4 +147,88 @@ final class AwayHouseStartingTests: XCTestCase {
         XCTAssertTrue(keys.needsRecheck(home), "asked at the next visit home, as for any silence")
         c.activeChanged(false)
     }
+
+    // MARK: the home check before the house's version is known
+
+    private final class Version: @unchecked Sendable { var value: String? }
+
+    /// Enrolled, the status signing v1, and a version that arrives later.
+    private func enrolledWithLateVersion(_ keys: AwayKeyStore) async -> (AwayModel, Version) {
+        let house = FakeAwayHouse()
+        let calls = AwayCalls()
+        calls.answer("POST /api/away/enroll", enrolAnswer(house, state: "ready"))
+        let (m, _) = awayModel(house, keys: keys, calls: calls)
+        let version = Version()
+        m.serverVersion = { version.value }
+        await m.turnOn()
+        XCTAssertNotNil(keys.enrolment(for: home))
+        calls.answer("GET /api/away/status", #"{"house":"on","enrolled":true,"state":"ready"}"#)
+        return (m, version)
+    }
+
+    func testAPinnedPhoneIsNotBrokenByAV1DocumentBeforeTheVersionArrives() async {
+        let keys = AwayKeyStore()
+        let (m, version) = await enrolledWithLateVersion(keys)
+        keys.pinHandshake(server: home)
+        keys.recordConnection(server: home, dac2: true)
+        await m.checkAtHome(force: true)
+        XCTAssertFalse(keys.pqLink(for: home).broken, "unknown version: not decided")
+        XCTAssertNotEqual(m.futureProofLine, lost, "never 'used to have' on an unknown version")
+        XCTAssertTrue(keys.needsRecheck(home), "asked again")
+        version.value = "1.6.0"
+        await m.serverVersionArrived()
+        XCTAssertTrue(keys.pqLink(for: home).broken)
+        XCTAssertTrue(keys.pqLink(for: home).houseCheckFailed)
+        XCTAssertEqual(m.futureProofLine, failed)
+        XCTAssertFalse(keys.needsRecheck(home))
+    }
+
+    func testANeverPinnedPhoneIsRecheckedWhenTheVersionArrives() async {
+        let keys = AwayKeyStore()
+        let (m, version) = await enrolledWithLateVersion(keys)
+        keys.recordConnection(server: home, dac2: false)
+        await m.checkAtHome(force: true)
+        XCTAssertFalse(keys.pqLink(for: home).houseCheckFailed)
+        XCTAssertTrue(keys.needsRecheck(home), "not 'fine': asked again")
+        version.value = "1.6.0"
+        await m.serverVersionArrived()
+        XCTAssertTrue(keys.pqLink(for: home).houseCheckFailed)
+        XCTAssertEqual(m.futureProofLine, failed)
+        XCTAssertFalse(keys.needsRecheck(home))
+    }
+
+    func testAnOlderVersionWhenItArrivesKeepsTheOldWording() async {
+        let keys = AwayKeyStore()
+        let (m, version) = await enrolledWithLateVersion(keys)
+        keys.pinHandshake(server: home)
+        keys.recordConnection(server: home, dac2: true)
+        await m.checkAtHome(force: true)
+        version.value = "1.5.1"
+        await m.serverVersionArrived()
+        XCTAssertTrue(keys.pqLink(for: home).broken)
+        XCTAssertFalse(keys.pqLink(for: home).houseCheckFailed)
+        XCTAssertEqual(m.futureProofLine, lost)
+    }
+
+    // MARK: chat off clears the stored card state
+
+    func testTurningChatOffClearsTheStoredCardState() async {
+        let keys = AwayKeyStore()
+        let (m, _) = await enrolledWithLateVersion(keys)
+        keys.pinHandshake(server: home)
+        keys.recordConnection(server: home, dac2: true)
+        keys.markPinBroken(server: home, cause: .homeV1Document(houseCheckFailed: true))
+        XCTAssertTrue(keys.pqLink(for: home).broken)
+        await m.turnOff()
+        XCTAssertNil(keys.enrolment(for: home))
+        XCTAssertNil(m.futureProofLine)
+        // Turned on again: nothing of the old record is there.
+        await m.turnOn()
+        XCTAssertNotNil(keys.enrolment(for: home))
+        let link = keys.pqLink(for: home)
+        XCTAssertNil(link.lastDAC2)
+        XCTAssertFalse(link.broken)
+        XCTAssertFalse(link.houseCheckFailed)
+        XCTAssertNotEqual(keys.pqPin(for: home)?.speaks, true)
+    }
 }
