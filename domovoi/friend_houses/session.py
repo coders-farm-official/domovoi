@@ -551,10 +551,16 @@ async def respond(
     me: Hello,
     friend_for: Callable[[bytes], Awaitable[Friend | None]],
     me_v2: Hello | None = None,
+    answer_for: Callable[[Friend], tuple[Hello, Hello | None] | None] | None = None,
 ) -> Session:
     """Answer a caller. ``friend_for(session_key)`` looks the caller up in
     the CURRENT friend list; a caller who isn't there is refused before its
     hello is even parsed.
+
+    ``answer_for(friend)``, called once the caller is known and before any
+    hello is written, may name the hellos to answer THIS friend with instead
+    of ``me`` and ``me_v2`` (a friend being moved to another address of this
+    house); it may raise :class:`SessionRefused`.
 
     ``me_v2`` (this house's v2 hello) is given only when this house passed
     the ML-KEM start-up check in the core AND the listener (M2): then
@@ -582,6 +588,14 @@ async def respond(
     friend = await friend_for(caller_session_key)
     if friend is None:
         raise SessionRefused("not a friend")
+    if answer_for is not None:
+        chosen = answer_for(friend)
+        if chosen is not None:
+            me, chosen_v2 = chosen
+            if hybrid:
+                if chosen_v2 is None:
+                    raise SessionRefused("no hybrid statement for that address")
+                me_v2 = chosen_v2
     if not hybrid:
         if me_v2 is not None and friend.pq_pinned and not friend.classical_ok:
             raise PinnedRefused(friend.house_key)

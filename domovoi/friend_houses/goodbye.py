@@ -251,7 +251,7 @@ async def queue(friend_id: str) -> bool | None:
              "pc": pq.pq_commit if pq else None,
              "v2": bool(pq and pq.statement_version >= fid.STATEMENT_V2), "m": env.msg_id,
              "e": env.to_bytes(), "d": KEEP_DAYS, "w": word, "wh": WORD_WAIT_HOURS,
-             "rpub": None if word else row.reach_public, "sh": row.shard})
+             "rpub": None if word else row.reach_public, "sh": row.address_shard})
     return True if word else None
 
 

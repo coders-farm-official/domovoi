@@ -234,6 +234,12 @@ class Peer:
     # (goodbye.py, r20): it may say its CAPS (and PING), nothing else.
     leaving: bool = False
     leaving_until: float = 0.0   # unix seconds; past it, refused at once
+    # A friend being moved to another hidden address (FRIEND-SHARDS): the
+    # shard whose hello it is answered with on EVERY socket, so a call on the
+    # old address never hands it the old statement again. None: answered
+    # with the socket's own. Not part of the equality (a change must not cut
+    # a connected friend off).
+    shard: int | None = field(default=None, compare=False)
 
     def view(self, now: float) -> fs.Friend:
         """The friend with its pins, for the handshake's checks."""
@@ -526,12 +532,22 @@ def _read_friends(path: Path) -> dict[bytes, Peer]:
                 until = float(entry.get("until") or 0) if leaving else 0.0
                 apps = frozenset() if pending or leaving else _read_apps(entry.get("apps"))
                 out[session_key] = Peer(fs.Friend(house_key, session_key), pending, apps,
-                                        _read_pq(entry), leaving, until)
+                                        _read_pq(entry), leaving, until, _read_shard(entry))
         return out
     except (OSError, ValueError, AttributeError, KeyError, TypeError, RecursionError) as e:
         # An unreadable list means nobody gets in, never everybody.
         log.error("the friend list can't be read (%s); refusing every caller", e)
         return {}
+
+
+def _read_shard(entry: dict) -> int | None:
+    """A friend entry's ``shard`` (set only while it is being moved), or None.
+    Anything else reads as none: the friend is then answered with the
+    statement of the socket it called on, as any friend is."""
+    raw = entry.get("shard")
+    if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= 1000:
+        return raw
+    return None
 
 
 def _read_pq(entry: dict) -> tuple:
@@ -627,12 +643,24 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
             return peer.view(time.time())
 
         hello2 = state.hello2(shard)
+
+        def answer_for(friend: fs.Friend) -> tuple[fs.Hello, fs.Hello | None] | None:
+            """A friend being moved is answered with its NEW address's
+            statement whichever socket it called on (a call on the old one
+            must not undo the move). No file for that address yet: refuse
+            (the caller tries again), never the old statement."""
+            if peer is None or peer.shard is None or peer.shard == shard:
+                return None
+            target, target2 = state.hello(peer.shard), state.hello2(peer.shard)
+            if target is None or (hello2 is not None and target2 is None):
+                raise fs.SessionRefused("this friend's new address isn't ready")
+            return target, target2
         # One deadline for the preface and the whole handshake: a caller
         # that connects and says nothing gives its slot back soon (R6 FH-9).
         try:
             sess = await asyncio.wait_for(
                 fs.respond(reader, writer, keys=state.keys, me=hello, friend_for=friend_for,
-                           me_v2=hello2),
+                           me_v2=hello2, answer_for=answer_for),
                 HANDSHAKE_DEADLINE_SEC)
         except fs.PinnedRefused as e:
             if state.event_allowed(e.house_key):
@@ -648,8 +676,10 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
         if sess.hybrid and member and state.event_allowed(house_key):
             emit("pq_pin", house=house, how="dfh2")
         if member and state.event_allowed(house_key):
+            # ``shard``: which address's socket the call came on (a friend
+            # being moved has finished when it calls on its new one).
             emit("connected", house=house, statement=sess.peer.statement.to_bytes().hex(),
-                 epoch=sess.peer.epoch.hex())
+                 epoch=sess.peer.epoch.hex(), shard=str(shard))
         said_back = False
         caps_seen = False
         refusals = [0]  # not_allowed refusals on this connection (L9)

@@ -145,7 +145,10 @@ lands.
   says "This house has reached 150 friends, the most Domovoi supports.
   Remove a friend to add another.", and a house asking to be friends is
   told the same. A house that already has more keeps them all. Why 150:
-  see SECURITY_PRIVACY, Friend Houses.
+  see SECURITY_PRIVACY, Friend Houses. A house that updates with more
+  than 64 friends on its first address moves the extra ones to other
+  addresses a few at a time, each as an ordinary address change; a friend
+  keeps working on the old address until it has used the new one.
 * **Plugins and friends who aren't close friends (SDK 1.28):** a plugin
   still sees every friend with its "Apps with this friend" on: a friend
   that isn't a close friend keeps `has_plugin` from the last time its house

@@ -1,0 +1,182 @@
+"""Moving friends off an over-full hidden address (FRIEND-SHARDS, 1.6.0).
+
+A house that reached 1.6.0 with more than ``SHARD_SIZE`` friends keeps them
+all on shard 0 (only new friends are placed by ``assign_shard``), and a Tor
+reload on an address with many authorized clients can cut a connected friend
+off for minutes. So the overflow is moved, a few friends at a time, as an
+ordinary address change (no new wire format):
+
+1. :func:`step` picks up to :data:`MOVE_AT_ONCE` friends from an over-full
+   shard (not close friends first, then the most recently seen), sets
+   ``shard`` to the lowest shard with room and ``moving_from`` to the old
+   one, and marks ``announce_needed``.
+2. The reconcile keeps the friend's key on BOTH addresses while
+   ``moving_from`` is set, and the listener answers the friend with the NEW
+   address's statement even on the old address's socket (friends.json
+   ``shard``), so a call on the old address never undoes the move.
+3. Every call to the friend carries the new address's statement
+   (``hello_for`` follows ``shard``). When that call works the friend is
+   noted as told (``move_acked_at``) and, to make a quiet friend call in,
+   this house sends its CAPS in the same session: the friend answers a CAPS
+   by calling back (plugin_mail.on_caps) on the address it now has.
+4. The move FINISHES when the friend calls in on the new address's socket
+   (:func:`on_connected`): only that proves it can reach the new onion. The
+   old address's key then goes at the next reconcile. If it never does, the
+   move ends anyway :data:`MOVE_DROP_AFTER_SEC` after the first delivery
+   (never before one): no friend stays on two addresses forever.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import text
+
+from domovoi.friend_houses import identity as fid
+from domovoi.friend_houses import limits, store
+
+log = logging.getLogger(__name__)
+
+#: Friends moving at once; no more start while this many are unfinished.
+MOVE_AT_ONCE = 4
+#: A move ends this long after the friend was first told, call-in or not.
+MOVE_DROP_AFTER_SEC = 7 * 24 * 3600
+#: A told friend that hasn't called in is nudged (our CAPS) this often.
+NUDGE_EVERY_SEC = 3600
+
+
+def _db():
+    from domovoi.db.session import session_scope
+
+    return session_scope()
+
+
+def _service():
+    from domovoi.friend_houses import service
+
+    return service
+
+
+def _now() -> datetime:
+    """The clock the bound reads (tests replace it)."""
+    return datetime.now(timezone.utc)
+
+
+async def _start_moves(s: Any, room: int) -> int:
+    """Start up to ``room`` moves off shards holding more than SHARD_SIZE
+    places. Returns how many started."""
+    await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
+    counts = await store.shard_counts(s)
+    started = 0
+    for shard in sorted(counts):
+        excess = counts[shard] - limits.SHARD_SIZE
+        if excess <= 0 or started >= room:
+            continue
+        rows = (await s.execute(text(
+            "SELECT id FROM friend_houses_friends WHERE state = 'active' AND shard = :sh "
+            "AND moving_from IS NULL "
+            "ORDER BY close ASC, last_seen_at DESC NULLS LAST, id LIMIT :n"),
+            {"sh": shard, "n": min(excess, room - started)})).all()
+        for (fid_,) in rows:
+            target = await store.assign_shard(s)
+            if target == shard:  # no room anywhere else is not a thing (it makes a new one)
+                continue
+            await s.execute(text(
+                "UPDATE friend_houses_friends SET shard = :t, moving_from = :f, move_acked_at = NULL, "
+                "move_ready_at = NULL, "
+                "announce_needed = TRUE WHERE id = :i"), {"t": target, "f": shard, "i": fid_})
+            started += 1
+    return started
+
+
+async def _end_overdue(s: Any) -> int:
+    """Moves whose bound has passed: the old key goes, and the friend is
+    told its address once more (a friend that still dials the old one
+    fails once and hears the new one on this house's next call)."""
+    cutoff = _now() - timedelta(seconds=MOVE_DROP_AFTER_SEC)
+    res = await s.execute(text(
+        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL, "
+        "announce_needed = TRUE "
+        "WHERE state = 'active' AND moving_from IS NOT NULL AND move_acked_at IS NOT NULL "
+        "AND move_acked_at <= :c"), {"c": cutoff})
+    return int(res.rowcount or 0)
+
+
+async def step() -> int:
+    """One pass of the retry loop. Returns how many friends changed state
+    (a move started or ended); a change schedules a reconcile."""
+    changed = 0
+    async with _db() as s:
+        changed += await _end_overdue(s)
+        in_flight = int((await s.execute(text(
+            "SELECT count(*) FROM friend_houses_friends WHERE state = 'active' "
+            "AND moving_from IS NOT NULL"))).scalar() or 0)
+        if in_flight < MOVE_AT_ONCE:
+            changed += await _start_moves(s, MOVE_AT_ONCE - in_flight)
+    if changed:
+        log.info("Friend Houses: moving friends between this house's hidden addresses (%d changed)", changed)
+        _service().schedule_reconcile()
+    await nudge_quiet()
+    return changed
+
+
+async def nudge_quiet() -> int:
+    """A friend told its new address but not yet heard on it: call it once
+    an hour with our CAPS (presence._dial), so it calls back on the new
+    address. At most MOVE_AT_ONCE at a time. Returns how many answered."""
+    from domovoi.friend_houses import presence
+
+    keys = fid.load()
+    if keys is None:
+        return 0
+    async with _db() as s:
+        due = {str(r[0]) for r in await s.execute(text(
+            "SELECT id FROM friend_houses_friends WHERE state = 'active' AND moving_from IS NOT NULL "
+            "AND move_acked_at IS NOT NULL"))}
+        friends = [f for f in await store.active_friends(s) if f.id in due]
+    now = time.monotonic()
+    friends = [f for f in friends if now - presence.NUDGED.get(f.id, -1e9) >= NUDGE_EVERY_SEC]
+    answered = 0
+    for f in friends[:MOVE_AT_ONCE]:
+        hello = await _service().hello_for(f)
+        presence.NUDGED[f.id] = now
+        if hello is None:
+            continue
+        if await presence._dial(f, keys, hello, False):
+            answered += 1
+    return answered
+
+
+async def on_connected(event: dict) -> None:
+    """A friend called in (the listener's "connected" event, which names the
+    shard of the socket it came on). A friend being moved that calls on its
+    NEW address's socket has used it: the move is finished, and the next
+    reconcile takes its key off the old address. A call on the old
+    address's socket proves nothing and changes nothing."""
+    try:
+        house = bytes.fromhex(str(event.get("house", "")))
+        socket_shard = int(str(event.get("shard", "")))
+    except ValueError:
+        return
+    if len(house) != 32:
+        return
+    async with _db() as s:
+        done = await finish(s, house, socket_shard)
+    if done:
+        _service().schedule_reconcile()
+
+
+async def finish(s: Any, house_key: bytes, socket_shard: int) -> bool:
+    """End the move of the friend ``house_key`` if it is being moved TO
+    ``socket_shard`` (it called in on that address's socket). The caller
+    schedules the reconcile that takes the old key away."""
+    res = await s.execute(text(
+        "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL "
+        "WHERE state = 'active' AND house_key = :h AND moving_from IS NOT NULL AND shard = :sh"),
+        {"h": house_key, "sh": int(socket_shard)})
+    if res.rowcount:
+        log.info("Friend Houses: a friend called in on its new address; its old address's key goes")
+    return bool(res.rowcount)
