@@ -96,7 +96,9 @@ struct PhotoDetailsView: View {
             Button { photos.play(item, at: 0) } label: { Label("play", systemImage: "play.fill") }
                 .buttonStyle(BrandFillButtonStyle())
                 .frame(minHeight: 44)
-        } else {
+        } else if details?.canOpenFullSize == true {
+            // Only a picture this house knows is its own is decoded here; a
+            // friend's is saved or shared, never opened by this app.
             Button { openFullSize() } label: { Label("open full size", systemImage: "arrow.up.left.and.arrow.down.right") }
                 .buttonStyle(InkOutlineButtonStyle())
                 .frame(minHeight: 44)

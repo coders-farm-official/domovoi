@@ -479,6 +479,21 @@ public final class PhotoDetailsModel {
 
     /// Who it came from, when a friend house sent it (`received`), else nil.
     public private(set) var received: PhotoReceived?
+    /// The house answered whether it was received (a failed read leaves this
+    /// false, and then nothing is decoded: see ``canOpenFullSize``).
+    public private(set) var sharingKnown = false
+    /// "Open full size" decodes the original's bytes in this app, so it is
+    /// offered only for a picture this house is sure is its own: the house
+    /// said it was not received, or it has no catalogue id to be received
+    /// under. A friend's picture is another house's bytes: never decoded here
+    /// (security round 8), only saved (the share sheet) or previewed out of
+    /// process (Files). An unanswered question is a no.
+    public var canOpenFullSize: Bool {
+        guard !item.video, received == nil else { return false }
+        if let d = details { return d.id == nil || sharingKnown }
+        return notCatalogued
+    }
+
     /// The friends it may go to, when this phone may share at all
     /// (`/shares/available`), else nil: no "Send to a friend".
     public private(set) var sendTo: FhSharesAvailable?
@@ -488,7 +503,13 @@ public final class PhotoDetailsModel {
     public func loadSharing() async {
         guard let id = details?.id, !item.video else { return }
         let client = client
-        received = try? await PhotosOrganizeApi(client: client).itemReceived(itemID: id)
+        do throws(DomovoiError) {
+            received = try await PhotosOrganizeApi(client: client).itemReceived(itemID: id)
+            sharingKnown = true
+        } catch {
+            // Unknown is not "not received": full size stays closed.
+            received = nil
+        }
         guard received == nil else {
             sendTo = nil
             return
@@ -636,6 +657,7 @@ public final class PhotoDetailsModel {
     /// The original picture's bytes, for "open full size": fetched through
     /// the app, never handed to another app as an address.
     public func fullSize() async -> Data? {
+        guard canOpenFullSize else { return nil }
         let path = FilePath.imageRaw(libraryID: item.libraryID, rel: item.path)
         return try? await client.raw(method: "GET", path: path, trackPairing: false)
     }

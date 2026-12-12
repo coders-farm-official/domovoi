@@ -163,6 +163,12 @@ public final class FileImageModel {
     }
 
     public func read(from libraryID: String) {
+        // Another house's file is never fetched for this app to decode
+        // (security round 8): the friend-picture previewer takes it.
+        guard !entry.isReceived else {
+            load = .failed(FriendPictureStrings.cantShow)
+            return
+        }
         load = .loading
         let mine = epoch
         let read = fetch
