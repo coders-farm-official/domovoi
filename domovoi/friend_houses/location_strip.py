@@ -94,6 +94,14 @@ def is_picture(name: str, head: bytes | None = None) -> bool:
         return False
     if sniff(head) in ("jpeg", "png", "webp") or head[:4] in (b"GIF8", b"II*\x00", b"MM\x00*"):
         return True
+    # JPEG XL (bare codestream and container), JPEG 2000 (codestream and
+    # JP2 box), and BMP: pictures the cleaner's sniff knows as "other" (or
+    # the sheet names by extension), so the hold knows them by content too
+    # (Security, R8F-SHARE-4a content gap).
+    if (head[:2] == b"\xff\x0a" or head[:4] == b"\xff\x4f\xff\x51"
+            or head[:12] in (b"\x00\x00\x00\x0cjP  \r\n\x87\n", b"\x00\x00\x00\x0cJXL \r\n\x87\n")
+            or (head[:2] == b"BM" and len(head) >= 14 and head[6:10] == b"\x00\x00\x00\x00")):
+        return True
     return head[4:8] == b"ftyp" and head[8:12] in _PICTURE_BRANDS
 
 
