@@ -4485,7 +4485,11 @@ on the wire changes, so friends on any earlier version see an ordinary
 address. Each address's key is in the whole-house backup; if one comes back
 missing after a restore, its friends are told the new address and the Friend
 Houses page says so. Admins can see the addresses, shut by default, under
-"Advanced" at the bottom of the page; nobody else is shown them.
+"Advanced" at the bottom of the page; nobody else is shown them. A house that
+has more friends on one address than it holds moves the extra ones, a few at a
+time and only on the house's own decision; the friend's key is on both
+addresses until it has called in on the new one, or for seven days after it
+was told, and then comes off the old one.
 
 **By voice.** "Any messages?" says how many are new and from which friend
 houses, never the text. "Read my messages" reads them aloud (five at a
