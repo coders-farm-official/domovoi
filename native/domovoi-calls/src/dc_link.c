@@ -57,7 +57,13 @@ typedef struct stun_req {
   /* loop side */
   uv_getaddrinfo_t gai;
   uv_timer_t resend, deadline;
-  int handles; /* timers still open */
+  /* What libuv still holds of this request: its two timers (until their
+   * close callbacks) and its lookup (until the lookup's callback, which
+   * libuv runs exactly once: after the answer, or after uv_cancel). The
+   * request isn't freed before all of them are let go. */
+  int handles;
+  bool gai_pending; /* the lookup is with libuv */
+  int refs;         /* the caller's and the loop's, under link->mu */
   int resend_i;
   struct sockaddr_in server;
   bool have_server;
@@ -66,8 +72,7 @@ typedef struct stun_req {
   /* the answer */
   int result;
   dc_address mapped;
-  bool done;     /* the answer is in */
-  bool finished; /* ...and the loop has let go of it */
+  bool done; /* the answer is in (the caller may leave) */
 } stun_req;
 
 typedef struct {
@@ -501,14 +506,20 @@ static bool stun_parse(const uint8_t *b, size_t len, const uint8_t txid[12], dc_
   return true;
 }
 
-static void stun_handle_closed(uv_handle_t *h) {
-  stun_req *r = h->data;
+/* Lets go of one of what libuv holds. The last one gives the loop's
+ * reference up (the caller's may be gone already: whoever lets go last
+ * frees). */
+static void stun_release(stun_req *r) {
   if (--r->handles > 0) return;
   dc_link *l = r->link;
   uv_mutex_lock(&l->mu);
-  r->finished = true;
-  uv_cond_broadcast(&l->cond);
+  bool last = --r->refs == 0;
   uv_mutex_unlock(&l->mu);
+  if (last) free(r);
+}
+
+static void stun_handle_closed(uv_handle_t *h) {
+  stun_release(h->data);
 }
 
 static void stun_finish(stun_req *r, int result) {
@@ -523,11 +534,17 @@ static void stun_finish(stun_req *r, int result) {
   uv_mutex_lock(&l->mu);
   r->result = result;
   r->done = true;
+  uv_cond_broadcast(&l->cond); /* the caller leaves now, a slow lookup or not */
   uv_mutex_unlock(&l->mu);
   uv_timer_stop(&r->resend);
   uv_timer_stop(&r->deadline);
   uv_close((uv_handle_t *) &r->resend, stun_handle_closed);
   uv_close((uv_handle_t *) &r->deadline, stun_handle_closed);
+  /* A lookup libuv still holds (the link closed, or the deadline passed,
+   * before it answered): cancel it. Its callback runs either way (at once
+   * as cancelled, or when the resolver returns) and only then is the
+   * request let go of: never freed under libuv (R8-CALLSNATIVE-1). */
+  if (r->gai_pending) uv_cancel((uv_req_t *) &r->gai);
 }
 
 static const int STUN_RESEND_MS[] = {500, 1500, 3500};
@@ -548,20 +565,14 @@ static void on_stun_deadline(uv_timer_t *t) {
   stun_finish(t->data, DC_ERR_TIMEOUT);
 }
 
-static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *res) {
-  stun_req *r = g->data;
-  if (r->done) {
-    if (res) uv_freeaddrinfo(res);
-    return;
-  }
-  if (status < 0 || !res) {
-    if (res) uv_freeaddrinfo(res);
+static void stun_resolved(stun_req *r, int status, struct addrinfo *res) {
+  if (r->done) return;
+  if (status < 0 || !res || res->ai_family != AF_INET || res->ai_addrlen < sizeof(struct sockaddr_in)) {
     stun_finish(r, DC_ERR_INVALID);
     return;
   }
   memcpy(&r->server, res->ai_addr, sizeof(struct sockaddr_in));
   r->server.sin_port = htons(r->port);
-  uv_freeaddrinfo(res);
   /* nat.usable: never loopback etc. (loopback only for tests) */
   if (!usable((struct sockaddr *) &r->server, r->link->allow_loopback)) {
     stun_finish(r, DC_ERR_INVALID);
@@ -582,6 +593,14 @@ static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *r
   uv_timer_start(&r->deadline, on_stun_deadline, (uint64_t) r->timeout_ms, 0);
 }
 
+static void on_stun_resolved(uv_getaddrinfo_t *g, int status, struct addrinfo *res) {
+  stun_req *r = g->data;
+  r->gai_pending = false;
+  stun_resolved(r, status, res);
+  if (res) uv_freeaddrinfo(res);
+  stun_release(r); /* the lookup's hold */
+}
+
 static void stun_begin(dc_link *l, stun_req *r) {
   r->link = l;
   r->handles = 2;
@@ -598,7 +617,13 @@ static void stun_begin(dc_link *l, stun_req *r) {
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_DGRAM;
-  if (uv_getaddrinfo(&l->loop, &r->gai, on_stun_resolved, r->host, NULL, &hints) < 0) stun_finish(r, DC_ERR_INVALID);
+  r->handles++;
+  r->gai_pending = true;
+  if (uv_getaddrinfo(&l->loop, &r->gai, on_stun_resolved, r->host, NULL, &hints) < 0) {
+    r->gai_pending = false;
+    r->handles--; /* libuv never took it */
+    stun_finish(r, DC_ERR_INVALID);
+  }
 }
 
 static void on_stun_answer(dc_link *l, const uint8_t *buf, size_t len, const struct sockaddr *from) {
@@ -1135,9 +1160,12 @@ static void shutdown_loop(dc_link *l) {
   uv_mutex_lock(&l->mu);
   l->async_closed = true;
   /* lookups asked for after the loop last looked: never started */
-  for (stun_req *r = l->stuns_new; r; r = r->next) {
+  for (stun_req *r = l->stuns_new; r;) {
+    stun_req *next = r->next;
     r->result = DC_ERR_CLOSED;
-    r->done = r->finished = true;
+    r->done = true;
+    if (--r->refs == 0) free(r); /* the loop's reference; the waiting caller holds the other */
+    r = next;
   }
   l->stuns_new = NULL;
   uv_cond_broadcast(&l->cond);
@@ -1368,6 +1396,7 @@ int dc_link_stun(dc_link *l, const char *host, uint16_t port, int timeout_ms, dc
   r->port = port;
   r->timeout_ms = timeout_ms;
   r->link = l;
+  r->refs = 2; /* the caller's and the loop's */
   uv_mutex_lock(&l->mu);
   if (l->async_closed || l->close_wanted) {
     uv_mutex_unlock(&l->mu);
@@ -1377,11 +1406,15 @@ int dc_link_stun(dc_link *l, const char *host, uint16_t port, int timeout_ms, dc
   r->next = l->stuns_new;
   l->stuns_new = r;
   loop_wake(l);
-  while (!r->finished) uv_cond_wait(&l->cond, &l->mu);
+  /* Leaves when the answer is in (r->done). The loop may still hold the
+   * request (a lookup still running in libuv): it frees the request when
+   * it lets go, or this call does when the loop already has. */
+  while (!r->done) uv_cond_wait(&l->cond, &l->mu);
   int result = r->result;
   if (result == DC_OK) *mapped = r->mapped;
+  bool last = --r->refs == 0;
   uv_mutex_unlock(&l->mu);
-  free(r);
+  if (last) free(r);
   return result;
 }
 

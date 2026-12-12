@@ -8,7 +8,8 @@
 #
 # Environment: CC (default cc), DC_HOST_OUT (default target/host),
 # DC_HOST_CFLAGS (more flags for every file and the link, e.g.
-# -fsanitize=address,undefined or -fsanitize=thread).
+# -fsanitize=address,undefined or -fsanitize=thread), DC_HOST_NO_PEER=1 (the
+# library only: tests/unit.sh, which builds its own program).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -35,6 +36,10 @@ dc_compile "$here" "$out" "$platform" "$arch" "$cc" -O2 -g0 -fPIC -fvisibility=h
 rm -f "$out/libdomovoi_calls.a"
 # shellcheck disable=SC2046
 ar rcs "$out/libdomovoi_calls.a" $(cat "$out/objects.txt")
+if [ "${DC_HOST_NO_PEER:-0}" = 1 ]; then
+  echo "built $out/libdomovoi_calls.a"
+  exit 0
+fi
 libs="-lm -lpthread"
 [ "$platform" = linux ] && libs="$libs -ldl -lrt"
 # shellcheck disable=SC2086
