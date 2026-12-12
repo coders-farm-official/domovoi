@@ -182,11 +182,60 @@ async def test_a_reserved_place_counts_but_only_a_friend_moves(mover, monkeypatc
     async with fr._db() as s:
         assert (await store.invite(s, invite["id"]))["shard"] == 0
     assert await shard_move.step() == 0            # two places, two held: not over
-    monkeypatch.setattr(limits, "SHARD_SIZE", 1)   # now one too many on shard 0
+    monkeypatch.setattr(limits, "SHARD_SIZE", 1)   # one friend + one reserved place on a size-1 shard
+    assert await shard_move.step() == 0            # a reservation is not a friend: nobody moves for it
+    assert (await _row("f1"))["moving_from"] is None
+    await _put(mover, 2, 0)                        # now two FRIENDS on shard 0: exactly one moves
     assert await shard_move.step() == 1
-    assert (await _row("f1"))["moving_from"] == 0
+    moved = [n for n in (1, 2) if (await _row(f"f{n}"))["moving_from"] == 0]
+    assert len(moved) == 1
     async with fr._db() as s:
         assert (await store.invite(s, invite["id"]))["shard"] == 0   # the file keeps its place
+
+
+@requires_db
+async def test_two_friends_and_an_open_invite_on_a_size_one_shard_move_exactly_one(mover) -> None:
+    """Cycle 160 item 9a: the unused friend file's place made the excess 2 and both friends moved."""
+    await _put(mover, 1, 0, seen=10)
+    await _put(mover, 2, 0, seen=20)
+    await fr.make_invite()                         # an open file reserving a place on shard 0
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_invites SET shard = 0"))
+        assert (await store.shard_counts(s))[0] == 3
+    assert await shard_move.step() == 1
+    moving = [n for n in (1, 2) if (await _row(f"f{n}"))["moving_from"] == 0]
+    stay = [n for n in (1, 2) if (await _row(f"f{n}"))["moving_from"] is None]
+    assert len(moving) == 1 and len(stay) == 1 and (await _row(f"f{stay[0]}"))["shard"] == 0
+
+
+@requires_db
+async def test_a_used_and_accepted_friend_file_counts_only_as_the_friend(mover) -> None:
+    """Cycle 160 item 9a (second look): the friend file is used when the request ARRIVES (the request
+    then holds the place) and the accepted request drops out, so afterwards only the friend counts."""
+    invite = await fr.make_invite()
+    async with fr._db() as s:
+        shard = (await store.invite(s, invite["id"]))["shard"]
+        assert (await store.shard_counts(s)) == {shard: 1} and await store.friend_count(s) == 1
+    keys = fid.create(mover.tmp / "asker" / "house-keys.json")
+    onion = bytes([0xC1]) * 32
+    async with fr._db() as s:
+        assert await store.use_invite(s, invite["id"])
+        await store.insert_request(
+            s, id="r1", direction="in", state="waiting", house_key=keys.house_key, session_key=keys.session_key,
+            statement=keys.address_statement(onion, 100).to_bytes(), their_name="Asker", code="1234",
+            invite_id=invite["id"], reach_private=bytes([9]) * 32, days=1, shard=shard)
+        assert (await store.shard_counts(s)) == {shard: 1}   # the waiting request holds the place...
+        assert await store.friend_count(s) == 0              # ...and the cap does not count a request that came in
+    async with fr._db() as s:
+        await store.insert_friend(
+            s, id="f1", house_key=keys.house_key, session_key=keys.session_key, onion_key=onion,
+            statement=keys.address_statement(onion, 100).to_bytes(), statement_at=100,
+            reach_public=bytes([1]) * 32, reach_private=bytes([2]) * 32, local_name="Asker",
+            code="1234", added_by="t", shard=shard)
+        await store.update_request(s, "r1", state="accepted")
+    async with fr._db() as s:
+        assert (await store.shard_counts(s)) == {shard: 1}
+        assert await store.friend_count(s) == 1
 
 
 @requires_db

@@ -74,9 +74,15 @@ def _now() -> datetime:
 
 async def _start_moves(s: Any, room: int) -> int:
     """Start up to ``room`` moves off shards holding more than SHARD_SIZE
-    places. Returns how many started."""
+    ACTIVE FRIENDS. Returns how many started.
+
+    Only friends count toward the excess: an open friend file or a pending
+    request merely reserves a place and is never moved, so it must not make a
+    friend move (cycle 160, item 9a: two friends and one unused file on a
+    size-1 shard moved BOTH friends and left the shard empty). The target
+    (``assign_shard``) still counts every place, reservations included."""
     await s.execute(text("SELECT 1 FROM friend_houses_state WHERE id = 1 FOR NO KEY UPDATE"))
-    counts = await store.shard_counts(s)
+    counts = await store.shard_summary(s)
     started = 0
     for shard in sorted(counts):
         excess = counts[shard] - limits.SHARD_SIZE
