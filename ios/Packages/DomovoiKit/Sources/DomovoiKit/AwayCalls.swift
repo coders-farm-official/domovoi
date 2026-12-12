@@ -470,6 +470,12 @@ public struct AwayCallPacket: Equatable, Sendable {
 public enum AwayCallStrings {
     public static let futureProof = "Future-proof"
 
+    /// Settings → Household → Calls: the opt-in switch. The title is
+    /// Android's word for word; the note says what the iPhone really does.
+    public static let ringWhenAway = "Ring this phone when I'm away"
+    public static let ringWhenAwayNote =
+        "Keeps the private link to the house open while the app is on screen away from home, so a room can ring you anywhere. It uses more battery. Off, a room can ring you away from home only while away chat is open. There is no ringing when the app is closed."
+
     /// `calls_away.REASONS`, for an `ERR` that came without its `detail`
     /// (every one carries one) and for an `ended` event's reason.
     static let reasons: [String: String] = [

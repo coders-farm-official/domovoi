@@ -1,4 +1,5 @@
 import DomovoiKit
+import QuickLook
 import SwiftUI
 import UIKit
 
@@ -206,6 +207,110 @@ struct FileImageSheet: View {
                     files.saveToDevice(entry)
                 }
             }
+        }
+    }
+}
+
+// MARK: - a friend's picture
+
+/// A picture a friend house sent, in Apple's previewer (QuickLook), which
+/// decodes it outside this app. Nothing here makes a `UIImage` from the
+/// file's bytes. Too big to preview (``FriendPicturePreview/maxBytes``, by
+/// the listing before anything is fetched, or by the bytes while they come):
+/// nothing is previewed and Save is offered.
+struct FriendPictureSheet: View {
+
+    let entry: FileEntry
+    let files: FilesModel
+    let model: ShellModel
+
+    @State private var reader: FriendPicturePreviewModel?
+
+    var body: some View {
+        NavigationStack {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle(entry.displayTitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(FileStrings.close) {
+                            reader?.finish()
+                            files.doneViewing()
+                        }
+                    }
+                }
+        }
+        .task {
+            if reader == nil, let libraryID = files.selectedID {
+                let built = FriendPicturePreviewModel(entry: entry, in: model.container)
+                reader = built
+                built.start(from: libraryID)
+            }
+        }
+        .onDisappear { reader?.finish() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch reader?.state ?? .loading {
+        case .idle, .loading:
+            VStack(spacing: 8) {
+                ProgressView()
+                Text(FriendPictureStrings.loading).font(.footnote).foregroundStyle(Color.fgMuted)
+            }
+        case .ready(let url):
+            QuickLookPreview(url: url)
+                .ignoresSafeArea(edges: .bottom)
+        case .tooBig:
+            message(FriendPictureStrings.tooBig, retry: false)
+        case .failed(let why):
+            message(why, retry: true)
+        }
+    }
+
+    private func message(_ text: String, retry: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: text)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            if files.offersSave(entry) {
+                HomeLink(FileStrings.verbSave) {
+                    reader?.finish()
+                    files.doneViewing()
+                    files.saveToDevice(entry)
+                }
+            }
+            if retry, let libraryID = files.selectedID {
+                HomeLink(FileStrings.retry) { reader?.start(from: libraryID) }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// `QLPreviewController` over one file URL.
+private struct QuickLookPreview: UIViewControllerRepresentable {
+
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: QLPreviewController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+            url as NSURL
         }
     }
 }

@@ -116,8 +116,10 @@ public enum AwayStrings {
     /// Whole seconds from `now` until `readyBy` (rounded up, never below 0),
     /// or nil when the house didn't say. Both in the same clock's seconds.
     public static func secondsLeft(until readyBy: Double?, now: Double) -> Int? {
-        guard let readyBy else { return nil }
-        return max(0, Int((readyBy - now).rounded(.up)))
+        guard let readyBy, readyBy.isFinite, now.isFinite else { return nil }
+        let left = (readyBy - now).rounded(.up)
+        guard left.isFinite else { return nil }
+        return Int(min(max(left, 0), Double(HouseSeconds.ceiling)))
     }
     /// The away entry in the phone's own shell, when the house is out of reach.
     public static let openAwayChat = "Chat with your house"

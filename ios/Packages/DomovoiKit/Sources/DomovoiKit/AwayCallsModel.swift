@@ -6,7 +6,9 @@ import Synchronization
 // Calls from away (1.6.0, C2/C3): the engine. A phone away from home calls a
 // room from the open app (`call.start`), or answers a room's ring while the
 // app runs (`call.listen`: the iPhone has no ring-only link, C2b is
-// Android's); either way `call.media` sets up the direct link
+// Android's; its opt-in "Ring this phone when I'm away" switch is here as
+// ``AwayCallsModel/ringWhenAway``, OFF by default: off, nothing HOLDS the
+// Tor link up for ringing); either way `call.media` sets up the direct link
 // (``DirectCallMedia``), `call.result` says how it went, and the audio runs
 // on ``AwayCallSession`` until a hang-up or the house's `ended`.
 //
@@ -118,6 +120,10 @@ public protocol AwayCallMemory: AnyObject, Sendable {
     /// either said false (``AwayCallStun``).
     func stun(for server: String) -> [String]
     func setStun(_ stun: [String], for server: String)
+    /// "Ring this phone when I'm away" (the owner's opt-in, per server, off
+    /// until turned on).
+    func ringWhenAway(for server: String) -> Bool
+    func setRingWhenAway(_ on: Bool, for server: String)
     func forget(server: String)
 }
 
@@ -151,7 +157,12 @@ public final class DefaultsAwayCallMemory: AwayCallMemory, @unchecked Sendable {
 
     public func setStun(_ stun: [String], for server: String) { defaults.set(stun, forKey: key("stun", server)) }
 
+    public func ringWhenAway(for server: String) -> Bool { defaults.bool(forKey: key("ringaway", server)) }
+
+    public func setRingWhenAway(_ on: Bool, for server: String) { defaults.set(on, forKey: key("ringaway", server)) }
+
     public func forget(server: String) {
+        defaults.removeObject(forKey: key("ringaway", server))
         defaults.removeObject(forKey: key("rooms", server))
         defaults.removeObject(forKey: key("calls", server))
         defaults.removeObject(forKey: key("stun", server))
@@ -164,8 +175,12 @@ public final class InMemoryAwayCallMemory: AwayCallMemory, @unchecked Sendable {
     private var rooms: [String: [AwayCallRoom]] = [:]
     private var calls: [String: Int] = [:]
     private var stuns: [String: [String]] = [:]
+    private var ringAway: [String: Bool] = [:]
 
     public init() {}
+
+    public func ringWhenAway(for server: String) -> Bool { lock.withLock { ringAway[server] ?? false } }
+    public func setRingWhenAway(_ on: Bool, for server: String) { lock.withLock { ringAway[server] = on } }
 
     public func stun(for server: String) -> [String] { lock.withLock { stuns[server] ?? [] } }
     public func setStun(_ list: [String], for server: String) { lock.withLock { stuns[server] = list } }
@@ -179,6 +194,7 @@ public final class InMemoryAwayCallMemory: AwayCallMemory, @unchecked Sendable {
             rooms[server] = nil
             calls[server] = nil
             stuns[server] = nil
+            ringAway[server] = nil
         }
     }
 }
@@ -329,6 +345,14 @@ public final class AwayCallsModel {
     public private(set) var elapsedSec = 0
     /// The rooms this phone can call (remembered from home).
     public private(set) var rooms: [AwayCallRoom] = []
+    /// "Ring this phone when I'm away" for the active server: OFF until the
+    /// person turns it on (Android's C2b switch, the same words). Off, this
+    /// phone never HOLDS the Tor away link up to wait for a ring: it listens
+    /// only on a link something else is already holding (the away chat on
+    /// screen, a call under way). On, the link is held while the app is on
+    /// screen away from home (iOS lets nothing run once it is in the
+    /// background but a call).
+    public private(set) var ringWhenAway = false
 
     private let deps: AwayCallsDeps
     @ObservationIgnored private weak var ringer: (any AwayCallsRinger)?
@@ -370,6 +394,7 @@ public final class AwayCallsModel {
         self.deps = deps
         self.ringer = ringer
         rooms = deps.memory.rooms(for: deps.server())
+        ringWhenAway = deps.memory.ringWhenAway(for: deps.server())
     }
 
     public func attach(ringer: any AwayCallsRinger) { self.ringer = ringer }
@@ -383,9 +408,29 @@ public final class AwayCallsModel {
     /// carries the audio, the phone is away and on screen, and the house's
     /// signed status said it carries calls. The app passes this to
     /// ``AwayChatController/callsWanted``.
-    public var wantsLink: Bool {
+    public var wantsLink: Bool { listens && ringWhenAway }
+
+    /// Whether the phone listens (`call.listen`) on an away link that exists:
+    /// the same gate as ``wantsLink`` without the switch, so the Call buttons
+    /// and a ring work on the chat's link while that is open.
+    var listens: Bool {
         deps.carriesAudio && away && active && statusCalls == 1 && !deps.roomMode()
     }
+
+    /// Turn "Ring this phone when I'm away" on or off for the active server.
+    /// On is refused (false) where away calling can't show at all.
+    @discardableResult
+    public func setRingWhenAway(_ on: Bool) -> Bool {
+        if on && !(deps.carriesAudio && statusCalls == 1) { return false }
+        deps.memory.setRingWhenAway(on, for: deps.server())
+        ringWhenAway = on
+        update(away: away, active: active)
+        return true
+    }
+
+    /// Whether the switch is worth showing: this build carries the audio and
+    /// the house's signed status said it carries calls.
+    public var offersRingWhenAway: Bool { deps.carriesAudio && statusCalls == 1 }
 
     /// A call is under way past its ring: the away link must stay up, in the
     /// background too (``AwayChatController/callInProgress``).
@@ -396,7 +441,7 @@ public final class AwayCallsModel {
 
     /// Whether to offer calling (the Call buttons): ``AwayCallGate``.
     public var canCall: Bool {
-        wantsLink && AwayCallGate.shown(listenAudio: listenAudio, statusCalls: statusCalls,
+        listens && AwayCallGate.shown(listenAudio: listenAudio, statusCalls: statusCalls,
                                         phoneCarriesAudio: deps.carriesAudio)
     }
 
@@ -406,7 +451,7 @@ public final class AwayCallsModel {
     public func update(away: Bool, active: Bool) {
         self.away = away
         self.active = active
-        if !wantsLink {
+        if !listens {
             stopListening()
             if let c = call, c.phase == .ringing { endCall(c, CallsStrings.callEnded, stop: .failed) }
         }
@@ -446,6 +491,7 @@ public final class AwayCallsModel {
         if let c = call, !c.isOver { hangUp() }
         listenAudio = nil
         rooms = deps.memory.rooms(for: deps.server())
+        ringWhenAway = deps.memory.ringWhenAway(for: deps.server())
         stopListening()
         relisten()
     }
@@ -464,7 +510,7 @@ public final class AwayCallsModel {
     // MARK: - the listen
 
     private func relisten() {
-        guard wantsLink, listenTask == nil, !listenReplaced, let link else { return }
+        guard listens, listenTask == nil, !listenReplaced, let link else { return }
         listenToken += 1
         let mine = listenToken
         listenTask = Task { @MainActor [weak self] in
