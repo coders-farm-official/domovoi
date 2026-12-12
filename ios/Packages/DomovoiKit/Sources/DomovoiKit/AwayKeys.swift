@@ -776,6 +776,10 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
     /// 400 `bad_challenge` or 503 `identity_unavailable`: the house can't sign
     /// an answer right now, and nothing was set up.
     case houseBusy
+    /// 503 `starting`: the house is still starting (its start-up checks
+    /// haven't finished) and stored nothing. Not an error: asked again in a
+    /// minute.
+    case starting
     /// The answer didn't hold up (R7-TOR-1): unsigned, not signed by the
     /// pinned identity, not over this phone's challenge, or not matching
     /// itself. Nothing was kept. `code` is ``AwaySigned/Failure``'s.
@@ -797,6 +801,7 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
         case .deviceKey: return AwayStrings.deviceKeyNeeded
         case .notSetUp: return AwayStrings.houseNotSetUp
         case .houseBusy: return AwayStrings.houseBusy
+        case .starting: return AwayStrings.houseStarting
         case .unsafe, .notOurKeys: return AwayStrings.setUpUnsafe
         case .badKey, .trouble: return AwayStrings.somethingWrong
         }
@@ -813,6 +818,7 @@ public enum AwayEnrolRefusal: Error, Equatable, Sendable {
         case (409, "guest"): return .guest
         case (400, "bad_key"): return .badKey
         case (400, "bad_challenge"), (503, "identity_unavailable"): return .houseBusy
+        case (503, "starting"): return .starting
         case (401, _), (403, _): return .deviceKey
         case (501, _): return .notSetUp
         default: return .trouble("HTTP \(f.status)")
