@@ -3012,7 +3012,8 @@ async def _names() -> None:
   `adopt_legacy` has answered**, or undo it when the answer is False: a
   mark the copy leaves on the original's objects locks the original out.
   `ctx.legacy_adoptable()` answers beforehand, read-only: False in such a
-  copy, True otherwise, None while the identity isn't known (on a core
+  copy, True otherwise, None while the identity isn't known or a copy
+  question is still open (on a core
   before 1.6.0 it doesn't exist: `getattr(ctx, "legacy_adoptable", None)`).
 * `ours=False` (nothing there: a fresh install; or what's there isn't this
   house's): `ctx.docker_name` suffixes them. Call it on a fresh install

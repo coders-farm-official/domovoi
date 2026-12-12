@@ -126,6 +126,9 @@ async def test_a_plugin_can_ask_beforehand_read_only(db_session, tmp_path) -> No
     await _reset_row()
     await dn.load()
     assert ctx.legacy_adoptable() is True
+    dn._STATE.home_problem = "can't tell yet"           # a copy question still open
+    assert ctx.legacy_adoptable() is None
+    dn._STATE.home_problem = None
     await dn.reidentify(file=tmp_path / "docker-names.txt", copy=True)
     assert ctx.legacy_adoptable() is False
     async with dn._session() as s:                        # asking recorded nothing

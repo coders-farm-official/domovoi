@@ -287,7 +287,8 @@ class PluginContext:
         """Whether :meth:`adopt_legacy` can answer True in this house at all:
         False in a house Domovoi proved to be a copy of another on this
         machine (the bare-named objects are the original's), True otherwise,
-        None while the house's identity isn't known yet. Read-only: ask it
+        None while the house's identity isn't known yet or a copy question
+        is still open (it may yet turn out a copy). Read-only: ask it
         before making any mark of your own in Docker (a claim volume), so a
         copy never leaves one on the original's objects."""
         from domovoi import docker_names
@@ -295,6 +296,8 @@ class PluginContext:
         try:
             docker_names.require()
         except docker_names.IdentityUnknown:
+            return None
+        if docker_names.unresolved():
             return None
         return docker_names.adoptable()
 
