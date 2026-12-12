@@ -46,3 +46,8 @@ reason = "humantime 2.4.0 is unmaintained (informational, no vulnerability, no f
 id = "RUSTSEC-2024-0436"
 ignoreUntil = 2027-01-31
 reason = "paste 1.0.15 is unmaintained (informational, no vulnerability, no fixed version). A proc-macro: it runs in the compiler at build time and none of its code is in the library. Arti 0.49 still depends on it."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0173"
+ignoreUntil = 2027-01-31
+reason = "proc-macro-error2 2.0.1 is unmaintained (informational, no vulnerability, no CVE, no fixed version). A proc-macro: it runs in the compiler at build time and none of its code is in the library. Only hax-lib-macros 0.3.7 asks for it, which the libcrux crates use for libcrux-ml-kem (the post-quantum away-chat handshake). Look again on the next libcrux bump."
