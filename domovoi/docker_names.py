@@ -179,6 +179,10 @@ class _State:
     room_problems: dict[str, str] = field(default_factory=dict)
     # The suffix this house had before `new-identity` (from the file).
     former_suffix: str | None = None
+    # The core proved this house is a copy of another on this machine and
+    # gave it a new identity (house_identity.found_copy_at): no plugin may
+    # adopt a bare name here (those objects are the original's).
+    found_copy: bool = False
     # Rooms held back until their older player is settled (room -> line),
     # their current player names, and the retry.
     room_holds: dict[str, str] = field(default_factory=dict)
@@ -718,8 +722,11 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
                     {"iid": file_iid or str(uuid.uuid4())},
                 )
             iid = (await s.execute(text("SELECT instance_id FROM house_identity WHERE id = 1"))).scalar()
+            found_copy = (await s.execute(text(
+                "SELECT found_copy_at IS NOT NULL FROM house_identity WHERE id = 1"))).scalar()
             rows = (await s.execute(text("SELECT owner, grp, adopted, bases FROM docker_adoptions"))).all()
         _STATE.instance_id = str(iid)
+        _STATE.found_copy = bool(found_copy)
         _STATE.decisions = {(str(o), str(g)): (bool(a), tuple(b or ())) for o, g, a, b in rows}
     folder_state = "here"
     if file is not None or _STATE.required:
@@ -742,7 +749,7 @@ async def load(session_factory: Callable[[], Any] | None = None, *,
         # a copy never shares the original's names even when the original
         # has no labelled container to prove it.
         old = suffix()
-        await reidentify(session_factory, file=file)
+        await reidentify(session_factory, file=file, copy=True)
         _STATE.notice = ("This house was a copy of the Domovoi in another data folder (same "
                          f"identity), so it took a Docker identity of its own ({suffix()}); "
                          "its rooms' music players are made anew.")
@@ -780,6 +787,15 @@ async def decide(owner: str, group: str, bases: Iterable[str], adopted: bool,
     known = _STATE.decisions.get((owner, group))
     if known is not None:
         return known[0]
+    if adopted and owner != CORE and _STATE.found_copy:
+        # This house was proved a copy of another on this machine: the
+        # bare-named objects its restored settings point at are the
+        # original's, never this house's (R8-DOCKER-1 follow-on). Declined,
+        # and recorded so, for good. The core's own Friend Houses decision
+        # has a real test of its own (which folder the containers mount).
+        log.warning("docker names: %s asked to adopt %s, but this house is a copy of another "
+                    "Domovoi on this machine: declined (those are the original's)", owner, group)
+        adopted = False
     factory = session_factory or _session
     async with _lock():
         async with factory() as s:
@@ -1124,7 +1140,7 @@ async def check_copy(
         return False
     name, src = seen["other"][0]
     old = sfx
-    await reidentify(session_factory, file=file)
+    await reidentify(session_factory, file=file, copy=True)
     _STATE.copy_problem = None
     _STATE.notice = (f"This house was a copy of the Domovoi whose files are in {src}, so it took a "
                      f"Docker identity of its own ({suffix()}); its rooms' music players are made "
@@ -1139,7 +1155,7 @@ async def check_copy(
 async def reidentify(session_factory: Callable[[], Any] | None = None, *,
                      file: Path | None = None, new: str | None = None,
                      keep_volumes: dict[str, str] | None = None,
-                     former: str | None = None) -> str:
+                     former: str | None = None, copy: bool = False) -> str:
     """A new identity: a new uuid (``new``: this one), no adoption decisions
     (they named the old identity's objects), and every room's player named
     for the new suffix. ``keep_volumes`` (room -> volume): rooms whose old
@@ -1148,7 +1164,10 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
     gets the new suffix's volume (a copy never takes the original's).
     ``former``: the suffix before (``new-identity``), kept in the identity
     file so an unstamped player under it is never taken for another
-    house's. Returns the new suffix."""
+    house's. ``copy``: the core proved this house a copy of another on this
+    machine (the automatic paths, never ``new-identity`` by hand): it is
+    marked so for good, and no plugin adopts a bare name here again
+    (:func:`decide`). Returns the new suffix."""
     from sqlalchemy import text
 
     keep = dict(keep_volumes or {})
@@ -1159,6 +1178,10 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
         async with factory() as s:
             await s.execute(text("UPDATE house_identity SET instance_id = :iid WHERE id = 1"),
                             {"iid": new})
+            if copy:
+                await s.execute(text(
+                    "UPDATE house_identity SET found_copy_at = coalesce(found_copy_at, now()) "
+                    "WHERE id = 1"))
             await s.execute(text("DELETE FROM docker_adoptions"))
             rooms = [str(r[0]) for r in (await s.execute(text("SELECT room_id FROM mpd_rooms"))).all()]
             if rooms:
@@ -1173,6 +1196,8 @@ async def reidentify(session_factory: Callable[[], Any] | None = None, *,
                     )
         _STATE.instance_id = new
         _STATE.decisions = {}
+        if copy:
+            _STATE.found_copy = True
         if former:
             _STATE.former_suffix = former
             _STATE.former_at = float(int(time.time()))
@@ -1400,7 +1425,7 @@ async def check_home_copy(
     if clear:
         name, other = clear
         old = sfx
-        await reidentify(session_factory, file=file)
+        await reidentify(session_factory, file=file, copy=True)
         _STATE.home_problem = None
         _STATE.notice = (f"This house was a copy of the Domovoi in {other} (same identity), so it "
                          f"took a Docker identity of its own ({suffix()}); its rooms' music "
@@ -2288,6 +2313,7 @@ def set_for_tests(instance: str | None,
     _STATE.fh_problem = None
     _STATE.copy_problem = None
     _STATE.copy_doubt = False
+    _STATE.found_copy = False
     _STATE.home_problem = None
     _STATE.moved_from = None
     _STATE.home = home
