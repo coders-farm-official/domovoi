@@ -122,6 +122,63 @@ final class AwayHouseStartingTests: XCTestCase {
         XCTAssertFalse(m.status?.signedV1 ?? true)
     }
 
+    // MARK: 2b. Set up again against a house that is still starting
+
+    /// The house just started: its status was unsigned ("may not be set up"),
+    /// and the enrolment says 503 `starting`. "Set up again" must not have
+    /// thrown the keys or the pin away first.
+    func testSetUpAgainAgainstAStartingHouseKeepsTheKeysAndThePinAndRetries() async throws {
+        for e in starting() {
+            let keys = AwayKeyStore()
+            let (m, calls) = await enrolled(keys)
+            keys.pinHandshake(server: home)
+            keys.recordConnection(server: home, dac2: true)
+            keys.markMaybeLapsed(home)
+            let before = try XCTUnwrap(keys.enrolment(for: home))
+            XCTAssertTrue(m.maybeLapsed)
+
+            calls.answers["POST /api/away/enroll"] = .failure(e)
+            await m.setUpAgainHere()
+            let after = try XCTUnwrap(keys.enrolment(for: home), "the keys were wiped by a starting house")
+            XCTAssertEqual(after.noisePrivate, before.noisePrivate)
+            XCTAssertEqual(keys.pqPin(for: home)?.speaks, true, "the pin went")
+            XCTAssertFalse(keys.pqLink(for: home).broken)
+            XCTAssertEqual(m.line, AwayStrings.houseStarting)
+            XCTAssertEqual(m.futureProofLine, chat, "no 'used to have' line")
+            XCTAssertTrue(m.enrolled)
+
+            // It has started: the same button works, and only then are the
+            // keys replaced.
+            calls.house.signs = true
+            calls.answer("POST /api/away/enroll", enrolAnswer(FakeAwayHouse(), state: "ready"))
+            await m.setUpAgainHere()
+            let replaced = try XCTUnwrap(keys.enrolment(for: home))
+            XCTAssertNotEqual(replaced.noisePrivate, before.noisePrivate)
+            XCTAssertFalse(m.maybeLapsed)
+        }
+    }
+
+    /// An unsigned status from a house that is starting is asked again while
+    /// Settings follows it, with nothing lost between the asks.
+    func testAnUnsignedStartingStatusIsAskedAgainAndLosesNothing() async throws {
+        let keys = AwayKeyStore()
+        let (m, calls) = await enrolled(keys)
+        keys.pinHandshake(server: home)
+        keys.recordConnection(server: home, dac2: true)
+        let before = try XCTUnwrap(keys.enrolment(for: home))
+        let follow = Task { @MainActor in await m.followStatus(every: 0.01) }
+        let asked = await awayEventually(5) { calls.seen.filter { $0 == "GET /api/away/status" }.count >= 3 }
+        follow.cancel()
+        XCTAssertTrue(asked, "asked again while the house is starting: \(calls.seen)")
+        XCTAssertEqual(try XCTUnwrap(keys.enrolment(for: home)).noisePrivate, before.noisePrivate)
+        XCTAssertEqual(keys.pqPin(for: home)?.speaks, true)
+        XCTAssertFalse(keys.pqLink(for: home).broken)
+        XCTAssertFalse(keys.pqLink(for: home).houseCheckFailed)
+        XCTAssertFalse(m.maybeLapsed)
+        XCTAssertEqual(m.futureProofLine, chat)
+        XCTAssertEqual(m.status?.keys, .notChecked("unsigned"))
+    }
+
     // MARK: 3. a DAC1 close during startup
 
     /// An unpinned phone whose DAC2 attempt is refused and whose DAC1 fallback
