@@ -820,6 +820,15 @@ async def _reconcile() -> None:
 
         # "I'm back": friends flush their outboxes to this house now.
         spawn(_after_reconcile_then(messages.say_im_back), "friend-houses-im-back")
+    elif action in ("start", "restart") and fh_wanted and onion is not None:
+        # This house's own Tor was restarted: sends that failed while it was
+        # down ("the Tor daemon isn't running") go now, not at the next
+        # 5-minute pass, and the friends hear this house is back (cycle 160,
+        # 9b: an outbox row sat for minutes after the restart).
+        from domovoi.friend_houses import messages
+
+        spawn(_after_reconcile_then(messages.flush_all), "friend-houses-flush-after-restart")
+        spawn(_after_reconcile_then(messages.say_im_back), "friend-houses-im-back")
 
 
 def _restart_why(before: tc.Wanted | None, w: tc.Wanted, new_address: bool) -> str:
@@ -1758,6 +1767,14 @@ def handle_event(event: dict) -> None:
             if socket_shard is not None:
                 presence.note_socket(house_key, socket_shard)
             _event(presence.saw(house_key, statement), "friend-houses-presence")
+            if kind == "connected":
+                # A friend we could not reach just reached us: its route is
+                # up, so its queue goes now, not at the next 5-minute pass
+                # (cycle 160, items 9b and 10).
+                from domovoi.friend_houses import messages
+
+                if house_key in messages._FAILS:
+                    _event(messages._flush_now(house_key), "friend-houses-flush")
     elif kind == "accepted":
         # Answered like a message (Testing r26 F2): the listener sends
         # ACCEPT_OK only once core says the accept is stored.
