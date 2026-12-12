@@ -363,7 +363,11 @@ class CallsController(
                 _awayCallsReady.value = false
                 if (!kept) return
                 when (val next = AwayRingLink.after(end, attempt)) {
-                    is AwayRingLink.Next.Stop -> return
+                    is AwayRingLink.Next.Stop -> {
+                        _status.value = next.line
+                        attempt = 0
+                        delay(next.retryAfterMs)
+                    }
                     is AwayRingLink.Next.Reconnect -> {
                         attempt = if (next.afterMs == 0L) 0 else attempt + 1
                         delay(maxOf(next.afterMs, 1_000))
@@ -438,6 +442,7 @@ class CallsController(
             keep = { keepListen(server, it) },
             onEvent = { ev -> onAwayEvent(ev, awayLink?.link) },
             inCall = ::inCall,
+            say = { _status.value = it },
         )
         awayLink = link
         awayJob = scope.launch {
