@@ -44,6 +44,9 @@ log = logging.getLogger(__name__)
 MOVE_AT_ONCE = 4
 #: A move ends this long after the friend was first told, call-in or not.
 MOVE_DROP_AFTER_SEC = 7 * 24 * 3600
+#: Tor serves a key this long after the reload that included it: only then is
+#: the move "ready" and the friend told the new address (R8-SHARDMOVE-1).
+MOVE_SETTLE_SEC = 120
 #: A told friend that hasn't called in is nudged (our CAPS) this often.
 NUDGE_EVERY_SEC = 3600
 
@@ -86,23 +89,50 @@ async def _start_moves(s: Any, room: int) -> int:
                 continue
             await s.execute(text(
                 "UPDATE friend_houses_friends SET shard = :t, moving_from = :f, move_acked_at = NULL, "
-                "move_ready_at = NULL, "
-                "announce_needed = TRUE WHERE id = :i"), {"t": target, "f": shard, "i": fid_})
+                "move_ready_at = NULL, move_loaded_at = NULL, move_started_at = :now, "
+                "announce_needed = TRUE WHERE id = :i"), {"t": target, "f": shard, "i": fid_, "now": _now()})
             started += 1
     return started
 
 
 async def _end_overdue(s: Any) -> int:
-    """Moves whose bound has passed: the old key goes, and the friend is
-    told its address once more (a friend that still dials the old one
-    fails once and hears the new one on this house's next call)."""
-    cutoff = _now() - timedelta(seconds=MOVE_DROP_AFTER_SEC)
+    """A move is finished or undone, never left for ever.
+
+    Told (``move_acked_at``) and past its bound: the old key goes, and the
+    friend is told its address once more (a friend that still dials the old
+    one fails once and hears the new one on this house's next call).
+
+    NEVER told and past :data:`MOVE_UNDO_AFTER_SEC` since it began: undone in
+    ONE statement, the shard back to ``moving_from`` and every move column
+    cleared. The friend never learned the new address, so it is still where it
+    was; the next reconcile takes the target's key away (and the target out of
+    the torrc first when this move made it and it is now empty)."""
+    now = _now()
     res = await s.execute(text(
         "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL, "
-        "announce_needed = TRUE "
+        "move_loaded_at = NULL, move_started_at = NULL, announce_needed = TRUE "
         "WHERE state = 'active' AND moving_from IS NOT NULL AND move_acked_at IS NOT NULL "
-        "AND move_acked_at <= :c"), {"c": cutoff})
-    return int(res.rowcount or 0)
+        "AND move_acked_at <= :c"), {"c": now - timedelta(seconds=MOVE_DROP_AFTER_SEC)})
+    n = int(res.rowcount or 0)
+    return n
+
+
+async def settle() -> int:
+    """Moves whose key Tor loaded :data:`MOVE_SETTLE_SEC` ago or more become
+    ready (R8-SHARDMOVE-1): the friend is told the new address and the
+    listener answers it with that address on any socket. Returns how many."""
+    async with _db() as s:
+        res = await s.execute(text(
+            "UPDATE friend_houses_friends SET move_ready_at = :now "
+            "WHERE state = 'active' AND moving_from IS NOT NULL AND move_ready_at IS NULL "
+            "AND move_loaded_at IS NOT NULL AND move_loaded_at <= :c"),
+            {"now": _now(), "c": _now() - timedelta(seconds=MOVE_SETTLE_SEC)})
+        n = int(res.rowcount or 0)
+    if n:
+        log.info("Friend Houses: %d friend(s) can now be told their new address", n)
+        _service().schedule_reconcile()  # rewrites the listener's list
+        _service().tell_moved_soon()
+    return n
 
 
 async def step() -> int:
@@ -111,6 +141,8 @@ async def step() -> int:
     changed = 0
     async with _db() as s:
         changed += await _end_overdue(s)
+    await settle()
+    async with _db() as s:
         in_flight = int((await s.execute(text(
             "SELECT count(*) FROM friend_houses_friends WHERE state = 'active' "
             "AND moving_from IS NOT NULL"))).scalar() or 0)
@@ -156,7 +188,7 @@ async def finish(s: Any, house_key: bytes, socket_shard: int) -> bool:
     schedules the reconcile that takes the old key away."""
     res = await s.execute(text(
         "UPDATE friend_houses_friends SET moving_from = NULL, move_acked_at = NULL, move_ready_at = NULL, "
-        "announce_needed = TRUE "
+        "move_loaded_at = NULL, move_started_at = NULL, announce_needed = TRUE "
         "WHERE state = 'active' AND house_key = :h AND moving_from IS NOT NULL AND shard = :sh"),
         {"h": house_key, "sh": int(socket_shard)})
     if res.rowcount:

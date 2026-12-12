@@ -485,7 +485,8 @@ async def note_shard_onions(onions: dict[int, bytes], *, moved: Any = None) -> l
             await s.execute(text(
                 "UPDATE friend_houses_friends SET announce_needed = TRUE, "
                 "move_acked_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_acked_at END, "
-                "move_ready_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_ready_at END "
+                "move_ready_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_ready_at END, "
+                "move_loaded_at = CASE WHEN shard = ANY(:sh) THEN NULL ELSE move_loaded_at END "
                 "WHERE state = 'active' AND (shard = ANY(:sh) OR moving_from = ANY(:sh))"), {"sh": lost})
             current["notice"] = {"kind": "shard_key_lost", "text": SHARD_KEY_LOST_NOTICE,
                                  "at": datetime.now(timezone.utc).isoformat()}

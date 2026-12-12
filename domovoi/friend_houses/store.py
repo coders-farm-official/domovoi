@@ -44,7 +44,9 @@ class FriendRow:
     shard: int = 0
     # The address the friend is leaving while it is being moved (V123).
     moving_from: int | None = None
-    # Tor has loaded the friend's key on ``shard`` (move_ready_at, V123).
+    # "Ready" (move_ready_at, V123): the reload that included the friend's key
+    # on ``shard`` was delivered MOVE_SETTLE_SEC ago. A time, not a check: the
+    # house does not know that Tor serves the key.
     move_ready: bool = False
     # This house has delivered the new address to the friend (move_acked_at, V123).
     move_told: bool = False

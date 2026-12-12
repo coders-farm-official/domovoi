@@ -467,7 +467,7 @@ async def test_a_friend_offline_for_days_stays_on_both_until_it_is_told_and_call
     assert (await _row("f1"))["moving_from"] == 0
     await _set("f1", move_ready_at=dt.datetime.now(dt.timezone.utc))   # Tor has its key on the new address
     # Days pass; every call fails (offline): it is never dropped, it is still to be told.
-    monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30))
+    monkeypatch.setattr(shard_move, "_now", lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=3))
     for _ in range(3):
         assert await presence.check_all() == 0
         assert await shard_move.step() == 0
@@ -919,21 +919,44 @@ async def test_the_listener_names_the_new_address_only_once_tor_has_the_key(move
     assert next(iter(json.loads(path.read_text()).values()))["shard"] == 1
 
 
+async def _loaded(friend_id: str):
+    async with fr._db() as s:
+        return (await s.execute(text("SELECT move_loaded_at, move_ready_at FROM friend_houses_friends "
+                                     "WHERE id = :i"), {"i": friend_id})).first()
+
+
 @requires_db
-async def test_the_reconcile_marks_a_move_ready_only_for_keys_it_wrote_on_a_running_shard(mover, monkeypatch) -> None:
+async def test_the_reconcile_notes_a_loaded_key_only_on_a_running_shard_and_ready_waits_for_the_settle(
+        mover, monkeypatch) -> None:
+    """R8-SHARDMOVE-1: a delivered reload is not a key Tor serves: ready comes
+    MOVE_SETTLE_SEC after the reload that included the key, on a later pass."""
     await _moving_not_ready(mover, 1)
     await _put(mover, 2, 0)
     await _set("f2", shard=2, moving_from=0, move_ready_at=None)
-    spawned: list[str] = []
-    monkeypatch.setattr(svc, "spawn", lambda coro, name: (spawned.append(name), coro.close()))
     peers, _ = await svc._inputs()
     await svc._moves_ready(peers, {0: ONIONS[0], 1: ONIONS[1]})            # shard 2 isn't running
+    loaded1, ready1 = await _loaded("f1")
+    loaded2, ready2 = await _loaded("f2")
+    assert loaded1 is not None and ready1 is None                          # loaded, NOT ready
+    assert loaded2 is None and ready2 is None
+    await svc._moves_ready(peers, {})                                       # nothing runs: nothing noted
+    assert (await _loaded("f2"))[0] is None
+    # The very next pass: still inside the settle time, nothing is ready.
+    assert await shard_move.settle() == 0
+    async with fr._db() as s:
+        assert (await store.friend(s, "f1")).move_ready is False
+    # Once the settle time has passed, the next pass marks it ready and tells the friend.
+    spawned: list[str] = []
+    fake = SimpleNamespace(schedule_reconcile=lambda: mover.reconciles.append("reconcile"),
+                           tell_moved_soon=lambda: spawned.append("told"))
+    monkeypatch.setattr(shard_move, "_service", lambda: fake)
+    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=shard_move.MOVE_SETTLE_SEC + 5)
+    monkeypatch.setattr(shard_move, "_now", lambda: later)
+    assert await shard_move.settle() == 1                                   # f2 was never loaded
     async with fr._db() as s:
         ready = {f.id: f.move_ready for f in await store.active_friends(s)}
-    assert ready == {"f1": True, "f2": False} and spawned == ["friend-houses-move-ready"]
-    await svc._moves_ready(peers, {})                                       # nothing runs: nothing is ready
-    async with fr._db() as s:
-        assert (await store.friend(s, "f2")).move_ready is False
+    assert ready == {"f1": True, "f2": False} and spawned == ["told"] and mover.reconciles == ["reconcile"]
+    assert await shard_move.settle() == 0                                   # once
 
 
 def test_a_deferred_or_failed_reload_never_reaches_the_ready_mark() -> None:

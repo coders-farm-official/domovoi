@@ -907,12 +907,14 @@ def _why_stopped(policy: str, friends: int) -> str:
 
 async def _moves_ready(peers: list[_Peer], onions: dict[int, bytes]) -> None:
     """The reconcile that wrote friends' keys on their new address has also
-    had Tor load them (the reload or restart completed, or Tor already had
-    this very config): those moves are ready, and from now on the friend is
-    told the new address, and the listener answers it with the new one even
-    on the old socket. Before this the friend keeps getting the OLD
-    address's statement: one that stored the new before it worked could not
-    reach this house at all."""
+    had Tor load them: the reload signal was delivered (``docker kill -s HUP``
+    exited 0) or the restart completed, or Tor already had this very config.
+    That is NOT proof that Tor serves the key yet, so this only notes WHEN
+    (``move_loaded_at``); :func:`shard_move.settle` marks the move ready
+    :data:`shard_move.MOVE_SETTLE_SEC` later, and only then is the friend told
+    the new address and answered with it on the old socket. Before this the
+    friend keeps getting the OLD address's statement: one that stored the new
+    before it worked could not reach this house at all (R8-SHARDMOVE-1)."""
     ids = [p.id for p in peers if p.moving_from is not None and not p.move_ready
            and not p.outbound_only and p.shard in onions]
     if not ids:
@@ -924,11 +926,14 @@ async def _moves_ready(peers: list[_Peer], onions: dict[int, bytes]) -> None:
     try:
         async with session_scope() as s:
             await s.execute(text(
-                "UPDATE friend_houses_friends SET move_ready_at = now() "
+                "UPDATE friend_houses_friends SET move_loaded_at = COALESCE(move_loaded_at, now()) "
                 "WHERE id = ANY(:ids) AND moving_from IS NOT NULL AND move_ready_at IS NULL"), {"ids": ids})
     except Exception:  # noqa: BLE001 — the next reconcile marks them
-        log.exception("Friend Houses: marking moves ready failed")
-        return
+        log.exception("Friend Houses: noting the loaded keys of moves failed")
+
+
+def tell_moved_soon() -> None:
+    """Moves just became ready (shard_move.settle): tell those friends."""
     spawn(_after_reconcile_then(_tell_moved), "friend-houses-move-ready")
 
 
