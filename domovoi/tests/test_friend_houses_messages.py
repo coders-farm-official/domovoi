@@ -721,3 +721,127 @@ async def test_r24_a_failed_delivery_goes_again_at_30_then_90_seconds(house, mon
     await fm.flush(house.them.house_key)
     await house.drain()
     assert waits == [30.0, 90.0, 30.0, 90.0]
+
+
+# ─── cycle 160: sends that fail after the session opened, or while Tor restarts ───
+
+
+def _quick_waits(monkeypatch) -> list[float]:
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(secs, *a, **k):
+        if secs < 1000:  # a test's own "hang" stays a hang
+            waits.append(secs)
+            await real_sleep(0)
+        else:
+            await real_sleep(secs)
+
+    monkeypatch.setattr(fm, "QUICK_RETRY_SEC", (30.0, 90.0))  # the suite turns them off
+    monkeypatch.setattr(fm.asyncio, "sleep", sleep)
+    return waits
+
+
+async def _row_of(house) -> dict:
+    return (await fm.conversation(house.them.house_key))[-1]
+
+
+@requires_db
+@pytest.mark.parametrize("how", ["no_ack", "send_hangs", "reset"])
+async def test_10_a_send_that_fails_after_the_session_opened_is_counted_rotated_and_retried_quickly(
+        house, monkeypatch, how) -> None:
+    """Item 10 stragglers and 9c: a frame that never gets through or never gets
+    its ack used to leave the row untouched (no attempt, no quick retry, the old
+    circuit kept): it waited for the 5-minute pass, and longer."""
+    class _Sess:
+        peer = SimpleNamespace(statement=None)
+
+        async def send(self, kind, body=b""):
+            if how == "send_hangs":
+                await asyncio.sleep(3600)
+            if how == "reset":
+                raise ConnectionResetError("reset by peer")
+
+        async def recv(self, timeout=45, accept=None):
+            raise fs.SessionRefused("nothing came")  # what a silent stream ends as
+
+        async def close(self):
+            pass
+
+    async def open_session(socks, *, onion, keys, me, friend, timeout=0):
+        return _Sess()
+
+    monkeypatch.setattr(fc, "open_session", open_session)
+    monkeypatch.setattr(fm, "SEND_TIMEOUT_SEC", 0.05)
+    onion = fid.onion_address(bytes([0xAB]) * 32)
+    async with fm._db() as s:
+        await s.execute(text("UPDATE friend_houses_friends SET onion_key = :o"), {"o": bytes([0xAB]) * 32})
+    before = fc.isolation_for(onion)
+    waits = _quick_waits(monkeypatch)
+    await fm.send("fthem", "in flight at the reload")
+    await house.drain()
+    row = await _row_of(house)
+    assert row["state"] == "queued" and row["last_error"]
+    async with fm._db() as s:
+        attempts = (await s.execute(text("SELECT max(attempts) FROM friend_houses_messages"))).scalar()
+    assert attempts >= 1
+    assert fc.isolation_for(onion) != before          # the next dial builds a fresh circuit
+    assert waits[:2] == [30.0, 90.0]
+
+
+@requires_db
+async def test_9b_a_send_while_this_houses_address_isnt_ready_is_retried_quickly(house, monkeypatch) -> None:
+    """Our own Tor was restarting: no hello yet, so nothing was dialled, nothing noted
+    and nothing scheduled; the row waited for the 5-minute pass."""
+    ready = {"on": False}
+    real_hello = fm._service().hello_for
+
+    async def hello_for(peer):
+        return await real_hello(peer) if ready["on"] else None
+
+    fm._service().hello_for = hello_for
+    dialled = {"n": 0}
+
+    class _Sess:
+        peer = SimpleNamespace(statement=None)
+
+        async def send(self, kind, body=b""):
+            self.last = body
+
+        async def recv(self, timeout=45, accept=None):
+            env = fe.parse(self.last, sender=house.us.house_key, recipient=house.them.house_key)
+            return fs.Kind.MESSAGE_ACK, env.msg_id
+
+        async def close(self):
+            pass
+
+    async def open_session(socks, *, onion, keys, me, friend, timeout=0):
+        dialled["n"] += 1
+        return _Sess()
+
+    monkeypatch.setattr(fc, "open_session", open_session)
+    waits = _quick_waits(monkeypatch)
+    await fm.send("fthem", "while Tor restarts")
+    await house.spawned.pop(0)  # the send's own try: no hello, nothing dialled
+    assert dialled["n"] == 0
+    ready["on"] = True  # Tor is back by the time the quick retry runs
+    await house.drain()
+    assert waits[:1] == [30.0] and dialled["n"] == 1
+    assert (await _row_of(house))["state"] == "sent"
+
+
+@requires_db
+async def test_9c_a_flush_that_hangs_is_bounded_and_does_not_hold_the_lock(house, monkeypatch) -> None:
+    async def hangs(house_key):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(fm, "_flush_once", hangs)
+    monkeypatch.setattr(fm, "FLUSH_ONCE_DEADLINE_SEC", 0.05)
+    fm._ONION[house.them.house_key] = fid.onion_address(bytes([0xAD]) * 32)
+    before = fc.isolation_for(fm._ONION[house.them.house_key])
+    waits = _quick_waits(monkeypatch)
+    assert await fm.flush(house.them.house_key) == 0
+    assert not fm._FLUSHING[house.them.house_key].locked()
+    assert fc.isolation_for(fm._ONION[house.them.house_key]) != before
+    await house.drain()
+    assert waits[:1] == [30.0]

@@ -226,7 +226,19 @@ async def flush(house_key: bytes) -> int:
     async with lock:
         for _round in range(FLUSH_ROUNDS):
             _AGAIN[house_key] = False  # cleared before the queue is read
-            total += await _flush_once(house_key)
+            try:
+                # Bounded here too: a caller without its own deadline (a
+                # shared-list change) can't hold this friend's flush lock for
+                # ever on a connection that went quiet (cycle 160, 9b: every
+                # later flush then returned at once, with nothing noted).
+                total += await asyncio.wait_for(_flush_once(house_key), FLUSH_ONCE_DEADLINE_SEC)
+            except asyncio.TimeoutError:
+                log.info("Friend Houses: a delivery to a friend stalled; trying again soon")
+                onion = _ONION.get(house_key)
+                if onion is not None:
+                    fc.fresh_route(onion)
+                _unreached(house_key)
+                break
             if not _AGAIN.get(house_key):
                 break
     return total
@@ -252,25 +264,33 @@ async def _flush_once(house_key: bytes) -> int:
     keys = fid.load()
     hello = await _service().hello_for(friend)  # this house's address on that friend's shard
     if keys is None or hello is None:
+        # This house's own address isn't ready (its Tor is starting or
+        # restarting): not a reason to wait for the 5-minute pass. The quick
+        # tries run, and the service flushes everything once Tor is back
+        # (service._reconcile, cycle 160 9b).
+        _unreached(house_key)
         return 0
     sent = 0
+    onion = fid.onion_address(friend.onion_key)
+    _ONION[house_key] = onion
     try:
         sess = await fc.open_session(
-            _service().socks_path(), onion=fid.onion_address(friend.onion_key), keys=keys,
+            _service().socks_path(), onion=onion, keys=keys,
             me=hello, friend=fs.Friend(friend.house_key, friend.session_key))
     except (fc.Unreachable, fs.SessionRefused) as e:
         await _note_failure([r[0] for r in queued], str(e))
         _unreached(house_key)
         return 0
-    _reached(house_key)
     from domovoi.friend_houses import presence
 
     await presence.saw(house_key, sess.peer.statement)
+    stopped: str | None = None  # why this flush ended before everything went
+    route_bad = False           # ... and whether the circuit itself is to blame
     try:
         for row_id, msg_id, env, _attempts in queued:
-            await sess.send(fs.Kind.MESSAGE, bytes(env))
-            kind, body = await _await_ack(sess, bytes(msg_id))
-            if kind is not fs.Kind.MESSAGE_ACK:
+            ok, why, route_bad = await _deliver_one(sess, bytes(msg_id), bytes(env))
+            if not ok:
+                stopped = why
                 break
             async with _db() as s:
                 await s.execute(text(
@@ -281,9 +301,9 @@ async def _flush_once(house_key: bytes) -> int:
         # messages, oldest batch first; each leaves the queue on its ack.
         if len(queued) == sent:
             for msg_id, env in changes:
-                await sess.send(fs.Kind.MESSAGE, env)
-                kind, _ = await _await_ack(sess, msg_id)
-                if kind is not fs.Kind.MESSAGE_ACK:
+                ok, why, route_bad = await _deliver_one(sess, msg_id, env)
+                if not ok:
+                    stopped = why
                     break
                 await shared_lists.mark_sent(msg_id)
             else:
@@ -297,18 +317,33 @@ async def _flush_once(house_key: bytes) -> int:
                 # already counts). queued_envelopes holds shares for a
                 # friend whose own CAPS never said protocol 3.
                 if share_envs:
-                    await sess.send(fs.Kind.CAPS, await fc.GATE_CAPS(
-                        fs.Friend(friend.house_key, friend.session_key)))
+                    await asyncio.wait_for(sess.send(fs.Kind.CAPS, await fc.GATE_CAPS(
+                        fs.Friend(friend.house_key, friend.session_key))), SEND_TIMEOUT_SEC)
                 for msg_id, env in share_envs:
-                    await sess.send(fs.Kind.MESSAGE, env)
-                    kind, _ = await _await_ack(sess, msg_id)
-                    if kind is not fs.Kind.MESSAGE_ACK:
+                    ok, why, route_bad = await _deliver_one(sess, msg_id, env)
+                    if not ok:
+                        stopped = why
                         break
                     await shares.mark_sent(msg_id)
-    except fs.SessionRefused as e:
-        await _note_failure([r[0] for r in queued[sent:]], str(e))
+    except (fs.SessionRefused, ConnectionError, OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
+        # The session opened but then broke (a reset, a stuck frame): the
+        # circuit is suspect like any failed dial.
+        stopped = str(e)[:200] or type(e).__name__
+        route_bad = not isinstance(e, fs.SessionRefused) or route_bad
     finally:
         await sess.close()
+    if stopped is None or sent:
+        _reached(house_key)  # it answered: the quick tries start over
+    if stopped is not None:
+        # A send in flight when the friend's Tor reloaded (or ours did) lands
+        # here: its row counts as a failed try, the next one is the quick
+        # schedule (+30 s / +90 s, then the 5-minute pass) instead of waiting
+        # for that pass (cycle 160, items 9c and 10: stragglers 6-11 minutes
+        # late), and a stuck circuit is never used again.
+        if route_bad:
+            fc.fresh_route(onion)
+        await _note_failure([r[0] for r in queued[sent:]], stopped)
+        _unreached(house_key)
     if sent:
         log.info("Friend Houses: delivered %d message(s)", sent)
     return sent
@@ -325,6 +360,34 @@ ACK_WAIT_ACCEPTS = frozenset({fs.Kind.MESSAGE_ACK, fs.Kind.MESSAGE_NACK, fs.Kind
 #: pong, a refusal) a friend may send during one wait; past it the wait
 #: ends. The listener's own per-connection idle cap.
 IGNORED_FRAMES_PER_WAIT = 16
+
+
+#: One frame out (a message) must be taken by the connection this fast, and
+#: its ack must come this fast: a stuck circuit shows in under two minutes.
+SEND_TIMEOUT_SEC = 30.0
+ACK_DEADLINE_SEC = 75.0
+#: One friend's whole delivery try (the dial has its own, longer, bound).
+FLUSH_ONCE_DEADLINE_SEC = 270.0
+_ONION: dict[bytes, str] = {}  # house -> the onion its flush last dialled
+
+
+async def _deliver_one(sess: fs.Session, msg_id: bytes, env: bytes) -> tuple[bool, str, bool]:
+    """Send one envelope and wait for its ack. ``(True, "", False)`` when
+    acked; else ``(False, why, route_bad)``: ``route_bad`` when the
+    connection itself went quiet or broke (the circuit is rotated), not
+    when the friend answered with a refusal."""
+    try:
+        await asyncio.wait_for(sess.send(fs.Kind.MESSAGE, env), SEND_TIMEOUT_SEC)
+        kind, _body = await asyncio.wait_for(_await_ack(sess, msg_id), ACK_DEADLINE_SEC)
+    except asyncio.TimeoutError:
+        return False, "timed out waiting for the friend house", True
+    except (fs.SessionRefused, ConnectionError, OSError, asyncio.IncompleteReadError) as e:
+        return False, (str(e)[:200] or "the connection to the friend house broke"), True
+    if kind is fs.Kind.MESSAGE_ACK:
+        return True, "", False
+    if kind is None:
+        return False, "the friend house didn't acknowledge it", True
+    return False, "the friend house refused it", False
 
 
 async def _await_ack(sess: fs.Session, msg_id: bytes) -> tuple[fs.Kind | None, bytes]:
