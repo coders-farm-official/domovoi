@@ -357,6 +357,18 @@ class AwaySignedTest {
         assertFalse((busy as EnrollResult.Refused).houseStarting)
     }
 
+    @Test fun aStartingHouseAnsweringAnEnrolmentKeepsTheKeysAndPinAlreadyHeld() {
+        val (book, _) = enrolled()
+        book.pins[server] = AwayPin("commit-1")
+        book.pq[server] = AwayPqState.Dac2
+        val keptKeys = book.map[server]
+        val (r, _, _) = enrolWith(book) { _, _, _ -> 503 to """{"detail":"x","code":"starting"}""" }
+        assertTrue((r as EnrollResult.Refused).houseStarting)
+        assertEquals("the keys stay", keptKeys, book.map[server])
+        assertEquals("the pin stays", AwayPin("commit-1"), book.pins[server])
+        assertEquals("no downgrade, no failed line", AwayPqState.Dac2, book.pq[server])
+    }
+
     @Test fun anUnsignedStatusFromAStartingHouseLeavesAPinnedPhoneAsItWas() {
         val (book, keys) = enrolled()
         book.pins[server] = AwayPin("commit-1")
