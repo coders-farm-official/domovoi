@@ -7,6 +7,7 @@ import com.domovoi.app.net.ApiException
 import com.domovoi.app.net.apiErrorMessage
 import com.domovoi.app.net.DeleteResult
 import com.domovoi.app.net.DomovoiJson
+import com.domovoi.app.net.FriendPicture
 import com.domovoi.app.net.ImportResult
 import com.domovoi.app.net.MoveResult
 import com.domovoi.app.net.UploadResult
@@ -220,6 +221,20 @@ internal class ServerFileSource(private val app: AppContainer) : FileSource {
     // server address another app would open without the token.
     override fun openFile(context: Context, libraryId: String, entry: FileEntry, report: (String) -> Unit): Boolean {
         val name = ServerFileTransfer.saveName(entry.rel, entry.isDir)
+        // A friend house's picture: size from the listing before any byte is
+        // fetched (over the limit, only Save is offered), the same ceiling
+        // again while it streams, and only ever handed to another app.
+        if (isReceived(entry) && entry.kind == "image") {
+            if (FriendPicture.verdict(entry.size) == FriendPicture.Verdict.TooBig) {
+                report(FriendPicture.TOO_BIG)
+                return true
+            }
+            ServerFileTransfer.open(
+                context, app, imagesRawPath(libraryId, entry.rel), name, mimeFor(entry.name), report,
+                maxBytes = FriendPicture.MAX_BYTES,
+            )
+            return true
+        }
         when {
             // A Documents file the editors don't take (PDF, .doc...): opened
             // in the app that views it.

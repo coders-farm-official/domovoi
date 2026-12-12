@@ -85,10 +85,18 @@ internal object ServerFileTransfer {
             ?: failureText("download", e)
 
     /** Fetch [path] into the cache and open it with whatever app views [mime]. */
-    fun open(context: Context, app: AppContainer, path: String, fileName: String, mime: String, report: (String) -> Unit) {
+    fun open(
+        context: Context,
+        app: AppContainer,
+        path: String,
+        fileName: String,
+        mime: String,
+        report: (String) -> Unit,
+        maxBytes: Long? = null,
+    ) {
         report("opening \"$fileName\"…")
         scope.launch {
-            runCatching { fetchToCache(context.applicationContext, app, path, fileName) }
+            runCatching { fetchToCache(context.applicationContext, app, path, fileName, maxBytes) }
                 .onSuccess { file ->
                     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
                     val intent = Intent(Intent.ACTION_VIEW)
@@ -102,7 +110,7 @@ internal object ServerFileTransfer {
                         report(NO_APP_TO_OPEN)
                     }
                 }
-                .onFailure { report(failureText("open", it)) }
+                .onFailure { report(if (it is FriendPicture.TooBigException) FriendPicture.TOO_BIG else failureText("open", it)) }
         }
     }
 
@@ -111,10 +119,18 @@ internal object ServerFileTransfer {
      * photo or video from Photos): the file itself, read-only through the
      * FileProvider, never the server's address.
      */
-    fun share(context: Context, app: AppContainer, path: String, fileName: String, mime: String, report: (String) -> Unit) {
+    fun share(
+        context: Context,
+        app: AppContainer,
+        path: String,
+        fileName: String,
+        mime: String,
+        report: (String) -> Unit,
+        maxBytes: Long? = null,
+    ) {
         report("getting \"$fileName\" ready to share…")
         scope.launch {
-            runCatching { fetchToCache(context.applicationContext, app, path, fileName) }
+            runCatching { fetchToCache(context.applicationContext, app, path, fileName, maxBytes) }
                 .onSuccess { file ->
                     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
                     val send = Intent(Intent.ACTION_SEND)
@@ -130,7 +146,7 @@ internal object ServerFileTransfer {
                         report("no app on this phone takes \"$fileName\"")
                     }
                 }
-                .onFailure { report(failureText("share", it)) }
+                .onFailure { report(if (it is FriendPicture.TooBigException) FriendPicture.TOO_BIG else failureText("share", it)) }
         }
     }
 
@@ -201,14 +217,30 @@ internal object ServerFileTransfer {
             }
         }
 
-    private suspend fun fetchToCache(context: Context, app: AppContainer, path: String, fileName: String): File =
+    private suspend fun fetchToCache(
+        context: Context,
+        app: AppContainer,
+        path: String,
+        fileName: String,
+        maxBytes: Long? = null,
+    ): File =
         withContext(Dispatchers.IO) {
             val root = File(context.cacheDir, OPEN_DIR)
             // One file at a time is ever being looked at: the last ones go.
             root.listFiles()?.forEach { it.deleteRecursively() }
             val dir = File(root, UUID.randomUUID().toString()).apply { mkdirs() }
             val out = cacheTarget(dir, fileName)
-            get(app, path) { input -> out.outputStream().use { input.copyTo(it) } }
+            try {
+                get(app, path) { input ->
+                    out.outputStream().use { o ->
+                        if (maxBytes != null) FriendPicture.copyCapped(input, o, maxBytes) else input.copyTo(o)
+                    }
+                }
+            } catch (e: Exception) {
+                // A file that passed its ceiling is not left behind.
+                runCatching { dir.deleteRecursively() }
+                throw e
+            }
             out
         }
 
