@@ -63,6 +63,9 @@ import com.domovoi.app.backup.BackupProgress
 import com.domovoi.app.backup.BackupRefused
 import com.domovoi.app.backup.BackupReport
 import com.domovoi.app.backup.BackupStatus
+import com.domovoi.app.backup.BackupStore
+import com.domovoi.app.backup.BackupTarget
+import com.domovoi.app.backup.BackupTargets
 import com.domovoi.app.backup.BackupWords
 import com.domovoi.app.backup.FolderKind
 import com.domovoi.app.backup.PhoneBackupJobs
@@ -115,6 +118,8 @@ private sealed interface HouseView {
     data class Ready(val status: BackupStatus) : HouseView
     data class NotAllowed(val code: String, val detail: String) : HouseView
     data object Away : HouseView
+    /** The house didn't prove its pinned identity: nothing is backed up to it. */
+    data class NotProved(val detail: String) : HouseView
     data class Failed(val detail: String) : HouseView
 }
 
@@ -128,7 +133,12 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
     val token by app.prefs.deviceToken.collectAsState()
     val shared = LocalSharedScreen.current
     val store = remember { PhoneBackupJobs.store(ctx) }
-    val settings by store.settings.collectAsState()
+    val storeData by store.data.collectAsState()
+    // The house this screen is for: the one the phone has pinned an identity for.
+    val pinned = remember(server, token) { app.prefs.pinForServer(server.trim().trimEnd('/'))?.fingerprint }
+    var house by remember(server) { mutableStateOf<String?>(pinned?.let(BackupStore::houseKey)) }
+    val settings = BackupStore.settingsIn(storeData, house)
+    val houseName = remember(server) { app.prefs.serverLabel() }
     val infos by remember { PhoneBackupJobs.watch(ctx) }.collectAsState(initial = emptyList())
     val (running, progress) = PhoneBackupJobs.running(infos)
     val waitingForWifi = !running && PhoneBackupJobs.waitingForWifi(infos)
@@ -141,6 +151,19 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
         view = when {
             base.isBlank() || token.isNullOrBlank() || HouseholdLock.roomModeActive || shared -> view
             else -> try {
+                val target = withContext(Dispatchers.IO) {
+                    BackupTargets.resolve(store, app.identity, base) { app.prefs.pinForServer(it)?.fingerprint }
+                }
+                when (target) {
+                    is BackupTarget.Ready -> house = target.house
+                    is BackupTarget.NotProved -> house = target.house
+                    else -> Unit
+                }
+                when (target) {
+                    is BackupTarget.NotProved -> return@LaunchedEffect run { view = HouseView.NotProved(target.detail) }
+                    BackupTarget.Away -> return@LaunchedEffect run { view = HouseView.Away }
+                    else -> Unit
+                }
                 HouseView.Ready(ApiBackupHouse(app.api, base).status())
             } catch (e: CancellationException) {
                 throw e
@@ -155,7 +178,7 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
             }
         }
     }
-    val report = remember(base, infos, reload) { if (base.isBlank()) null else store.report(base) }
+    val report = remember(house, infos, reload) { house?.let(store::report) }
     // Photo access, read again whenever the app comes back (the person may
     // have changed it in Android's settings) and after each prompt.
     var mediaTick by remember { mutableIntStateOf(0) }
@@ -175,6 +198,7 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { Text(BackupWords.WHAT, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted) }
+            if (base.isNotBlank()) item { Text(BackupWords.houseLine(houseName), style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg) }
             when {
                 token.isNullOrBlank() -> item { Notice("Not paired", BackupWords.NOT_PAIRED) }
                 HouseholdLock.roomModeActive -> item { Notice("Room mode", BackupWords.ROOM_MODE) }
@@ -182,6 +206,7 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
                 else -> when (val v = view) {
                     HouseView.Loading -> item { LoadingState() }
                     is HouseView.NotAllowed -> item { Notice(BackupWords.notAllowedTitle(v.code), v.detail) }
+                    is HouseView.NotProved -> item { Notice("Not backing up", v.detail) { TextButton(onClick = { reload++ }) { Text("check again") } } }
                     HouseView.Away -> item {
                         Notice(BackupWords.PAUSED_TITLE, BackupWords.PAUSED) { TextButton(onClick = { reload++ }) { Text("check again") } }
                     }
@@ -193,10 +218,10 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
                             FoldersCard(
                                 settings.folders, access,
                                 onAccessAsked = { mediaTick++ },
-                                onChange = { folders -> store.update { it.copy(folders = folders) } },
+                                onChange = { folders -> house?.let { h -> store.update(h) { it.copy(folders = folders) } } },
                             )
                         }
-                        item { SummaryCard(v.status, settings.folders, base, settings.placesAsked, running, access) }
+                        item { SummaryCard(v.status, settings.folders, house, settings.placesAsked, running, access) }
                         item {
                             RunCard(
                                 started = settings.started,
@@ -208,17 +233,17 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
                                 needsPlaces = mediaLocationMatters() && !settings.placesAsked && !hasMediaLocation(ctx) &&
                                     settings.folders.any { it.kind != FolderKind.PICKED },
                                 onPlaces = { granted, asked ->
-                                    store.update { it.copy(placesAsked = asked || it.placesAsked, placesDeclined = !granted) }
+                                    house?.let { h -> store.update(h) { it.copy(placesAsked = asked || it.placesAsked, placesDeclined = !granted) } }
                                 },
                                 onStart = {
-                                    store.update { it.copy(started = true) }
+                                    house?.let { h -> store.update(h) { it.copy(started = true) } }
                                     PhoneBackupJobs.runNow(ctx)
                                     toast("backup started")
                                 },
                                 onStop = { PhoneBackupJobs.stop(ctx) },
                                 onAuto = { on ->
-                                    store.update { it.copy(auto = on) }
-                                    PhoneBackupJobs.setAuto(ctx, on)
+                                    house?.let { h -> store.update(h) { it.copy(auto = on) } }
+                                    PhoneBackupJobs.refreshAuto(ctx)
                                 },
                             )
                         }
@@ -345,7 +370,7 @@ private fun pickedFolder(ctx: Context, tree: Uri): BackupFolder? {
 private fun SummaryCard(
     status: BackupStatus,
     folders: List<BackupFolder>,
-    server: String,
+    house: String?,
     placesAsked: Boolean,
     running: Boolean,
     access: MediaAccess,
@@ -356,7 +381,7 @@ private fun SummaryCard(
     // What there is to back up: read off the phone, against what the ledger
     // knows (only the selected photos, when that is all the app may see).
     var toBackUp by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(folders, running, server, access) {
+    LaunchedEffect(folders, running, house, access) {
         toBackUp = null
         if (folders.isEmpty()) {
             toBackUp = "Choose a folder first"
@@ -364,7 +389,7 @@ private fun SummaryCard(
         }
         toBackUp = withContext(Dispatchers.IO) {
             val source = AndroidBackupSource(ctx)
-            val ledger = store.ledger(server)
+            val ledger = store.ledger(house ?: return@withContext BackupWords.toBackUp(0, 0))
             var files = 0
             var bytes = 0L
             var unreadable = false

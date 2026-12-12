@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.backup.BackupReport
 import com.domovoi.app.backup.BackupSettings
+import com.domovoi.app.backup.BackupStore
 import com.domovoi.app.backup.BackupWords
 import com.domovoi.app.backup.PhoneBackupJobs
 import com.domovoi.app.ui.components.DomovoiCard
@@ -60,18 +61,27 @@ internal fun backupCardText(
 fun rememberBackupCard(eligible: Boolean, server: String): Pair<String, String>? {
     val ctx = LocalContext.current
     val store = remember { PhoneBackupJobs.store(ctx) }
-    val settings by store.settings.collectAsState()
+    val app = com.domovoi.app.LocalApp.current
+    val data by store.data.collectAsState()
     val infos by remember { PhoneBackupJobs.watch(ctx) }.collectAsState(initial = emptyList())
     val base = server.trim().trimEnd('/')
-    val report = remember(base, infos) { if (base.isBlank() || !eligible) null else store.report(base) }
+    // This house's own settings and report (the house the phone pinned an identity for); none for a house not set up.
+    val house = remember(base) { app.prefs.pinForServer(base)?.fingerprint?.let { store.houseFor(base, it) } }
+    val settings = BackupStore.settingsIn(data, house)
+    val report = remember(house, infos) { if (house == null || !eligible) null else store.report(house) }
     return backupCardText(eligible, settings, report, System.currentTimeMillis())
 }
 
 @Composable
 fun PhoneBackupHomeCard(text: Pair<String, String>, onOpen: () -> Unit) {
     val ctx = LocalContext.current
+    val app = com.domovoi.app.LocalApp.current
     val store = remember { PhoneBackupJobs.store(ctx) }
-    val settings by store.settings.collectAsState()
+    val data by store.data.collectAsState()
+    val server by app.prefs.serverUrl.collectAsState()
+    val base = server.trim().trimEnd('/')
+    val house = remember(base) { app.prefs.pinForServer(base)?.fingerprint?.let { store.houseFor(base, it) } }
+    val settings = BackupStore.settingsIn(data, house)
     DomovoiCard(Modifier.fillMaxWidth()) {
         Text(text.first, style = MaterialTheme.typography.titleMedium, color = Domovoi.colors.fg)
         Spacer(Modifier.height(4.dp))
@@ -79,7 +89,7 @@ fun PhoneBackupHomeCard(text: Pair<String, String>, onOpen: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End)) {
             if (!settings.started) {
-                TextButton(onClick = { store.update { it.copy(cardDismissed = true) } }) {
+                TextButton(onClick = { house?.let { h -> store.update(h) { it.copy(cardDismissed = true) } } }) {
                     Text("not now", color = Domovoi.colors.fgMuted)
                 }
                 OutlinedButton(onClick = onOpen) { Text("set up") }
