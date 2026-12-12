@@ -1022,7 +1022,7 @@ def _friend_rows(h: dict, p: dict) -> list[dict[str, Any]]:
         rows.append({"id": f"f{i}", "house_key": key, "session_key": key, "onion_key": key,
                      "reach_public": key, "reach_private": None, "local_name": f["name"],
                      "state": "active", "code": None, "verified_at": None, "added_at": None,
-                     "alert": "inbox", "last_seen_at": None})
+                     "alert": "inbox", "last_seen_at": None, "close": i <= 8, "shard": 0})
     want = p.get("i") or p.get("h")
     return [r for r in rows if want is None or want in (r["id"], r["house_key"])]
 
