@@ -4008,6 +4008,11 @@ that enrolment off and sets away chat up again. And **every enrolment and
 every key replacement writes a line** admins see on System → Chat from
 away ("Away chat was turned on for Pixel 8, 21:31", "…set up again"),
 with each phone's last setup time, so a surprise one is seen and removed.
+Per phone the house also keeps whether its last away connection used the
+future-proof handshake (one yes or no, no time), which that page shows as
+"Chat from away is future-proof on this phone." or "This phone needs an
+app update for future-proof protection."; setting the phone up again
+clears it.
 What's left, accepted for 1.5.0: someone on the home network at setup
 who also intercepts every later status check at home can keep keys of
 their own enrolled for that phone until its first clean check (or an
