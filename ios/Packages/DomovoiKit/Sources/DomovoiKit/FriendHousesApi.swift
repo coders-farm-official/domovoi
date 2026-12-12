@@ -166,6 +166,9 @@ public struct FhFriend: Equatable, Sendable, Decodable {
     public let online: Bool?
     /// When that house was last heard from (ISO), nil: not reached yet.
     public let lastSeenAt: String?
+    /// A close friend (1.6.0): the house keeps an eye on them. False from a
+    /// house that doesn't send it.
+    public let close: Bool
 
     public init(
         id: String = "",
@@ -175,7 +178,8 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         verified: Bool = false,
         addedAt: String? = nil,
         online: Bool? = nil,
-        lastSeenAt: String? = nil
+        lastSeenAt: String? = nil,
+        close: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -185,10 +189,11 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         self.addedAt = addedAt
         self.online = online
         self.lastSeenAt = lastSeenAt
+        self.close = close
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, house, alert, verified, online
+        case id, name, house, alert, verified, online, close
         case addedAt = "added_at"
         case lastSeenAt = "last_seen_at"
     }
@@ -203,22 +208,35 @@ public struct FhFriend: Equatable, Sendable, Decodable {
         addedAt = c.fhOptional(String.self, .addedAt)
         online = c.fhOptional(Bool.self, .online)
         lastSeenAt = c.fhOptional(String.self, .lastSeenAt)
+        close = c.fhOptional(Bool.self, .close) ?? false
     }
 }
 
 struct FhFriends: Decodable {
     let friends: [FhFriend]
     let quietHours: FhQuietHours?
+    let closeMax: Int?
+    let friendCount: Int?
+    let friendMax: Int?
+    let closeNote: Bool
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         friends = c.fhOptional([FhFriend].self, .friends) ?? []
         quietHours = c.fhOptional(FhQuietHours.self, .quietHours)
+        closeMax = c.fhInt64(.closeMax).map { Int(clamping: $0) }
+        friendCount = c.fhInt64(.friendCount).map { Int(clamping: $0) }
+        friendMax = c.fhInt64(.friendMax).map { Int(clamping: $0) }
+        closeNote = c.fhOptional(Bool.self, .closeNote) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
         case friends
         case quietHours = "quiet_hours"
+        case closeMax = "close_max"
+        case friendCount = "friend_count"
+        case friendMax = "friend_max"
+        case closeNote = "close_note"
     }
 }
 
@@ -257,10 +275,24 @@ public struct FhQuietHours: Equatable, Sendable, Decodable {
 public struct FhFriendsPage: Equatable, Sendable {
     public let friends: [FhFriend]
     public let quietHours: FhQuietHours?
+    /// How many close friends there can be (the server's number). Nil from
+    /// a house before close friends: no groups and no toggle.
+    public let closeMax: Int?
+    public let friendCount: Int?
+    public let friendMax: Int?
+    /// The one-time note for an admin is waiting.
+    public let closeNote: Bool
 
-    public init(friends: [FhFriend] = [], quietHours: FhQuietHours? = nil) {
+    public init(
+        friends: [FhFriend] = [], quietHours: FhQuietHours? = nil, closeMax: Int? = nil,
+        friendCount: Int? = nil, friendMax: Int? = nil, closeNote: Bool = false
+    ) {
         self.friends = friends
         self.quietHours = quietHours
+        self.closeMax = closeMax
+        self.friendCount = friendCount
+        self.friendMax = friendMax
+        self.closeNote = closeNote
     }
 }
 
@@ -761,7 +793,7 @@ public func fhDetail(_ body: String?) -> String? {
 }
 
 /// What a failed call shows, as the dashboard shows it: a 403 is
-/// ``fhAdminOnly``; a 400 or 404 is the server's `detail`, as written (a
+/// ``fhAdminOnly``; a 400, 404 or 409 is the server's `detail`, as written (a
 /// sentence for a person); any other status is "<action> failed (<code>)";
 /// a call that got no answer is the app's usual failure line. Never the
 /// request's own text.
@@ -769,7 +801,7 @@ public func fhProblem(_ action: String, _ error: any Error) -> String {
     if let error = error as? DomovoiError {
         if let failure = error.failure {
             if failure.status == 403 { return fhAdminOnly }
-            if failure.status == 400 || failure.status == 404, let detail = fhDetail(failure.body) {
+            if failure.status == 400 || failure.status == 404 || failure.status == 409, let detail = fhDetail(failure.body) {
                 return detail
             }
             return "\(action) failed (\(failure.status))"
@@ -822,7 +854,10 @@ public struct FriendHousesApi: Sendable {
     /// The friends page whole: the friends and `quiet_hours`.
     public func friendsPage(server: String? = nil) async throws -> FhFriendsPage {
         let page = try await get(FhPaths.friends, server: server, as: FhFriends.self)
-        return FhFriendsPage(friends: page.friends, quietHours: page.quietHours)
+        return FhFriendsPage(
+            friends: page.friends, quietHours: page.quietHours, closeMax: page.closeMax,
+            friendCount: page.friendCount, friendMax: page.friendMax, closeNote: page.closeNote
+        )
     }
 
     /// The inbox's unread count for Home (`GET /api/friend-houses/unread`,
