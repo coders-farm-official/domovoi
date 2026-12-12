@@ -650,3 +650,28 @@ def test_r8f_share_4a_one_picture_test_for_the_cleaner_and_the_hold() -> None:
     assert ls.is_picture("x", b"\0\0\0\x18ftypheic" + b"\0" * 4) and not ls.is_picture("x", b"\0\0\0\x18ftypmp42" + b"\0" * 4)
     # whatever the cleaner treats as a picture by name, the hold does too
     assert all(ls.is_picture("f" + e) for e in ls.CLEANABLE_EXTS)
+
+
+
+def test_r8f_share_4a_pictures_the_sheet_knows_by_content_are_held_by_content_too() -> None:
+    # Security: JPEG XL and JPEG 2000 (which the cleaner's sniff calls "other",
+    # a picture that keeps its location) and BMP, with no extension.
+    from domovoi.friend_houses import location_strip as ls
+
+    heads = {
+        "jxl codestream": b"\xff\x0a" + b"\0" * 14,
+        "jxl container": b"\x00\x00\x00\x0cJXL \r\n\x87\n" + b"\0" * 4,
+        "j2k codestream": b"\xff\x4f\xff\x51" + b"\0" * 12,
+        "jp2": b"\x00\x00\x00\x0cjP  \r\n\x87\n" + b"\0" * 4,
+        "bmp": b"BM" + (1234).to_bytes(4, "little") + b"\0\0\0\0" + (54).to_bytes(4, "little"),
+    }
+    for what, head in heads.items():
+        assert ls.is_picture("noext", head), what
+    # A BMP is named a picture by extension; the content test needs the
+    # zero reserved field, so "BM" text isn't one.
+    assert not ls.is_picture("notes", b"BM is a band name" + b"\0" * 4)
+    # Every head the sheet calls a picture ("other" included, videos aside)
+    # is held as one.
+    for what, head in heads.items():
+        if ls.sniff(head) is not None:
+            assert ls.is_picture("noext", head), what
