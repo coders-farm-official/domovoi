@@ -187,18 +187,108 @@ class BackupRound8Test {
         val ledger = BackupLedger(null)
         engine(house, source, ledger) { now }.run(listOf(camera))
         assertEquals(1, ledger.confirmedCount())
+        val confirmedAt = now
         house.checks.clear()
-        now += 60_000
-        val again = engine(house, source, ledger) { now }.run(listOf(camera))
-        assertTrue("not asked", house.checks.isEmpty())
-        assertEquals(1, again.alreadyThere)
-        // A week on, it is asked once more; the house says it is gone, so it is sent again and re-confirmed.
+        // Just under the week: still confirmed, not asked.
+        now = confirmedAt + BackupLedger.CONFIRMED_FOR_MS - 1
+        val under = engine(house, source, ledger) { now }.run(listOf(camera))
+        assertTrue("not asked just under the week", house.checks.isEmpty())
+        assertEquals(1, under.alreadyThere)
+        // At the week: asked once more; the house says it is gone, so it is sent again and re-confirmed.
         house.stored.getValue(house.folders.getValue(camera.key)).clear()
-        now += BackupLedger.CONFIRMED_FOR_MS
+        now = confirmedAt + BackupLedger.CONFIRMED_FOR_MS
         val third = engine(house, source, ledger) { now }.run(listOf(camera))
         assertEquals(1, house.checks.size)
         assertEquals(1, third.uploaded)
         assertEquals(1, ledger.confirmedCount())
+    }
+
+    @Test fun aRunThatDidNotAskTheHouseNeverRefreshesTheTime() = runBlocking {
+        val house = FakeHouse()
+        val source = FakeSource()
+        source.put(camera.key, "a.jpg", jpeg("a"))
+        val ledger = BackupLedger(null)
+        engine(house, source, ledger) { 1_000L }.run(listOf(camera))
+        val sha = ledger.entry(camera.key, "a.jpg")!!.sha
+        assertEquals(1_000L, ledger.confirmedAt(camera.key, "a.jpg", sha))
+        house.checks.clear()
+        engine(house, source, ledger) { 60_000L }.run(listOf(camera))
+        assertTrue(house.checks.isEmpty())
+        assertEquals("still when the house last said it", 1_000L, ledger.confirmedAt(camera.key, "a.jpg", sha))
+    }
+
+    @Test fun aRunThatAskedAndGotHasItRefreshesTheTime() = runBlocking {
+        val house = FakeHouse()
+        val source = FakeSource()
+        source.put(camera.key, "a.jpg", jpeg("a"))
+        val ledger = BackupLedger(null)
+        engine(house, source, ledger) { 1_000L }.run(listOf(camera))
+        val sha = ledger.entry(camera.key, "a.jpg")!!.sha
+        val later = 1_000L + BackupLedger.CONFIRMED_FOR_MS + 5
+        house.checks.clear()
+        engine(house, source, ledger) { later }.run(listOf(camera))
+        assertEquals("asked, and the house still has it", 1, house.checks.size)
+        assertEquals(later, ledger.confirmedAt(camera.key, "a.jpg", sha))
+    }
+
+    @Test fun aFileTheHouseLostIsSentAgainOnceItsConfirmationAgedOutEvenAfterManyRuns() = runBlocking {
+        val house = FakeHouse()
+        val source = FakeSource()
+        source.put(camera.key, "a.jpg", jpeg("a"))
+        val ledger = BackupLedger(null)
+        engine(house, source, ledger) { 0L }.run(listOf(camera))
+        house.stored.getValue(house.folders.getValue(camera.key)).clear()
+        // A run every day: none asks, and none pushes the week back.
+        for (day in 1..6) engine(house, source, ledger) { day * 24L * 60 * 60 * 1000 }.run(listOf(camera))
+        assertTrue(house.files(camera.key).isEmpty())
+        val r = engine(house, source, ledger) { BackupLedger.CONFIRMED_FOR_MS }.run(listOf(camera))
+        assertEquals(1, r.uploaded)
+        assertTrue(house.files(camera.key).containsKey("a.jpg"))
+    }
+
+    @Test fun confirmationsForAPathOrHashThatLeftThePlanAreDropped() = runBlocking {
+        val house = FakeHouse()
+        val source = FakeSource()
+        source.put(camera.key, "a.jpg", jpeg("a"))
+        source.put(camera.key, "b.jpg", jpeg("b"))
+        val ledger = BackupLedger(null)
+        engine(house, source, ledger) { 1_000L }.run(listOf(camera))
+        assertEquals(2, ledger.confirmedCount())
+        // Another folder's confirmation is not this run's to drop.
+        ledger.confirm("other", "x.jpg", "sha", 1_000L)
+        // b.jpg leaves the plan; a.jpg changes (a new hash).
+        source.folders.getValue(camera.key).remove("b.jpg")
+        source.put(camera.key, "a.jpg", jpeg("a-changed"))
+        engine(house, source, ledger) { 2_000L }.run(listOf(camera))
+        assertNull(ledger.confirmedAt(camera.key, "b.jpg", FakeHouse.sha(jpeg("b"))))
+        assertNull(ledger.confirmedAt(camera.key, "a.jpg", FakeHouse.sha(jpeg("a"))))
+        assertEquals("a.jpg's new bytes, and the other folder's", 2, ledger.confirmedCount())
+        assertEquals(1_000L, ledger.confirmedAt("other", "x.jpg", "sha"))
+    }
+
+    // ── FIXES-6: forgetting a server forgets its backup settings ─────────
+
+    @Test fun forgettingAHouseRemovesItsBackupSettingsAndReportAndKeepsOthers() {
+        val dir = tmp.newFolder("pbx2")
+        val store = BackupStore(dir)
+        val a = store.houseFor("http://192.168.1.20:6369", fpA)!!
+        val b = store.houseFor("http://192.168.1.21:6369", fpB)!!
+        store.update(a) { it.copy(folders = listOf(camera), auto = true, started = true, cardDismissed = true) }
+        store.update(b) { it.copy(folders = listOf(camera), started = true) }
+        store.saveReport(a, BackupReport(outcome = Outcome.DONE, startedAt = 1L))
+        store.saveReport(b, BackupReport(outcome = Outcome.DONE, startedAt = 2L))
+        store.forgetHouse(a)
+        assertEquals(BackupSettings(), store.settings(a))
+        assertNull(store.report(a))
+        assertFalse(store.houseDir(a).exists())
+        assertEquals(listOf(camera), store.settings(b).folders)
+        assertTrue(store.settings(b).started)
+        assertNotNull(store.report(b))
+        assertFalse("no house has auto on", store.anyAuto())
+        // And on disk.
+        val again = BackupStore(dir)
+        assertEquals(BackupSettings(), again.settings(a))
+        assertEquals(listOf(camera), again.settings(b).folders)
     }
 
     @Test fun theLedgerKeepsWhatTheHouseConfirmed() {

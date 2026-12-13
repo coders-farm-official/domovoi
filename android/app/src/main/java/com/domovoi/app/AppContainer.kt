@@ -436,6 +436,17 @@ class AppContainer(context: Context) {
         prefs.onServerForgotten { server -> listens.forgetServer(server) }
         // Its calls opt-ins and notes go too (the ring key goes in Prefs).
         prefs.onServerForgotten { server -> calls.forgetServer(server) }
+        // Phone backup's choice, folders, "started" answer and report for the
+        // forgotten house (R8-ANDROID-FIXES-6); other houses' stay.
+        prefs.onHouseForgotten { fingerprint ->
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    com.domovoi.app.backup.PhoneBackupJobs.store(appContext)
+                        .forgetHouse(com.domovoi.app.backup.BackupStore.houseKey(fingerprint))
+                    com.domovoi.app.backup.PhoneBackupJobs.refreshAuto(appContext)
+                }
+            }
+        }
         player.bookPositions = bookPositions
         // Up next on the phone itself (player/PhoneUpNext.kt): the server
         // the app talks to keeps a session for this phone's queue. Only

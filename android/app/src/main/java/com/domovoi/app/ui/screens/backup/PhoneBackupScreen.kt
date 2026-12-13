@@ -145,7 +145,9 @@ fun PhoneBackupScreen(onClose: () -> Unit) {
     val base = server.trim().trimEnd('/')
 
     var reload by remember { mutableIntStateOf(0) }
-    var view by remember { mutableStateOf<HouseView>(HouseView.Loading) }
+    // Keyed by the server: after a switch the old house's status is gone at
+    // once and the new house's loads (it was shown for a few seconds).
+    var view by remember(base) { mutableStateOf<HouseView>(HouseView.Loading) }
     LaunchedEffect(base, reload, running) {
         if (running) return@LaunchedEffect
         view = when {
