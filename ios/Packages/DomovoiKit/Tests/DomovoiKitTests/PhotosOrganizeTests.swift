@@ -342,6 +342,11 @@ final class PhotosOrganizeTests: XCTestCase {
                  #"{"id":22,"kind":"image","understanding":{"on":true},"albums":[]}"#)
         house.on("GET /api/media/items/23/details",
                  #"{"id":23,"kind":"image","size_bytes":2048,"understanding":{"on":true},"albums":[]}"#)
+        // The house's own pictures (none received): with ios-calls' rule only
+        // such a picture is ever opened, so the size rule is what's left to test.
+        for id in [21, 22, 23] {
+            house.on("GET /api/photos/items/\(id)/albums", #"{"albums":[],"received":null}"#)
+        }
         let c = container(house)
         var results: [Int64: Data?] = [:]
         for id in [21, 22, 23] as [Int64] {
@@ -349,6 +354,8 @@ final class PhotosOrganizeTests: XCTestCase {
             let details = PhotoDetailsModel(item: item, in: c)
             details.start()
             await settle("the details") { details.details != nil }
+            await details.loadSharing()
+            XCTAssertTrue(details.canOpenFullSize)
             results[id] = await details.fullSize()
             details.stop()
         }
