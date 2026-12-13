@@ -131,6 +131,14 @@ The same test runs the apps' builds:
   emulator's NAT (a real NAT punch); `--jni APK CLASSES` drives the app's own
   `NativeCalls` binding from the debug APK instead (`tests/android/JniPeer.java`).
 
+`bash native/domovoi-calls/tests/unit.sh` runs `tests/unit_test.c`, which needs
+no house: the STUN lookup's lifetime when the link closes during the name
+lookup, the deadline covering that lookup, the rule that a STUN server must
+resolve to a public, globally routable address (checked in C after the
+lookup, `dc_stun_address_public`, so for both apps), and `nativeLinkSend`'s
+range check. Its name lookups are scripted by building the library with
+`-Dgetaddrinfo=dc_test_getaddrinfo` (the test's own); never in a phone build.
+
 `build-host.sh` takes `DC_HOST_CFLAGS` (the test ran clean under
 `-fsanitize=address,undefined` and `-fsanitize=thread`). No CI workflow runs
 these yet.
@@ -139,7 +147,7 @@ these yet.
 
 As native/domovoi-tor's. Each version's binaries are a release of
 [coders-farm-official/domovoi-models](https://github.com/coders-farm-official/domovoi-models),
-tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.0):
+tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.1, the published one the apps pin):
 `libdomovoi_calls-<abi>.so` (arm64-v8a, armeabi-v7a, x86_64, x86),
 `DomovoiCalls.xcframework.zip`, `SHA256SUMS`, `BUILD-INFO.txt` and
 `THIRD-PARTY-LICENSES.txt`. The repository keeps only the hashes and what
@@ -147,11 +155,11 @@ built them: `android/native/domovoi-calls/SHA256SUMS` and `BUILD-INFO.txt`,
 `ios/Vendor/domovoi-calls/SHA256SUMS`, `BUILD-INFO.txt` and the `checksum`
 in its `Package.swift`.
 
-**Published.** The owner published `domovoi-calls-1.0.0`, so normal builds
+**Published.** The owner published `domovoi-calls-1.0.1`, so normal builds
 fetch it and check every byte:
 
 - Android: `domovoiCallsRelease` in `android/app/build.gradle.kts` is
-  `"domovoi-calls-1.0.0"`, so every build packages the library for each ABI
+  `"domovoi-calls-1.0.1"`, so every build packages the library for each ABI
   it ships (`NativeCalls.available` is true). `-Pdomovoi.calls.fromSource`
   (this computer's build-android.sh output, held to SHA256SUMS) or
   `-Pdomovoi.calls.url` take it from elsewhere, still hash-checked.

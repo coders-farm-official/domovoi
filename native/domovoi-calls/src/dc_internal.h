@@ -11,7 +11,7 @@
 
 #include "domovoi_calls.h"
 
-#define DC_VERSION_TEXT "1.0.0"
+#define DC_VERSION_TEXT "1.0.1"
 
 /* ── crypto (dc_crypto.c) ─────────────────────────────────────────────── */
 
@@ -94,5 +94,18 @@ int dc_link_queue_call(struct dc_link *link, int kind, uint32_t ts, const uint8_
 double dc_now_ms(void);
 int dc_link_attach_call(struct dc_link *link, struct dc_call *call);
 void dc_link_detach_call(struct dc_link *link, struct dc_call *call);
+
+/* A STUN server's resolved address must be public (dc_link.c). IPv4 or
+ * IPv6 sockaddr; false for anything else. */
+struct sockaddr;
+bool dc_stun_address_public(const struct sockaddr *a);
+
+/* nativeLinkSend's range check (R8-CALLSNATIVE-5): len >= 1 bytes from off
+ * lie inside an array of arr_len bytes. off and len are each checked against
+ * the length, never summed, so no int overflows (off + len wrapped negative
+ * for large values and passed the old test). */
+static inline bool dc_region_ok(int32_t arr_len, int32_t off, int32_t len) {
+  return arr_len >= 0 && off >= 0 && len >= 1 && off <= arr_len && len <= arr_len - off;
+}
 
 #endif

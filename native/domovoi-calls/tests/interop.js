@@ -263,7 +263,8 @@ async function main () {
     const r = await run('jni wrong psk', { mode: 'raw', step: 'punch', seconds: 1, wrongPsk: true })
     check(r.phone && !r.phone.connected && r.phone.reason_text === 'failed', `jni: a wrong psk fails (${r.phone && r.phone.reason_text})`)
     const s = await stunRun()
-    check(s.answer.stun === 0 && s.answer.port > 0, `jni: nativeLinkStun (${s.answer.address}:${s.answer.port}; ${s.first.own} own addresses)`)
+    // the emulator reaches the house at 10.0.2.2, a private address: the library refuses it as a STUN server
+    check(s.answer.stun === -1, `jni: nativeLinkStun refuses a private STUN server (${s.answer.stun}; ${s.first.own} own addresses)`)
     console.log('all interop checks passed')
     return
   }
@@ -335,8 +336,10 @@ async function main () {
   // 10. STUN through the link's socket.
   const s = await stunRun()
   if (process.env.INTEROP_NAT) {
-    // behind the emulator's NAT: the answer is the NAT's mapping
-    check(s.answer.stun === 0 && s.answer.port > 0, `dc_link_stun: the NAT's mapping for the link's port (${s.answer.address}:${s.answer.port}, the link's own ${s.first.port})`)
+    // behind the emulator's NAT the house is at 10.0.2.2, a private address:
+    // a STUN server must be public (R8-IOS-CALLS-1), so the library refuses it
+    // (DC_ERR_INVALID) and nothing is sent
+    check(s.answer.stun === -1, `dc_link_stun: a private STUN server (the emulator's host) is refused (${s.answer.stun})`)
   } else {
     check(s.answer.stun === 0 && s.answer.address === '127.0.0.1' && s.answer.port === s.first.port, `dc_link_stun: the mapped address is the link's own port (${s.answer.address}:${s.answer.port})`)
   }
