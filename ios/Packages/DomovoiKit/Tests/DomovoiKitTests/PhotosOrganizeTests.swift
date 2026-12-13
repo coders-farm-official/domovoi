@@ -342,6 +342,11 @@ final class PhotosOrganizeTests: XCTestCase {
                  #"{"id":22,"kind":"image","understanding":{"on":true},"albums":[]}"#)
         house.on("GET /api/media/items/23/details",
                  #"{"id":23,"kind":"image","size_bytes":2048,"understanding":{"on":true},"albums":[]}"#)
+        // All three are this house's own, so only the size decides here
+        // (a friend's picture never opens: the received tests below).
+        for id in [21, 22, 23] {
+            house.on("GET /api/photos/items/\(id)/albums", #"{"albums":[],"received":null}"#)
+        }
         let c = container(house)
         var results: [Int64: Data?] = [:]
         for id in [21, 22, 23] as [Int64] {
@@ -349,6 +354,8 @@ final class PhotosOrganizeTests: XCTestCase {
             let details = PhotoDetailsModel(item: item, in: c)
             details.start()
             await settle("the details") { details.details != nil }
+            await details.loadSharing()
+            XCTAssertTrue(details.sharingKnown, "picture \(id): the house said it is its own")
             results[id] = await details.fullSize()
             details.stop()
         }
@@ -381,7 +388,7 @@ final class PhotosOrganizeTests: XCTestCase {
 
     private func fullSizeCase(_ house: House, id: Int64 = 21) -> PhotoDetailsModel {
         house.on("GET /api/media/items/\(id)/details",
-                 #"{"id":21,"kind":"image","understanding":{"on":false},"albums":[]}"#)
+                 #"{"id":21,"kind":"image","size_bytes":200,"understanding":{"on":false},"albums":[]}"#)
         house.on("GET /api/images/raw", String(repeating: "x", count: 200))
         let item = PhotoItem(key: "i\(id)", id: id, libraryID: "l", path: "a.jpg", name: "a.jpg", video: false)
         return PhotoDetailsModel(item: item, in: container(house))
