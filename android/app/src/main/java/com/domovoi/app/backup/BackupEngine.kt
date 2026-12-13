@@ -376,15 +376,21 @@ internal class BackupEngine(
         }
         val batch = minOf(MAX_CHECK_FILES, rules.max_check_files).coerceAtLeast(1)
         val afterOriginals = mutableListOf<Work>()
-        fun have(a: Asked) {
+        // [asked]: the house said so just now. A file skipped on an earlier
+        // confirmation keeps that time: a confirmation ages from when the
+        // HOUSE last said it, never from a run that didn't ask, or the week
+        // would never end.
+        fun have(a: Asked, asked: Boolean) {
             already.incrementAndGet()
-            ledger.confirm(folder.key, a.cf.path, a.cf.sha256, clock())
+            if (asked) ledger.confirm(folder.key, a.cf.path, a.cf.sha256, clock())
             if (a.target == Target.ORIGINAL) {
                 ledger.update(folder.key, a.file.path) { it.copy(base = it.sha) }
                 ledger.entry(folder.key, a.file.path)?.let { if (copyWanted(it)) afterOriginals += CopyStep(a.file, false) }
             }
         }
-        confirmedNow.forEach(::have)
+        // Confirmations for a path or hash the plan no longer has are dropped.
+        ledger.pruneConfirmed(folder.key, (asks + confirmedNow).mapTo(HashSet()) { BackupLedger.confirmKey(folder.key, it.cf.path, it.cf.sha256) })
+        confirmedNow.forEach { have(it, asked = false) }
         for (chunk in asks.chunked(batch)) {
             checkTime()
             val reply = inFolder(folder) { id -> house.check(id, chunk.map { it.cf }) }
@@ -392,7 +398,7 @@ internal class BackupEngine(
                 val ans = reply.files.getOrNull(i) ?: return@forEachIndexed
                 val label = plan.folder.label
                 when (ans.status) {
-                    "have", "linked" -> have(a)
+                    "have", "linked" -> have(a, asked = true)
                     "upload" -> {
                         ledger.unconfirm(folder.key, a.cf.path, a.cf.sha256)
                         when (a.target) {

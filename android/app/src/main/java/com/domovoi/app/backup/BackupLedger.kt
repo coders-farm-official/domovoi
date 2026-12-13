@@ -135,6 +135,19 @@ class BackupLedger(private val file: File?, initial: LedgerData = LedgerData()) 
         now - at in 0 until CONFIRMED_FOR_MS
     }
 
+    /**
+     * Drop [folder]'s confirmations that are not in [keep] (their
+     * [confirmKey]s): a path or hash that is no longer in the plan would
+     * otherwise sit in the ledger for good. Other folders' are left.
+     */
+    fun pruneConfirmed(folder: String, keep: Set<String>) = synchronized(lock) {
+        val prefix = "$folder\u0000"
+        if (confirmed.keys.removeAll { it.startsWith(prefix) && it !in keep }) dirty++
+    }
+
+    /** When the house last said it has those bytes there, or null (for the tests). */
+    fun confirmedAt(folder: String, path: String, sha: String): Long? = synchronized(lock) { confirmed[confirmKey(folder, path, sha)] }
+
     /** How many files are confirmed (for the tests). */
     fun confirmedCount(): Int = synchronized(lock) { confirmed.size }
 
