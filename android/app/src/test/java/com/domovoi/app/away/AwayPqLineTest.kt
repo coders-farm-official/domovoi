@@ -106,18 +106,20 @@ class AwayPqLineTest {
         }
     }
 
-    @Test fun aPinnedHouseThatClosesBeforeMessage2BreaksThePin() = runBlocking {
+    @Test fun aPinnedHouseThatClosesBeforeMessage2DoesNotBreakThePin() = runBlocking {
         FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
-            var broken = 0
+            val events = mutableListOf<String>()
             val s = AwaySession(
                 AwaySessionTest.Loop(house), { enrolment(house) }, "1.6.0", scope,
                 opener = { _, _, _ -> throw Dac2Closed("closed") },
                 pinned = { true },
-                onPinBroken = { broken++ },
+                onHybrid = { events += "pin" },
+                onConnected = { _, _ -> events += "state" },
             )
             s.acquire()
             runCatching { s.connection() }
-            assertEquals(1, broken)
+            assertEquals(emptyList<String>(), events)
+            assertEquals(AwayLink.Failed(AwayText.UNREACHABLE), s.link.value)
             s.stopNow().join()
         }
     }

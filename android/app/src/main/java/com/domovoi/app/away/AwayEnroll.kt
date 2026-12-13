@@ -155,6 +155,14 @@ data class AwayHouseStatus(
         }
 }
 
+/** What a status re-check at home may change ([AwayEnroll.applyRecheck]). */
+interface AwayRecheckBook {
+    fun setAwayRecheck(server: String, on: Boolean)
+    fun setAwayNote(server: String, line: String?)
+    /** Wipes the away keys and the pin: never for an unsigned answer. */
+    fun forgetAway(url: String)
+}
+
 /** How setting away chat up went. */
 sealed interface EnrollResult {
     /** [secondsLeft]: the answer's `seconds_left` (core-0107), or null. */
@@ -367,6 +375,20 @@ object AwayEnroll {
         state = (o["state"] as? JsonPrimitive)?.contentOrNull,
         secondsLeft = secondsLeftOf(o),
     )
+
+    /**
+     * The re-check at home after the away link went quiet: [st] is the
+     * UNSIGNED `GET /api/away/status`, which anyone who can alter answers on
+     * the home network can forge. It never wipes the keys or the pin
+     * (R8-ANDROID-FIXES-3): an unsigned `enrolled: false` for a phone that
+     * holds keys is only a soft note ([AwayText.MAY_NOT_BE_SET_UP]); the
+     * person's own "turn off" or "set up again", or a SIGNED answer
+     * ([checkAtHome]: the house signing keys that aren't ours), are what wipe.
+     */
+    fun applyRecheck(book: AwayRecheckBook, server: String, st: AwayHouseStatus, holdsKeys: Boolean) {
+        book.setAwayRecheck(server, false)
+        book.setAwayNote(server, if (!st.enrolled && st.house == "on" && holdsKeys) AwayText.MAY_NOT_BE_SET_UP else st.line)
+    }
 
     /** `GET /api/away/status?challenge=…` (a fresh challenge every time). */
     private suspend fun readStatus(http: AwayHttp, challenge: String): JsonObject? = runCatching {
