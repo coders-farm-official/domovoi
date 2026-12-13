@@ -1240,3 +1240,60 @@ def test_fast_transfer_calls_follow_the_tell_delay_too(monkeypatch) -> None:
     monkeypatch.setattr(limits, "MOVE_TELL_DELAY_SEC", 600.0)
     assert ds._friend_info(row).shard == 1
 
+
+# ─── cycle 160 retest 2: the friend follows; events don't run out ─────────
+
+
+@requires_db
+async def test_9d_a_statement_of_the_same_time_naming_another_address_is_taken(mover) -> None:
+    """A house signs its addresses' statements together (one issue time), so
+    the friend that holds address 0's must take address 1's of the SAME
+    time; never an older one, and the same address again changes nothing."""
+    keys = await _put(mover, 1, 0)                  # it holds a statement issued at 100
+    old_onion = bytes([0xB1]) * 32
+    async with fr._db() as s:
+        assert bytes((await s.execute(text(
+            "SELECT onion_key FROM friend_houses_friends WHERE id = 'f1'"))).scalar()) == old_onion
+    new_onion = bytes([0xC1]) * 32
+    await presence.saw(keys.house_key, keys.address_statement(new_onion, 99))      # older: ignored
+    await presence.saw(keys.house_key, keys.address_statement(old_onion, 100))     # same: nothing
+    async with fr._db() as s:
+        assert bytes((await s.execute(text(
+            "SELECT onion_key FROM friend_houses_friends WHERE id = 'f1'"))).scalar()) == old_onion
+    await presence.saw(keys.house_key, keys.address_statement(new_onion, 100))     # same time, new address
+    async with fr._db() as s:
+        assert bytes((await s.execute(text(
+            "SELECT onion_key FROM friend_houses_friends WHERE id = 'f1'"))).scalar()) == new_onion
+    a, b = keys.address_statement(old_onion, 100), keys.address_statement(new_onion, 100)
+    assert b.supersedes(a) and a.supersedes(b) and not a.supersedes(a)
+
+
+async def test_a_friend_calling_often_is_one_connected_a_minute_per_address(tmp_path, monkeypatch) -> None:
+    """Testing, cycle 160: a fresh session per message made every send a
+    "connected" (and a DFH2 one a "pq_pin" too) against the 120 an hour, so
+    a lively chat starved presence and a move's finish. Now: one connected
+    a minute per address, a pin at most hourly."""
+    us = fid.create(tmp_path / "us" / "house-keys.json")
+    them = fid.create(tmp_path / "them" / "house-keys.json")
+    events: list[tuple[str, str]] = []
+    monkeypatch.setattr(fl, "emit", lambda event, **f: events.append((event, f.get("shard", ""))))
+    state, servers = await _moving_listener(tmp_path, us, them, moving_to=None)
+    try:
+        for _ in range(3):
+            sess = await _call(servers, 0, us, them)
+            await sess.close()
+        await asyncio.sleep(0.1)
+        assert [e for e in events if e[0] == "connected"] == [("connected", "0")]
+        sess = await _call(servers, 1, us, them)        # another address: its own minute
+        await sess.close()
+        await asyncio.sleep(0.1)
+        assert [e for e in events if e[0] == "connected"] == [("connected", "0"), ("connected", "1")]
+        key = next(iter(state._connected_at))            # a minute later: told again
+        state._connected_at[key] -= fl.CONNECTED_EVERY_SEC + 1
+        sess = await _call(servers, key[1], us, them)
+        await sess.close()
+        await asyncio.sleep(0.1)
+        assert len([e for e in events if e[0] == "connected"]) == 3
+    finally:
+        await _close(servers)
+
