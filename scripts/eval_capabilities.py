@@ -1024,7 +1024,14 @@ def _friend_rows(h: dict, p: dict) -> list[dict[str, Any]]:
                      "state": "active", "code": None, "verified_at": None, "added_at": None,
                      "alert": "inbox", "last_seen_at": None, "close": i <= 8, "shard": 0,
                      # store._FRIEND_COLS, in its order (rows become tuples by position)
-                     "moving_from": None, "move_ready": False, "move_acked": False})
+                     "moving_from": None, "move_ready": False, "move_acked": False, "move_ready_at": None})
+    # One value per column of store._FRIEND_COLS, or the row is misread by
+    # position (twice a voice message answered "Sorry, that didn't work.").
+    from domovoi.friend_houses import store as _fh_store
+
+    columns = len(_fh_store._FRIEND_COLS.split(","))
+    assert all(len(r) == columns for r in rows), (
+        f"the fake friend row has {len(rows[0]) if rows else 0} values, store._FRIEND_COLS {columns}: add the new one")
     want = p.get("i") or p.get("h")
     return [r for r in rows if want is None or want in (r["id"], r["house_key"])]
 
