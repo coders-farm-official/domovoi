@@ -42,6 +42,8 @@ out=${DOMOVOI_CALLS_IOS_OUT:-$here/target/ios}
 record=$repo/ios/Vendor/domovoi-calls
 install=no
 [ "${1:-}" = "--install" ] && install=yes
+# Before the long build: --install records the source commit, so it needs a clean one.
+[ "$install" = yes ] && dc_source_line "$here" strict >/dev/null
 die() { echo "build-ios.sh: $*" >&2; exit 1; }
 
 [ "$(uname -s)" = Darwin ] || die "needs a Mac with Xcode"
@@ -182,6 +184,7 @@ if [ "$install" = yes ]; then
   cp "$built/SHA256SUMS" "$record/SHA256SUMS"
   {
     echo "DomovoiCalls.xcframework (libdomovoi_calls.a) $DC_VERSION, built by native/domovoi-calls/build-ios.sh"
+    dc_source_line "$here" strict
     echo "Xcode: $(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
     echo "clang: $(xcrun clang --version | head -1)"
     echo "targets: arm64-apple-ios; arm64 and x86_64 Simulator (one universal Simulator library)"

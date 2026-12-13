@@ -40,6 +40,8 @@ out=${DOMOVOI_CALLS_OUT:-$here/target/android}
 record=$repo/android/native/domovoi-calls
 install=no
 [ "${1:-}" = "--install" ] && install=yes
+# Before the long build: --install records the source commit, so it needs a clean one.
+[ "$install" = yes ] && dc_source_line "$here" strict >/dev/null
 die() { echo "build-android.sh: $*" >&2; exit 1; }
 
 ndk=${ANDROID_NDK_HOME:-}
@@ -118,6 +120,7 @@ if [ "$install" = yes ]; then
   cp "$built/SHA256SUMS" "$record/SHA256SUMS"
   {
     echo "libdomovoi_calls.so $DC_VERSION, built by native/domovoi-calls/build-android.sh"
+    dc_source_line "$here" strict
     echo "NDK: $NDK_REVISION ($("$bin/clang" --version | head -1))"
     echo "API: $ANDROID_API"
     for spec in "${DC_PINS[@]}"; do
