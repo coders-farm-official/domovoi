@@ -1,5 +1,6 @@
 package com.domovoi.app.roommode
 
+import com.domovoi.app.net.TestEd25519
 import com.domovoi.app.net.Ed25519
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,7 +34,7 @@ class RoomModelsTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private val seed = ByteArray(32) { (it * 11 + 5).toByte() }
-    private val fingerprint = RoomIdentity.fingerprintOf(Ed25519.publicKey(seed))
+    private val fingerprint = RoomIdentity.fingerprintOf(TestEd25519.publicKey(seed))
 
     private class Book : RoomModels.ModelBook {
         val seen = HashMap<String, RoomIdentity.Seen>()
@@ -58,10 +59,10 @@ class RoomModelsTest {
     private fun envelope(channel: String, manifest: Map<String, String>, serial: Long): String {
         val m = JsonObject(manifest.mapValues { JsonPrimitive(it.value) })
         val issued = 1_760_000_000L
-        val sig = Ed25519.sign(seed, RoomIdentity.manifestMessageV2(channel, m, issued, serial))
+        val sig = TestEd25519.sign(seed, RoomIdentity.manifestMessageV2(channel, m, issued, serial))
         return buildJsonObject {
             put("algorithm", "ed25519")
-            put("public_key", Base64.getEncoder().encodeToString(Ed25519.publicKey(seed)))
+            put("public_key", Base64.getEncoder().encodeToString(TestEd25519.publicKey(seed)))
             put("fingerprint", fingerprint)
             put("channel", channel)
             put("manifest", m)

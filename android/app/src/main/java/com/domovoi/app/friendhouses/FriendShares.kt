@@ -343,6 +343,8 @@ data class FhPhotoPreview(
     @SerialName("what_leaves") val whatLeaves: String? = null,
     @SerialName("left_out") val leftOut: List<String> = emptyList(),
     @SerialName("children_line") val childrenLine: String? = null,
+    /** "1 photo hasn't been checked for faces…", when the face check hasn't looked at some; null when it has (or faces are off). */
+    @SerialName("unchecked_line") val uncheckedLine: String? = null,
     val repass: String? = null,
     /** The responsibility notice to tick, the first time; else null. */
     val notice: String? = null,
@@ -372,14 +374,14 @@ object FhShareWords {
     const val ACCEPT = "Accept"
     const val DECLINE = "Decline"
     const val LATER = "Later"
-    const val LATER_SAID = "It waits here until someone answers."
+    const val LATER_SAID = "Nothing changed. It keeps waiting here for an answer, and expires after 14 days."
     const val CANCEL = "Cancel"
     const val APPROVE = "The photos are fine to send"
     const val ALBUM_NAME = "Album name here"
     const val ADMIN_ANSWERS = "An admin answers this the first time."
     const val MORE = "Show older"
     const val DECLINE_TITLE = "Decline this share?"
-    const val DECLINE_BODY = "Nothing is kept, and they are told you said no."
+    const val DECLINE_BODY = "None of it is saved, and they are told you said no. The house keeps a note that you declined."
     const val CANCEL_TITLE = "Cancel this share?"
     const val CANCEL_BODY = "Nothing more moves. What already arrived stays."
     const val KEEP = "keep it"
@@ -390,7 +392,8 @@ object FhShareWords {
     const val PHOTO_OWN_COPY_DONE = "Your own copy is in your Pictures."
     const val FILE_OWN_COPY = "Make my own copy. It becomes yours, so you can send it like your own files."
     const val FILE_OWN_COPY_DONE = "Your own copy is beside it."
-    const val FILE_RECEIVED_TIP = "It came from a friend house. Domovoi doesn’t open it or read it."
+    const val FILE_RECEIVED_TIP = "It came from a friend house. The house stores it in its folders, where everyone at home can see it, " +
+        "and where its features (search, and face checks when they are on) can use it."
     /** A received file the house flags as a program, before it opens. */
     const val OPEN_ANYWAY_TITLE = "Open it anyway?"
     const val OPEN_ANYWAY = "Open anyway"
@@ -468,11 +471,11 @@ object FhShareWords {
     fun fraction(s: FhShare): Float? =
         if (s.live && s.itemCount > 0) (s.itemsDone.coerceIn(0, s.itemCount).toFloat() / s.itemCount) else null
 
-    /** "Sent: 3 photos. 1 waits for an adult to check it. <left out>" (the web's words). */
+    /** "Sent: 3 photos. 1 waits for an admin to approve it. <left out>" (the web's words). */
     fun sent(r: FhPhotoSent): String {
         fun n(k: Int, one: String, many: String) = "$k ${if (k == 1) one else many}"
         val checking = if (r.checking > 0) {
-            " ${n(r.checking, "waits", "wait")} for an adult to check ${if (r.checking == 1) "it" else "them"}."
+            " ${n(r.checking, "waits", "wait")} for an admin to approve ${if (r.checking == 1) "it" else "them"}."
         } else {
             ""
         }

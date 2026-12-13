@@ -44,7 +44,7 @@ data class FileEntry(
     val name: String = "",
     val rel: String = "",
     @SerialName("is_dir") val isDir: Boolean = false,
-    val size: Long? = null,
+    @Serializable(with = com.domovoi.app.net.LenientSize::class) val size: Long? = null,
     val mtime: Double? = null,
     val kind: String = "other",
     @SerialName("locked_by") val lockedBy: String? = null,

@@ -165,12 +165,19 @@ sealed interface EnrollResult {
      *  Or the answer failed its signed checks ([AwayText.NOT_SAFE]): [retry]
      *  when the house had enrolled keys that weren't ours (they were removed:
      *  offer Try again). */
-    data class Refused(val status: Int, val code: String?, val line: String, val retry: Boolean = false) : EnrollResult
+    data class Refused(val status: Int, val code: String?, val line: String, val retry: Boolean = false) : EnrollResult {
+        /** 503 `starting` (R8-DAC2-1): the house is coming up, nothing was
+         *  kept, and the person is NOT counted as having been offered. */
+        val houseStarting: Boolean get() = status == 503 && code == "starting"
+    }
 }
 
 object AwayEnroll {
     const val ENROLL = "/api/away/enroll"
     const val STATUS = "/api/away/status"
+
+    /** [HomeCheck.NotChecked]'s code for "the house's version isn't known yet". */
+    const val VERSION_PENDING = "version_pending"
 
     /** The line for an enrolment refusal (§1's table and §8 item 6). */
     fun refusalLine(status: Int, code: String?): String = when {
@@ -180,6 +187,7 @@ object AwayEnroll {
         code == "lan_only" -> "Set chat from away up on your home network."
         code == "device_key_required" -> "This phone needs to register with your house again first. Open the app at home and try again."
         code == "identity_unavailable" -> AwayText.HOUSE_BUSY
+        code == "starting" -> AwayText.HOUSE_STARTING_RETRY
         status == 501 -> "Your house isn't set up yet. An admin sets it up on the dashboard first."
         status == 404 || status == 405 -> "Your house doesn't have chat from away yet: it comes with Domovoi 1.5.0."
         status == 401 || status == 403 -> "Your house didn't accept this phone. Pair it again in Settings."
@@ -328,6 +336,8 @@ object AwayEnroll {
     suspend fun unenroll(http: AwayHttp, book: AwayKeyBook, server: String): Boolean {
         val told = runCatching { http.delete(ENROLL) }.isSuccess
         book.rememberAwayEnrolment(server, null)
+        // The card's DAC2 line goes with the keys, not at the next enrol.
+        book.setAwayPqState(server, null)
         return told
     }
 
@@ -339,7 +349,10 @@ object AwayEnroll {
      */
     suspend fun leaveFromAway(client: AwayClient, book: AwayKeyBook, server: String): LeaveResult {
         val r = client.leave()
-        if (r is LeaveResult.Left) book.rememberAwayEnrolment(server, null)
+        if (r is LeaveResult.Left) {
+            book.rememberAwayEnrolment(server, null)
+            book.setAwayPqState(server, null)
+        }
         return r
     }
 
@@ -428,8 +441,16 @@ object AwayEnroll {
         enrolAgain: suspend () -> EnrollResult = { enroll(http, book, server, trust, log = log) },
         /** The house's version (capabilities `server_version`); null: unknown. */
         houseVersion: String? = null,
+        /** The capabilities haven't loaded yet, so [houseVersion] says nothing:
+         *  anything that depends on the version is NOT decided now
+         *  ([HomeCheck.NotChecked] "version_pending", nothing written). */
+        versionPending: Boolean = false,
     ): HomeCheck {
         val c = checkStatus(http, book.awayEnrolmentFor(server), trust, pinned = book.awayPinFor(server))
+        if (c.houseNeedsUpdate && versionPending) {
+            log("away chat: a v1 document from a pinned house, but the house's version isn't known yet; will ask again")
+            return HomeCheck.NotChecked(VERSION_PENDING)
+        }
         if (c.houseNeedsUpdate || c.code == "pq_commitment") {
             log("away chat: a house pinned to DAC2 answered with a v1 document or a changed commitment; the pin is broken")
             // A signed v1 document from a 1.6.0+ house: its own self-check failed.
@@ -439,6 +460,13 @@ object AwayEnroll {
         }
         return when (c.keys) {
             AwayKeyCheck.OURS -> {
+                // A verified v1 document with nothing pinned: whether that is a
+                // 1.6.0+ house's failed self-check depends on its version, so
+                // not "fine" until the version is known.
+                if (versionPending && c.pin == null && book.awayPinFor(server) == null) {
+                    log("away chat: the house's version isn't known yet; will ask again")
+                    return HomeCheck.NotChecked(VERSION_PENDING)
+                }
                 // The verified v2 document teaches the pin (sticky).
                 c.pin?.let { if (!book.rememberAwayPin(server, it)) log("away chat: the DAC2 pin couldn't be kept") }
                 // The check at home passed: a broken pin is mended, said by nothing until a DAC2 connection.

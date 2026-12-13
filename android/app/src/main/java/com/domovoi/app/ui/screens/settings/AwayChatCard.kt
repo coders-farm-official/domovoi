@@ -150,7 +150,8 @@ private fun noteStatus(app: AppContainer, server: String, st: AwayHouseStatus?) 
 internal suspend fun enrollAway(app: AppContainer): EnrollResult {
     val server = app.prefs.serverUrl.value
     val r = AwayEnroll.enroll(app.awayHttp(), app.prefs, server, app.awayTrust(server))
-    app.prefs.setAwayOffered(server, true)
+    // A house still starting set nothing up: the offer stays open for later.
+    if (!(r is EnrollResult.Refused && r.houseStarting)) app.prefs.setAwayOffered(server, true)
     if (r is EnrollResult.Ok) app.away.noteSecondsLeft(r.secondsLeft.takeIf { AwayText.starting(r.enrolment.state) })
     return r
 }
@@ -163,16 +164,27 @@ internal fun enrollToast(r: EnrollResult): String = when (r) {
 
 /** Whether a setup's answer calls for the Try again offer: the house had
  *  enrolled keys that weren't this phone's, and they were removed. */
-internal fun enrollOffersRetry(r: EnrollResult): Boolean = r is EnrollResult.Refused && r.retry
+internal fun enrollOffersRetry(r: EnrollResult): Boolean = enrollRetryBody(r) != null
+
+/** The words of the Try again offer, or null when none is offered: keys that
+ *  weren't this phone's were removed ([AwayText.NOT_SAFE]), or the house is
+ *  still starting (R8-DAC2-1: 503 `starting`, nothing was kept or broken, the
+ *  house is just not ready: [AwayText.HOUSE_STARTING_RETRY]). */
+internal fun enrollRetryBody(r: EnrollResult): String? = when {
+    r !is EnrollResult.Refused -> null
+    r.retry -> AwayText.NOT_SAFE
+    r.houseStarting -> AwayText.HOUSE_STARTING_RETRY
+    else -> null
+}
 
 /** The Try again offer after an unsafe setup ([AwayText.NOT_SAFE]). */
 @Composable
-private fun AwayRetryDialog(onRetry: () -> Unit, onDismiss: () -> Unit) {
+private fun AwayRetryDialog(body: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Domovoi.colors.raised,
         title = { Text("Chat from away", style = MaterialTheme.typography.titleMedium) },
-        text = { Text(AwayText.NOT_SAFE, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted) },
+        text = { Text(body, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted) },
         confirmButton = { TextButton(onClick = onRetry) { Text("Try again") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
     )
@@ -198,7 +210,7 @@ internal fun AwayChatCard() {
     var status by remember(server) { mutableStateOf<AwayHouseStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
     var askOff by remember { mutableStateOf(false) }
-    var offerRetry by remember { mutableStateOf(false) }
+    var offerRetry by remember { mutableStateOf<String?>(null) }
     // The enrolment's own state until the house has been asked (B1: the
     // first "starting" window shows from the enrol answer).
     val keptState = remember(server, awayTick) { app.prefs.awayEnrolmentFor(server)?.state }
@@ -232,7 +244,7 @@ internal fun AwayChatCard() {
                     val r = enrollAway(app)
                     busy = false
                     toast(enrollToast(r))
-                    offerRetry = enrollOffersRetry(r)
+                    offerRetry = enrollRetryBody(r)
                 }
             },
             verticalAlignment = Alignment.CenterVertically,
@@ -257,19 +269,20 @@ internal fun AwayChatCard() {
             }
         }
     }
-    if (offerRetry) {
+    offerRetry?.let { retryBody ->
         AwayRetryDialog(
+            body = retryBody,
             onRetry = {
-                offerRetry = false
+                offerRetry = null
                 busy = true
                 scope.launch {
                     val r = enrollAway(app)
                     busy = false
                     toast(enrollToast(r))
-                    offerRetry = enrollOffersRetry(r)
+                    offerRetry = enrollRetryBody(r)
                 }
             },
-            onDismiss = { offerRetry = false },
+            onDismiss = { offerRetry = null },
         )
     }
     if (askOff) {
@@ -313,7 +326,7 @@ internal fun AwayHomeHost(atHome: Boolean) {
     val awayTick by app.prefs.awayChanged.collectAsState()
     val shared = LocalSharedScreen.current
     var again by remember { mutableStateOf<String?>(null) }
-    var offerRetry by remember { mutableStateOf(false) }
+    var offerRetry by remember { mutableStateOf<String?>(null) }
     val clean = com.domovoi.app.data.ServerCredentials.normalize(server)
     // R7-TOR-1 §4: once a run, at home, what the house holds for this
     // phone, signed by the identity it pinned. Keys that aren't its own are
@@ -322,14 +335,17 @@ internal fun AwayHomeHost(atHome: Boolean) {
     // never a reason to enrol again. Keyed on the server only: the wipe and
     // the new enrolment must not cancel it halfway.
     // The house's own version, for the check below (null: unknown).
-    val houseVersionState = androidx.compose.runtime.rememberUpdatedState(com.domovoi.app.net.LocalCapabilities.current.serverVersion)
-    LaunchedEffect(clean, atHome) {
+    val houseVersion = com.domovoi.app.net.LocalCapabilities.current.serverVersion
+    // Capabilities not loaded yet: the version says nothing, so the check
+    // decides nothing that depends on it, and runs again once they land.
+    val capsLoaded = com.domovoi.app.net.LocalCapabilitiesLoaded.current
+    LaunchedEffect(clean, atHome, capsLoaded) {
         if (!atHome || clean.isBlank() || clean in awayKeysChecked || !app.prefs.holdsAway(clean)) return@LaunchedEffect
         repeat(AWAY_KEY_CHECK_TRIES) {
             if (!app.prefs.holdsAway(clean) || app.prefs.serverUrl.value.let(com.domovoi.app.data.ServerCredentials::normalize) != clean) {
                 return@LaunchedEffect
             }
-            when (val r = AwayEnroll.checkAtHome(app.awayHttp(), app.prefs, clean, app.awayTrust(clean), enrolAgain = { enrollAway(app) }, houseVersion = houseVersionState.value)) {
+            when (val r = AwayEnroll.checkAtHome(app.awayHttp(), app.prefs, clean, app.awayTrust(clean), enrolAgain = { enrollAway(app) }, houseVersion = houseVersion, versionPending = !capsLoaded)) {
                 is HomeCheck.Fine -> {
                     awayKeysChecked += clean
                     // Calls from away (1.6.0): whether the house's signed status says it can carry them.
@@ -340,10 +356,13 @@ internal fun AwayHomeHost(atHome: Boolean) {
                     awayKeysChecked += clean
                     val res = r.result
                     toast(if (res is EnrollResult.Ok) AwayText.SET_UP_AGAIN_DONE else enrollToast(res))
-                    offerRetry = enrollOffersRetry(res)
+                    offerRetry = enrollRetryBody(res)
                     return@LaunchedEffect
                 }
-                is HomeCheck.NotChecked -> kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
+                is HomeCheck.NotChecked ->
+                    // Waiting for the capabilities: this effect starts again when they land.
+                    if (r.code == AwayEnroll.VERSION_PENDING) return@LaunchedEffect
+                    else kotlinx.coroutines.delay(AWAY_KEY_CHECK_RETRY_MS)
                 // A pinned DAC2 house that answers only DAC1: said, with no
                 // way around it here; asked again later in case it was updated.
                 is HomeCheck.PinBroken -> {
@@ -352,17 +371,18 @@ internal fun AwayHomeHost(atHome: Boolean) {
             }
         }
     }
-    if (offerRetry) {
+    offerRetry?.let { retryBody ->
         AwayRetryDialog(
+            body = retryBody,
             onRetry = {
-                offerRetry = false
+                offerRetry = null
                 scope.launch {
                     val r = enrollAway(app)
                     toast(enrollToast(r))
-                    offerRetry = enrollOffersRetry(r)
+                    offerRetry = enrollRetryBody(r)
                 }
             },
-            onDismiss = { offerRetry = false },
+            onDismiss = { offerRetry = null },
         )
     }
     // Back home after a quiet away link: what the house says now.
@@ -449,7 +469,7 @@ internal fun AwayHomeHost(atHome: Boolean) {
                     scope.launch {
                         val r = enrollAway(app)
                         toast(enrollToast(r))
-                        offerRetry = enrollOffersRetry(r)
+                        offerRetry = enrollRetryBody(r)
                     }
                 }) { Text("Yes") }
             },

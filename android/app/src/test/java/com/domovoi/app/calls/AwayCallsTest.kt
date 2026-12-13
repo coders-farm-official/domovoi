@@ -319,12 +319,47 @@ class AwayCallsTest {
 
     @Test fun ringOnlyPolicy() {
         assertEquals(AwayRingLink.Next.Reconnect(0), AwayRingLink.after(StreamEnd.Dropped("max_age"), 3))
-        assertTrue(AwayRingLink.after(StreamEnd.Dropped("revoked"), 0) is AwayRingLink.Next.Stop)
         assertEquals(AwayRingLink.Next.Reconnect(5_000), AwayRingLink.after(StreamEnd.Dropped(null), 0))
         assertEquals(AwayRingLink.Next.Reconnect(300_000), AwayRingLink.after(StreamEnd.Ended("replaced"), 0))
         val refused = AwayRingLink.after(StreamEnd.Refused("not_allowed", "This connection can't do that.", null), 0)
-        assertEquals(AwayRingLink.Next.Stop("This connection can't do that."), refused)
+        assertEquals(AwayRingLink.Next.Stop("This connection can't do that.", 600_000), refused)
         assertEquals(AwayRingLink.Next.Reconnect(60_000), AwayRingLink.after(StreamEnd.Refused("rate", "", 60), 0))
+    }
+
+    /** R8-ANDROID-CALLS-2, away side: no BYE or refusal from the wire latches the link off. */
+    @Test fun noWordFromTheWireStopsTheRingOnlyLinkForGood() {
+        val ends = listOf(
+            StreamEnd.Dropped("revoked"), StreamEnd.Dropped("away_off"), StreamEnd.Dropped("anything"), StreamEnd.Dropped(null),
+            StreamEnd.Ended("replaced"), StreamEnd.Ended("x"),
+            StreamEnd.Refused("not_allowed", "No.", null), StreamEnd.Refused("unauthorized", "No.", null),
+            StreamEnd.Refused("never-heard-of-it", "No.", null), StreamEnd.Refused("rate", "", null),
+        )
+        for (end in ends) when (val next = AwayRingLink.after(end, 0)) {
+            is AwayRingLink.Next.Reconnect -> assertTrue("$end", next.afterMs >= 0)
+            is AwayRingLink.Next.Stop -> assertTrue("$end must come back by itself", next.retryAfterMs >= 600_000)
+        }
+    }
+
+    @Test fun aRefusedRingOnlyLinkSaysSoWaitsAndOpensAgain() = runBlocking {
+        val said = mutableListOf<String>()
+        val slept = mutableListOf<Long>()
+        var opens = 0
+        lateinit var rl: AwayRingLink
+        rl = AwayRingLink(
+            open = {
+                opens++
+                FakeLink {
+                    if (opens == 1) listOf(HouseReply.Err("not_allowed", "No.", null))
+                    else { rl.stop(); listOf(HouseReply.Resp(json("""{"calls":1,"audio":true,"ring_timeout_sec":30}""")), HouseReply.Closed(null)) }
+                }
+            },
+            keep = { true }, onEvent = {}, inCall = { false },
+            sleep = { slept += it }, say = { said += it },
+        )
+        withTimeout(5_000) { rl.run() }
+        assertEquals(2, opens)
+        assertEquals(listOf("No."), said)
+        assertEquals(listOf(600_000L), slept)
     }
 
     @Test fun aHouseThatCantCarryTheAudioStopsTheRingOnlyLink() = runBlocking {

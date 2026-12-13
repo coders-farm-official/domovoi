@@ -52,8 +52,8 @@ class ServerIdentityTest {
         )
         for ((i, seed) in seeds.withIndex()) {
             val (pub, msg, sig) = vectors[i]
-            assertEquals(pub, Ed25519.publicKey(hex(seed)).joinToString("") { "%02x".format(it) })
-            assertEquals(sig, Ed25519.sign(hex(seed), hex(msg)).joinToString("") { "%02x".format(it) })
+            assertEquals(pub, TestEd25519.publicKey(hex(seed)).joinToString("") { "%02x".format(it) })
+            assertEquals(sig, TestEd25519.sign(hex(seed), hex(msg)).joinToString("") { "%02x".format(it) })
         }
     }
 

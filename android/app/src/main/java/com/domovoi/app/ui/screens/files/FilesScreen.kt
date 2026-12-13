@@ -421,7 +421,9 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
     // file from a friend house).
     fun openRaw(e: FileEntry) {
         val id = selectedId ?: return
-        if (source.viewsImagesInApp && e.kind == "image") {
+        // Never the app's own viewer for a friend's file, whatever its
+        // extension says it is (R8 friend pictures).
+        if (source.viewsImagesInApp && com.domovoi.app.net.FriendPicture.viewsInApp(isReceived(e), e.kind)) {
             imageEntry = e
         } else if (!source.openFile(ctx, id, e, toast)) {
             toast(com.domovoi.app.net.ServerFileTransfer.NO_APP_TO_OPEN)
@@ -455,7 +457,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
         when {
             inAppEditing && how == OpenWith.SheetEditor -> sheetEditorRel = e.rel
             inAppEditing && how == OpenWith.TextEditor -> textEditorRel = e.rel
-            source.viewsImagesInApp && e.kind == "image" -> imageEntry = e
+            source.viewsImagesInApp && com.domovoi.app.net.FriendPicture.viewsInApp(isReceived(e), e.kind) -> imageEntry = e
             else -> if (!source.openFile(ctx, id, e, toast)) {
                 toast(com.domovoi.app.net.ServerFileTransfer.NO_APP_TO_OPEN)
             }

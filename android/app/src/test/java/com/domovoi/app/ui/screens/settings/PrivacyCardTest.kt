@@ -103,10 +103,10 @@ class PrivacyCardTest {
         assertTrue(p, "folders you choose" in p && "photos, videos and other files" in p)
         assertTrue(p, "Domovoi server, and nowhere else" in p && "home Wi-Fi" in p)
         assertTrue(p, "JPEG copy" in p && "-edited" in p && "only if you allow it" in p)
-        assertTrue(p, "Everyone in your household can see the backups." in p)
+        assertTrue(p, "Pictures and Videos folders" in p && "everyone in your household can see" in p && "face recognition" in p)
         assertTrue(p, "never deletes it from the house" in p)
         // The backup screen's own two sentences agree.
-        assertTrue(com.domovoi.app.backup.BackupWords.HOUSEHOLD_SEES.startsWith("Everyone in your household can see"))
+        assertTrue(com.domovoi.app.backup.BackupWords.HOUSEHOLD_SEES.contains("everyone in your household can see"))
         assertTrue(com.domovoi.app.backup.BackupWords.DELETE_KEEPS.contains("never removes it from the house"))
         assertTrue("before the line about analytics", PRIVACY_POINTS.indexOf(p) < PRIVACY_POINTS.lastIndex)
     }

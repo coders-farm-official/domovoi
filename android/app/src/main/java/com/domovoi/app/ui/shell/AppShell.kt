@@ -579,6 +579,7 @@ private fun ShellContent(
 
     CompositionLocalProvider(
         LocalCapabilities provides caps,
+        com.domovoi.app.net.LocalCapabilitiesLoaded provides (capsState.data?.server == activeServer),
         LocalSharedScreen provides shared,
         LocalOpenSettingsTab provides openSettingsTab,
         LocalSettingsTabRequest provides settingsRequest,

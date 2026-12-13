@@ -52,6 +52,7 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.net.AdminSession
 import com.domovoi.app.net.LocalSharedScreen
+import com.domovoi.app.net.FriendPicture
 import com.domovoi.app.net.ServerFileTransfer
 import com.domovoi.app.net.decode
 import com.domovoi.app.net.deleteFiles
@@ -127,6 +128,17 @@ internal fun PhotoDetailsPane(
     var busy by remember { mutableStateOf(false) }
     var askDelete by remember { mutableStateOf(false) }
     val mime = if (item.video) "video/*" else "image/*"
+    // A picture from a friend house is never decoded here: another app
+    // views it, under a size ceiling, and above it only Save is offered.
+    var received by remember(base) { mutableStateOf<Boolean?>(if (item.video) false else null) }
+    val itemId = d?.id ?: item.id
+    androidx.compose.runtime.LaunchedEffect(itemId) {
+        if (item.video || itemId == null) return@LaunchedEffect
+        received = runCatching { app.api.get(itemAlbumsPath(itemId)).decode<ItemAlbums>() }
+            .getOrNull()?.let { it.received != null }
+    }
+    val plan = FriendPicture.plan(received, d?.size_bytes)
+    val rawCap = if (plan == FriendPicture.Plan.Capped) FriendPicture.MAX_BYTES else null
 
     fun more(frames: Boolean) {
         val page = (if (frames) framesPage ?: d?.frames_page else linesPage ?: d?.transcript_page) ?: return
@@ -172,9 +184,17 @@ internal fun PhotoDetailsPane(
                         Text("play")
                     }
                 }
+                if (!item.video && plan == FriendPicture.Plan.SaveOnly) {
+                    OutlinedButton(onClick = {
+                        toast(FriendPicture.TOO_BIG)
+                        ServerFileTransfer.download(context, app, imagesRawPath(item.libraryId, item.path), ServerFileTransfer.saveName(item.name, false), toast)
+                    }) {
+                        Text("save", color = Domovoi.colors.fg)
+                    }
+                } else {
                 if (!item.video) {
                     OutlinedButton(onClick = {
-                        ServerFileTransfer.open(context, app, imagesRawPath(item.libraryId, item.path), item.name, mime, toast)
+                        ServerFileTransfer.open(context, app, imagesRawPath(item.libraryId, item.path), item.name, mime, toast, maxBytes = rawCap)
                     }) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = Domovoi.colors.fg)
                         Spacer(Modifier.width(6.dp))
@@ -184,11 +204,12 @@ internal fun PhotoDetailsPane(
                 OutlinedButton(onClick = {
                     // A photo goes as its original; a video as its file.
                     val path = if (item.video) filesDownloadPath(item.libraryId, item.path) else imagesRawPath(item.libraryId, item.path)
-                    ServerFileTransfer.share(context, app, path, item.name, mime, toast)
+                    ServerFileTransfer.share(context, app, path, item.name, mime, toast, maxBytes = rawCap)
                 }) {
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Domovoi.colors.fg)
                     Spacer(Modifier.width(6.dp))
                     Text("share", color = Domovoi.colors.fg)
+                }
                 }
                 if (deletesAdminHeld(adminState, shared)) {
                     OutlinedButton(onClick = { askDelete = true }) {

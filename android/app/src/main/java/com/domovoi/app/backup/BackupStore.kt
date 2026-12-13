@@ -3,6 +3,7 @@ package com.domovoi.app.backup
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.security.MessageDigest
 
@@ -11,20 +12,29 @@ import java.security.MessageDigest
  * every backup and transfer, like everything the app keeps:
  * res/xml/data_extraction_rules.xml):
  *
- *   phone-backup/settings.json        the chosen folders, automatic on/off,
- *                                     the place question's answer, and the
- *                                     foreground time used (6 h a day)
- *   phone-backup/<house>/ledger.json  what this house has (BackupLedger.kt)
- *   phone-backup/<house>/report.json  the last run (BackupReport)
+ *   phone-backup/settings.json         per house: the chosen folders,
+ *                                      automatic on/off, the place and
+ *                                      "started" answers; and, for the whole
+ *                                      app, the foreground time used (6 h a day)
+ *   phone-backup/h-<house>/ledger.json  what this house has (BackupLedger.kt)
+ *   phone-backup/h-<house>/report.json  the last run (BackupReport)
  *
- * <house> is a hash of the server's address, so a second house starts its
- * own ledger and never sees another's.
+ * <house> is a hash of the house's pinned identity (its key's fingerprint),
+ * so a house is the same house at any address, and a second house starts
+ * its own settings and ledger and never sees another's. A house the phone
+ * has no pinned identity for has no key, so nothing is kept for it and
+ * nothing is backed up to it (BackupTargets.kt).
+ *
+ * Before round 8 the settings were one set for the whole app, and the
+ * ledger sat under a hash of the address. [BackupStore.houseFor] hands the
+ * old settings to the one house the old ledger shows they were used with.
  */
 
 /** A foreground run: when it began and ended (ms since 1970). */
 @Serializable
 data class ForegroundRun(val start: Long, val end: Long)
 
+/** What one house is set up with. */
 @Serializable
 data class BackupSettings(
     val folders: List<BackupFolder> = emptyList(),
@@ -38,44 +48,128 @@ data class BackupSettings(
     val cardDismissed: Boolean = false,
     /** A backup has been started at least once (the summary was shown). */
     val started: Boolean = false,
+)
+
+/** The settings file before round 8: one set for the whole app. */
+@Serializable
+data class LegacyBackupSettings(
+    val folders: List<BackupFolder> = emptyList(),
+    val auto: Boolean = false,
+    val placesAsked: Boolean = false,
+    val placesDeclined: Boolean = false,
+    val cardDismissed: Boolean = false,
+    val started: Boolean = false,
     val foreground: List<ForegroundRun> = emptyList(),
+) {
+    val used: Boolean get() = folders.isNotEmpty() || auto || started
+    fun forHouse() = BackupSettings(folders, auto, placesAsked, placesDeclined, cardDismissed, started)
+}
+
+@Serializable
+data class BackupStoreData(
+    val v: Int = 2,
+    /** House key → that house's settings. */
+    val houses: Map<String, BackupSettings> = emptyMap(),
+    val foreground: List<ForegroundRun> = emptyList(),
+    /** Old single settings still waiting for the house they belong to. */
+    val legacy: LegacyBackupSettings? = null,
 )
 
 class BackupStore(private val dir: File) {
     private val settingsFile = File(dir, "settings.json")
-    private val _settings = MutableStateFlow(load())
-    val settings: StateFlow<BackupSettings> = _settings
+    private val _data = MutableStateFlow(load())
+    val data: StateFlow<BackupStoreData> = _data
 
-    private fun load(): BackupSettings =
-        runCatching { BackupLedger.JSON.decodeFromString(BackupSettings.serializer(), settingsFile.readText()) }
-            .getOrNull() ?: BackupSettings()
-
-    fun update(change: (BackupSettings) -> BackupSettings) {
-        synchronized(this) {
-            val next = change(_settings.value)
-            _settings.value = next
-            writeAtomically(settingsFile, BackupLedger.JSON.encodeToString(BackupSettings.serializer(), next))
+    private fun load(): BackupStoreData {
+        val text = runCatching { settingsFile.readText() }.getOrNull() ?: return BackupStoreData()
+        val obj = runCatching { BackupLedger.JSON.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return BackupStoreData()
+        return if ("houses" in obj) {
+            runCatching { BackupLedger.JSON.decodeFromString(BackupStoreData.serializer(), text) }.getOrNull() ?: BackupStoreData()
+        } else {
+            val old = runCatching { BackupLedger.JSON.decodeFromString(LegacyBackupSettings.serializer(), text) }.getOrNull()
+                ?: return BackupStoreData()
+            BackupStoreData(foreground = old.foreground, legacy = old.takeIf { it.used })
         }
     }
 
-    fun houseDir(server: String): File = File(dir, houseKey(server))
+    private fun change(f: (BackupStoreData) -> BackupStoreData) {
+        synchronized(this) {
+            val next = f(_data.value)
+            if (next == _data.value) return
+            _data.value = next
+            writeAtomically(settingsFile, BackupLedger.JSON.encodeToString(BackupStoreData.serializer(), next))
+        }
+    }
 
-    fun ledger(server: String): BackupLedger = BackupLedger.load(File(houseDir(server), "ledger.json"))
+    /** What [house] is set up with; nothing (the defaults) for a house not set up or none. */
+    fun settings(house: String?): BackupSettings = settingsIn(_data.value, house)
 
-    fun report(server: String): BackupReport? = runCatching {
-        BackupLedger.JSON.decodeFromString(BackupReport.serializer(), File(houseDir(server), "report.json").readText())
+    fun update(house: String, change: (BackupSettings) -> BackupSettings) = change { d ->
+        d.copy(houses = d.houses + (house to change(d.houses[house] ?: BackupSettings())))
+    }
+
+    /** Whether any house has automatic backup on (the periodic job's reason to exist). */
+    fun anyAuto(): Boolean = _data.value.houses.values.any { it.auto }
+
+    fun foreground(): List<ForegroundRun> = _data.value.foreground
+
+    fun recordForeground(run: ForegroundRun) = change { it.copy(foreground = ForegroundBudget.record(it.foreground, run)) }
+
+    /**
+     * The key for the house at [server] whose pinned identity is [fingerprint]
+     * (null: the phone pins none, so no key and nothing backed up). The first
+     * time a house is named, the pre-round-8 settings go to it when the old
+     * ledger shows it was the one house they were used with (its address
+     * hash is the only old ledger folder); with none or another's, they are
+     * left and the house is set up again. Its old ledger moves with them.
+     */
+    fun houseFor(server: String, fingerprint: String?): String? {
+        val key = houseKey(fingerprint ?: return null)
+        val legacy = _data.value.legacy
+        if (legacy != null && key !in _data.value.houses) {
+            val evidence = oldLedgerFolders()
+            if (evidence == listOf(addressKey(server))) {
+                val old = File(dir, evidence.single())
+                val now = houseDir(key)
+                if (!now.exists()) old.renameTo(now)
+                change { it.copy(houses = it.houses + (key to legacy.forHouse()), legacy = null) }
+            }
+        }
+        return key
+    }
+
+    /** The pre-round-8 per-address folders that hold a ledger or a report. */
+    private fun oldLedgerFolders(): List<String> =
+        dir.listFiles { f -> f.isDirectory && OLD_DIR.matches(f.name) && (File(f, "ledger.json").exists() || File(f, "report.json").exists()) }
+            ?.map { it.name }?.sorted().orEmpty()
+
+    fun houseDir(house: String): File = File(dir, "h-$house")
+
+    fun ledger(house: String): BackupLedger = BackupLedger.load(File(houseDir(house), "ledger.json"))
+
+    fun report(house: String): BackupReport? = runCatching {
+        BackupLedger.JSON.decodeFromString(BackupReport.serializer(), File(houseDir(house), "report.json").readText())
     }.getOrNull()
 
-    fun saveReport(server: String, report: BackupReport) {
-        writeAtomically(File(houseDir(server), "report.json"), BackupLedger.JSON.encodeToString(BackupReport.serializer(), report))
+    fun saveReport(house: String, report: BackupReport) {
+        writeAtomically(File(houseDir(house), "report.json"), BackupLedger.JSON.encodeToString(BackupReport.serializer(), report))
     }
 
     companion object {
-        fun houseKey(server: String): String {
-            val clean = server.trim().trimEnd('/').lowercase()
-            return MessageDigest.getInstance("SHA-256").digest(clean.toByteArray())
+        private val OLD_DIR = Regex("[0-9a-f]{16}")
+
+        fun settingsIn(data: BackupStoreData, house: String?): BackupSettings =
+            house?.let { data.houses[it] } ?: BackupSettings()
+
+        private fun hash8(text: String): String =
+            MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
                 .take(8).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-        }
+
+        /** The house's key: a hash of its pinned identity's fingerprint. */
+        fun houseKey(fingerprint: String): String = hash8(fingerprint.trim())
+
+        /** The pre-round-8 ledger folder's name: a hash of the address. */
+        internal fun addressKey(server: String): String = hash8(server.trim().trimEnd('/').lowercase())
     }
 }
 

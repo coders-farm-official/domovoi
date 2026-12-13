@@ -1,5 +1,6 @@
 package com.domovoi.app.roommode
 
+import com.domovoi.app.net.TestEd25519
 import com.domovoi.app.net.Ed25519
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -82,7 +83,7 @@ class RoomIdentityTest {
     @Test
     fun verifyServerAsksWithANewNonceAndTheDialedAddress() {
         val seed = ByteArray(32) { (it * 7 + 3).toByte() }
-        val pub = Ed25519.publicKey(seed)
+        val pub = TestEd25519.publicKey(seed)
         val pinned = RoomIdentity.fingerprintOf(pub)
         var asked: String? = null
         val proved = RoomIdentity.verifyServer("http://192.168.1.30:6370", pinned) { url ->
@@ -90,7 +91,7 @@ class RoomIdentityTest {
             val q = url.substringAfter('?').split('&').associate { it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8") }
             val c = q.getValue("challenge")
             val a = q.getValue("addr")
-            val sig = Ed25519.sign(seed, RoomIdentity.healthMessage(c, a))
+            val sig = TestEd25519.sign(seed, RoomIdentity.healthMessage(c, a))
             buildJsonObject {
                 put("status", "ok")
                 put("identity", buildJsonObject {

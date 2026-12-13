@@ -252,7 +252,7 @@ class FriendSharesTest {
         assertNull(FhShareWords.progress(s.copy(live = false, state = "declined")) { "" })
         assertEquals(0.3f, FhShareWords.fraction(s)!!, 0.001f)
         assertNull(FhShareWords.fraction(s.copy(live = false)))
-        assertEquals("Sent: 3 photos. 1 waits for an adult to check it. 1 photo came from a friend house.",
+        assertEquals("Sent: 3 photos. 1 waits for an admin to approve it. 1 photo came from a friend house.",
             FhShareWords.sent(FhPhotoSent(count = 3, checking = 1, leftOut = listOf("1 photo came from a friend house."))))
         assertEquals("Sent: 1 photo.", FhShareWords.sent(FhPhotoSent(count = 1)))
         assertEquals("2 photos, about 3 MB.", FhShareWords.previewLine(FhPhotoPreview(count = 2, estimateBytes = FhEstimate(3_000_000, 9_000_000)), smaller = true))

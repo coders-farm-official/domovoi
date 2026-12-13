@@ -25,8 +25,10 @@ import androidx.work.workDataOf
 import com.domovoi.app.DomovoiApplication
 import com.domovoi.app.net.HouseholdLock
 import com.domovoi.app.ui.screens.chat.pictureConversionLock
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -69,6 +71,9 @@ object PhoneBackupJobs {
         WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request)
     }
 
+    /** The periodic job runs while any house has automatic backup on; each run checks the active house's own switch. */
+    fun refreshAuto(context: Context) = setAuto(context, store(context).anyAuto())
+
     fun setAuto(context: Context, on: Boolean) {
         val wm = WorkManager.getInstance(context)
         if (!on) {
@@ -92,7 +97,7 @@ object PhoneBackupJobs {
     fun stop(context: Context) {
         val wm = WorkManager.getInstance(context)
         wm.cancelUniqueWork(NOW)
-        if (store(context).settings.value.auto) {
+        if (store(context).anyAuto()) {
             // Cancelling the running periodic job would end its schedule; it
             // is put back, and its next run comes in six hours.
             wm.cancelUniqueWork(AUTO)
@@ -127,19 +132,36 @@ object PhoneBackupJobs {
 }
 
 class PhoneBackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    /** The house this run is for, as the notification names it. */
+    @Volatile private var houseName: String? = null
 
     override suspend fun doWork(): Result {
         val ctx = applicationContext
         val container = (ctx as DomovoiApplication).container
         val store = PhoneBackupJobs.store(ctx)
-        val settings = store.settings.value
         val server = container.prefs.serverUrl.value.trim().trimEnd('/')
-        if (server.isBlank() || settings.folders.isEmpty() || HouseholdLock.roomModeActive) return Result.success()
+        if (server.isBlank() || HouseholdLock.roomModeActive) return Result.success()
+        // Only a house that proves its pinned key gets a backup, and only the
+        // folders and switch this house was set up with.
+        val target = withContext(Dispatchers.IO) {
+            BackupTargets.resolve(store, container.identity, server) { container.prefs.pinForServer(it)?.fingerprint }
+        }
+        val auto = tags.contains(PhoneBackupJobs.AUTO_TAG)
+        val settings = when (val d = BackupTargets.forRun(target, store::settings, auto, System.currentTimeMillis())) {
+            BackupTargets.RunDecision.Nothing -> return Result.success()
+            is BackupTargets.RunDecision.Blocked -> {
+                store.saveReport(d.house, d.report)
+                return Result.success()
+            }
+            is BackupTargets.RunDecision.Run -> d.settings
+        }
+        val house = (target as BackupTarget.Ready).house
+        houseName = container.prefs.serverLabel()
         // One run at a time, whichever job started it.
         if (!running.tryLock()) return Result.success()
         try {
             val started = System.currentTimeMillis()
-            val allowed = ForegroundBudget.allowed(settings.foreground, started)
+            val allowed = ForegroundBudget.allowed(store.foreground(), started)
             val foreground = allowed >= MIN_FOREGROUND_MS && runCatching { setForeground(foregroundInfo(null)) }.isSuccess
             val budget = if (foreground) allowed else ForegroundBudget.PLAIN_RUN_MS
             val source = AndroidBackupSource(ctx)
@@ -147,7 +169,7 @@ class PhoneBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
             val engine = BackupEngine(
                 house = ApiBackupHouse(container.api, server),
                 source = source,
-                ledger = store.ledger(server),
+                ledger = store.ledger(house),
                 copies = AndroidCopyMaker(ctx.contentResolver, source::uriFor),
                 temps = CopyTemps(File(ctx.cacheDir, "heic-jpeg")),
                 convertLock = pictureConversionLock,
@@ -164,10 +186,10 @@ class PhoneBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
                 engine.run(settings.folders, started + budget)
             } finally {
                 if (foreground) {
-                    store.update { it.copy(foreground = ForegroundBudget.record(it.foreground, ForegroundRun(started, System.currentTimeMillis()))) }
+                    store.recordForeground(ForegroundRun(started, System.currentTimeMillis()))
                 }
             }
-            store.saveReport(server, report)
+            store.saveReport(house, report)
             val again = report.outcome == Outcome.INTERRUPTED || report.outcome == Outcome.OUT_OF_TIME
             // "Back up now" carries on by itself; the automatic job comes round anyway.
             val auto = tags.contains(PhoneBackupJobs.AUTO_TAG)
@@ -189,7 +211,7 @@ class PhoneBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         val percent = if (p == null || p.total <= 0) 0 else (p.done * 100 / p.total)
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Backing up this phone to the house")
+            .setContentTitle(BackupWords.notificationTitle(houseName ?: (applicationContext as DomovoiApplication).container.prefs.serverLabel()))
             .setContentText(p?.let(BackupWords::progressLine) ?: "starting")
             .setProgress(100, percent, p == null)
             .setOngoing(true)
