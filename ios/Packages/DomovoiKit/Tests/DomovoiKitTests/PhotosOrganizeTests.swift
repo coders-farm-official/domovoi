@@ -381,7 +381,8 @@ final class PhotosOrganizeTests: XCTestCase {
 
     private func fullSizeCase(_ house: House, id: Int64 = 21) -> PhotoDetailsModel {
         house.on("GET /api/media/items/\(id)/details",
-                 #"{"id":21,"kind":"image","understanding":{"on":false},"albums":[]}"#)
+                 // A known size under the in-memory limit (an unknown one is saved, not opened).
+                 #"{"id":21,"kind":"image","size_bytes":200,"understanding":{"on":false},"albums":[]}"#)
         house.on("GET /api/images/raw", String(repeating: "x", count: 200))
         let item = PhotoItem(key: "i\(id)", id: id, libraryID: "l", path: "a.jpg", name: "a.jpg", video: false)
         return PhotoDetailsModel(item: item, in: container(house))
