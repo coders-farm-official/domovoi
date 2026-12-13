@@ -83,7 +83,7 @@ android {
         // scripts, play-bundle and scripts/release/finish_release.py read
         // this line.
         versionCode = 26121201
-        versionName = "1.6.0"
+        versionName = "1.5.0"
         // The ABIs above. One APK per ABI filters by splits (below)
         // instead of here.
         if (!apkPerAbi) {
