@@ -108,6 +108,16 @@ class BackupStore(private val dir: File) {
         d.copy(houses = d.houses + (house to change(d.houses[house] ?: BackupSettings())))
     }
 
+    /**
+     * The phone forgot the house (its pinned identity went): its backup
+     * choice, folders, "started" answer and report go, and its ledger with
+     * them. Other houses' stay.
+     */
+    fun forgetHouse(house: String) {
+        change { d -> if (house in d.houses) d.copy(houses = d.houses - house) else d }
+        houseDir(house).deleteRecursively()
+    }
+
     /** Whether any house has automatic backup on (the periodic job's reason to exist). */
     fun anyAuto(): Boolean = _data.value.houses.values.any { it.auto }
 

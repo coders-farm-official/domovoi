@@ -100,6 +100,7 @@ class Prefs(
 
     /** Who hears that a server was forgotten ([onServerForgotten]). */
     private val serverForgotten = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+    private val houseForgotten = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
 
     /** Who this phone's requests are made as on the active server, and the
      *  one place that says it changed (net/PersonScope.kt). Every write
@@ -814,6 +815,8 @@ class Prefs(
      *  pin is shared by every spelling of one server, so another spelling
      *  of the ACTIVE server keeps it ([ServerCredentials.clearsPinOf]). */
     private fun forgetServer(url: String) {
+        // The pinned identity names the house, and goes below: note it first.
+        val pinnedBefore = pinForServer(url)?.fingerprint
         untrustServer(url)
         setDeviceTokenFor(url, null)
         if (ServerCredentials.clearsPinOf(url, _serverUrl.value)) {
@@ -844,6 +847,18 @@ class Prefs(
         // What lives outside Prefs (the listening-history outbox: R7-APP-6).
         val clean = ServerCredentials.normalize(url)
         if (clean.isNotBlank()) serverForgotten.forEach { hook -> runCatching { hook(clean) } }
+        // The house itself is forgotten only when its pin went (another
+        // spelling of the server in use keeps it).
+        if (pinnedBefore != null && pinForServer(url) == null) {
+            houseForgotten.forEach { hook -> runCatching { hook(pinnedBefore) } }
+        }
+    }
+
+    /** Run [hook] with the pinned identity's fingerprint of every house this
+     *  phone forgets (its pin dropped), for what is kept per house
+     *  (AppContainer: phone backup's settings). */
+    fun onHouseForgotten(hook: (String) -> Unit) {
+        houseForgotten += hook
     }
 
     /** Run [hook] with the (normalised) address of every server this phone
