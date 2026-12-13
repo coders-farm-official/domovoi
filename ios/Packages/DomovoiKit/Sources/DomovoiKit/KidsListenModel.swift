@@ -89,7 +89,9 @@ public final class KidsListenModel {
     /// Seconds left now, or nil before the house said.
     public func secondsLeft(at now: Date) -> Int? {
         guard let deadline else { return nil }
-        return max(0, Int(deadline.timeIntervalSince(now).rounded(.up)))
+        let left = deadline.timeIntervalSince(now).rounded(.up)
+        guard left.isFinite else { return nil }
+        return Int(min(max(left, 0), Double(HouseSeconds.ceiling)))
     }
 
     // MARK: - parts

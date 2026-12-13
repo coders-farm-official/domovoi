@@ -96,9 +96,11 @@ struct PhotoDetailsView: View {
             Button { photos.play(item, at: 0) } label: { Label("play", systemImage: "play.fill") }
                 .buttonStyle(BrandFillButtonStyle())
                 .frame(minHeight: 44)
-        } else {
-            // Over the in-memory limit (or of no known size) it is saved to a
-            // file, never loaded into memory (R8-IOS-BACKUP-B-4).
+        } else if details?.canOpenFullSize == true {
+            // Only a picture this house knows is its own is decoded here; a
+            // friend's is saved or shared, never opened by this app. Over the
+            // in-memory limit (or of no known size) it is saved to a file,
+            // never loaded into memory (R8-IOS-BACKUP-B-4).
             Button { if details?.fullSizeTooBig == true { share() } else { openFullSize() } } label: {
                 if details?.fullSizeTooBig == true {
                     Label("save full size", systemImage: "square.and.arrow.down")
