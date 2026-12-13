@@ -973,7 +973,12 @@ async def test_on_demand_checks_are_capped_in_flight_and_per_minute_whatever_the
     monkeypatch.setattr(svc, "hello_for", svc.hello_for)
     # Every friend at once: only two dial, the rest answer with the current view and no check.
     tasks = [asyncio.ensure_future(presence.check_one(f"f{n}")) for n in range(1, 6)]
-    await asyncio.sleep(0.2)
+    # Wait for the five to settle (two dialling, three answered), not a fixed
+    # 0.2 s: each reads the database first, slower on a CI runner (CI 49044909794).
+    for _ in range(200):
+        if len(dialled) >= 2 and sum(t.done() for t in tasks) >= 3:
+            break
+        await asyncio.sleep(0.05)
     assert len(dialled) == presence.CHECK_ONE_AT_ONCE == 2
     gate.set()
     out = await asyncio.gather(*tasks)
@@ -1012,12 +1017,18 @@ async def test_one_device_cannot_take_the_whole_on_demand_budget(mover, monkeypa
     monkeypatch.setattr(presence, "_dial", dial)
     # In flight: the hammering device gets one dial, its second request is the plain view.
     first = asyncio.ensure_future(presence.check_one("f1", caller="10.0.0.5"))
-    await asyncio.sleep(0.2)
+    for _ in range(200):   # until it dials (a database read first; slow on CI)
+        if dialled:
+            break
+        await asyncio.sleep(0.05)
     second = await presence.check_one("f2", caller="10.0.0.5")
     assert second["checked"] is False and dialled == ["f1"]
     # Another device is not starved: it dials while the first is still in flight.
     other = asyncio.ensure_future(presence.check_one("f3", caller="10.0.0.6"))
-    await asyncio.sleep(0.2)
+    for _ in range(200):
+        if len(dialled) >= 2:
+            break
+        await asyncio.sleep(0.05)
     assert dialled == ["f1", "f3"]
     gate.set()
     assert (await first)["checked"] is True and (await other)["checked"] is True
