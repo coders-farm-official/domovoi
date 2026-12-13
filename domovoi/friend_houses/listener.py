@@ -159,6 +159,10 @@ IDLE_FRAMES_PER_CONNECTION = 16
 PAIRING_PER_HOUR = 20      # requests that name one open friend file, per file
 MESSAGES_PER_HOUR = 60     # per friend (threat-model finding 32)
 EVENTS_PER_HOUR = 120      # per house: connected / I'm back / accepted (R6 FH-3)
+#: A friend sending often (a fresh session per message) is still one "connected"
+#: a minute per address: core needs it for presence and a move's finish, not per
+#: call, and the 120 an hour stays for the rest (Testing, cycle 160).
+CONNECTED_EVERY_SEC = 60.0
 HANDSHAKE_DEADLINE_SEC = 20.0  # preface + handshake, all of it (R6 FH-9)
 PAIRING_DEADLINE_SEC = 90.0    # a whole friend request, round trips over Tor
 STORE_WAIT_SEC = 30.0      # how long a message waits for core to store it
@@ -281,6 +285,10 @@ class State:
     _per_friend: dict[bytes, int] = field(default_factory=dict)
     _event_times: dict[bytes, deque] = field(default_factory=dict)
     _event_capped: set = field(default_factory=set)  # houses told about, until the window frees
+    # When core was last told a house connected on an address, and when its
+    # DFH2 pin was last passed on (again at most hourly: core may have missed it).
+    _connected_at: dict[tuple[bytes, int], float] = field(default_factory=dict)
+    _pinned_told: dict[bytes, float] = field(default_factory=dict)
     _pairing_times: dict[bytes, deque] = field(default_factory=dict)
     # invite id -> runs broken off after this house's nonce went out, plus
     # runs still going (each holds its place until it ends)
@@ -680,9 +688,19 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
         house = sess.peer_house_key.hex()
         house_key = sess.peer_house_key
         member = not peer.pending and not peer.leaving
-        if sess.hybrid and member and state.event_allowed(house_key):
+        now_m = time.monotonic()
+        pinned_at = state._pinned_told.get(house_key)
+        if (sess.hybrid and member and (pinned_at is None or now_m - pinned_at >= 3600.0)
+                and state.event_allowed(house_key)):
+            if len(state._pinned_told) >= 4 * MAX_CONNECTIONS:
+                state._pinned_told.pop(next(iter(state._pinned_told)))
+            state._pinned_told[house_key] = now_m
             emit("pq_pin", house=house, how="dfh2")
-        if member and state.event_allowed(house_key):
+        last = state._connected_at.get((house_key, shard))
+        if member and (last is None or now_m - last >= CONNECTED_EVERY_SEC) and state.event_allowed(house_key):
+            if len(state._connected_at) >= 4 * MAX_CONNECTIONS:
+                state._connected_at.pop(next(iter(state._connected_at)))
+            state._connected_at[(house_key, shard)] = now_m
             # ``shard``: which address's socket the call came on (a friend
             # being moved has finished when it calls on its new one).
             emit("connected", house=house, statement=sess.peer.statement.to_bytes().hex(),
