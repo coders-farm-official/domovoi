@@ -337,7 +337,7 @@ final class AwayHybridConnectionTests: XCTestCase {
         XCTAssertEqual(transport.opens, 1)
         let prefaces = await house.prefaces
         XCTAssertEqual(prefaces, [Data("DAC2".utf8)])
-        XCTAssertEqual(AwayStrings.line(for: .dac2Unanswered), AwayStrings.futureProofLost)
+        XCTAssertEqual(AwayStrings.line(for: .dac2Unanswered), AwayStrings.unreachable)
     }
 
     func testPinnedConnectsWithDAC2WhenTheHouseSpeaksIt() async throws {

@@ -237,6 +237,7 @@ public actor AwaySession {
 
     /// The house said `retry_after` seconds (core-0078 follow-up): honour it.
     public func holdOff(_ seconds: Int) {
+        let seconds = min(seconds, HouseSeconds.ceiling)
         guard seconds > 0 else { return }
         notBefore = max(notBefore, clock.now() + Double(seconds))
     }
@@ -244,7 +245,10 @@ public actor AwaySession {
     /// Refused here, as the house would, while its `retry_after` runs.
     public func checkHoldOff() throws {
         let left = notBefore - clock.now()
-        if left > 0 { throw AwayErr(code: "rate", detail: "", retryAfter: Int(left.rounded(.up))) }
+        if left > 0 {
+            throw AwayErr(code: "rate", detail: "",
+                          retryAfter: Int(min(left.rounded(.up), Double(HouseSeconds.ceiling))))
+        }
     }
 
     /// Close the connection and stop the engine. The session opens nothing
@@ -334,12 +338,16 @@ public final class AwayChatClient: ChatAwayLink {
     public func threads(archived: Bool) async throws -> ChatThreadList {
         var all: [Any] = []
         var cursor: String?
+        var seen: Set<String> = []
         var body: [String: Any] = [:]
         for _ in 0..<Self.maxListPages {
             let page = try await resp(.list(archived: archived, limit: AwayWire.maxLimit, cursor: cursor))
             all += page["threads"] as? [Any] ?? []
             Self.keepAiOff(of: page, in: &body)
             guard let next = page["next"] as? String, !next.isEmpty else { break }
+            // A cursor that doesn't move (the one just sent, or one already
+            // seen) would be asked for again and again: stop (R8F-IOS-FIXES-4).
+            guard next != cursor, seen.insert(next).inserted else { break }
             cursor = next
         }
         body["threads"] = all
@@ -368,6 +376,11 @@ public final class AwayChatClient: ChatAwayLink {
             // 1.6.0: the house answers a lookup card's buttons from away.
             if body["lookup_cards"] == nil, page["lookup_cards"] as? Bool == true { body["lookup_cards"] = true }
             let messages = page["messages"] as? [Any] ?? []
+            // A page that is not older than the one asked for (the offset
+            // didn't advance) is the same page again: not added, not asked
+            // for again (R8F-IOS-FIXES-4).
+            if let before, let oldest = (messages.first as? [String: Any])?["id"] as? NSNumber,
+               oldest.int64Value >= before { break }
             pages.insert(messages, at: 0)
             guard page["more"] as? Bool == true,
                   let oldest = (messages.first as? [String: Any])?["id"] as? NSNumber else { break }

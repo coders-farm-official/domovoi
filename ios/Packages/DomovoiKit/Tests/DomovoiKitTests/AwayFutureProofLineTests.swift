@@ -17,7 +17,7 @@ final class AwayFutureProofLineTests: XCTestCase {
         XCTAssertEqual(AwayStrings.futureProofChat, chat)
         XCTAssertEqual(AwayStrings.futureProofNeedsUpdate, needsUpdate)
         XCTAssertEqual(AwayStrings.futureProofLost, lost)
-        XCTAssertEqual(AwayStrings.line(for: .dac2Unanswered), lost)
+        XCTAssertEqual(AwayStrings.line(for: .dac2Unanswered), AwayStrings.unreachable, "a close before message 2 is can't reach, not the lost line")
     }
 
     func testEachStatePicksItsLineExactly() {

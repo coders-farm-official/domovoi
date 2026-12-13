@@ -47,7 +47,9 @@ public struct AwayErr: Error, Equatable, Sendable {
     public init(code: String, detail: String = "", retryAfter: Int? = nil) {
         self.code = code
         self.detail = detail
-        self.retryAfter = retryAfter
+        // Whatever made this, the number is whole, 0...a day: nothing
+        // downstream (Date math, Int64 * 1000) can overflow on it.
+        self.retryAfter = retryAfter.map { min(max($0, 0), HouseSeconds.ceiling) }
     }
 
     /// A second `chat.send` while one is still running on this connection
@@ -459,7 +461,7 @@ public actor AwayConnection {
             if type == "done" || type == "error" || Self.lastEvent(p.request, type) { end(m.req, nil) }
         case .err:
             let object = (try? AwayWire.houseObject(m.body)) ?? [:]
-            let retry = (object["retry_after"] as? NSNumber).map { $0.intValue }
+            let retry = HouseSeconds.whole(object["retry_after"])
             p.refused = true
             end(m.req, AwayErr(code: object["code"] as? String ?? "internal",
                                detail: object["detail"] as? String ?? "", retryAfter: retry))
