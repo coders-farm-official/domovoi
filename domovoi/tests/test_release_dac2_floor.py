@@ -73,3 +73,9 @@ def test_the_marker_files_exist_in_the_real_tree() -> None:
         assert (REPO / marker).is_file(), f"{app}: {marker} is gone; point APPS at the file that carries DAC2"
         assert (REPO / path).is_file(), f"{app}: {path} is gone"
 
+
+def test_the_real_tree_has_no_floor_problems() -> None:
+    # Security's ask (R8-DAC2-2): caught at every push, not only at a
+    # release. Android carries DAC2 at 1.6.0, the iPhone at 1.0.0.
+    assert chk.problems() == []
+
