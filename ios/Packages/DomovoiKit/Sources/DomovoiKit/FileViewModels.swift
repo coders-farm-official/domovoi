@@ -119,6 +119,9 @@ public enum FileImageLoad: Equatable, Sendable {
     /// macOS.
     case bytes(Data)
     case failed(String)
+    /// Over the in-app size limit, or of a size the listing did not give:
+    /// nothing was fetched and Save is the way (R8F IOS-FIXES-2).
+    case tooBig
 }
 
 /// Looking at one of the house's images, in the app.
@@ -169,6 +172,16 @@ public final class FileImageModel {
             load = .failed(FriendPictureStrings.cantShow)
             return
         }
+        // **The size limit applies to every picture**, a friend's copy made
+        // "my own" included (it is an unmarked household file afterwards).
+        // The listed size is checked before anything is fetched; over the
+        // limit or of no known size is Save only. The house rule is
+        // ``FriendPicturePreview/maxBytes`` (50 MB; the same number as
+        // ``PhotosRules/maxFullSizeBytes``).
+        guard FriendPicturePreview.verdict(size: entry.size) == .fetch else {
+            load = .tooBig
+            return
+        }
         load = .loading
         let mine = epoch
         let read = fetch
@@ -177,6 +190,11 @@ public final class FileImageModel {
             do {
                 let body = try await read(path)
                 guard let self, mine == self.epoch else { return }
+                // The listing may have lied: the body is held to the same limit.
+                if FriendPicturePreview.verdict(size: Int64(body.count)) == .tooBig {
+                    self.load = .tooBig
+                    return
+                }
                 self.load = body.count >= Self.smallestImage
                     ? .bytes(body)
                     : .failed(FileStrings.notAPicture)

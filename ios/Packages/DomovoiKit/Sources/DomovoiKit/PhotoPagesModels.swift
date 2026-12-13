@@ -489,10 +489,27 @@ public final class PhotoDetailsModel {
     /// (security round 8), only saved (the share sheet) or previewed out of
     /// process (Files). An unanswered question is a no.
     public var canOpenFullSize: Bool {
-        guard !item.video, received == nil else { return false }
-        if let d = details { return d.id == nil || sharingKnown }
-        return notCatalogued
+        guard !item.video, received == nil, item.fromFriend == nil else { return false }
+        // Only a picture with a catalogue id can be asked "was it received?".
+        // Without one (an uncatalogued folder file) the house cannot say it is
+        // its own, so it is never opened here (R8F IOS-FIXES-1).
+        guard let d = details, d.id != nil else { return false }
+        return sharingKnown
     }
+
+    /// Why a picture has no "open full size", when the reason is worth a
+    /// line: one this house has not looked at (no catalogue id), or a
+    /// friend's. Nil otherwise.
+    public var cantOpenFullSizeLine: String? {
+        guard !item.video else { return nil }
+        if item.fromFriend != nil || received != nil { return PhotoDetailsModel.friendCantOpenLine }
+        if notCatalogued || (details != nil && details?.id == nil) { return PhotoDetailsModel.uncataloguedCantOpenLine }
+        return nil
+    }
+
+    public static let uncataloguedCantOpenLine = "Domovoi hasn’t looked at this picture yet, so it can’t be opened here."
+    public static let friendCantOpenLine = "This picture came from a friend, so it can’t be opened here. You can save it."
+
 
     /// The friends it may go to, when this phone may share at all
     /// (`/shares/available`), else nil: no "Send to a friend".

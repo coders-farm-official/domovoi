@@ -108,6 +108,10 @@ struct ImagesPictureSheet: View {
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        case .tooBig:
+            Text(FriendPictureStrings.tooBig)
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
         case .failed(let why):
             VStack(alignment: .leading, spacing: 8) {
                 Text(why)

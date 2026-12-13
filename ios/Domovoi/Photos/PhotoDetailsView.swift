@@ -39,6 +39,8 @@ struct PhotoDetailsView: View {
                         .frame(maxWidth: .infinity, minHeight: 200, maxHeight: 420)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     actions
+                    if let mark = item.friendMark { PhotoMuted(mark).accessibilityIdentifier("photos.received") }
+                    if let why = details?.cantOpenFullSizeLine { PhotoMuted(why) }
                     if let line = PhotosRules.deleteLine(model.admin.state, sharedScreen: shared) { PhotoMuted(line) }
                     if let details { worked(details) }
                 }

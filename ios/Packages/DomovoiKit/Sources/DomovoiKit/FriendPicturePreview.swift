@@ -46,6 +46,8 @@ public enum FriendPictureStrings {
     public static let tooBig = "This picture is too big to preview here. You can save it to look at in another app."
     public static let loading = "Getting the picture…"
     public static let cantShow = "This picture couldn’t be previewed."
+    /// A friend's .svg is a document a viewer can run; it is only ever saved.
+    public static let svgSaveOnly = "This kind of picture isn’t previewed here. You can save it to look at in another app."
 }
 
 @MainActor
@@ -101,6 +103,10 @@ public final class FriendPicturePreviewModel {
     /// Start: the listing's size first, then the capped download.
     public func start(from libraryID: String) {
         guard state == .idle || isFailed else { return }
+        guard !FileKinds.isSVG(entry.name) else {
+            state = .failed(FriendPictureStrings.svgSaveOnly)
+            return
+        }
         guard FriendPicturePreview.verdict(size: entry.size) == .fetch else {
             state = .tooBig
             return
