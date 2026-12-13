@@ -102,14 +102,22 @@ def test_the_jni_calls_are_the_kotlin_ones() -> None:
 
 
 def test_both_apps_fetch_the_same_published_release() -> None:
-    """domovoi-calls-1.0.0 is published: Android's domovoiCallsRelease names
-    it, the iPhone's Package.swift fetches the same release (published =
-    true), and Package.swift's checksum is SHA256SUMS's line for the zip."""
+    """The apps fetch one published release: Android's domovoiCallsRelease
+    names it, the iPhone's Package.swift fetches the same release (published =
+    true), and Package.swift's checksum is SHA256SUMS's line for the zip.
+    sources.sh's DC_VERSION may be newer (a staged, unpublished release:
+    it moves the apps' pins only once it is published), never older."""
     version = re.search(r'^DC_VERSION="?([0-9.]+)"?', (REPO / FOLDER / "sources.sh").read_text(encoding="utf-8"), re.M)
     assert version, "sources.sh has no DC_VERSION"
-    tag = f"domovoi-calls-{version.group(1)}"
     gradle = (REPO / "android/app/build.gradle.kts").read_text(encoding="utf-8")
-    assert f'val domovoiCallsRelease: String? = "{tag}"' in gradle
+    pinned = re.search(r'^val domovoiCallsRelease: String\? = "domovoi-calls-([0-9.]+)"', gradle, re.M)
+    assert pinned, "build.gradle.kts pins no calls release"
+
+    def key(v: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in v.split("."))
+
+    assert key(version.group(1)) >= key(pinned.group(1)), "the apps pin a release newer than the sources"
+    tag = f"domovoi-calls-{pinned.group(1)}"
     package = (REPO / "ios/Vendor/domovoi-calls/Package.swift").read_text(encoding="utf-8")
     assert re.search(r"^let published = true$", package, re.M)
     assert f'let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/{tag}"' in package
