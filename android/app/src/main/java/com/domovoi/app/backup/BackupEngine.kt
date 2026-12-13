@@ -55,6 +55,8 @@ object Outcome {
     const val OUT_OF_TIME = "out_of_time"
     /** No folders are chosen. */
     const val NOTHING = "nothing"
+    /** The house didn't prove its pinned identity: nothing was sent ([BackupReport.detail] says why). */
+    const val NOT_PROVED = "not_proved"
 }
 
 @Serializable
@@ -343,6 +345,11 @@ internal class BackupEngine(
 
         val asks = mutableListOf<Asked>()
         val work = mutableListOf<Work>()
+        // What the house confirmed lately is not asked about again.
+        val confirmedNow = mutableListOf<Asked>()
+        fun ask(a: Asked) {
+            if (ledger.isConfirmed(folder.key, a.cf.path, a.cf.sha256, clock())) confirmedNow += a else asks += a
+        }
         for (f in plan.files) {
             val e = ledger.entry(folder.key, f.path) ?: continue
             when {
@@ -352,16 +359,16 @@ internal class BackupEngine(
                     // these very bytes is only checked.
                     val ed = e.edit
                     if (ed?.sent == true && ed.src == e.sha && ed.sha != null && ed.size != null) {
-                        asks += Asked(f, Target.EDIT, CheckFile(ed.path, ed.size, f.mtimeMs, ed.sha))
+                        ask(Asked(f, Target.EDIT, CheckFile(ed.path, ed.size, f.mtimeMs, ed.sha)))
                     } else {
                         work += EditStep(f, lost = false)
                     }
                 }
                 else -> {
-                    asks += Asked(f, Target.ORIGINAL, CheckFile(f.path, e.size, f.mtimeMs, e.sha))
+                    ask(Asked(f, Target.ORIGINAL, CheckFile(f.path, e.size, f.mtimeMs, e.sha)))
                     val c = e.copy
                     if (c?.sent == true && c.sha != null && c.size != null) {
-                        asks += Asked(f, Target.COPY, CheckFile(c.path, c.size, f.mtimeMs, c.sha))
+                        ask(Asked(f, Target.COPY, CheckFile(c.path, c.size, f.mtimeMs, c.sha)))
                     }
                     if (e.edit?.sent == true && e.base == e.sha) work += Revert(f)
                 }
@@ -369,6 +376,15 @@ internal class BackupEngine(
         }
         val batch = minOf(MAX_CHECK_FILES, rules.max_check_files).coerceAtLeast(1)
         val afterOriginals = mutableListOf<Work>()
+        fun have(a: Asked) {
+            already.incrementAndGet()
+            ledger.confirm(folder.key, a.cf.path, a.cf.sha256, clock())
+            if (a.target == Target.ORIGINAL) {
+                ledger.update(folder.key, a.file.path) { it.copy(base = it.sha) }
+                ledger.entry(folder.key, a.file.path)?.let { if (copyWanted(it)) afterOriginals += CopyStep(a.file, false) }
+            }
+        }
+        confirmedNow.forEach(::have)
         for (chunk in asks.chunked(batch)) {
             checkTime()
             val reply = inFolder(folder) { id -> house.check(id, chunk.map { it.cf }) }
@@ -376,19 +392,21 @@ internal class BackupEngine(
                 val ans = reply.files.getOrNull(i) ?: return@forEachIndexed
                 val label = plan.folder.label
                 when (ans.status) {
-                    "have", "linked" -> {
-                        already.incrementAndGet()
-                        if (a.target == Target.ORIGINAL) {
-                            ledger.update(folder.key, a.file.path) { it.copy(base = it.sha) }
-                            ledger.entry(folder.key, a.file.path)?.let { if (copyWanted(it)) afterOriginals += CopyStep(a.file, false) }
+                    "have", "linked" -> have(a)
+                    "upload" -> {
+                        ledger.unconfirm(folder.key, a.cf.path, a.cf.sha256)
+                        when (a.target) {
+                            Target.ORIGINAL -> work += SendOriginal(a.file, a.cf)
+                            Target.COPY -> afterOriginals += CopyStep(a.file, lost = true)
+                            Target.EDIT -> work += EditStep(a.file, lost = true)
                         }
                     }
-                    "upload" -> when (a.target) {
-                        Target.ORIGINAL -> work += SendOriginal(a.file, a.cf)
-                        Target.COPY -> afterOriginals += CopyStep(a.file, lost = true)
-                        Target.EDIT -> work += EditStep(a.file, lost = true)
+                    // The house's file count for this person is full: that is a stop, not a skipped file.
+                    "refused" -> if (ans.code == "limit_reached") {
+                        throw StopRun(Outcome.STOPPED, ans.detail?.takeIf { it.isNotBlank() } ?: BackupWords.FILE_LIMIT)
+                    } else {
+                        skip(label, a.cf.path, ans.code ?: "refused", ans.detail ?: "The house didn't take this file.")
                     }
-                    "refused" -> skip(label, a.cf.path, ans.code ?: "refused", ans.detail ?: "The house didn't take this file.")
                 }
             }
         }
@@ -429,6 +447,7 @@ internal class BackupEngine(
         when (result) {
             is Sent -> {
                 ledger.update(folder.key, w.file.path) { it.copy(base = w.cf.sha256) }
+                ledger.confirm(folder.key, w.cf.path, w.cf.sha256, clock())
                 ledger.save()
                 // The original is safe on the house; now its copy beside it.
                 ledger.entry(folder.key, w.file.path)?.let { if (copyWanted(it)) copyStep(folder, w.file, false) }
@@ -468,6 +487,7 @@ internal class BackupEngine(
             when (val r = checkThenSend(folder, cf) { off -> openAt(tmp, off) }) {
                 is Sent, is Have -> {
                     if (r is Sent) copiesMade.incrementAndGet()
+                    ledger.confirm(folder.key, name, h.sha, clock())
                     ledger.update(folder.key, file.path) { it.copy(copy = CopyEntry(name, h.sha, h.size, CopyState.SENT)) }
                 }
                 is Skipped -> {
@@ -504,6 +524,7 @@ internal class BackupEngine(
             when (result) {
                 is Sent, is Have -> {
                     if (result is Sent) edits.incrementAndGet()
+                    ledger.confirm(folder.key, name, sha, clock())
                     ledger.update(folder.key, file.path) {
                         it.copy(edit = CopyEntry(name, sha, size, CopyState.SENT, src = e.sha))
                     }
@@ -590,6 +611,9 @@ internal class BackupEngine(
                 "have", "linked" -> Have
                 "upload" -> send(folder, if (ans.replaces) cf else cf.copy(replaces_sha256 = null), open)
                 else -> {
+                    if (ans.code == "limit_reached") {
+                        throw StopRun(Outcome.STOPPED, ans.detail?.takeIf { it.isNotBlank() } ?: BackupWords.FILE_LIMIT)
+                    }
                     if (ans.code == "not_replaceable" && cf.replaces_sha256 != null) {
                         cf = cf.copy(replaces_sha256 = null)
                         continue

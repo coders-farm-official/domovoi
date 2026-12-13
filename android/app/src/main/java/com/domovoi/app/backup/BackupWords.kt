@@ -11,7 +11,9 @@ object BackupWords {
     const val TITLE = "Phone backup"
     const val WHAT = "Copies the photos and folders you choose from this phone to your home server. " +
         "One way only: this phone to the house."
-    const val HOUSEHOLD_SEES = "Everyone in your household can see these backups, in Files and Photos."
+    const val HOUSEHOLD_SEES = "The house stores these files in its Pictures and Videos folders, where everyone in " +
+        "your household can see them in Files and Photos, and where the house's own features can use them: " +
+        "search, and face recognition when it is on."
     const val DELETE_KEEPS = "Deleting something on this phone never removes it from the house."
     const val HOME_ONLY = "Backs up only on your home Wi-Fi."
     const val PAUSED_TITLE = "Paused until home"
@@ -21,6 +23,18 @@ object BackupWords {
     const val ANDROID_8 = "HEIC photos are backed up as they are. A JPEG copy that every screen can show needs Android 9 or newer."
     const val COPIES = "HEIC photos also get a JPEG copy beside them, so every screen can show them."
     const val EDITS = "If you edit a photo on this phone, the edit is backed up beside the original as \"-edited\"."
+    const val FILE_LIMIT = "The house already keeps the most files it will for one person (200,000), so this backup stopped. " +
+        "Nothing more is sent until some are taken off the house."
+    const val NOT_PROVED = "This house hasn't proved its identity to this phone, so nothing is backed up to it. " +
+        "Open Domovoi on your home Wi-Fi and it checks again."
+    const val NOT_PROVED_NO_PIN = "This phone hasn't pinned this house's identity yet, so nothing is backed up to it. " +
+        "Pair or reconnect to the house on your home Wi-Fi first."
+    const val NOT_PROVED_MISMATCH = "Whatever answered isn't the house this phone paired with, so nothing is backed up to it."
+    const val NOT_SET_UP = "Phone backup isn't set up for this house yet. Choose folders to start."
+
+    /** Which house this backup is for. */
+    fun houseLine(name: String) = "Backing up to $name. Each house has its own folders and its own switch."
+    fun notificationTitle(name: String) = "Backing up this phone to $name"
     const val NOT_PAIRED = "Pair this phone with the house first. Then it can back up."
 
     // Photos and videos access for Camera and Screenshots (Android 14+ may
@@ -136,12 +150,13 @@ object BackupWords {
             "The connection to the house dropped. It carries on from where it stopped next time."
         Outcome.OUT_OF_TIME -> "Backed up part of it ${ago(r.finishedAt, now)}. It carries on next time."
         Outcome.NOTHING -> "No folders chosen yet."
+        Outcome.NOT_PROVED -> r.detail ?: NOT_PROVED
         else -> "Backup stopped."
     }
 
     /** Whether Home's card should speak up about the last run. */
     fun needsAttention(r: BackupReport?): Boolean =
-        r != null && (r.outcome == Outcome.STOPPED || r.outcome == Outcome.NOT_ALLOWED || r.skippedCount > 0)
+        r != null && (r.outcome == Outcome.STOPPED || r.outcome == Outcome.NOT_ALLOWED || r.outcome == Outcome.NOT_PROVED || r.skippedCount > 0)
 
     fun ago(at: Long, now: Long): String {
         val min = ((now - at) / 60_000).coerceAtLeast(0)

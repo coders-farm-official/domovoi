@@ -126,6 +126,7 @@ internal fun SendToFriendDialog(itemIds: List<Long>, available: FhShareAvailable
                     p.whatLeaves?.let { Muted(it) }
                     p.leftOut.forEach { Muted(it) }
                     p.childrenLine?.let { Muted(it) }
+                    p.uncheckedLine?.let { Muted(it) }
                     p.repass?.let { Muted(it) }
                     val n = p.notice
                     if (n != null) {

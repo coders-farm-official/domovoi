@@ -336,11 +336,15 @@ internal fun AddToAlbumDialog(ids: List<Long>, onDone: (String?) -> Unit) {
                 }
                 albums.forEach { a ->
                     TextButton(onClick = { add(a) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            a.name + if (a.private) " · only me" else "",
-                            color = Domovoi.colors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(
+                                a.name + if (a.private) " · only me" else "",
+                                color = Domovoi.colors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            // A shared album sends what is added to the friend house.
+                            addPickLine(a)?.let { Muted(it) }
+                        }
                     }
                 }
                 if (doc.data?.can_create == true) {

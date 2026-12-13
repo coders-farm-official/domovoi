@@ -42,6 +42,22 @@ class CallRingService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // Nothing to listen for (the same test as ensureRunning): no links.
+        if (!calls.serviceNeeded()) {
+            if (intent == null) {
+                // A system sticky restart: nothing was promised, so no
+                // notification at all.
+                stopSelf()
+            } else {
+                // Started through startForegroundService: Android requires
+                // startForeground within seconds or it throws. Show the
+                // minimal notification, then take it down and stop.
+                goForeground(CallsText.CONNECTING, inCall = false)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         if (!goForeground(calls.status.value ?: CallsText.CONNECTING, inCall = inCall(calls))) {
             stopSelf()
             return START_NOT_STICKY
