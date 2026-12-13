@@ -137,7 +137,7 @@ internal fun PhotoDetailsPane(
         received = runCatching { app.api.get(itemAlbumsPath(itemId)).decode<ItemAlbums>() }
             .getOrNull()?.let { it.received != null }
     }
-    val plan = FriendPicture.plan(received, d?.size_bytes)
+    val plan = FriendPicture.plan(received, d?.size_bytes, item.name)
     val rawCap = if (plan == FriendPicture.Plan.Capped) FriendPicture.MAX_BYTES else null
 
     fun more(frames: Boolean) {
@@ -186,7 +186,7 @@ internal fun PhotoDetailsPane(
                 }
                 if (!item.video && plan == FriendPicture.Plan.SaveOnly) {
                     OutlinedButton(onClick = {
-                        toast(FriendPicture.TOO_BIG)
+                        toast(FriendPicture.saveOnlyLine(item.name, notCatalogued, true) ?: FriendPicture.TOO_BIG)
                         ServerFileTransfer.download(context, app, imagesRawPath(item.libraryId, item.path), ServerFileTransfer.saveName(item.name, false), toast)
                     }) {
                         Text("save", color = Domovoi.colors.fg)
@@ -218,6 +218,9 @@ internal fun PhotoDetailsPane(
                         Text("delete", color = Domovoi.colors.err)
                     }
                 }
+            }
+            if (!item.video && plan == FriendPicture.Plan.SaveOnly) {
+                FriendPicture.saveOnlyLine(item.name, notCatalogued, d != null)?.let { Muted(it) }
             }
             filesDeleteLine(adminState, shared, PHOTOS_DELETE_SHARED)?.let { Muted(it) }
 

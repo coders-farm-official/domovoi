@@ -224,6 +224,11 @@ internal class ServerFileSource(private val app: AppContainer) : FileSource {
         // A friend house's picture: size from the listing before any byte is
         // fetched (over the limit, only Save is offered), the same ceiling
         // again while it streams, and only ever handed to another app.
+        // A friend's SVG is saved, never previewed or handed to a viewer.
+        if (isReceived(entry) && FriendPicture.isSvg(entry.name)) {
+            download(context, libraryId, entry, report)
+            return true
+        }
         if (isReceived(entry) && entry.kind == "image") {
             if (FriendPicture.verdict(entry.size) == FriendPicture.Verdict.TooBig) {
                 report(FriendPicture.TOO_BIG)
