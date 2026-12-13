@@ -385,8 +385,7 @@ class AwaySignedTest {
     @Test fun aCloseAtAPinnedHouseNeverDropsThePinAndADac2ConnectionMendsTheLine() {
         val (book, _) = enrolled()
         book.pins[server] = AwayPin("commit-1")
-        // What AppContainer does when a pinned DAC2 dial is closed (onPinBroken).
-        book.pq[server] = AwayPqState.afterAwayClose(book.pq[server])
+        // A pinned DAC2 dial that is closed writes nothing (AwaySession.dial).
         assertEquals(AwayPin("commit-1"), book.pins[server])
         // The house comes up and DAC2 works again.
         book.pq[server] = AwayPqState.afterConnection(book.pq[server], hybrid = true)

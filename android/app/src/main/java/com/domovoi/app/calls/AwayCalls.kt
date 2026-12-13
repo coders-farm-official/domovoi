@@ -171,7 +171,16 @@ class AwayRingLink(
                 current = null
                 runCatching { link.close() }
                 if (stopWanted) break
-                if (refusedByPhone) return@coroutineScope AwayCallText.REASONS.getValue("helper_down")
+                if (refusedByPhone) {
+                    // The house can't carry the audio now (its call helper
+                    // restarting, say): said, and looked at again after the
+                    // slow retry like every other stop, never left off until
+                    // the app is next opened (R8-ANDROID-FIXES-4).
+                    say(AwayCallText.REASONS.getValue("helper_down"))
+                    sleep(SLOW_RETRY_MS)
+                    attempt = 0
+                    continue
+                }
                 when (val next = after(end, attempt)) {
                     is Next.Stop -> {
                         say(next.line)

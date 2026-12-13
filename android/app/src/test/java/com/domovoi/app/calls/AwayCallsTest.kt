@@ -362,13 +362,32 @@ class AwayCallsTest {
         assertEquals(listOf(600_000L), slept)
     }
 
-    @Test fun aHouseThatCantCarryTheAudioStopsTheRingOnlyLink() = runBlocking {
-        val link = FakeLink { listOf(HouseReply.Resp(json("""{"calls":1,"audio":false,"ring_timeout_sec":30}"""))) }
-        val line = withTimeout(5_000) {
-            AwayRingLink(open = { link }, keep = { AwayCallGate.shown(it, 1, true) }, onEvent = {}, inCall = { false }).run()
-        }
-        assertEquals("This house can't carry calls from away right now.", line)
-        assertTrue(link.closed)
+    /** R8-ANDROID-FIXES-4: "can't carry audio now" is said, then looked at again after the slow retry. */
+    @Test fun aHouseThatCantCarryTheAudioIsSaidThenLookedAtAgainAfterTheSlowRetry() = runBlocking {
+        val said = mutableListOf<String>()
+        val slept = mutableListOf<Long>()
+        val links = mutableListOf<FakeLink>()
+        lateinit var rl: AwayRingLink
+        rl = AwayRingLink(
+            open = {
+                val n = links.size + 1
+                FakeLink {
+                    if (n == 2) {
+                        // The call helper is back: the second look carries audio.
+                        rl.stop()
+                        listOf(HouseReply.Resp(json("""{"calls":1,"audio":true,"ring_timeout_sec":30}""")), HouseReply.Closed(null))
+                    } else listOf(HouseReply.Resp(json("""{"calls":1,"audio":false,"ring_timeout_sec":30}""")))
+                }.also { links += it }
+            },
+            keep = { AwayCallGate.shown(it, 1, true) }, onEvent = {}, inCall = { false },
+            sleep = { slept += it }, say = { said += it },
+        )
+        val line = withTimeout(5_000) { rl.run() }
+        assertEquals("", line)
+        assertEquals("opened again, not left off", 2, links.size)
+        assertEquals(listOf("This house can't carry calls from away right now."), said)
+        assertEquals(listOf(AwayRingLink.SLOW_RETRY_MS), slept)
+        assertTrue(links.all { it.closed })
     }
 
     @Test fun aStopDuringACallWaitsForTheCallToEnd() = runBlocking {

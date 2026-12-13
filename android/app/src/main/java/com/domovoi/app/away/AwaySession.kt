@@ -66,8 +66,6 @@ class AwaySession(
     private val onHybrid: suspend (server: String) -> Unit = {},
     /** How a connection went: true DAC2, false DAC1 (for the Settings line). */
     private val onConnected: (server: String, hybrid: Boolean) -> Unit = { _, _ -> },
-    /** A pinned house closed before message 2 of DAC2: its pin is broken. */
-    private val onPinBroken: (server: String) -> Unit = {},
     /** The server that is active now. Read ONCE per dial, at its start, with
      *  the enrolment; everything the dial writes afterwards (pin, state,
      *  notes) goes to that server, whatever is active when a Tor handshake
@@ -380,17 +378,14 @@ class AwaySession(
         // about the link the person has now.
         val gen = dialGen.incrementAndGet()
         val mayRetry = { callerMayRetry() && dialGen.get() == gen }
-        val ours = { !mayRetry() }
         val conn = try {
             opener?.invoke(open, e, isPinned) ?: AwayDial.dial(open, e, version, isPinned, mayRetry)
         } catch (x: Dac2Closed) {
-            // Broken only when the house closed on us: not when the dial was
-            // cancelled, overtaken by a newer dial, or ended by a stop of ours
-            // (a stop closes the stream under the handshake, and that reads
-            // as a close). Decided by what we did, never by message text.
-            val cancelled = !coroutineContext.isActive
+            // A close before the house answered (a restart, an update, a
+            // dropped circuit) is "can't reach your house", never a broken
+            // pin (R8-ANDROID-FIXES-6): the "lost" line is only for a verified
+            // signed v1 document or a changed commitment, at the home check.
             if (!held(server)) throw AwayDropped(null)
-            if (isPinned && !cancelled && !ours()) runCatching { onPinBroken(server) }
             throw x
         }
         // The server was unpaired or forgotten while the handshake ran: no

@@ -20,8 +20,8 @@ enum class AwayPqState {
     /** The last connection was DAC1 (no v2 document seen: an older house). */
     Dac1,
 
-    /** A pinned house no longer speaks DAC2 or refuses it: seen only away
-     *  (DAC2 closed before message 2), or a changed commitment, or a signed
+    /** A pinned house no longer speaks DAC2 or refuses it: a changed
+     *  commitment, or a signed
      *  v1 document from a house whose version is unknown or below 1.6.0. */
     PinBroken,
 
@@ -51,11 +51,6 @@ enum class AwayPqState {
          *  hides a known self-check failure of the house. */
         fun afterConnection(current: AwayPqState?, hybrid: Boolean): AwayPqState =
             if (hybrid) Dac2 else if (current == SelfCheckFailed) SelfCheckFailed else Dac1
-
-        /** What a close before message 2, seen only away, leaves [current]
-         *  as: the signed document's cause, once known, is kept. */
-        fun afterAwayClose(current: AwayPqState?): AwayPqState =
-            if (current == PinBrokenSelfCheck) PinBrokenSelfCheck else PinBroken
     }
 }
 
@@ -66,6 +61,10 @@ object AwayText {
     const val INTERNET_OFF = "Your house's internet setting doesn't allow chat from away."
     const val NOT_SET_UP = "Away chat isn't set up for this phone any more."
     const val SET_UP_AGAIN = "Away chat needs setting up again at home."
+    /** An UNSIGNED `enrolled: false` (R8-ANDROID-FIXES-3): said softly, the
+     *  keys kept (as the iPhone, AwayStrings.mayNotBeSetUp). */
+    const val MAY_NOT_BE_SET_UP =
+        "Away chat may not be set up for this phone any more. Check it at home: set it up again, or turn it off."
     const val PICTURE = "That picture couldn't be sent."
     const val WRONG = "Something went wrong."
 
@@ -80,8 +79,9 @@ object AwayText {
     const val FUTURE_PROOF_NEEDS_UPDATE_LINE =
         "Your house needs a Domovoi update for future-proof chat from away. Chat still works and is still encrypted."
 
-    /** A pinned house no longer speaks DAC2 or refuses it (a signed v1
-     *  document, DAC2 closed before message 2, a changed commitment). No
+    /** A pinned house no longer speaks DAC2 or refuses it (a verified signed v1
+     *  document, or a changed commitment; never a close before the house
+     *  answered). No
      *  override. */
     const val FUTURE_PROOF_LOST_LINE =
         "Your house used to have future-proof protection and now doesn't. Connect on your home Wi-Fi to check it."

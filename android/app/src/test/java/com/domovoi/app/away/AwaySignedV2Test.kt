@@ -311,16 +311,11 @@ class AwaySignedV2Test {
         assertEquals(AwayPqState.PinBrokenSelfCheck, book.pq[server])
         assertEquals(selfCheck, AwayText.pqLine(true, book.pq[server]))
         assertEquals("the pin stays", AwayPin(commit), book.pins[server])
-        // An away-only close after that keeps the better-known cause.
-        assertEquals(AwayPqState.PinBrokenSelfCheck, AwayPqState.afterAwayClose(book.pq[server]))
     }
 
     @Test fun aPinnedHouseBrokenBySomethingElseKeepsLine3() {
         val lost = AwayText.FUTURE_PROOF_LOST_LINE
-        // Seen only away: DAC2 closed before message 2.
-        assertEquals(AwayPqState.PinBroken, AwayPqState.afterAwayClose(null))
-        assertEquals(AwayPqState.PinBroken, AwayPqState.afterAwayClose(AwayPqState.Dac2))
-        assertEquals(lost, AwayText.pqLine(true, AwayPqState.afterAwayClose(AwayPqState.Dac2)))
+        assertEquals(lost, AwayText.pqLine(true, AwayPqState.PinBroken))
         // A signed v1 document from a house below 1.6.0 or of unknown version.
         for (v in listOf("1.5.1", null)) {
             val book = AwayEnrollTest.Book()
