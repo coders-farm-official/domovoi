@@ -92,6 +92,11 @@ public final class ImagesPictureModel {
             do {
                 let body = try await read(path)
                 guard let self, mine == self.epoch else { return }
+                // The same size limit as every other in-app picture.
+                if FriendPicturePreview.verdict(size: Int64(body.count)) == .tooBig {
+                    self.load = .tooBig
+                    return
+                }
                 self.load = body.count >= Self.smallestImage
                     ? .bytes(body)
                     // Bytes that arrived and are too few to be a picture.

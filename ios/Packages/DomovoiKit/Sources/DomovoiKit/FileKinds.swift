@@ -152,6 +152,12 @@ public enum FileKinds {
         case save
     }
 
+    /// Whether a file name ends `.svg` or `.svgz`, in any case.
+    public static func isSVG(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasSuffix(".svg") || lower.hasSuffix(".svgz")
+    }
+
     /// The action for `entry` in `library`.
     ///
     /// **No size argument.** It took a `saveCap` until D47: a file over
@@ -176,6 +182,9 @@ public enum FileKinds {
         // dashboard opens it in a tab; anything else hands over the raw file,
         // and a program is never decoded here at all (Testing 160, FS-1).
         if entry.isReceived {
+            // A friend's .svg or .svgz is SAVED, never previewed: it is a
+            // document a viewer can run (R8F-FRIEND-SVG-1).
+            if isSVG(entry.name) { return .save }
             return entry.kind == "image" && !entry.isReceivedProgram ? .view : .save
         }
         if entry.kind == "image" { return .view }
