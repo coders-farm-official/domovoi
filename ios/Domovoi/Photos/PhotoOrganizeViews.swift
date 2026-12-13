@@ -278,14 +278,17 @@ struct PhotoAddToAlbumSheet: View {
             if !adder.albums.isEmpty {
                 Section {
                     ForEach(adder.albums) { album in
-                        Button {
-                            Task { @MainActor in
-                                if let said = await adder.add(to: album) { onDone(said) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button {
+                                Task { @MainActor in
+                                    if let said = await adder.add(to: album) { onDone(said) }
+                                }
+                            } label: {
+                                Text(verbatim: PhotosOrganizeRules.albumName(album.name, isPrivate: album.isPrivate)).lineLimit(1)
                             }
-                        } label: {
-                            Text(verbatim: PhotosOrganizeRules.albumName(album.name, isPrivate: album.isPrivate)).lineLimit(1)
+                            .disabled(adder.busy)
+                            if let note = PhotosOrganizeRules.addToAlbumNote(album) { PhotoMuted(note) }
                         }
-                        .disabled(adder.busy)
                     }
                 }
             }
@@ -866,6 +869,7 @@ struct PhotoSendSheet: View {
                         if let line = p.whatLeaves { PhotoMuted(line) }
                         ForEach(Array(p.leftOut.enumerated()), id: \.offset) { _, line in PhotoMuted(line) }
                         if let line = p.childrenLine { PhotoMuted(line) }
+                        if let line = p.uncheckedLine { PhotoMuted(line) }
                         if let line = p.repass { PhotoMuted(line) }
                         if let notice = p.notice {
                             Toggle(isOn: $send.noticeTicked) { Text(verbatim: notice).font(.footnote) }

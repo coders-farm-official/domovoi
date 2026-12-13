@@ -30,8 +30,27 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
     /// The Photos library's persistent change token after the last run that
     /// looked at every change (an archived `PHPersistentChangeToken`).
     public var photoChangeToken: Data?
+    /// What the house has confirmed (R8-IOS-BACKUP-A-1): source key → the
+    /// house path, lower-cased → the SHA-256 the house said it has (`have`,
+    /// `linked`, or a finished upload). A file whose path and bytes are here
+    /// is not asked about again. This ledger is one house's and one person's
+    /// (``PhoneBackupFileLedger/name(server:personID:)``), so these are that
+    /// house's. A path is dropped when the house says the file is gone.
+    public var confirmed: [String: [String: String]] = [:]
 
     public init() {}
+
+    enum CodingKeys: String, CodingKey { case version, folders, openUploads, photoChangeToken, confirmed }
+
+    /// A ledger saved before `confirmed` existed reads as one with none.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        folders = try c.decodeIfPresent([String: [String: Entry]].self, forKey: .folders) ?? [:]
+        openUploads = try c.decodeIfPresent([OpenUpload].self, forKey: .openUploads) ?? []
+        photoChangeToken = try c.decodeIfPresent(Data.self, forKey: .photoChangeToken)
+        confirmed = try c.decodeIfPresent([String: [String: String]].self, forKey: .confirmed) ?? [:]
+    }
 
     public struct Entry: Codable, Equatable, Sendable {
         public var path: String
@@ -149,6 +168,20 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
         guard var e = folders[source]?[id] else { return }
         change(&e)
         folders[source]?[id] = e
+    }
+
+    /// The house said it has these bytes at this path.
+    public mutating func confirm(_ source: String, path: String, sha256: String) {
+        confirmed[source, default: [:]][path.lowercased()] = sha256
+    }
+
+    /// The house said the file is gone (or it is being removed): ask again.
+    public mutating func unconfirm(_ source: String, path: String) {
+        confirmed[source]?[path.lowercased()] = nil
+    }
+
+    public func isConfirmed(_ source: String, path: String, sha256: String) -> Bool {
+        confirmed[source]?[path.lowercased()] == sha256
     }
 
     public mutating func opened(_ upload: OpenUpload) {

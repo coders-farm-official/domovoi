@@ -176,6 +176,19 @@ public enum PhoneBackupStrings {
         }
     }
 
+    public static func tooManyFiles(_ limit: Int) -> String {
+        "That was \(limit.formatted()) files, the most one backup asks the house about. Back up again to go on."
+    }
+    public static let badOffset = "The house gave an answer this phone can't use, so this file was left. It's tried again next time."
+    public static let notProved =
+        "Nothing was backed up: the house hasn't proved that it is the one this phone paired with."
+    public static let notPinned =
+        "Nothing was backed up: this phone hasn't pinned the house's key yet. Pin it in Settings → Phones & browsers."
+    public static let notTheSameHouse =
+        "Nothing was backed up: whatever answered isn't the house this phone pinned."
+    public static let houseNotUp =
+        "Nothing was backed up: the house isn't fully up, so its key can't be checked. It tries again next time."
+
     public static let skippedFallback = "The house didn't take this file."
     public static let failedFallback = "The backup didn't finish. It tries again next time."
     public static let unreadable = "This file couldn't be read on the phone."

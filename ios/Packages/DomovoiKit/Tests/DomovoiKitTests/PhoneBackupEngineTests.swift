@@ -39,6 +39,14 @@ actor FakeHouse: PhoneBackupHouse {
     var refuseRemove: PhoneBackupRefusal?
     var checkOverride: (@Sendable (PhoneBackupFile) -> PhoneBackupCheckResult?)?
     var startAt: [String: Int64] = [:]
+    /// What `begin` says was `received` for a path, whatever it holds (a bad
+    /// house's), and what every `put` says it has.
+    var begunReceived: [String: Int64] = [:]
+    var putSays: Int64?
+    /// Why this house hasn't proved its pinned key (nil: it has).
+    var unproved: String?
+
+    func unprovedLine() async -> String? { unproved }
 
     func configure(_ body: @Sendable (isolated FakeHouse) -> Void) { body(self) }
 
@@ -79,6 +87,10 @@ actor FakeHouse: PhoneBackupHouse {
         }
         nextID += 1
         let id = "u\(nextID)"
+        if let said = begunReceived[file.path] {
+            uploads[id] = Upload(file: file, bytes: Data())
+            return PhoneBackupUploadAnswer(uploadId: id, received: said, size: file.size)
+        }
         let start = startAt[file.path] ?? 0
         let data = Data(repeating: 0, count: Int(start))
         uploads[id] = Upload(file: file, bytes: data)
@@ -93,6 +105,7 @@ actor FakeHouse: PhoneBackupHouse {
     func put(uploadID: String, offset: Int64, bytes: Data) async throws -> PhoneBackupChunkAnswer {
         puts.append((offset, bytes.count))
         if !refusePuts.isEmpty { throw refusePuts.removeFirst() }
+        if let said = putSays { return PhoneBackupChunkAnswer(received: said, size: 0) }
         if putDelayNs > 0 { try await Task.sleep(nanoseconds: putDelayNs) }
         guard var u = uploads[uploadID] else { throw PhoneBackupRefusal(status: 404, code: "no_upload") }
         guard offset == Int64(u.bytes.count) else {

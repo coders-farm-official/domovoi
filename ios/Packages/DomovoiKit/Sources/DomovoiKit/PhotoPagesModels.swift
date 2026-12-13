@@ -633,9 +633,17 @@ public final class PhotoDetailsModel {
         }
     }
 
+    /// Too big (or of unknown size) to open in memory: the button says Save.
+    public var fullSizeTooBig: Bool { PhotosRules.fullSizeTooBig(details?.sizeBytes) }
+
     /// The original picture's bytes, for "open full size": fetched through
     /// the app, never handed to another app as an address.
+    ///
+    /// Nothing is fetched for a picture over ``PhotosRules/maxFullSizeBytes``
+    /// or of a size the house didn't say (R8-IOS-BACKUP-B-4): those are saved
+    /// to a file instead, never loaded into memory.
     public func fullSize() async -> Data? {
+        guard !fullSizeTooBig else { return nil }
         let path = FilePath.imageRaw(libraryID: item.libraryID, rel: item.path)
         return try? await client.raw(method: "GET", path: path, trackPairing: false)
     }
