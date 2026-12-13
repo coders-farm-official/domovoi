@@ -389,15 +389,8 @@ internal fun AwayHomeHost(atHome: Boolean) {
     LaunchedEffect(clean, atHome, clean in recheck) {
         if (!atHome || clean !in recheck || clean.isBlank()) return@LaunchedEffect
         val st = AwayEnroll.status(app.awayHttp()) ?: return@LaunchedEffect
-        app.prefs.setAwayRecheck(clean, false)
-        app.prefs.setAwayNote(clean, st.line)
-        if (!st.enrolled && st.house == "on") {
-            // Its keys are no use any more (the household token changed, or
-            // the house removed it): wipe them and offer setting up again.
-            app.prefs.forgetAway(clean)
-            app.prefs.setAwayNote(clean, AwayText.SET_UP_AGAIN)
-            again = clean
-        }
+        // Unsigned: never a reason to wipe keys or the pin (R8-ANDROID-FIXES-3).
+        AwayEnroll.applyRecheck(app.prefs, clean, st, app.prefs.holdsAway(clean))
     }
     val asking = (offer?.let { com.domovoi.app.data.ServerCredentials.normalize(it) } ?: again)?.takeIf { it == clean }
     val hasKey = remember(clean, keysTick) { app.prefs.holdsDeviceKey(clean) }

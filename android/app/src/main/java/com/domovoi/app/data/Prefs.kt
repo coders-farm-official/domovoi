@@ -95,7 +95,7 @@ class Prefs(
     ) { Log.w(TAG, it.replace("token", "ring key")) },
 ) : IdentityGate.PinStore, DeveloperOptions.Store, TokenHealth.RejectedBook, ClaimBook,
     com.domovoi.app.calendarshare.CalendarKeys, com.domovoi.app.net.GrantShelf, DeviceKeyBook,
-    com.domovoi.app.away.AwayKeyBook, com.domovoi.app.net.ClaimWaitingBook, com.domovoi.app.net.AdminPhoneMarks {
+    com.domovoi.app.away.AwayKeyBook, com.domovoi.app.away.AwayRecheckBook, com.domovoi.app.net.ClaimWaitingBook, com.domovoi.app.net.AdminPhoneMarks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Who hears that a server was forgotten ([onServerForgotten]). */
@@ -278,6 +278,15 @@ class Prefs(
     val awayPins: StateFlow<Map<String, String>> = _awayPins
     private val awayPinStore = AwayPinStore(context.dataStore, kAwayPins, _awayPins)
 
+    /** Every other away write (state, notes, re-check, offered, the keys'
+     *  file) goes through one ordered queue, as the pin does
+     *  (R8-ANDROID-FIXES-5): the last one issued is what ends on disk. */
+    private val awayWrites = AwayWriteQueue()
+    private val awayVaultLock = Any()
+
+    /** Write the away keys as they are now (never a copy from an earlier moment). */
+    private fun writeAwayVault(): Boolean = synchronized(awayVaultLock) { awayVault.write(awayRecords) }
+
     /** How away chat last reached each house ("dac2", "dac1", "broken"): for
      *  the Settings line only. Not a secret. */
     private val _awayPqStates = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -294,7 +303,7 @@ class Prefs(
         val next = ServerCredentials.withOwner(_awayPqStates.value, clean, raw)
         if (next == _awayPqStates.value) return
         _awayPqStates.value = next
-        scope.launch { context.dataStore.edit { it[kAwayPqStates] = ServerCredentials.encodeOwners(next) } }
+        awayWrites.submit { context.dataStore.edit { it[kAwayPqStates] = ServerCredentials.encodeOwners(_awayPqStates.value) } }
     }
 
     private val _awayOffered = MutableStateFlow<Set<String>>(emptySet())
@@ -1411,7 +1420,7 @@ class Prefs(
         // Set up again, or turned off here: what was said before is over.
         setAwayRecheck(clean, false)
         setAwayNote(clean, null)
-        return awayVault.write(next)
+        return writeAwayVault()
     }
 
     /** The house's away link as last heard for [server] ([state]: `ready`,
@@ -1425,12 +1434,12 @@ class Prefs(
         val next = ServerCredentials.withToken(awayRecords, clean, com.domovoi.app.away.AwayKeys.encode(e.copy(state = state)))
         awayRecords = next
         _awayChanged.value += 1
-        scope.launch { awayVault.write(next) }
+        awayWrites.submit { writeAwayVault() }
     }
 
     /** Wipe away chat's keys for [url] (and stop its link). */
     @Synchronized
-    fun forgetAway(url: String) {
+    override fun forgetAway(url: String) {
         val clean = ServerCredentials.normalize(url)
         // Even with nothing kept yet: an enrolment in flight is not kept.
         awayWipes++
@@ -1446,8 +1455,7 @@ class Prefs(
             awayRecords = awayRecords - clean
             _awayChanged.value += 1
             com.domovoi.app.away.AwayLinks.stopAll()
-            val snapshot = awayRecords
-            scope.launch { awayVault.write(snapshot) }
+            awayWrites.submit { writeAwayVault() }
             awayKeysGone(gone)
         }
         setAwayRecheck(clean, false)
@@ -1473,32 +1481,35 @@ class Prefs(
         }
     }
 
-    fun setAwayRecheck(server: String, on: Boolean) {
+    @Synchronized
+    override fun setAwayRecheck(server: String, on: Boolean) {
         val next = if (on) ServerCredentials.withTrusted(_awayRecheck.value, server)
         else ServerCredentials.withoutTrusted(_awayRecheck.value, server)
         if (next == _awayRecheck.value) return
         _awayRecheck.value = next
-        scope.launch { context.dataStore.edit { it[kAwayRecheck] = ServerCredentials.encodeTrusted(next) } }
+        awayWrites.submit { context.dataStore.edit { it[kAwayRecheck] = ServerCredentials.encodeTrusted(_awayRecheck.value) } }
     }
 
     /** The away line kept for [server] (a status re-check's answer). */
     fun awayNoteFor(server: String): String? = _awayNotes.value[ServerCredentials.normalize(server)]
 
-    fun setAwayNote(server: String, line: String?) {
+    @Synchronized
+    override fun setAwayNote(server: String, line: String?) {
         val next = ServerCredentials.withOwner(_awayNotes.value, server, line)
         if (next == _awayNotes.value) return
         _awayNotes.value = next
-        scope.launch { context.dataStore.edit { it[kAwayNotes] = ServerCredentials.encodeOwners(next) } }
+        awayWrites.submit { context.dataStore.edit { it[kAwayNotes] = ServerCredentials.encodeOwners(_awayNotes.value) } }
     }
 
     fun awayOfferedFor(server: String): Boolean = ServerCredentials.isTrusted(_awayOffered.value, server)
 
+    @Synchronized
     fun setAwayOffered(server: String, offered: Boolean) {
         val next = if (offered) ServerCredentials.withTrusted(_awayOffered.value, server)
         else ServerCredentials.withoutTrusted(_awayOffered.value, server)
         if (next == _awayOffered.value) return
         _awayOffered.value = next
-        scope.launch { context.dataStore.edit { it[kAwayOffered] = ServerCredentials.encodeTrusted(next) } }
+        awayWrites.submit { context.dataStore.edit { it[kAwayOffered] = ServerCredentials.encodeTrusted(_awayOffered.value) } }
     }
 
     // ── "Listening as" ────────────────────────────────────────────────

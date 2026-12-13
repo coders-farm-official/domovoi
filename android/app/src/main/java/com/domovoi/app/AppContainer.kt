@@ -752,7 +752,6 @@ class AppContainer(context: Context) {
             onConnected = { server, hybrid ->
                 prefs.setAwayPqState(server, com.domovoi.app.away.AwayPqState.afterConnection(prefs.awayPqStateFor(server), hybrid))
             },
-            onPinBroken = { server -> prefs.setAwayPqState(server, com.domovoi.app.away.AwayPqState.afterAwayClose(prefs.awayPqStateFor(server))) },
         )
     }
 
