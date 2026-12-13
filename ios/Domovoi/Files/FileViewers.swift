@@ -179,6 +179,18 @@ struct FileImageSheet: View {
                 // to something the server was happy to send.
                 notAPicture
             }
+        case .tooBig:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(FriendPictureStrings.tooBig)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                if files.offersSave(entry) {
+                    HomeLink(FileStrings.verbSave) {
+                        files.doneViewing()
+                        files.saveToDevice(entry)
+                    }
+                }
+            }
         case .failed(let why):
             VStack(alignment: .leading, spacing: 8) {
                 Text(why)

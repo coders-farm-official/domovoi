@@ -452,6 +452,55 @@ final class PhotosOrganizeTests: XCTestCase {
         XCTAssertEqual(.failed(FriendPictureStrings.cantShow), reader.load)
     }
 
+    // MARK: - R8F IOS-FIXES-1: no "open full size" without a catalogue id
+
+    func testAnUncataloguedPictureNeverOffersOpenFullSizeAndSaysWhy() async {
+        let house = House()
+        house.on("GET /api/media/items/details", #"{"detail":"not catalogued yet"}"#, status: 404)
+        house.on("GET /api/images/raw", String(repeating: "x", count: 200))
+        let item = PhotoItem(key: "flib/a.jpg", id: nil, libraryID: "lib", path: "a.jpg", name: "a.jpg", video: false)
+        let details = PhotoDetailsModel(item: item, in: container(house))
+        details.start()
+        defer { details.stop() }
+        await settle("the answer") { details.notCatalogued }
+        XCTAssertFalse(details.canOpenFullSize)
+        XCTAssertEqual(details.cantOpenFullSizeLine,
+                       "Domovoi hasn’t looked at this picture yet, so it can’t be opened here.")
+        let bytes = await details.fullSize()
+        XCTAssertNil(bytes)
+        XCTAssertTrue(house.lines("GET /api/images/raw").isEmpty, "nothing is fetched")
+    }
+
+    func testAFolderPictureWithNoDetailsYetOffersNothing() {
+        let house = House()
+        let item = PhotoItem(key: "flib/a.jpg", id: nil, libraryID: "lib", path: "a.jpg", name: "a.jpg", video: false)
+        let details = PhotoDetailsModel(item: item, in: container(house))
+        XCTAssertFalse(details.canOpenFullSize, "not catalogued is no longer a yes")
+    }
+
+    func testAFriendsFolderPictureCarriesTheMarkAndNeverOpens() async {
+        let entry = try! JSONDecoder().decode(
+            FolderEntry.self,
+            from: Data(#"{"name":"a.jpg","rel":"From Smiths/a.jpg","kind":"image","from_friend":"The Smiths"}"#.utf8))
+        XCTAssertEqual(entry.fromFriend, "The Smiths")
+        let item = entry.item(libraryID: "lib")
+        XCTAssertEqual(item.friendMark, "From The Smiths", "the same words as a Files row")
+        XCTAssertEqual(item.friendMark, FileEntry(name: "a.jpg", rel: "x", fromFriend: "The Smiths").receivedFrom)
+        let own = try! JSONDecoder().decode(FolderEntry.self, from: Data(#"{"name":"b.jpg","rel":"b.jpg","kind":"image"}"#.utf8))
+        XCTAssertNil(own.item(libraryID: "lib").friendMark)
+        // Even a catalogued, answered-"not received" copy never opens when the listing marked it.
+        let house = House()
+        house.on("GET /api/media/items/details", #"{"id":21,"kind":"image","size_bytes":200,"understanding":{"on":false},"albums":[]}"#)
+        house.on("GET /api/photos/items/21/albums", #"{"albums":[],"received":null}"#)
+        let details = PhotoDetailsModel(item: item, in: container(house))
+        details.start()
+        defer { details.stop() }
+        await settle("the details") { details.details != nil }
+        await details.loadSharing()
+        XCTAssertFalse(details.canOpenFullSize)
+        XCTAssertNotNil(details.cantOpenFullSizeLine)
+    }
+
     func testAVideoRefusedWith422SaysTheHousesWords() async {
         let house = House()
         house.on("GET /api/media/items/9/details",

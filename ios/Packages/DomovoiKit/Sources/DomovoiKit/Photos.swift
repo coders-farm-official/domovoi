@@ -207,17 +207,22 @@ public struct FolderEntry: Equatable, Sendable, PagedRow {
     public var name = "", rel = ""
     public var isDir = false
     public var kind = "other"
+    /// The friend house that sent it (`from_friend`), or nil.
+    public var fromFriend: String?
 
-    public init(name: String = "", rel: String = "", isDir: Bool = false, kind: String = "other") {
-        self.name = name; self.rel = rel; self.isDir = isDir; self.kind = kind
+    public init(name: String = "", rel: String = "", isDir: Bool = false, kind: String = "other", fromFriend: String? = nil) {
+        self.name = name; self.rel = rel; self.isDir = isDir; self.kind = kind; self.fromFriend = fromFriend
     }
 
-    enum CodingKeys: String, CodingKey { case name, rel, kind, isDir = "is_dir" }
+    enum CodingKeys: String, CodingKey { case name, rel, kind, isDir = "is_dir", fromFriend = "from_friend" }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = c.str(.name); rel = c.str(.rel); isDir = c.flag(.isDir)
         kind = c.opt(String.self, .kind) ?? "other"
+        // A friend's name that is not text reads as no mark, like FileEntry.
+        let friend = (try? c.decodeIfPresent(String.self, forKey: .fromFriend)) ?? nil
+        fromFriend = (friend?.isEmpty == false) ? friend : nil
     }
 
     /// Whether Folders lists this entry: a folder or a photo. Photos only:
@@ -229,7 +234,7 @@ public struct FolderEntry: Equatable, Sendable, PagedRow {
         PhotoItem(
             key: "f\(libraryID)/\(rel)", id: nil, libraryID: libraryID, path: rel,
             name: name.trimmingCharacters(in: .whitespaces).isEmpty ? PhotosRules.fileName(rel) : name,
-            video: kind == "video"
+            video: kind == "video", fromFriend: fromFriend
         )
     }
 }
@@ -548,12 +553,20 @@ public struct PhotoItem: Equatable, Sendable {
     /// Where a video opens: the moment the search matched, or a person's
     /// first appearance.
     public var atS: Double?
+    /// The friend house that sent this file (a Folders row's `from_friend`),
+    /// or nil. The mark a received picture carries on its tile and details.
+    public var fromFriend: String?
+
+    /// "From The Smiths", or nil for a picture that is this house's own.
+    public var friendMark: String? { fromFriend.map(FileStrings.fromFriend) }
 
     public init(
         key: String, id: Int64?, libraryID: String, path: String, name: String, video: Bool,
         takenAt: String? = nil, dateFrom: String? = nil, mightShow: String? = nil, tags: [String] = [],
-        text: String? = nil, analysed: Bool = true, state: String? = nil, atS: Double? = nil
+        text: String? = nil, analysed: Bool = true, state: String? = nil, atS: Double? = nil,
+        fromFriend: String? = nil
     ) {
+        self.fromFriend = fromFriend
         self.key = key; self.id = id; self.libraryID = libraryID; self.path = path; self.name = name
         self.video = video; self.takenAt = takenAt; self.dateFrom = dateFrom; self.mightShow = mightShow
         self.tags = tags; self.text = text; self.analysed = analysed; self.state = state; self.atS = atS

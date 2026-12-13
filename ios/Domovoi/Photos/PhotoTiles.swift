@@ -144,7 +144,7 @@ struct PhotoTileView: View {
         .contextMenu {
             Button { onInfo(item) } label: { Label("info", systemImage: "info.circle") }
         }
-        .accessibilityLabel(Text(verbatim: "\(verb) \(item.name)"))
+        .accessibilityLabel(Text(verbatim: "\(verb) \(item.name)" + (item.friendMark.map { ", \($0)" } ?? "")))
         .accessibilityAddTraits(selecting && selected ? .isSelected : [])
         .accessibilityAction(named: Text("info")) { onInfo(item) }
     }
@@ -160,7 +160,18 @@ struct PhotoTileView: View {
     }
 
     @ViewBuilder private var badge: some View {
-        if item.video {
+        if let mark = item.friendMark {
+            // The friend mark, the same words as a Files row ("From ...").
+            Image(systemName: "person.2.fill")
+                .font(.caption2)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                .padding(4)
+                .accessibilityLabel(Text(verbatim: mark))
+                .accessibilityIdentifier("photos.received.mark")
+        } else if item.video {
             HStack(spacing: 2) {
                 Image(systemName: "play.fill").font(.caption2)
                 if let at = item.atS { Text(verbatim: fmtDur(at)).font(.caption2) }
