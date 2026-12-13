@@ -310,7 +310,6 @@ public final class AwayChatController {
                     return
                 }
                 if error as? AwayClosed == .silent || error as? AwayClosed == .dac2Unanswered { keys.markRecheck(server) }
-                if error as? AwayClosed == .dac2Unanswered { keys.markPinBroken(server: server); self.pqTick += 1 }
                 self.phase = .failed(awayFailureLine(error))
             }
         }
@@ -342,7 +341,6 @@ public final class AwayChatController {
         // Only the live session's far-side close breaks the pin: one from a
         // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
-        if why == .dac2Unanswered { keys.markPinBroken(server: server); pqTick += 1 }
         hybridLink = false
         switch why {
         case .bye("revoked"), .bye("away_off"), .bye("shutting_down"), .silent, .dac2Unanswered:

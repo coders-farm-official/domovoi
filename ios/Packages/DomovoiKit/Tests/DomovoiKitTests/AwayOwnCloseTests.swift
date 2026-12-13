@@ -165,8 +165,10 @@ final class AwayOwnCloseTests: XCTestCase {
         c.activeChanged(false)
     }
 
-    /// The house itself closes before message 2: that still breaks a pin.
-    func testTheHouseClosingBeforeMessage2StillBreaksThePin() async throws {
+    /// The house itself closes before message 2 (a restart or an update looks
+    /// the same): "can't reach your house", the pin kept, and never DAC1
+    /// (R8F-IOS-FIXES-6).
+    func testTheHouseClosingBeforeMessage2IsUnreachableAndKeepsThePin() async throws {
         try requireMlKem()
         let keys = await pinnedKeys()
         let transport = HangingTransport()
@@ -177,9 +179,11 @@ final class AwayOwnCloseTests: XCTestCase {
         XCTAssertTrue(dialled)
         try await Task.sleep(for: .milliseconds(100))
         await transport.hangUp()
-        let broken = await awayEventually { keys.pqLink(for: home).broken }
-        XCTAssertTrue(broken, "a close from the far side marks the pin broken")
-        XCTAssertEqual(c.phase, .failed(AwayStrings.futureProofLost))
+        let failed = await awayEventually { c.phase == .failed(AwayStrings.unreachable) }
+        XCTAssertTrue(failed, "\(c.phase)")
+        XCTAssertFalse(keys.pqLink(for: home).broken, "a close before the house answers does not break the pin")
+        XCTAssertNotEqual(c.phase, .failed(AwayStrings.futureProofLost))
+        XCTAssertTrue(keys.needsRecheck(home), "the house is asked next time at home")
         XCTAssertEqual(transport.opens, 1, "and never says DAC1")
         c.activeChanged(false)
     }

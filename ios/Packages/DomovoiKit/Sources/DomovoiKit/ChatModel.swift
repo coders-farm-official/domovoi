@@ -1622,6 +1622,8 @@ extension ChatModel {
 
     /// Hold sends for `seconds` (the house's `retry_after`).
     private func holdAwaySends(seconds: Int) {
+        // Clamped again here: the product below traps on a huge Int.
+        let seconds = min(max(seconds, 0), HouseSeconds.ceiling)
         awayWaiting = true
         awayHold?.cancel()
         let wait = self.wait

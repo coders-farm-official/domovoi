@@ -251,25 +251,31 @@ public final class AwayKeyStore: @unchecked Sendable {
     }
 
     /// Keep it (replacing any other). False when the Keychain didn't take it.
+    ///
+    /// The keys are written FIRST, then the pin is swapped (R8F-IOS-KEEP-1):
+    /// a write that fails leaves the old keys, their pin and their flags as
+    /// they were, never a phone with keys and no pin.
     @discardableResult
     public func keep(_ enrolment: AwayEnrolment) -> Bool {
         guard let data = try? JSONEncoder().encode(enrolment) else { return false }
-        let ok: Bool
         lock.lock()
         do {
-            // Enrolling again at home starts over: no pin carries across.
-            _ = try? items.remove(account: Self.pinAccount)
             try items.set(data, account: Self.account)
-            cached = .some(enrolment)
-            ok = true
         } catch {
+            // Unknown what the Keychain holds now: read it again next time.
             cached = nil
-            ok = false
+            lock.unlock()
+            return false
         }
+        cached = .some(enrolment)
+        // Enrolling again at home starts over: no pin carries across. (A
+        // pin is also bound to the enrolment it was seen for, so one that
+        // outlives a failed remove is never read for the new keys.)
+        _ = try? items.remove(account: Self.pinAccount)
         lock.unlock()
         setFlags(Flags())
         changed?()
-        return ok
+        return true
     }
 
     /// Moves on every wipe, and on every signal that would have wiped keys
