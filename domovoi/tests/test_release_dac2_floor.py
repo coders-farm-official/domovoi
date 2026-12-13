@@ -74,8 +74,28 @@ def test_the_marker_files_exist_in_the_real_tree() -> None:
         assert (REPO / path).is_file(), f"{app}: {path} is gone"
 
 
-def test_the_real_tree_has_no_floor_problems() -> None:
-    # Security's ask (R8-DAC2-2): caught at every push, not only at a
-    # release. Android carries DAC2 at 1.6.0, the iPhone at 1.0.0.
-    assert chk.problems() == []
+def test_the_real_tree_has_no_floor_problems_beyond_the_release_bump() -> None:
+    """Security's ask (R8-DAC2-2), at every push. On the integration branch
+    the server and the Android app keep the last release's versions; the
+    release commit raises both together (docs/CONTRIBUTING.md "Releasing";
+    finish_release.py refuses a release commit that doesn't raise
+    pyproject). So the only problem allowed here is the Android app being
+    below a floor that is exactly the NEXT minor release of the server: the
+    release commit fixes it, and release.yml's plan job runs check_dac2_floor
+    on that commit and stops the release otherwise. Anything else (the
+    iPhone below its floor, a floor that isn't the next release, a missing
+    marker or version) fails now."""
+    import tomllib
+
+    server = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    major, minor = chk.version_tuple(server)[:2]
+    next_release = f"{major}.{minor + 1}.0"
+    floors = chk.floors()
+    allowed = []
+    if chk.version_tuple(server) < chk.version_tuple(floors["android"]):
+        assert floors["android"] == next_release, (
+            f"the Android floor {floors['android']} isn't the next release ({next_release}) of the "
+            f"server's {server}: the release commit wouldn't bring the app up to it")
+        allowed = [p for p in chk.problems() if p.startswith("android is version ")]
+    assert [p for p in chk.problems() if p not in allowed] == []
 

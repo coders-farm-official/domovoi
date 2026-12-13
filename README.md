@@ -223,7 +223,7 @@ changed when is in the [release notes](docs/RELEASE_NOTES.md).
   machines; real computers are next
   ([old computers](docs/SPARE_DEVICE_SATELLITES.md#old-computers-usb-stick)).
 
-**This release: Domovoi v1.6.0**
+**This release: Domovoi v1.5.1**
 
 Version 1.5.1 follows [v1.5.0](https://github.com/coders-farm-official/domovoi/releases/tag/v1.5.0).
 It is a fix release for the server and Windows: the server, a Windows
