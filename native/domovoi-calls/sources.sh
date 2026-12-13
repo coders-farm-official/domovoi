@@ -36,6 +36,29 @@ dc_die() {
   exit 1
 }
 
+# dc_source_line HERE [strict]: the BUILD-INFO line naming the source this
+# build came from: the repository commit and the git tree hashes of src/ and
+# include/, the only Domovoi files compiled in (R8-SUPPLY-2). Anyone can
+# check out that commit, run the build, and compare the SHA-256s. strict
+# (--install): src/ or include/ with changes not in that commit stops the
+# build, since the line would name source it wasn't built from.
+dc_source_line() {
+  local here=$1 strict=${2:-} root commit src inc dirty=""
+  if ! root=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null); then
+    [ "$strict" = strict ] && dc_die "--install needs a git checkout, to record the source commit in BUILD-INFO.txt"
+    echo "source: domovoi-calls $DC_VERSION, not built from a git checkout"
+    return
+  fi
+  commit=$(git -C "$root" rev-parse HEAD)
+  src=$(git -C "$root" rev-parse HEAD:native/domovoi-calls/src)
+  inc=$(git -C "$root" rev-parse HEAD:native/domovoi-calls/include)
+  if [ -n "$(git -C "$root" status --porcelain -- native/domovoi-calls/src native/domovoi-calls/include)" ]; then
+    [ "$strict" = strict ] && dc_die "native/domovoi-calls/src or include has changes not in commit $commit: commit them first, so BUILD-INFO.txt names the source"
+    dirty=", with local changes not in that commit"
+  fi
+  echo "source: domovoi-calls at commit $commit (native/domovoi-calls/src tree $src, include tree $inc$dirty)"
+}
+
 # dc_sources HERE: sets DC_SRC_<name> for each pin, checked.
 dc_sources() {
   local here=$1 spec name url commit desc dir var head
