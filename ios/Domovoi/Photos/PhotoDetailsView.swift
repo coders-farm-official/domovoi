@@ -97,7 +97,15 @@ struct PhotoDetailsView: View {
                 .buttonStyle(BrandFillButtonStyle())
                 .frame(minHeight: 44)
         } else {
-            Button { openFullSize() } label: { Label("open full size", systemImage: "arrow.up.left.and.arrow.down.right") }
+            // Over the in-memory limit (or of no known size) it is saved to a
+            // file, never loaded into memory (R8-IOS-BACKUP-B-4).
+            Button { if details?.fullSizeTooBig == true { share() } else { openFullSize() } } label: {
+                if details?.fullSizeTooBig == true {
+                    Label("save full size", systemImage: "square.and.arrow.down")
+                } else {
+                    Label("open full size", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+            }
                 .buttonStyle(InkOutlineButtonStyle())
                 .frame(minHeight: 44)
                 .disabled(fullSizeLoading)

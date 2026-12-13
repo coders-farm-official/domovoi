@@ -12,6 +12,14 @@ public protocol PhoneBackupHouse: Sendable {
     func finish(uploadID: String) async throws -> PhoneBackupFinishAnswer
     func cancel(uploadID: String) async throws
     func remove(folderID: Int, path: String, sha256: String) async throws -> PhoneBackupRemoveAnswer
+    /// Nil when this house proved its pinned key; otherwise the plain line
+    /// for why nothing is backed up to it (R8-IOS-BACKUP-A-4).
+    func unprovedLine() async -> String?
+}
+
+public extension PhoneBackupHouse {
+    /// A house with no identity to check (an in-memory one in tests).
+    func unprovedLine() async -> String? { nil }
 }
 
 /// The routes over the app's client: the household token and this phone's
@@ -24,10 +32,21 @@ public protocol PhoneBackupHouse: Sendable {
 public struct PhoneBackupClientHouse: PhoneBackupHouse {
     let client: DomovoiClient
     let server: String
+    let identity: IdentityGate
 
-    public init(client: DomovoiClient, server: String) {
+    public init(client: DomovoiClient, server: String, identity: IdentityGate) {
         self.client = client
         self.server = server
+        self.identity = identity
+    }
+
+    /// Backup goes only to a house that proved the key this phone pinned:
+    /// the app's identity gate says (the same proof the token waits for),
+    /// and an unpinned ("unverified") house is not one.
+    public func unprovedLine() async -> String? {
+        guard let base = TokenScope.baseOf(server) else { return PhoneBackupStrings.notProved }
+        let verdict = try? await identity.verdict(for: base)
+        return PhoneBackupRules.unprovedLine(verdict)
     }
 
     static let base = "/api/phone-backup"
