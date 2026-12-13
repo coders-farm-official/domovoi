@@ -30,7 +30,24 @@ internal object FriendPicture {
     const val TOO_BIG =
         "This picture is too big to preview here. You can save it to look at in another app."
 
+    const val SVG_SAVED_ONLY =
+        "A friend's drawing (.svg) can hold scripts, so it is saved and never opened or previewed here."
+
+    const val NOT_LOOKED_AT =
+        "Domovoi hasn't looked at this picture yet, so it can't be opened here."
+
     enum class Verdict { Fetch, TooBig }
+
+    /**
+     * A file whose NAME says it is an SVG (.svg or .svgz, any case, trailing
+     * blanks ignored). An SVG is a document that can carry script and links,
+     * so a friend's is saved and never previewed or handed to a viewer. The
+     * name is all a friend's file has: its kind and MIME are theirs to choose.
+     */
+    fun isSvg(name: String): Boolean {
+        val n = name.trim().lowercase()
+        return n.endsWith(".svg") || n.endsWith(".svgz")
+    }
 
     /**
      * Strict: only a listed size from 0 to [MAX_BYTES] is fetched. Over the
@@ -48,6 +65,13 @@ internal object FriendPicture {
     enum class Plan { Plain, Capped, SaveOnly }
 
     /**
+     * [plan] with the file's name: a received (or not yet known) SVG is
+     * [Plan.SaveOnly] whatever its size; the person's own are not held back.
+     */
+    fun plan(received: Boolean?, size: Long?, name: String): Plan =
+        if (received != false && isSvg(name)) Plan.SaveOnly else plan(received, size)
+
+    /**
      * [received]: from a friend house (true), not (false), or not known yet
      * or not readable (null). Unknown is treated as a friend's: the cap is
      * the safe side. [size] is the listing's.
@@ -56,6 +80,19 @@ internal object FriendPicture {
         received == false -> Plan.Plain
         verdict(size) == Verdict.TooBig -> Plan.SaveOnly
         else -> Plan.Capped
+    }
+
+    /**
+     * The one line that says why a picture is Save only, or null while that
+     * isn't known yet. [notCatalogued]: the house has no record of it (so its
+     * owner can't be told, and open and share stay out); [loaded]: its
+     * details have arrived.
+     */
+    fun saveOnlyLine(name: String, notCatalogued: Boolean, loaded: Boolean): String? = when {
+        isSvg(name) -> SVG_SAVED_ONLY
+        notCatalogued -> NOT_LOOKED_AT
+        loaded -> TOO_BIG
+        else -> null
     }
 
     /** Thrown when the bytes pass [MAX_BYTES] while they stream. */

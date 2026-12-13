@@ -120,6 +120,8 @@ internal fun primaryVerb(
     received: Boolean = false,
 ): String {
     if (isDir) return "Open"
+    // A friend's SVG is saved, never opened (FriendPicture.isSvg).
+    if (received && com.domovoi.app.net.FriendPicture.isSvg(name)) return "Download"
     if (docEditor && !received) return "Edit"
     val how = openWith(name, kind)
     return when {

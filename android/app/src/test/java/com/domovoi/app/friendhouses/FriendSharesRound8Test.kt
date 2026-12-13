@@ -16,13 +16,13 @@ class FriendSharesRound8Test {
         val tip = FhShareWords.FILE_RECEIVED_TIP
         assertFalse(tip.contains("doesn’t open it or read it"))
         assertTrue(tip.contains("stores it in its folders"))
-        assertTrue(tip.contains("search"))
-        assertTrue(tip.contains("face checks"))
+        assertFalse(tip.contains("search"))
+        assertFalse(tip.contains("face"))
     }
 
     @Test fun decliningDoesNotSayNothingIsKept() {
-        assertFalse(FhShareWords.DECLINE_BODY.contains("Nothing is kept"))
-        assertTrue(FhShareWords.DECLINE_BODY.contains("keeps a note"))
+        assertFalse(FhShareWords.DECLINE_BODY.contains("None of it is saved"))
+        assertTrue(FhShareWords.DECLINE_BODY.startsWith("No photos or files are kept. The list of what was offered stays here."))
     }
 
     @Test fun anAdminApprovesNotAnAdultChecks() {

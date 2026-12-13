@@ -381,7 +381,7 @@ object FhShareWords {
     const val ADMIN_ANSWERS = "An admin answers this the first time."
     const val MORE = "Show older"
     const val DECLINE_TITLE = "Decline this share?"
-    const val DECLINE_BODY = "None of it is saved, and they are told you said no. The house keeps a note that you declined."
+    const val DECLINE_BODY = "No photos or files are kept. The list of what was offered stays here. They are told you said no."
     const val CANCEL_TITLE = "Cancel this share?"
     const val CANCEL_BODY = "Nothing more moves. What already arrived stays."
     const val KEEP = "keep it"
@@ -392,8 +392,7 @@ object FhShareWords {
     const val PHOTO_OWN_COPY_DONE = "Your own copy is in your Pictures."
     const val FILE_OWN_COPY = "Make my own copy. It becomes yours, so you can send it like your own files."
     const val FILE_OWN_COPY_DONE = "Your own copy is beside it."
-    const val FILE_RECEIVED_TIP = "It came from a friend house. The house stores it in its folders, where everyone at home can see it, " +
-        "and where its features (search, and face checks when they are on) can use it."
+    const val FILE_RECEIVED_TIP = "It came from a friend house. The house stores it in its folders, where everyone at home can see it."
     /** A received file the house flags as a program, before it opens. */
     const val OPEN_ANYWAY_TITLE = "Open it anyway?"
     const val OPEN_ANYWAY = "Open anyway"
