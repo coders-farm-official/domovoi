@@ -1936,6 +1936,8 @@ public final class ShellModel {
         if let loaded {
             loadedCapabilities = loaded
             capabilitiesFor = asked
+            // A home check that ran before the version was known is decided now.
+            if loaded.serverVersion != nil { Task { await away.serverVersionArrived() } }
         }
         _ = navigation.capabilitiesChanged(visibility)
         // A station queued on the phone needs our radio plugin; a manifest
