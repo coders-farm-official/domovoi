@@ -217,10 +217,14 @@ class AddressStatement:
         return cls(house, session, onion, issued_at, signature)
 
     def supersedes(self, other: AddressStatement | None) -> bool:
-        """Whether a friend holding ``other`` should take this one instead."""
+        """Whether a friend holding ``other`` should take this one instead:
+        newer, or of the same issue time naming another address (a house signs
+        its hidden addresses' statements together; presence.saw)."""
         if other is None:
             return True
-        return self.house_key == other.house_key and self.issued_at > other.issued_at
+        return self.house_key == other.house_key and (
+            self.issued_at > other.issued_at
+            or (self.issued_at == other.issued_at and self.onion_key != other.onion_key))
 
 
 # ─── the key file ─────────────────────────────────────────────────────────

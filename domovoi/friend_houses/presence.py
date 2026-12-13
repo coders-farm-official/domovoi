@@ -72,6 +72,16 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
     parsed = statement if isinstance(statement, fid.AddressStatement) else (
         fid.AddressStatement.parse(statement) if statement else None)
     moved = False
+
+    def newer(kept_at: Any, kept_onion: Any) -> bool:
+        # A house signs one statement per hidden address in one go, so the
+        # statements of its addresses share an issue time: one that names
+        # ANOTHER address at the same time is the house moving this friend
+        # (it only ever hands a friend the address it wants it on, inside a
+        # session authenticated as that house). Testing, cycle 160 item 9d.
+        return parsed.issued_at > int(kept_at) or (
+            parsed.issued_at == int(kept_at) and parsed.onion_key != bytes(kept_onion))
+
     async with _db() as s:
         row = (await s.execute(text(
             "SELECT id, statement_at, onion_key, session_key FROM friend_houses_friends "
@@ -84,7 +94,7 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             from domovoi.friend_houses import shard_move
 
             finished = await shard_move.finish(s, house_key, socket_shard)
-        if parsed is not None and parsed.house_key == house_key and parsed.issued_at > int(row[1]):
+        if parsed is not None and parsed.house_key == house_key and newer(row[1], row[2]):
             # 1.6.0 (PQ-HYBRID 3, H2): the version only goes up, and the
             # ML-DSA commitment is sticky from first sight, whatever the
             # issue time says.
@@ -99,11 +109,11 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
                 parsed = None
             elif f is not None:
                 await hybrid.took_statement(s, f, parsed)
-        if (parsed is not None and parsed.house_key == house_key and parsed.issued_at > int(row[1])
+        if (parsed is not None and parsed.house_key == house_key and newer(row[1], row[2])
                 and await store.address_clash(s, house_key, parsed.onion_key, parsed.session_key)):
             log.warning("Friend Houses: a friend house named an address another friend uses; ignored")
             parsed = None
-        if parsed is not None and parsed.house_key == house_key and parsed.issued_at > int(row[1]):
+        if parsed is not None and parsed.house_key == house_key and newer(row[1], row[2]):
             moved = bytes(row[2]) != parsed.onion_key
             if bytes(row[3]) != parsed.session_key:
                 log.warning("Friend Houses: a friend house changed its connection key (signed by its house key)")

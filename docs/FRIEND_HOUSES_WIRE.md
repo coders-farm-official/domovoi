@@ -230,9 +230,11 @@ friend running any earlier version sees an ordinary address.
   is, to a friend, an address change, which every version since 1.5.0 already follows (the
   statement's `issued_at` decides, as before).
 - **Statements are per shard.** A house signs one statement per shard: the same house key,
-  session key, `flags` and `pq_commit`, each with its own `onion` and `issued_at`. Every
-  connection this house opens to a friend, and every answer its listener gives a friend, carries
-  that friend's own shard's statement, never another's.
+  session key, `flags` and `pq_commit`, each with its own `onion`, signed together (so with the
+  same `issued_at`). Every connection this house opens to a friend, and every answer its listener
+  gives a friend, carries that friend's own shard's statement, never another's. A friend takes a
+  statement that is newer than the one it holds, or of the SAME `issued_at` naming another onion
+  (the house moving it); never an older one.
 - **The listener tells shards apart by socket.** Each shard is its own onion service with its own
   unix socket, so a call arriving on shard N's socket is from a friend whose key is authorized on
   shard N. It is answered with the statement of the address this house wants that friend on (its
