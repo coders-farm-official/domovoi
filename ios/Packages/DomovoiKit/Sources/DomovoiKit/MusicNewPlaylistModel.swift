@@ -44,9 +44,11 @@ public final class MusicNewPlaylistModel {
     public private(set) var error: String?
 
     private let client: DomovoiClient
+    private let container: AppContainer
 
     public init(container: AppContainer) {
         client = container.client
+        self.container = container
     }
 
     /// `create` is offered: a name typed and nothing in flight.
@@ -100,8 +102,16 @@ public final class MusicNewPlaylistModel {
         error = nil
         defer { busy = false }
         let body = Self.body(name: wanted, description: description, emoji: emoji)
+        // The house this create is for, before the await: an answer landing
+        // after a move of house names a playlist of the house left
+        // (R8-IOS-REST-2, [[read-after-await-wrong-key]]), so it is dropped.
+        let server = container.store.serverURL
         do throws(DomovoiError) {
-            let made = try await client.post(MusicPlaylistPath.create, body: body, as: Playlist.self)
+            let answer = try await client.raw(
+                method: "POST", path: MusicPlaylistPath.create, body: body, onlyTo: server
+            )
+            let made = try DomovoiClient.decode(answer, as: Playlist.self)
+            guard container.store.serverURL == server else { return nil }
             guard made.id != MusicPlaylistPath.favoritesID else {
                 error = MusicMoreStrings.createFailed(MusicMoreStrings.createGaveNoID)
                 return nil
@@ -110,6 +120,7 @@ public final class MusicNewPlaylistModel {
             clear()
             return made
         } catch let trouble {
+            guard container.store.serverURL == server else { return nil }
             error = Self.failure(trouble, name: wanted)
             return nil
         }

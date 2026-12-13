@@ -38,6 +38,13 @@ extension DomovoiClient {
     ///     response), passed through for ``transferPercent(sent:of:)`` to
     ///     decide about.
     ///
+    ///   - maxBytes: a ceiling on what is written, enforced **while it
+    ///     streams**: a declared length over it, or more bytes arriving than
+    ///     it (a listing or a `Content-Length` that lied), cancels the
+    ///     transfer, drops what was spooled and throws
+    ///     ``DomovoiError/notPermitted(_:)`` with ``TransferStrings/overTheCap``.
+    ///     Nil: no ceiling (a save, which is the person's own choice).
+    ///
     /// - Returns: `destination`.
     ///
     /// Cancellation is the enclosing `Task`'s: cancel it and the HTTP task is
@@ -50,6 +57,7 @@ extension DomovoiClient {
         path: String,
         into destination: URL,
         trackPairing: Bool = true,
+        maxBytes: Int64? = nil,
         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil
     ) async throws(DomovoiError) -> URL {
         guard !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -69,6 +77,7 @@ extension DomovoiClient {
         let sink = TransferReceiveDelegate(
             hops: ready.hops,
             destination: destination,
+            maxBytes: maxBytes,
             onProgress: onProgress
         )
         let task = session.downloadTask(with: ready.outgoing)
@@ -79,8 +88,13 @@ extension DomovoiClient {
             http = try await sink.run(task)
         } catch {
             sink.discard()
+            if sink.exceeded { throw DomovoiError.notPermitted(TransferStrings.overTheCap) }
             if let refusal = ready.hops.refusal { throw refusal }
             throw Self.transportError(error)
+        }
+        if sink.exceeded {
+            sink.discard()
+            throw DomovoiError.notPermitted(TransferStrings.overTheCap)
         }
         if let refusal = ready.hops.refusal {
             sink.discard()
@@ -152,26 +166,34 @@ final class TransferReceiveDelegate: NSObject, URLSessionDownloadDelegate, @unch
         var landed: Result<URL, any Error>?
         var cancelled = false
         var finished = false
+        /// More than ``maxBytes`` came, or was declared.
+        var exceeded = false
     }
 
     private let state = Mutex<State>(State())
     private let hops: RedirectDelegate
     private let destination: URL
+    private let maxBytes: Int64?
     private let onProgress: (@Sendable (Int64, Int64) -> Void)?
 
     init(
         hops: RedirectDelegate,
         destination: URL,
+        maxBytes: Int64? = nil,
         onProgress: (@Sendable (Int64, Int64) -> Void)?
     ) {
         self.hops = hops
         self.destination = destination
+        self.maxBytes = maxBytes
         self.onProgress = onProgress
         super.init()
     }
 
     /// What landed on disk, once ``run(_:)`` has returned.
     var landed: Result<URL, any Error>? { state.withLock { $0.landed } }
+
+    /// The ceiling was crossed (by the declared length or by the bytes).
+    var exceeded: Bool { state.withLock { $0.exceeded } }
 
     /// Start `task` and wait for it, cancelling it if this `Task` is
     /// cancelled.
@@ -257,6 +279,13 @@ final class TransferReceiveDelegate: NSObject, URLSessionDownloadDelegate, @unch
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        if let maxBytes, totalBytesWritten > maxBytes || totalBytesExpectedToWrite > maxBytes {
+            // The listing or the header lied, or the file grew: stop now,
+            // before more of it is written.
+            state.withLock { $0.exceeded = true }
+            cancelTask()
+            return
+        }
         onProgress?(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
@@ -268,6 +297,14 @@ final class TransferReceiveDelegate: NSObject, URLSessionDownloadDelegate, @unch
         // **The move happens here or not at all**: the system deletes
         // `location` as soon as this method returns.
         let outcome: Result<URL, any Error>
+        // A transfer that crossed the ceiling is never put in place, even
+        // when its last chunk beat the cancel.
+        if let maxBytes, !exceeded,
+           let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size]) as? NSNumber,
+           size.int64Value > maxBytes {
+            state.withLock { $0.exceeded = true }
+        }
+        if exceeded { return }
         do {
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: location, to: destination)

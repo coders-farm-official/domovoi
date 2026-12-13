@@ -73,6 +73,7 @@ struct CallsSettingsCard: View {
 
     let model: ShellModel
     @Environment(CallsModel.self) private var calls: CallsModel?
+    @Environment(AwayCallsModel.self) private var awayCalls: AwayCallsModel?
 
     var body: some View {
         if let calls, model.isPaired,
@@ -99,6 +100,19 @@ struct CallsSettingsCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             if calls.settingUp {
                 HStack(spacing: 8) { ProgressView(); Text(CallsStrings.turningOn).font(.footnote) }
+            }
+            if let awayCalls, awayCalls.offersRingWhenAway {
+                Toggle(isOn: Binding(
+                    get: { awayCalls.ringWhenAway },
+                    set: { awayCalls.setRingWhenAway($0) }
+                )) {
+                    Text(AwayCallStrings.ringWhenAway)
+                }
+                .frame(minHeight: 44)
+                Text(AwayCallStrings.ringWhenAwayNote)
+                    .font(.footnote)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let line = calls.setupLine {
                 Text(verbatim: line).font(.footnote).fixedSize(horizontal: false, vertical: true)

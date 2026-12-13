@@ -704,8 +704,7 @@ public struct AwayStatus: Equatable, Sendable {
     /// An answer's `seconds_left`: a whole number, never below 0; nil when it
     /// is null or missing.
     static func secondsLeft(in object: [String: Any]) -> Int? {
-        guard let n = object["seconds_left"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-        return max(0, n.intValue)
+        HouseSeconds.whole(object["seconds_left"])
     }
 
     /// The house's onion isn't ready for this phone yet (B1, core-0078): any

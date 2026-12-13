@@ -262,7 +262,9 @@ public struct FileEntry: PagedRow, Equatable, Identifiable {
         name = try values.decodeIfPresent(String.self, forKey: .name) ?? ""
         rel = try values.decodeIfPresent(String.self, forKey: .rel) ?? ""
         isDir = try values.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
-        size = try values.decodeIfPresent(Int64.self, forKey: .size)
+        // A size that is not a whole number reads as no size (a friend's
+        // preview is then Save only), not as a row that fails to decode.
+        size = (try? values.decodeIfPresent(Int64.self, forKey: .size)).flatMap { $0 }
         mtime = try values.decodeIfPresent(Double.self, forKey: .mtime)
         kind = try values.decodeIfPresent(String.self, forKey: .kind) ?? "other"
         lockedBy = try values.decodeIfPresent(String.self, forKey: .lockedBy)

@@ -166,6 +166,10 @@ final class AwayCountdownTests: XCTestCase {
         XCTAssertNotNil(older)
         let negative = await status(#"{"house":"on","enrolled":true,"state":"publishing","seconds_left":-3}"#)
         XCTAssertEqual(negative?.secondsLeft, 0, "never below 0")
+        let huge = await status(#"{"house":"on","enrolled":true,"state":"publishing","seconds_left":9223372036854775807}"#)
+        XCTAssertEqual(huge?.secondsLeft, HouseSeconds.ceiling, "Int.max is capped, never trapped on")
+        XCTAssertEqual(AwayStrings.secondsLeft(until: 1e300, now: 5), HouseSeconds.ceiling)
+        XCTAssertNil(AwayStrings.secondsLeft(until: .infinity, now: 5))
         let zero = await status(#"{"house":"on","enrolled":true,"state":"publishing","seconds_left":0}"#)
         XCTAssertEqual(zero?.secondsLeft, 0)
 

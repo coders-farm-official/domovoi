@@ -323,11 +323,12 @@ public final class MusicPlaylistDetailModel {
             "description": note,
             "cover_emoji": glyph,
         ])
+        let server = container.store.serverURL
         Task { @MainActor [weak self] in
             defer { self?.busy = false }
             do throws(DomovoiError) {
-                try await client.send(method: "PATCH", path: path, body: body)
-                guard let self else { return }
+                try await client.send(method: "PATCH", path: path, body: body, onlyTo: server)
+                guard let self, self.sameHouse(server) else { return }
                 self.playlist = self.playlist.with(
                     name: wanted,
                     description: note,
@@ -336,7 +337,7 @@ public final class MusicPlaylistDetailModel {
                 self.editing = false
                 self.say(MusicMoreStrings.playlistUpdated)
             } catch let trouble {
-                guard let self else { return }
+                guard let self, self.sameHouse(server) else { return }
                 if self.conflicted(trouble) { return }
                 self.say(houseFailure(trouble, MusicMoreStrings.updateFailed), failed: true)
             }
@@ -365,12 +366,13 @@ public final class MusicPlaylistDetailModel {
         let client = container.client
         let path = MusicPlaylistPath.order(playlist.id)
         let body = Self.orderBody(next.map(\.id))
+        let server = container.store.serverURL
         Task { @MainActor [weak self] in
             defer { self?.busy = false }
             do throws(DomovoiError) {
-                try await client.send(method: "PATCH", path: path, body: body)
+                try await client.send(method: "PATCH", path: path, body: body, onlyTo: server)
             } catch let trouble {
-                guard let self else { return }
+                guard let self, self.sameHouse(server) else { return }
                 // Rolled back to what was shown before the tap, not to nil: a
                 // second arrow tapped while the first was in flight is
                 // refused by ``mayWrite``, so `before` is the server's order
@@ -392,16 +394,17 @@ public final class MusicPlaylistDetailModel {
         let client = container.client
         let path = MusicPlaylistPath.removeTrack(playlist.id, trackID: track.id)
         let name = playlist.name
+        let server = container.store.serverURL
         Task { @MainActor [weak self] in
             defer { self?.busy = false }
             do throws(DomovoiError) {
-                try await client.send(method: "DELETE", path: path)
-                guard let self else { return }
+                try await client.send(method: "DELETE", path: path, onlyTo: server)
+                guard let self, self.sameHouse(server) else { return }
                 self.localOrder = nil
                 self.say(MusicMoreStrings.removedFromPlaylist(label, playlist: name))
                 self.read.refresh()
             } catch let trouble {
-                guard let self else { return }
+                guard let self, self.sameHouse(server) else { return }
                 if self.conflicted(trouble) { return }
                 self.say(houseFailure(trouble, MusicMoreStrings.removeFromPlaylistFailed), failed: true)
             }
@@ -419,15 +422,16 @@ public final class MusicPlaylistDetailModel {
         let client = container.client
         let path = MusicPlaylistPath.one(playlist.id)
         let name = playlist.name
+        let server = container.store.serverURL
         Task { @MainActor [weak self] in
             defer { self?.busy = false }
             do throws(DomovoiError) {
-                try await client.send(method: "DELETE", path: path)
-                guard let self else { return }
+                try await client.send(method: "DELETE", path: path, onlyTo: server)
+                guard let self, self.sameHouse(server) else { return }
                 self.sayAsClosing(MusicMoreStrings.deletedPlaylist(name))
                 self.deleted = true
             } catch let trouble {
-                guard let self else { return }
+                guard let self, self.sameHouse(server) else { return }
                 if self.conflicted(trouble) { return }
                 self.say(houseFailure(trouble, MusicMoreStrings.deletePlaylistFailed), failed: true)
             }
@@ -464,6 +468,9 @@ public final class MusicPlaylistDetailModel {
         }
         return true
     }
+
+    /// The phone is still on the house `asked` was read for.
+    private func sameHouse(_ asked: String) -> Bool { container.store.serverURL == asked }
 
     /// A 409 from any write here: the playlist is one the music files own and
     /// this sheet opened from an older list. Said in the server's words (or

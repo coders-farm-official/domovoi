@@ -200,6 +200,10 @@ public final class MusicAddToPlaylistModel {
         let favorites = Self.isFavorites(playlist)
         busy = true
         let client = container.client
+        // The house this tap is for, before the await: the answer is dropped
+        // (and the request itself held back) when the phone moved house
+        // meanwhile ([[read-after-await-wrong-key]]; R8-IOS-REST-2).
+        let server = container.store.serverURL
 
         let method: String
         let path: String
@@ -221,8 +225,8 @@ public final class MusicAddToPlaylistModel {
         Task { @MainActor [weak self] in
             defer { self?.busy = false }
             do throws(DomovoiError) {
-                try await client.send(method: method, path: path, body: body)
-                guard let self else { return }
+                try await client.send(method: method, path: path, body: body, onlyTo: server)
+                guard let self, self.sameHouse(server) else { return }
                 self.say(Self.note(
                     favorites: favorites,
                     removing: inIt,
@@ -231,7 +235,7 @@ public final class MusicAddToPlaylistModel {
                 ))
                 self.settled()
             } catch let trouble {
-                guard let self else { return }
+                guard let self, self.sameHouse(server) else { return }
                 if MusicPlaylistReadOnly.isAlreadyInPlaylist(trouble) {
                     // Already there: the state that was asked for. Said as
                     // such, and the reads are still refreshed, because the
@@ -276,14 +280,19 @@ public final class MusicAddToPlaylistModel {
         busy = true
         let client = container.client
         let body = MusicModel.json(["name": wanted])
+        // The house this create is for, before the await. The new id is that
+        // house's word: a playlist 21 here is some other playlist (or none)
+        // in the house the phone has moved to, so neither the add nor the
+        // toast may follow (R8-IOS-REST-2, [[read-after-await-wrong-key]]).
+        let server = container.store.serverURL
         Task { @MainActor [weak self] in
             defer { self?.busy = false }
             do throws(DomovoiError) {
-                let created = try await client.post(
-                    MusicPlaylistPath.create,
-                    body: body,
-                    as: Playlist.self
+                let answer = try await client.raw(
+                    method: "POST", path: MusicPlaylistPath.create, body: body, onlyTo: server
                 )
+                let created = try DomovoiClient.decode(answer, as: Playlist.self)
+                guard self?.sameHouse(server) == true else { return }
                 // Zero would be `Playlist`'s default for a missing `id`, and
                 // zero is Favorites — adding to it is the 400 above. A 201
                 // without an id is a server this app does not understand, so
@@ -296,18 +305,23 @@ public final class MusicAddToPlaylistModel {
                 try await client.send(
                     method: "POST",
                     path: MusicPlaylistPath.addTrack(created.id),
-                    body: MusicModel.json(["track_id": trackID])
+                    body: MusicModel.json(["track_id": trackID]),
+                    onlyTo: server
                 )
-                guard let self else { return }
+                guard let self, self.sameHouse(server) else { return }
                 self.newName = ""
                 self.say(MusicMoreStrings.createdAndAdded(wanted, title: label))
                 self.settled()
             } catch let trouble {
-                self?.say(houseFailure(trouble, MusicMoreStrings.createFailed), failed: true)
+                guard let self, self.sameHouse(server) else { return }
+                self.say(houseFailure(trouble, MusicMoreStrings.createFailed), failed: true)
             }
         }
         return true
     }
+
+    /// The phone is still on the house `asked` was read for.
+    private func sameHouse(_ asked: String) -> Bool { container.store.serverURL == asked }
 
     /// A write went through: the reads are stale and the list behind the sheet
     /// is too.

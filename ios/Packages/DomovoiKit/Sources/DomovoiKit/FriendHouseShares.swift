@@ -582,7 +582,11 @@ public enum FhShareWords {
     public static let later = "Later"
     public static let cancel = "Cancel"
     public static let approve = "The photos are fine to send"
-    public static let laterSaid = "It waits here until someone answers."
+    /// What Later really does (`shares.later`): nothing changes, nothing is
+    /// sent to the sender, and the offer stays "offered" here until it is
+    /// answered or its 14 days run out (`EXPIRE_DAYS`: it then expires, and
+    /// both houses are told).
+    public static let laterSaid = "Nothing changed. It keeps waiting here for an answer, and expires after 14 days."
     public static let albumNameHere = "Album name here"
     public static let adminAnswers = "An admin answers this the first time."
     public static let declined = "declined"

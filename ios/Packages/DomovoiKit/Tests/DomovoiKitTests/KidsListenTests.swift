@@ -467,6 +467,37 @@ final class KidsListenTests: XCTestCase {
         )
         XCTAssertEqual(DropInStrings.refusal("target_busy", room: "Nursery"), DropInStrings.refusal("target_busy"))
     }
+
+    // MARK: - R8-IOS-CALLS-2: the house's numbers, before any arithmetic
+
+    /// `limit_sec` and `seconds_left` of Int.max (or 1e30) used to reach
+    /// `Int(_:)` and `Date` math and trap; now they land on a day's cap.
+    func testAHugeLimitOrSecondsLeftNeverReachesTheArithmetic() async {
+        let huge = KidsListenFrame.parse(#"{"type":"listen_start","limit_sec":9223372036854775807}"#)
+        XCTAssertEqual(huge?.limitSec, HouseSeconds.ceiling)
+        let bigDouble = KidsListenFrame.parse(#"{"type":"listen_expiring","seconds_left":1e30}"#)
+        XCTAssertEqual(bigDouble?.secondsLeft, HouseSeconds.ceiling)
+        XCTAssertEqual(KidsListenFrame.parse(#"{"type":"x","seconds_left":-5}"#)?.secondsLeft, 0)
+        XCTAssertNil(KidsListenFrame.parse(#"{"type":"x","seconds_left":true}"#)?.secondsLeft, "a Boolean is not a number")
+        XCTAssertNil(KidsListenFrame.parse(#"{"type":"x","limit_sec":0}"#)?.limitSec, "no limit shown for a non-limit")
+
+        let rig = rig()
+        await live(rig)
+        say(rig, #"{"type":"listen_renewed","expires_at":"x","limit_sec":9223372036854775807}"#)
+        await settle({ rig.model.secondsLeft(at: rig.clock.current) == HouseSeconds.ceiling }, "the capped renewal")
+        say(rig, #"{"type":"listen_expiring","expires_at":"x","seconds_left":9223372036854775807}"#)
+        await settle({ rig.model.expiring }, "expiring")
+        XCTAssertEqual(rig.model.secondsLeft(at: rig.clock.current), HouseSeconds.ceiling)
+        XCTAssertEqual(rig.model.secondsLeft(at: Date.distantFuture), 0, "a clock far off is no crash either")
+    }
+
+    func testTheRoomsListsHugeLimitIsTheUsualHalfHour() throws {
+        let data = Data(#"{"rooms":[],"reason":null,"limit_sec":9223372036854775807}"#.utf8)
+        let mine = try XCTUnwrap(KidsRoomsMine.parse(data))
+        XCTAssertEqual(mine.limitSec, HouseSeconds.ceiling)
+        let odd = try XCTUnwrap(KidsRoomsMine.parse(Data(#"{"rooms":[],"limit_sec":"soon"}"#.utf8)))
+        XCTAssertEqual(odd.limitSec, 1800)
+    }
 }
 
 /// The kids' room itself: a room-mode phone shows who is listening.

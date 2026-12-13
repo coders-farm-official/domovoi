@@ -377,6 +377,74 @@ final class PhotosOrganizeTests: XCTestCase {
         XCTAssertTrue(house.lines("PUT").isEmpty, "no heart is sent for a video")
     }
 
+    // MARK: - a friend's picture is never decoded here (security round 8)
+
+    private func fullSizeCase(_ house: House, id: Int64 = 21) -> PhotoDetailsModel {
+        house.on("GET /api/media/items/\(id)/details",
+                 #"{"id":21,"kind":"image","understanding":{"on":false},"albums":[]}"#)
+        house.on("GET /api/images/raw", String(repeating: "x", count: 200))
+        let item = PhotoItem(key: "i\(id)", id: id, libraryID: "l", path: "a.jpg", name: "a.jpg", video: false)
+        return PhotoDetailsModel(item: item, in: container(house))
+    }
+
+    func testAReceivedPictureNeverOpensFullSizeAndItsBytesAreNeverFetched() async {
+        let house = House()
+        house.on("GET /api/photos/items/21/albums",
+                 #"{"albums":[],"received":{"friend_name":"The Smiths","can_copy":true}}"#)
+        let details = fullSizeCase(house)
+        details.start()
+        defer { details.stop() }
+        await settle("the details") { details.details != nil }
+        await details.loadSharing()
+        XCTAssertNotNil(details.received)
+        XCTAssertFalse(details.canOpenFullSize)
+        let bytes = await details.fullSize()
+        XCTAssertNil(bytes)
+        XCTAssertTrue(house.lines("GET /api/images/raw").isEmpty, "the original is not even fetched")
+    }
+
+    func testFullSizeStaysClosedUntilTheHouseSaidTheyAreNotReceived() async {
+        let house = House()
+        house.on("GET /api/photos/items/21/albums", #"{"detail":"nope"}"#, status: 500)
+        let details = fullSizeCase(house)
+        details.start()
+        defer { details.stop() }
+        await settle("the details") { details.details != nil }
+        XCTAssertFalse(details.canOpenFullSize, "the question is not answered yet")
+        await details.loadSharing()
+        XCTAssertFalse(details.sharingKnown)
+        XCTAssertFalse(details.canOpenFullSize, "a failed read is not 'not received'")
+        let bytes = await details.fullSize()
+        XCTAssertNil(bytes)
+        XCTAssertTrue(house.lines("GET /api/images/raw").isEmpty)
+    }
+
+    func testAPictureTheHouseSaysIsItsOwnOpensFullSize() async {
+        let house = House()
+        house.on("GET /api/photos/items/21/albums", #"{"albums":[],"received":null}"#)
+        let details = fullSizeCase(house)
+        details.start()
+        defer { details.stop() }
+        await settle("the details") { details.details != nil }
+        await details.loadSharing()
+        XCTAssertTrue(details.canOpenFullSize)
+        let bytes = await details.fullSize()
+        XCTAssertEqual(200, bytes?.count)
+    }
+
+    func testTheFilesPictureReaderRefusesAReceivedFileWithoutFetching() async {
+        let asked = Shared(0)
+        let entry = FileEntry(name: "a.png", rel: "From Smiths/a.png", size: 10, kind: "image", fromFriend: "Smiths")
+        let reader = FileImageModel(entry: entry) { _ in
+            asked.set(asked.current + 1)
+            return Data(count: 200)
+        }
+        reader.read(from: "documents")
+        await Task.yield()
+        XCTAssertEqual(0, asked.current)
+        XCTAssertEqual(.failed(FriendPictureStrings.cantShow), reader.load)
+    }
+
     func testAVideoRefusedWith422SaysTheHousesWords() async {
         let house = House()
         house.on("GET /api/media/items/9/details",
