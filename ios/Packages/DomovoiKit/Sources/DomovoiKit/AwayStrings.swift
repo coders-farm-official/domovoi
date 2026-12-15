@@ -185,6 +185,11 @@ public enum AwayStrings {
     /// document). Owner's wording, em dash included.
     public static let futureProofHouseCheckFailed = "Your house couldn't turn on future-proof chat \u{2014} restarting it usually fixes this"
 
+    /// What the card says while a home check can't choose between the other
+    /// future-proof lines because the house's version hasn't arrived yet
+    /// (IOS-FIXES-8): neutral, never "lost" or "couldn't turn on".
+    public static let checkingHouse = "Checking your house\u{2026}"
+
     /// The one line the away chat card shows for the DAC2 state, or nil.
     /// `broken` (a signed v1 document from a pinned house, `.dac2Unanswered`,
     /// a changed commitment) wins over everything. "Future-proof" is said

@@ -85,7 +85,10 @@ final class AwayHouseCheckFailedLineTests: XCTestCase {
             let (m, _) = await enrolled(keys, version: version)
             keys.recordConnection(server: home, dac2: false)
             await m.checkAtHome(force: true)
-            XCTAssertEqual(m.futureProofLine, needsUpdate, "\(version ?? "nil")")
+            // An unknown version is not decided (IOS-FIXES-8): the neutral
+            // line until it arrives; the older wording for a known older one.
+            XCTAssertEqual(m.futureProofLine, version == nil ? AwayStrings.checkingHouse : needsUpdate,
+                           "\(version ?? "nil")")
         }
     }
 

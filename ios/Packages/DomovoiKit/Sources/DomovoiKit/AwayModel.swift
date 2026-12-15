@@ -451,6 +451,9 @@ public final class AwayModel {
         let at = server()
         _ = controller.pqTick; _ = pqTick; _ = keysTick
         guard keys.enrolment(for: at) != nil else { return nil }
+        // A home check is waiting on the house's version: which line is true
+        // isn't decided, so say nothing that could be wrong (IOS-FIXES-8).
+        if awaitingVersion { return AwayStrings.checkingHouse }
         let read = keys.pinRead(for: at)
         if read == .unavailable { return nil }
         let pinned: Bool
@@ -596,8 +599,9 @@ public final class AwayModel {
     /// **The kept keys are replaced only by an enrolment that was answered**
     /// (``AwayKeyStore/keep(_:)`` replaces them and starts the pin over). They
     /// used to be wiped first: a house just started answers the status
-    /// unsigned (so "may not be set up") and the enrolment 503 `starting`,
-    /// and the wipe then threw away keys and a pin the house still held
+    /// unsigned with `enrolled: true` (it signs nothing yet, and it is not
+    /// "not enrolled") and the enrolment 503 `starting`, and the wipe then
+    /// threw away keys and a pin the house still held
     /// (R8-DAC2-1). Refused or not reached, nothing is lost and Set up again
     /// is still there.
     public func setUpAgainHere() async {
