@@ -267,6 +267,34 @@ final class AwayHouseStartingTests: XCTestCase {
         XCTAssertEqual(m.futureProofLine, lost)
     }
 
+    /// IOS-FIXES-8: while the version is unknown the card says the neutral
+    /// line, whether the phone is pinned, never pinned, or already marked
+    /// broken by an earlier run; once the version arrives the real line shows.
+    func testWhileTheVersionIsUnknownTheCardSaysTheNeutralLine() async {
+        let checking = AwayStrings.checkingHouse
+        XCTAssertEqual(checking, "Checking your house\u{2026}")
+
+        let keys = AwayKeyStore()
+        let (m, version) = await enrolledWithLateVersion(keys)
+        keys.recordConnection(server: home, dac2: false)
+        await m.checkAtHome(force: true)
+        XCTAssertEqual(m.futureProofLine, checking, "never 'needs an update' on an unknown version")
+        version.value = "1.6.0"
+        await m.serverVersionArrived()
+        XCTAssertEqual(m.futureProofLine, failed)
+
+        let pinnedKeys = AwayKeyStore()
+        let (p, _) = await enrolledWithLateVersion(pinnedKeys)
+        pinnedKeys.pinHandshake(server: home)
+        pinnedKeys.recordConnection(server: home, dac2: true)
+        pinnedKeys.markPinBroken(server: home, cause: .homeV1Document(houseCheckFailed: true))
+        await p.checkAtHome(force: true)
+        XCTAssertEqual(p.futureProofLine, checking, "an old broken mark is not said until the version is known")
+        for line in [lost, failed, AwayStrings.futureProofNeedsUpdate] {
+            XCTAssertNotEqual(p.futureProofLine, line)
+        }
+    }
+
     // MARK: chat off clears the stored card state
 
     func testTurningChatOffClearsTheStoredCardState() async {
