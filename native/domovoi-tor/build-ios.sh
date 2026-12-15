@@ -49,6 +49,11 @@ record=$repo/ios/Vendor/domovoi-tor
 install=no
 [ "${1:-}" = "--install" ] && install=yes
 die() { echo "build-ios.sh: $*" >&2; exit 1; }
+# shellcheck source=sources.sh
+. "$here/sources.sh"
+# --install records the source commit: refuse early, before the long build,
+# when what is compiled in is not in that commit.
+source_line=$(dt_source_line "$here" "$([ "$install" = yes ] && echo strict || echo)") || exit 1
 
 [ "$(uname -s)" = Darwin ] || die "needs a Mac with Xcode"
 rustc --version | grep -q "^rustc $RUST_VERSION " || die "needs rustc $RUST_VERSION (rustup toolchain install $RUST_VERSION; found: $(rustc --version))"
@@ -185,6 +190,7 @@ if [ "$install" = yes ]; then
     echo "DomovoiTor.xcframework (libdomovoi_tor.a), built by native/domovoi-tor/build-ios.sh"
     echo "rustc: $(rustc --version)"
     echo "Xcode: $(xcodebuild -version | tr '\n' ' ' | sed 's/ $//')"
+    echo "$source_line"
     echo "arti-client: $(grep -A1 '^name = "arti-client"' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
     echo "targets: $DEVICE_TARGET; ${SIM_TARGETS[*]} (one universal Simulator library)"
     echo "IPHONEOS_DEPLOYMENT_TARGET: $IOS_DEPLOYMENT_TARGET"
