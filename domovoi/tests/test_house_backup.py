@@ -115,7 +115,8 @@ def house(tmp_path, monkeypatch):
 
     def fake_match(pg, db, header, rels):
         match_calls.append({"db": db, "header": header, "rels": {k: set(v) for k, v in rels.items()},
-                            "swapped": pg.swapped})
+                            # The real-database round trip passes a real Pg, which has no such mark.
+                            "swapped": getattr(pg, "swapped", None)})
         return dict(matched)
 
     monkeypatch.setattr(jobs, "MATCH_PATHS", fake_match)
