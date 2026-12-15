@@ -144,6 +144,20 @@ internal fun pendingOf(key: String, files: List<PhoneFile>, ledger: BackupLedger
 /** The run stops here, with [outcome] and the house's [detail]. */
 internal class StopRun(val outcome: String, val detail: String?) : Exception(detail)
 
+/**
+ * Counts the house's answers that did not move an upload's offset forward.
+ * [stalls] is true on the [limit]th such answer in a row; progress resets it.
+ */
+internal class OffsetGuard(private val limit: Int = 3) {
+    private var run = 0
+
+    /** [sentAt] was the offset just sent; [answered] is what the house said. */
+    fun stalls(sentAt: Long, answered: Long): Boolean {
+        if (answered > sentAt) { run = 0; return false }
+        return ++run >= limit
+    }
+}
+
 internal class BackupEngine(
     private val house: BackupHouse,
     private val source: BackupSource,
@@ -650,28 +664,41 @@ internal class BackupEngine(
         val chunk = minOf(start.chunk_max_bytes, rules.chunk_max_bytes, PHONE_CHUNK_MAX).coerceAtLeast(64 * 1024)
         var restarted = false
         var waits = 0
+        // The house's answered offsets must move forward (R8 IOS-FIXES-4): an
+        // answer at or below the offset just sent was not progress.
+        val guard = OffsetGuard()
         while (true) {
             checkTime()
             try {
-                if (received < cf.size) {
+                var stalled = false
+                while (received < cf.size && !stalled) {
+                    var realign = false
                     open(received).use { s ->
-                        while (received < cf.size) {
+                        while (received < cf.size && !realign) {
                             checkTime()
                             val n = minOf(chunk, cf.size - received)
-                            val now = house.put(id, received, n, s)
-                            bytesSent.addAndGet((now - received).coerceAtLeast(0))
+                            val sentAt = received
+                            val now = house.put(id, sentAt, n, s)
+                            bytesSent.addAndGet((now - sentAt).coerceAtLeast(0))
                             received = now
+                            if (guard.stalls(sentAt, now)) stalled = true
+                            // Not where the stream is: read again from the house's offset.
+                            if (stalled || now != sentAt + n) realign = true
                         }
                     }
                 }
+                if (stalled) return Skipped("stalled", BackupWords.UPLOAD_STALLED)
                 val fin = paced { house.finish(id) }
                 ledger.closed(id)
                 uploaded.incrementAndGet()
                 return Sent(fin)
             } catch (e: BackupRefused) {
                 when {
-                    e.code == "wrong_offset" || e.code == "not_complete" ->
+                    e.code == "wrong_offset" || e.code == "not_complete" -> {
+                        val sentAt = received
                         received = e.received ?: paced { house.state(id) }.received
+                        if (guard.stalls(sentAt, received)) return Skipped("stalled", BackupWords.UPLOAD_STALLED)
+                    }
                     e.code == "no_upload" && !restarted -> {
                         restarted = true
                         ledger.closed(id)

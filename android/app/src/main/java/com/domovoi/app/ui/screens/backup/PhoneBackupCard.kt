@@ -12,6 +12,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -23,6 +25,8 @@ import com.domovoi.app.backup.BackupWords
 import com.domovoi.app.backup.PhoneBackupJobs
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.theme.Domovoi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /*
  * Home's phone backup card (160-0005: "reachable from the Files tab and
@@ -53,6 +57,23 @@ internal fun backupCardText(
 }
 
 /**
+ * The key of the house at [base] this phone pinned an identity for, read off
+ * the drawing path: [BackupStore.houseFor] reads folders and can move files
+ * (the old settings' migration), so it runs on Dispatchers.IO. Null until
+ * it answers, and for a house with no pin.
+ */
+@Composable
+private fun rememberHouseKey(store: BackupStore, base: String): String? {
+    val app = com.domovoi.app.LocalApp.current
+    val house: State<String?> = produceState<String?>(initialValue = null, base) {
+        value = withContext(Dispatchers.IO) {
+            app.prefs.pinForServer(base)?.fingerprint?.let { store.houseFor(base, it) }
+        }
+    }
+    return house.value
+}
+
+/**
  * What Home's card says now, or null for no card, for a paired phone that
  * belongs to a person ([eligible]: not a shared screen, not room mode, an
  * owner known for this server).
@@ -61,12 +82,11 @@ internal fun backupCardText(
 fun rememberBackupCard(eligible: Boolean, server: String): Pair<String, String>? {
     val ctx = LocalContext.current
     val store = remember { PhoneBackupJobs.store(ctx) }
-    val app = com.domovoi.app.LocalApp.current
     val data by store.data.collectAsState()
     val infos by remember { PhoneBackupJobs.watch(ctx) }.collectAsState(initial = emptyList())
     val base = server.trim().trimEnd('/')
     // This house's own settings and report (the house the phone pinned an identity for); none for a house not set up.
-    val house = remember(base) { app.prefs.pinForServer(base)?.fingerprint?.let { store.houseFor(base, it) } }
+    val house = rememberHouseKey(store, base)
     val settings = BackupStore.settingsIn(data, house)
     val report = remember(house, infos) { if (house == null || !eligible) null else store.report(house) }
     return backupCardText(eligible, settings, report, System.currentTimeMillis())
@@ -80,7 +100,7 @@ fun PhoneBackupHomeCard(text: Pair<String, String>, onOpen: () -> Unit) {
     val data by store.data.collectAsState()
     val server by app.prefs.serverUrl.collectAsState()
     val base = server.trim().trimEnd('/')
-    val house = remember(base) { app.prefs.pinForServer(base)?.fingerprint?.let { store.houseFor(base, it) } }
+    val house = rememberHouseKey(store, base)
     val settings = BackupStore.settingsIn(data, house)
     DomovoiCard(Modifier.fillMaxWidth()) {
         Text(text.first, style = MaterialTheme.typography.titleMedium, color = Domovoi.colors.fg)
