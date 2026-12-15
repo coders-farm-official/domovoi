@@ -1,6 +1,7 @@
 DomovoiTor.xcframework (libdomovoi_tor.a), built by native/domovoi-tor/build-ios.sh
 rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
 Xcode: Xcode 26.4 Build version 17E192
+source: domovoi-tor at commit adc60e6d6b74211f9b7c6e4db99a07ab2a836cf4 (native/domovoi-tor src 463b0d63f52afb5c5cba982d58465e2c867e698e, include 50b1f88ef6633a498ce276e84f76c4155745bf31, vendor 56cb7c9975741c1ab18a8f06f3c8978999ca2728, Cargo.toml af092a50183a0d6fa7e52bd5ac67329833afc21c, Cargo.lock e256d7210ab7a6b1400e0f28674e5dddf118cb24)
 arti-client: 0.49.0
 targets: aarch64-apple-ios; aarch64-apple-ios-sim x86_64-apple-ios (one universal Simulator library)
 IPHONEOS_DEPLOYMENT_TARGET: 18.0
