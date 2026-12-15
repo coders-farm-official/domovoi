@@ -15,11 +15,16 @@ public protocol PhoneBackupHouse: Sendable {
     /// Nil when this house proved its pinned key; otherwise the plain line
     /// for why nothing is backed up to it (R8-IOS-BACKUP-A-4).
     func unprovedLine() async -> String?
+    /// A hash of the identity this house proved (its key's fingerprint), or
+    /// nil when it has none to name. What the phone's confirmations are held
+    /// to (R8F-IOS-BACKUP-CONFIRM-1).
+    func identityTag() async -> String?
 }
 
 public extension PhoneBackupHouse {
     /// A house with no identity to check (an in-memory one in tests).
     func unprovedLine() async -> String? { nil }
+    func identityTag() async -> String? { nil }
 }
 
 /// The routes over the app's client: the household token and this phone's
@@ -47,6 +52,14 @@ public struct PhoneBackupClientHouse: PhoneBackupHouse {
         guard let base = TokenScope.baseOf(server) else { return PhoneBackupStrings.notProved }
         let verdict = try? await identity.verdict(for: base)
         return PhoneBackupRules.unprovedLine(verdict)
+    }
+
+    /// The proved identity, hashed: confirmations are kept to this house, and
+    /// a rebuilt one at the same address (a different key) starts with none.
+    public func identityTag() async -> String? {
+        guard let base = TokenScope.baseOf(server),
+              case .verified(let fingerprint, _)? = try? await identity.verdict(for: base) else { return nil }
+        return PhoneBackupRules.sha256(of: Data(("house-identity:" + fingerprint).utf8))
     }
 
     static let base = "/api/phone-backup"

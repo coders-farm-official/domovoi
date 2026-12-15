@@ -244,6 +244,8 @@ public actor PhoneBackupEngine {
         /// The most files one run asks the house about; at the limit the run
         /// stops (R8-IOS-BACKUP-A-1) and the next one goes on.
         public var maxFilesChecked: Int
+        /// The time now, in ms since 1970 (a confirmation's age).
+        public var nowMs: @Sendable () -> Int64
 
         public init(
             sleep: @escaping @Sendable (Int64) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0)) * 1_000_000) },
@@ -253,8 +255,10 @@ public actor PhoneBackupEngine {
             maxWaits: Int = 20,
             keptBytesBudget: Int64 = 512 * 1024 * 1024,
             tempSlots: Int = 2,
-            maxFilesChecked: Int = PhoneBackupRules.maxFilesPerRun
+            maxFilesChecked: Int = PhoneBackupRules.maxFilesPerRun,
+            nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
         ) {
+            self.nowMs = nowMs
             self.sleep = sleep
             self.voiceTurn = voiceTurn
             self.roomMode = roomMode
@@ -345,6 +349,9 @@ public actor PhoneBackupEngine {
             let store = ledgerFor(status)
             self.store = store
             ledger = PhoneBackupLedger.decoded(store.load())
+            // R8F-IOS-BACKUP-CONFIRM-1: the house's word is kept to the
+            // identity it proved; another house at this address has none.
+            ledger.bind(houseTag: await house.identityTag())
             PhoneBackupJpeg.clearTemp()
 
             var folderIDs: [Int] = []
@@ -370,6 +377,9 @@ public actor PhoneBackupEngine {
                     throw End.failed(PhoneBackupStrings.failedFallback)
                 }
                 plans.append(scan.items.compactMap { work(for: $0, in: source) })
+                // What the house said about a path or bytes that left the
+                // plan (or a week ago) is not held on to.
+                ledger.pruneConfirmations(source.key, nowMs: hooks.nowMs())
                 tokens.append(scan.changeToken)
             }
             await cancelGoneUploads(sources: sources, folderIDs: folderIDs, plans: plans)
@@ -494,7 +504,7 @@ public actor PhoneBackupEngine {
                 }
                 if let p = try await prepare(source, w) {
                     if p.export != nil { kept += p.file.size }
-                    if ledger.isConfirmed(source.key, path: p.file.path, sha256: p.file.sha256) {
+                    if ledger.isConfirmed(source.key, path: p.file.path, sha256: p.file.sha256, nowMs: hooks.nowMs()) {
                         // The house confirmed these very bytes at this path.
                         markOriginal(source, p.work.item, sent: true)
                         summary.alreadyThere += 1
@@ -515,7 +525,7 @@ public actor PhoneBackupEngine {
                         : answer.files.first { $0.path == p.file.path }
                     switch line?.status {
                     case "have", "linked":
-                        ledger.confirm(source.key, path: p.file.path, sha256: p.file.sha256)
+                        ledger.confirm(source.key, path: p.file.path, sha256: p.file.sha256, nowMs: hooks.nowMs())
                         markOriginal(source, p.work.item, sent: true)
                         summary.alreadyThere += 1
                         jobs.append(Job(work: p.work, prepared: p, upload: false))
@@ -524,6 +534,13 @@ public actor PhoneBackupEngine {
                         jobs.append(Job(work: p.work, prepared: p, upload: true))
                     default:
                         let code = line?.code ?? "refused"
+                        if code == "limit_reached" {
+                            // IOS-FIXES-3: the house's per-person limit ends
+                            // the run, and says so; it isn't a skipped file.
+                            for q in batch { q.export?.release() }
+                            for j in jobs { j.prepared?.export?.release() }
+                            throw End.stop(code, line?.detail ?? PhoneBackupStrings.spaceFull)
+                        }
                         let detail = line?.detail ?? PhoneBackupStrings.skippedFallback
                         skip(p.file.path, code, detail)
                         markOriginal(source, p.work.item, sent: false, skipped: code)
@@ -627,7 +644,7 @@ public actor PhoneBackupEngine {
                 step()
                 return
             }
-            ledger.confirm(source.key, path: file.path, sha256: file.sha256)
+            ledger.confirm(source.key, path: file.path, sha256: file.sha256, nowMs: hooks.nowMs())
             markOriginal(source, item, sent: true)
             summary.uploaded += 1
         }
@@ -708,7 +725,7 @@ public actor PhoneBackupEngine {
             }
             if case .sent(let sha) = sent {
                 summary.copies += 1
-                ledger.confirm(source.key, path: path, sha256: sha)
+                ledger.confirm(source.key, path: path, sha256: sha, nowMs: hooks.nowMs())
             }
             changed()
             await tempGate.release()
@@ -839,7 +856,7 @@ public actor PhoneBackupEngine {
             }
             if case .sent(let sha) = sent {
                 summary.edits += 1
-                ledger.confirm(source.key, path: path, sha256: sha)
+                ledger.confirm(source.key, path: path, sha256: sha, nowMs: hooks.nowMs())
             }
             changed()
             await tempGate.release()
