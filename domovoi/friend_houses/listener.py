@@ -41,7 +41,8 @@ by its signature. In order, for a ``MESSAGE`` frame:
 4. the plugin buckets (:mod:`domovoi.friend_houses.budget`: per friend and
    app, per friend, per friend in bytes, per house, per house in bytes) or
    ``MESSAGE_NACK rate`` (a house bucket answers a fixed 60 s, L7);
-   people's 60 an hour is spent only on text and list changes;
+   people's budget (30 in 5 minutes, 300 an hour) is spent only on text
+   and list changes;
 5. the full parse and the signature;
 6. a ``plugin_mail`` event for core (never ``message``), then the ACK or
    ``MESSAGE_NACK`` with core's reason (``refused <id> <reason> <secs>``).
