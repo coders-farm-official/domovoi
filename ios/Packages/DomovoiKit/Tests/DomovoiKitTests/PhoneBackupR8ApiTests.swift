@@ -8,6 +8,8 @@ import XCTest
 
 final class PhoneBackupR8ApiTests: XCTestCase {
 
+    var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
     // MARK: - A-1: the per-run limit is a stop
 
     func testTheFileLimitStopsTheRunWithAPlainLineAndTheNextRunGoesOnPastWhatWasConfirmed() async throws {
@@ -50,14 +52,14 @@ final class PhoneBackupR8ApiTests: XCTestCase {
         }
         _ = await engine().run(sources: [src])
         let sha = PhoneBackupRules.sha256(of: render)
-        XCTAssertTrue(PhoneBackupLedger.decoded(ledger.load()).isConfirmed("ios-photos", path: "IMG_1-edited.jpg", sha256: sha))
+        XCTAssertTrue(PhoneBackupLedger.decoded(ledger.load()).isConfirmed("ios-photos", path: "IMG_1-edited.jpg", sha256: sha, nowMs: nowMs))
         // The house loses the edit; the person reverts it: `no_file`.
         await house.configure { $0.stored["IMG_1-edited.jpg"] = nil }
         src.setEdit("a", fingerprint: nil, bytes: nil)
         _ = await engine().run(sources: [src])
         let after = PhoneBackupLedger.decoded(ledger.load())
-        XCTAssertFalse(after.isConfirmed("ios-photos", path: "IMG_1-edited.jpg", sha256: sha))
-        XCTAssertTrue(after.isConfirmed("ios-photos", path: "IMG_1.JPG", sha256: PhoneBackupRules.sha256(of: Data("original".utf8))))
+        XCTAssertFalse(after.isConfirmed("ios-photos", path: "IMG_1-edited.jpg", sha256: sha, nowMs: nowMs))
+        XCTAssertTrue(after.isConfirmed("ios-photos", path: "IMG_1.JPG", sha256: PhoneBackupRules.sha256(of: Data("original".utf8)), nowMs: nowMs))
     }
 
     func testALedgerSavedBeforeConfirmationsExistStillReads() {
