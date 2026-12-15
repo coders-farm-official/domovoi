@@ -216,15 +216,17 @@ class AddressStatement:
             return None
         return cls(house, session, onion, issued_at, signature)
 
-    def supersedes(self, other: AddressStatement | None) -> bool:
+    def supersedes(self, other: AddressStatement | None, *, dialled: bytes | None = None) -> bool:
         """Whether a friend holding ``other`` should take this one instead:
-        newer, or of the same issue time naming another address (a house signs
-        its hidden addresses' statements together; presence.saw)."""
+        newer, or of the same issue time naming another address when it
+        answered a call on an address it doesn't name (``dialled``: a house
+        signs its hidden addresses' statements together; presence.saw)."""
         if other is None:
             return True
         return self.house_key == other.house_key and (
             self.issued_at > other.issued_at
-            or (self.issued_at == other.issued_at and self.onion_key != other.onion_key))
+            or (self.issued_at == other.issued_at and self.onion_key != other.onion_key
+                and dialled is not None and self.onion_key != dialled))
 
 
 # ─── the key file ─────────────────────────────────────────────────────────

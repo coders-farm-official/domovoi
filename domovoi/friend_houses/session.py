@@ -323,6 +323,10 @@ class Session:
         # Set on a session an upgraded house opened: a close after its CAPS
         # is a failed call, never a sign of a house before 1.5.0 (H1).
         self.no_legacy = False
+        # The onion this house dialled (connect.open_session), None on a
+        # session it answered: a same-time statement naming another address
+        # is the friend moving it only as an answer to a call on another one.
+        self.dialled_onion: bytes | None = None
 
     @property
     def hybrid(self) -> bool:

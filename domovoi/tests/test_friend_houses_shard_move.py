@@ -1255,17 +1255,30 @@ async def test_9d_a_statement_of_the_same_time_naming_another_address_is_taken(m
         assert bytes((await s.execute(text(
             "SELECT onion_key FROM friend_houses_friends WHERE id = 'f1'"))).scalar()) == old_onion
     new_onion = bytes([0xC1]) * 32
-    await presence.saw(keys.house_key, keys.address_statement(new_onion, 99))      # older: ignored
-    await presence.saw(keys.house_key, keys.address_statement(old_onion, 100))     # same: nothing
-    async with fr._db() as s:
-        assert bytes((await s.execute(text(
-            "SELECT onion_key FROM friend_houses_friends WHERE id = 'f1'"))).scalar()) == old_onion
-    await presence.saw(keys.house_key, keys.address_statement(new_onion, 100))     # same time, new address
-    async with fr._db() as s:
-        assert bytes((await s.execute(text(
-            "SELECT onion_key FROM friend_houses_friends WHERE id = 'f1'"))).scalar()) == new_onion
+    async def kept() -> bytes:
+        async with fr._db() as s:
+            return bytes((await s.execute(text(
+                "SELECT onion_key FROM friend_houses_friends WHERE id = 'f1'"))).scalar())
+
+    await presence.saw(keys.house_key, keys.address_statement(new_onion, 99), dialled=old_onion)   # older
+    await presence.saw(keys.house_key, keys.address_statement(old_onion, 100), dialled=old_onion)  # same
+    assert await kept() == old_onion
+    # Retest 3: the same-time statement on the friend's OWN call (a call it
+    # began just before the move finished) is not taken.
+    await presence.saw(keys.house_key, keys.address_statement(new_onion, 100))
+    assert await kept() == old_onion
+    # The answer to this house's call on the old address: taken.
+    await presence.saw(keys.house_key, keys.address_statement(new_onion, 100), dialled=old_onion)
+    assert await kept() == new_onion
+    # Then the friend's own call still naming the old address (the flap): ignored.
+    await presence.saw(keys.house_key, keys.address_statement(old_onion, 100))
+    assert await kept() == new_onion
+    # ... and so is the answer on the address the statement itself names.
+    await presence.saw(keys.house_key, keys.address_statement(old_onion, 100), dialled=old_onion)
+    assert await kept() == new_onion
     a, b = keys.address_statement(old_onion, 100), keys.address_statement(new_onion, 100)
-    assert b.supersedes(a) and a.supersedes(b) and not a.supersedes(a)
+    assert b.supersedes(a, dialled=old_onion) and not b.supersedes(a) and not b.supersedes(a, dialled=new_onion)
+    assert not a.supersedes(a, dialled=new_onion)
 
 
 async def test_a_friend_calling_often_is_one_connected_a_minute_per_address(tmp_path, monkeypatch) -> None:

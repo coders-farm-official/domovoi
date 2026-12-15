@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import functools
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -261,7 +262,7 @@ async def offer(sess: fs.Session, caps_body: bytes, *,
     if saw is None:
         from domovoi.friend_houses import presence
 
-        saw = presence.saw
+        saw = functools.partial(presence.saw, dialled=getattr(sess, "dialled_onion", None))
     house = sess.peer_house_key
     await saw(house, sess.peer.statement)
     known = KNOWN if known is None else known

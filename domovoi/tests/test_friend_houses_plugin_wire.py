@@ -780,7 +780,7 @@ class _FakeProc:
         return None
 
 
-async def _no_presence(house, statement=None):
+async def _no_presence(house, statement=None, *, dialled=None):
     return None
 
 
