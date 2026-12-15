@@ -111,6 +111,24 @@ final class Round8IosTests: XCTestCase {
         }
     }
 
+    /// IOS-FIXES-10a: no listed size is not "too big": its own wording; a
+    /// size over the ceiling keeps "too big".
+    func testTheSaveOnlyLineSaysTooBigOnlyForASizeThatIsOverTheLimit() {
+        XCTAssertEqual(FriendPictureStrings.saveOnlyLine(size: FriendPicturePreview.maxBytes + 1), FriendPictureStrings.tooBig)
+        for size in [nil, -1] as [Int64?] {
+            XCTAssertEqual(FriendPictureStrings.saveOnlyLine(size: size), FriendPictureStrings.sizeUnknown)
+        }
+        XCTAssertEqual(FriendPictureStrings.sizeUnknown,
+                       "This picture\u{2019}s size isn\u{2019}t known, so it isn\u{2019}t opened here. You can save it.")
+        XCTAssertFalse(FriendPictureStrings.sizeUnknown.contains("too big"))
+        XCTAssertTrue(FriendPictureStrings.tooBig.contains("too big"))
+    }
+
+    /// IOS-FIXES-10b: the ring-when-away note says the link goes over Tor.
+    func testTheRingWhenAwayNoteSaysTheLinkGoesOverTor() {
+        XCTAssertTrue(AwayCallStrings.ringWhenAwayNote.contains("over Tor"))
+    }
+
     /// The listing was believed and then lied: the stream's own ceiling says
     /// so, and the answer is Save, not a failure.
     func testAListingThatLiedEndsAtTheStreamingCeiling() async {

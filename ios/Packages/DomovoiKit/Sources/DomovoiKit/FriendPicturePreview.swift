@@ -44,6 +44,16 @@ public enum FriendPicturePreview {
 
 public enum FriendPictureStrings {
     public static let tooBig = "This picture is too big to preview here. You can save it to look at in another app."
+    /// The listing gave no size (or a negative one): "too big" would be a
+    /// guess, so say what is true (IOS-FIXES-10).
+    public static let sizeUnknown = "This picture\u{2019}s size isn\u{2019}t known, so it isn\u{2019}t opened here. You can save it."
+
+    /// The Save-only line for a listing's size: ``tooBig`` for a size over
+    /// the ceiling, ``sizeUnknown`` for no size or a negative one.
+    public static func saveOnlyLine(size: Int64?) -> String {
+        guard let size, size >= 0 else { return sizeUnknown }
+        return tooBig
+    }
     public static let loading = "Getting the picture…"
     public static let cantShow = "This picture couldn’t be previewed."
     /// A friend's .svg is a document a viewer can run; it is only ever saved.
