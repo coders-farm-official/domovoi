@@ -369,6 +369,29 @@ final class FileSaveAndViewTests: XCTestCase {
         XCTAssertEqual(.tooBig, model.load)
     }
 
+    /// The viewer's own fetch streams under the cap: the listing says 100
+    /// bytes, the body is bigger than the cap, and it ends as `.tooBig`; a
+    /// body within the cap still opens. No spool is left behind.
+    func testTheViewersFetchAbortsABodyOverTheCapWhenTheListingLiesSmall() async {
+        let client = DomovoiClient(
+            book: .fixed(server: "http://192.168.1.20:6369", token: "household-abc"),
+            gate: AdmitsAnyServer(), health: nil, lock: HouseholdLock(),
+            configuration: StubURLProtocol.session())
+        StubURLProtocol.enqueue(.json(String(repeating: "x", count: 600)))
+        let model = FileImageModel(entry: entry("liar.jpg", size: 100),
+                                   fetch: FileImageModel.cappedFetch(client: client, cap: 500))
+        model.read(from: "core:documents")
+        await settleUntil({ model.load != .loading }, "the answer")
+        XCTAssertEqual(.tooBig, model.load)
+
+        StubURLProtocol.enqueue(.json(String(repeating: "x", count: 400)))
+        let ok = FileImageModel(entry: entry("ok.jpg", size: 400),
+                                fetch: FileImageModel.cappedFetch(client: client, cap: 500))
+        ok.read(from: "core:documents")
+        await settleUntil({ ok.load != .loading }, "the picture")
+        XCTAssertEqual(.bytes(Data(String(repeating: "x", count: 400).utf8)), ok.load)
+    }
+
     // MARK: - R8F-FRIEND-SVG-1: a friend's .svg is saved, never previewed
 
     func testAFriendsSvgOrSvgzIsSaveOnlyInAnyCase() {
