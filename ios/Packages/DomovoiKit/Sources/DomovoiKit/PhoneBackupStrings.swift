@@ -177,7 +177,7 @@ public enum PhoneBackupStrings {
     }
 
     /// The house's per-person limit, reached on a file (not at the start).
-    public static let spaceFull = "Your space on the house is full, so the backup stopped."
+    public static let spaceFull = "Your space on the house is full, so the backup stopped. An admin can change it in Settings → Household → People."
 
     public static func tooManyFiles(_ limit: Int) -> String {
         "That was \(limit.formatted()) files, the most one backup asks the house about. Back up again to go on."
