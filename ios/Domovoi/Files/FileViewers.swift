@@ -181,7 +181,7 @@ struct FileImageSheet: View {
             }
         case .tooBig:
             VStack(alignment: .leading, spacing: 8) {
-                Text(FriendPictureStrings.tooBig)
+                Text(FriendPictureStrings.saveOnlyLine(size: entry.size))
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
                 if files.offersSave(entry) {
@@ -275,7 +275,7 @@ struct FriendPictureSheet: View {
             QuickLookPreview(url: url)
                 .ignoresSafeArea(edges: .bottom)
         case .tooBig:
-            message(FriendPictureStrings.tooBig, retry: false)
+            message(FriendPictureStrings.saveOnlyLine(size: entry.size), retry: false)
         case .failed(let why):
             message(why, retry: true)
         }
