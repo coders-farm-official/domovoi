@@ -169,6 +169,10 @@ EVENTS_PER_HOUR = 120      # per house: connected / I'm back / accepted (R6 FH-3
 #: a minute per address: core needs it for presence and a move's finish, not per
 #: call, and the 120 an hour stays for the rest (Testing, cycle 160).
 CONNECTED_EVERY_SEC = 60.0
+# A DFH2 pin is passed on again after a minute while the friend list shows
+# the friend unpinned (core missed it), and hourly once it is pinned.
+PIN_TOLD_UNPINNED_SEC = 60.0
+PIN_TOLD_PINNED_SEC = 3600.0
 HANDSHAKE_DEADLINE_SEC = 20.0  # preface + handshake, all of it (R6 FH-9)
 PAIRING_DEADLINE_SEC = 90.0    # a whole friend request, round trips over Tor
 STORE_WAIT_SEC = 30.0      # how long a message waits for core to store it
@@ -292,7 +296,8 @@ class State:
     _event_times: dict[bytes, deque] = field(default_factory=dict)
     _event_capped: set = field(default_factory=set)  # houses told about, until the window frees
     # When core was last told a house connected on an address, and when its
-    # DFH2 pin was last passed on (again at most hourly: core may have missed it).
+    # DFH2 pin was last passed on: again after a minute while the friend list
+    # still shows it unpinned (core may have missed it), hourly once it is.
     _connected_at: dict[tuple[bytes, int], float] = field(default_factory=dict)
     _pinned_told: dict[bytes, float] = field(default_factory=dict)
     _pairing_times: dict[bytes, deque] = field(default_factory=dict)
@@ -706,7 +711,8 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
         member = not peer.pending and not peer.leaving
         now_m = time.monotonic()
         pinned_at = state._pinned_told.get(house_key)
-        if (sess.hybrid and member and (pinned_at is None or now_m - pinned_at >= 3600.0)
+        pin_every = PIN_TOLD_PINNED_SEC if peer.pq[0] else PIN_TOLD_UNPINNED_SEC
+        if (sess.hybrid and member and (pinned_at is None or now_m - pinned_at >= pin_every)
                 and state.event_allowed(house_key)):
             if len(state._pinned_told) >= 4 * MAX_CONNECTIONS:
                 state._pinned_told.pop(next(iter(state._pinned_told)))

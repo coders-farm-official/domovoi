@@ -727,6 +727,36 @@ async def test_listener_refuses_a_pinned_friend_on_dfh1_and_tells_core(tmp_path,
         await sess.close()
 
 
+async def test_a_pin_core_missed_is_told_again_a_minute_on_and_hourly_once_pinned(tmp_path, capsys) -> None:
+    """Security, cycle 160: the hourly pin event waited an hour even when the
+    friend list still showed the friend unpinned."""
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    state = _listener_state(tmp_path, us, pq_ok=True, entries=_entry(them))
+    server = await asyncio.start_server(lambda r, w: fl.handle(r, w, state), "127.0.0.1", 0)
+
+    async def call() -> int:
+        sess = await _dial(_port(server), them, hybrid=True, friend=us.friend)
+        await sess.ping(timeout=10)
+        await sess.close()
+        await asyncio.sleep(0.05)
+        return len([e for e in _events(capsys) if e["event"] == "pq_pin"])
+
+    def age(sec: float) -> None:
+        state._pinned_told[them.keys.house_key] -= sec
+
+    async with server:
+        assert await call() == 1
+        assert await call() == 0                           # within the minute
+        age(fl.PIN_TOLD_UNPINNED_SEC + 1)
+        assert await call() == 1                           # core missed it: told again
+        (state.folder / fl.FRIENDS_FILE).write_text(json.dumps(_entry(them, pq=True)))
+        os.utime(state.folder / fl.FRIENDS_FILE, ns=(0, os.stat(state.folder / fl.FRIENDS_FILE).st_mtime_ns + 10**6))
+        age(fl.PIN_TOLD_UNPINNED_SEC + 1)
+        assert await call() == 0                           # pinned now: hourly
+        age(fl.PIN_TOLD_PINNED_SEC)
+        assert await call() == 1
+
+
 def test_listener_reads_broken_pins_as_pinned() -> None:
     assert fl._read_pq({"pq": "yes"}) == (True, 0.0, None, True)
     assert fl._read_pq({"commit": "zz"}) == (True, 0.0, None, True)
