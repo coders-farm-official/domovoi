@@ -895,8 +895,10 @@ async def test_anyone_paired_reads_how_many_wait_for_an_admin(_db, clean) -> Non
             got = await k.get("/api/claim-requests/waiting")
             assert got.status_code == 200 and set(got.json()) == {"admin_waiting", "latest_at"}
             assert got.json()["admin_waiting"] == 1 and got.json()["latest_at"]
+            # The timestamp is left out: its digits can match a 4-digit code ("2026").
+            told = str({k: v for k, v in got.json().items() if k != "latest_at"})
             for n in ("Robin", "Pixel", "Sam", "phone-new", r.json()["match_code"]):
-                assert n not in got.text, n
+                assert n not in told, n
             # Sam's phone and an admin see it too; the asker never counts its own.
             assert (await one.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
             assert (await adm.get("/api/claim-requests/waiting")).json()["admin_waiting"] == 1
