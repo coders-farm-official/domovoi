@@ -206,7 +206,11 @@ public enum AwayStrings {
     /// The line for a connection that ended (``AwayClosed``).
     public static func line(for closed: AwayClosed) -> String {
         switch closed {
-        case .dac2Unanswered: return futureProofLost
+        // A pinned house that closed before message 2 is a house that can't
+        // be reached (a restart or an update looks the same): never the lost
+        // line, which is for a verified signed v1 document or a changed
+        // commitment at the home check (R8F-IOS-FIXES-6).
+        case .dac2Unanswered: return unreachable
         case .bye("away_off"): return awayOff
         case .bye("revoked"): return notSetUpAnyMore
         default: return unreachable
