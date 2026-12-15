@@ -213,6 +213,32 @@ async def _flush_now(house_key: bytes) -> None:
 _AGAIN: dict[bytes, bool] = {}
 FLUSH_ROUNDS = 5
 
+#: The round running for a friend and when it began. A friend that says
+#: "I'm back" restarted its Tor: a round begun before that dials or waits on
+#: a route to the old one, which can hang for minutes (cycle 160 retest 3,
+#: item 10: a friend's chat sat 231 s behind one such try). It is dropped
+#: and the friend dialled again at once, on a new circuit (:func:`friend_back`).
+_ROUND: dict[bytes, tuple[asyncio.Task, float]] = {}
+_REDIAL: set[bytes] = set()
+#: A round younger than this is left alone: it began after the friend was
+#: back, or close enough that dropping it gains nothing.
+REDIAL_OLDER_THAN_SEC = 2.0
+
+
+def friend_back(house_key: bytes) -> None:
+    """The friend said "I'm back": a delivery round to it that began before
+    is cancelled and the flush goes round again at once (repeats are safe:
+    the friend de-duplicates on the message id)."""
+    running = _ROUND.get(house_key)
+    if running is None:
+        return
+    task, began = running
+    if task.done() or time.monotonic() - began < REDIAL_OLDER_THAN_SEC:
+        return
+    _REDIAL.add(house_key)
+    _AGAIN[house_key] = True
+    task.cancel()
+
 
 async def flush(house_key: bytes) -> int:
     """Deliver everything queued for one friend. Returns how many went.
@@ -226,12 +252,24 @@ async def flush(house_key: bytes) -> int:
     async with lock:
         for _round in range(FLUSH_ROUNDS):
             _AGAIN[house_key] = False  # cleared before the queue is read
+            _REDIAL.discard(house_key)
+            task = asyncio.ensure_future(_flush_once(house_key))
+            _ROUND[house_key] = (task, time.monotonic())
             try:
                 # Bounded here too: a caller without its own deadline (a
                 # shared-list change) can't hold this friend's flush lock for
                 # ever on a connection that went quiet (cycle 160, 9b: every
                 # later flush then returned at once, with nothing noted).
-                total += await asyncio.wait_for(_flush_once(house_key), FLUSH_ONCE_DEADLINE_SEC)
+                total += await asyncio.wait_for(task, FLUSH_ONCE_DEADLINE_SEC)
+            except asyncio.CancelledError:
+                if house_key not in _REDIAL:
+                    raise  # the flush itself was cancelled
+                _REDIAL.discard(house_key)
+                log.info("Friend Houses: a friend is back; dialling it again on a new route")
+                onion = _ONION.get(house_key)
+                if onion is not None:
+                    fc.fresh_route(onion)
+                continue
             except asyncio.TimeoutError:
                 log.info("Friend Houses: a delivery to a friend stalled; trying again soon")
                 onion = _ONION.get(house_key)
@@ -239,6 +277,9 @@ async def flush(house_key: bytes) -> int:
                     fc.fresh_route(onion)
                 _unreached(house_key)
                 break
+            finally:
+                if _ROUND.get(house_key, (None,))[0] is task:
+                    _ROUND.pop(house_key, None)
             if not _AGAIN.get(house_key):
                 break
     return total
@@ -283,7 +324,7 @@ async def _flush_once(house_key: bytes) -> int:
         return 0
     from domovoi.friend_houses import presence
 
-    await presence.saw(house_key, sess.peer.statement)
+    await presence.saw(house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
     stopped: str | None = None  # why this flush ended before everything went
     route_bad = False           # ... and whether the circuit itself is to blame
     try:
@@ -551,7 +592,7 @@ async def say_im_back() -> None:
             await sess.close()
         from domovoi.friend_houses import presence
 
-        await presence.saw(f.house_key, sess.peer.statement)
+        await presence.saw(f.house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
         async with _db() as s:  # it now has this house's current address
             await store.announced(s, f.house_key, f.tell_shard)
 

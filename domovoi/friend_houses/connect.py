@@ -284,7 +284,9 @@ async def open_session(
         return stream
 
     try:
-        return await asyncio.wait_for(dial(_counted, keys=keys, me=me, friend=friend, plan=plan), timeout)
+        sess = await asyncio.wait_for(dial(_counted, keys=keys, me=me, friend=friend, plan=plan), timeout)
+        sess.dialled_onion = fid.parse_onion(onion)
+        return sess
     except asyncio.TimeoutError as exc:
         fresh_route(onion)
         tor_failed("timed out reaching the friend house")

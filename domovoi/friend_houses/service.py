@@ -1815,12 +1815,15 @@ def handle_event(event: dict) -> None:
         from domovoi.friend_houses import messages
 
         try:
-            # Under the retry pass's deadline: a friend that never acks
-            # can't hold its flush (and an event-pool task) forever (R7-FH-2).
-            _event(messages._flush_now(bytes.fromhex(str(event.get("house", "")))),
-                   "friend-houses-flush")
+            back = bytes.fromhex(str(event.get("house", "")))
         except ValueError:
-            pass
+            return
+        # A try begun before the friend's Tor came back is dropped and the
+        # friend dialled again at once (cycle 160 retest 3, item 10).
+        messages.friend_back(back)
+        # Under the retry pass's deadline: a friend that never acks
+        # can't hold its flush (and an event-pool task) forever (R7-FH-2).
+        _event(messages._flush_now(back), "friend-houses-flush")
 
 
 async def _accept_and_answer(event: dict) -> None:

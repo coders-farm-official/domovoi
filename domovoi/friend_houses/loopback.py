@@ -109,7 +109,7 @@ class LoopbackPair:
         self.set_listener_apps(self.apps)
         home_keys = self.b if self.home == "b" else self.a
 
-        async def no_presence(house, statement=None):
+        async def no_presence(house, statement=None, *, dialled=None):
             return None
 
         def emit(event: str, **fields: str) -> None:

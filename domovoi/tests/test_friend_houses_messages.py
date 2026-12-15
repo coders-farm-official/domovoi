@@ -852,6 +852,59 @@ async def test_9b_a_send_while_this_houses_address_isnt_ready_is_retried_quickly
     assert (await _row_of(house))["state"] == "sent"
 
 
+async def test_a_friend_back_drops_a_try_begun_before_and_dials_again_at_once(monkeypatch) -> None:
+    """Cycle 160 retest 3, item 10: B's try to A hung for two minutes through
+    A's Tor restart while A's "I'm back" had already come. Now the stale try
+    is dropped, the route renewed, and the next round runs at once."""
+    house = b"\x0b" * 32
+    onion = fid.onion_address(bytes([0xBE]) * 32)
+    fm._ONION[house] = onion
+    before = fc.isolation_for(onion)
+    clock = [100.0]
+    monkeypatch.setattr(fm.time, "monotonic", lambda: clock[0])
+    rounds: list[str] = []
+    started = asyncio.Event()
+
+    async def once(house_key):
+        rounds.append("try")
+        if len(rounds) == 1:
+            started.set()
+            await asyncio.sleep(3600)  # the stale try: hangs
+        return 1
+
+    monkeypatch.setattr(fm, "_flush_once", once)
+    monkeypatch.setattr(fm, "_unreached", lambda h: rounds.append("unreached"))
+    flushing = asyncio.ensure_future(fm.flush(house))
+    await started.wait()
+    fm.friend_back(house)                       # too young: left alone
+    await asyncio.sleep(0)
+    assert rounds == ["try"] and not flushing.done()
+    clock[0] += fm.REDIAL_OLDER_THAN_SEC + 1
+    fm.friend_back(house)
+    assert await asyncio.wait_for(flushing, 5) == 1
+    assert rounds == ["try", "try"]               # dialled again, no failure counted
+    assert fc.isolation_for(onion) != before      # on a new circuit
+    assert house not in fm._ROUND and house not in fm._REDIAL
+    fm.friend_back(house)                       # nothing running: nothing to do
+
+
+async def test_a_cancelled_flush_still_stops(monkeypatch) -> None:
+    house = b"\x0c" * 32
+    started = asyncio.Event()
+
+    async def once(house_key):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(fm, "_flush_once", once)
+    flushing = asyncio.ensure_future(fm.flush(house))
+    await started.wait()
+    flushing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await flushing
+    assert house not in fm._ROUND and not fm._FLUSHING[house].locked()
+
+
 @requires_db
 async def test_9c_a_flush_that_hangs_is_bounded_and_does_not_hold_the_lock(house, monkeypatch) -> None:
     async def hangs(house_key):

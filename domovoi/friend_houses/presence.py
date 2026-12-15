@@ -64,9 +64,11 @@ def note_socket(house_key: bytes, shard: int) -> None:
         INBOUND_SOCKET[house_key] = int(shard)
 
 
-async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None = None) -> None:
+async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None = None, *,
+              dialled: bytes | None = None) -> None:
     """Record that ``house_key`` was just heard from, and take its address
-    statement when it is newer than the one kept."""
+    statement when it is newer than the one kept. ``dialled``: the onion this
+    house called, when the statement is the answer to its own call."""
     socket_shard = INBOUND_SOCKET.pop(house_key, None)
     finished = False
     parsed = statement if isinstance(statement, fid.AddressStatement) else (
@@ -76,11 +78,16 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
     def newer(kept_at: Any, kept_onion: Any) -> bool:
         # A house signs one statement per hidden address in one go, so the
         # statements of its addresses share an issue time: one that names
-        # ANOTHER address at the same time is the house moving this friend
-        # (it only ever hands a friend the address it wants it on, inside a
-        # session authenticated as that house). Testing, cycle 160 item 9d.
+        # ANOTHER address at the same time, given as the ANSWER to a call on
+        # an address it doesn't name, is the house moving this friend (its
+        # listener answers with the address it wants the friend on; Testing,
+        # cycle 160 item 9d). On the friend's own calls it is not: a call
+        # begun just before a move finished still carries the old address's
+        # statement, and taking it sent this house back to the old address
+        # (retest 3, 9d's 13 s flap).
         return parsed.issued_at > int(kept_at) or (
-            parsed.issued_at == int(kept_at) and parsed.onion_key != bytes(kept_onion))
+            parsed.issued_at == int(kept_at) and parsed.onion_key != bytes(kept_onion)
+            and dialled is not None and parsed.onion_key != dialled)
 
     async with _db() as s:
         row = (await s.execute(text(
@@ -260,7 +267,7 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
         await sess.close()
     if caps is not None:
         await _caps_carried(f.id, caps[0])
-    await saw(f.house_key, sess.peer.statement)
+    await saw(f.house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
     async with _db() as s:  # it now has this house's address on the shard it was called on
         await store.announced(s, f.house_key, f.tell_shard, clear=stale)
     from domovoi.friend_houses import messages
