@@ -145,7 +145,7 @@ def spend_all(friend_side: list[tuple[Bucket, float]], house_side: list[tuple[Bu
 # ─── fast transfer's signalling (1.6.0) ───────────────────────────────────
 #
 # DIRECT frames (domovoi/friend_houses/direct_wire.py) spend their own
-# buckets, never people's 60 an hour and never plugin mail's. A friend may
+# buckets, never people's messages budget and never plugin mail's. A friend may
 # start at most 30 attempts an hour (each a handful of frames: OFFER, GO,
 # RESULT, CANCEL, plus STATUS on changes), so the sustained rate below is
 # that with room; the house bucket bounds all friends together.
