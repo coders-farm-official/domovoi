@@ -43,6 +43,12 @@ actor FakeHouse: PhoneBackupHouse {
     /// house's), and what every `put` says it has.
     var begunReceived: [String: Int64] = [:]
     var putSays: Int64?
+    /// Answers to give to the next puts, in order, ignoring the data (a
+    /// bad house's); once spent the house is honest again.
+    var putQueue: [Int64] = []
+    /// A runaway guard so a test of a loop can't hang: past this many puts
+    /// the house fails the run.
+    var putCap = 60
     /// Why this house hasn't proved its pinned key (nil: it has).
     var unproved: String?
 
@@ -108,6 +114,8 @@ actor FakeHouse: PhoneBackupHouse {
 
     func put(uploadID: String, offset: Int64, bytes: Data) async throws -> PhoneBackupChunkAnswer {
         puts.append((offset, bytes.count))
+        if puts.count > putCap { throw PhoneBackupRefusal(status: 500, code: "test_runaway") }
+        if !putQueue.isEmpty { return PhoneBackupChunkAnswer(received: putQueue.removeFirst(), size: 0) }
         if !refusePuts.isEmpty { throw refusePuts.removeFirst() }
         if let said = putSays { return PhoneBackupChunkAnswer(received: said, size: 0) }
         if putDelayNs > 0 { try await Task.sleep(nanoseconds: putDelayNs) }

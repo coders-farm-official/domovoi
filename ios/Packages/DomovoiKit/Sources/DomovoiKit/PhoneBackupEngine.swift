@@ -955,6 +955,10 @@ public actor PhoneBackupEngine {
             defer { try? handle.close() }
             let size = file.size
             var restart = false
+            // Answers in a row that did not move the offset forward (R8
+            // IOS-FIXES-4): a house that keeps naming the same or an
+            // earlier offset would have the same chunk sent for ever.
+            var stuck = 0
             sending: while true {
                 while received < size {
                     try going()
@@ -971,11 +975,13 @@ public actor PhoneBackupEngine {
                     do {
                         let said = try await ask { try await house.put(uploadID: id, offset: offset, bytes: bytes) }.received
                         guard Self.validOffset(said, size: size) else { return await refuseOffset(id, file) }
+                        guard Self.moves(from: offset, to: said, stuck: &stuck) else { return await refuseOffset(id, file) }
                         received = said
                     } catch let r as PhoneBackupRefusal {
                         switch PhoneBackupRules.action(for: r) {
                         case .resume(let from):
                             guard Self.validOffset(from, size: size) else { return await refuseOffset(id, file) }
+                            guard Self.moves(from: offset, to: from, stuck: &stuck) else { return await refuseOffset(id, file) }
                             received = from
                         case .restartFile: restart = true; break sending
                         default: throw End.failed(r.detail ?? PhoneBackupStrings.failedFallback)
@@ -996,6 +1002,12 @@ public actor PhoneBackupEngine {
                     switch PhoneBackupRules.action(for: r) {
                     case .resume(let from):
                         guard Self.validOffset(from, size: size) else { return await refuseOffset(id, file) }
+                        if from >= size {
+                            // Finish asked to go on from the very end: no
+                            // progress, so it counts toward the limit.
+                            stuck += 1
+                            guard stuck < Self.stallLimit else { return await refuseOffset(id, file) }
+                        }
                         received = from
                         continue sending
                     case .restartFile:
@@ -1026,6 +1038,19 @@ public actor PhoneBackupEngine {
     /// An offset the house gives (`received`) must lie inside the file:
     /// anything else is a house this phone can't trust with this file.
     static func validOffset(_ offset: Int64, size: Int64) -> Bool { offset >= 0 && offset <= size }
+
+    /// Answers in a row that don't advance the offset before the file is
+    /// stopped. One backward answer is a resume; repeats count.
+    static let stallLimit = 3
+
+    /// Record the house's answer `to` to a chunk sent at `from`. False when
+    /// `stallLimit` answers in a row have not moved forward. An answer that
+    /// advances resets the count.
+    static func moves(from sent: Int64, to answer: Int64, stuck: inout Int) -> Bool {
+        if answer > sent { stuck = 0; return true }
+        stuck += 1
+        return stuck < stallLimit
+    }
 
     /// The house gave an offset outside the file (R8-IOS-BACKUP-A-5): this
     /// file is skipped with a line, its upload given back, and the run goes on.

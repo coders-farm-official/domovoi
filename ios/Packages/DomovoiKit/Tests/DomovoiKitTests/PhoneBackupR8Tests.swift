@@ -95,6 +95,60 @@ final class PhoneBackupR8Tests: XCTestCase {
         XCTAssertEqual(s.skipped.first?.code, "bad_offset")
     }
 
+    // MARK: - IOS-FIXES-4: answers that never move the offset forward
+
+    private func stallRun(_ house: FakeHouse, size: Int) async throws -> (PhoneBackupSummary?, PhoneBackupOutcome) {
+        await house.configure { h in
+            h.statusAnswer = PhoneBackupStatus(person: .init(id: 3, name: "Sam"), housePath: "P", limitBytes: 1 << 30,
+                                               usedBytes: 0, rules: PhoneBackupHouseRules(chunkMaxBytes: 4))
+        }
+        let src = try FakeSource()
+        try src.add("a", path: "x.JPG", bytes: Data(repeating: 0x41, count: size))
+        let outcome = await engine(house).run(sources: [src])
+        if case .finished(let s) = outcome { return (s, outcome) }
+        return (nil, outcome)
+    }
+
+    func testAHouseThatAlwaysAnswersTheSameOffsetStopsTheFileAfterTheLimit() async throws {
+        let house = FakeHouse()
+        await house.configure { $0.putQueue = Array(repeating: 0, count: 100) }
+        let (s, outcome) = try await stallRun(house, size: 10)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.skipped.first?.code, "bad_offset")
+        let puts = await house.puts.count
+        XCTAssertEqual(puts, PhoneBackupEngine.stallLimit)
+    }
+
+    func testAHouseThatKeepsGoingBackwardStopsTheFileToo() async throws {
+        let house = FakeHouse()
+        await house.configure { h in
+            h.startAt["x.JPG"] = 8
+            h.putQueue = [6, 4, 2, 0, 0, 0, 0, 0]
+        }
+        let (s, outcome) = try await stallRun(house, size: 10)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.skipped.first?.code, "bad_offset")
+        let puts = await house.puts.count
+        XCTAssertEqual(puts, PhoneBackupEngine.stallLimit)
+    }
+
+    func testAHouseThatAdvancesNormallyFinishesTheFile() async throws {
+        let house = FakeHouse()
+        let (s, outcome) = try await stallRun(house, size: 10)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.uploaded, 1)
+        XCTAssertTrue(s.skipped.isEmpty)
+    }
+
+    func testAHouseThatStallsOnceThenAdvancesFinishesTheFile() async throws {
+        let house = FakeHouse()
+        await house.configure { $0.putQueue = [0] }
+        let (s, outcome) = try await stallRun(house, size: 10)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.uploaded, 1)
+        XCTAssertTrue(s.skipped.isEmpty)
+    }
+
     // MARK: - A-1: confirmed files are not asked about again
 
     func testWhatTheHouseConfirmedIsNotAskedAboutAgainEvenWhenTheEntryIsLost() async throws {
