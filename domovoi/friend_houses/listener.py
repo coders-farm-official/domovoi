@@ -157,7 +157,13 @@ PINGS_PER_CONNECTION = 16  # a house pings once per check; more is closed
 # an ACCEPT_OK unasked): a few are harmless, a stream of them is closed.
 IDLE_FRAMES_PER_CONNECTION = 16
 PAIRING_PER_HOUR = 20      # requests that name one open friend file, per file
-MESSAGES_PER_HOUR = 60     # per friend (threat-model finding 32)
+# People's messages per friend (threat-model finding 32), owner 2026-12-13:
+# up to 30 in any 5 minutes and 300 an hour, so a lively chat isn't held back
+# while a flood still is. Over either, the message is refused and the sender
+# keeps it and tries again later.
+MESSAGES_PER_HOUR = 300
+MESSAGES_PER_BURST = 30
+MESSAGES_BURST_SEC = 300.0
 EVENTS_PER_HOUR = 120      # per house: connected / I'm back / accepted (R6 FH-3)
 #: A friend sending often (a fresh session per message) is still one "connected"
 #: a minute per address: core needs it for presence and a move's finish, not per
@@ -310,8 +316,18 @@ class State:
     _waiting: dict[bytes, asyncio.Future] = field(default_factory=dict)
 
     def message_allowed(self, house: bytes) -> bool:
-        """People's budget: text and list changes only, never plugin mail."""
-        return _within(self._message_times.setdefault(house, deque()), MESSAGES_PER_HOUR)
+        """People's budget: text and list changes only, never plugin mail.
+        At most :data:`MESSAGES_PER_BURST` in any :data:`MESSAGES_BURST_SEC`
+        and :data:`MESSAGES_PER_HOUR` in any hour; a refused one isn't counted."""
+        times = self._message_times.setdefault(house, deque())
+        now = time.monotonic()
+        while times and now - times[0] > 3600.0:
+            times.popleft()
+        recent = sum(1 for t in times if now - t <= MESSAGES_BURST_SEC)
+        if len(times) >= MESSAGES_PER_HOUR or recent >= MESSAGES_PER_BURST:
+            return False
+        times.append(now)
+        return True
 
     def caps_allowed(self, house: bytes) -> bool:
         """CAPS events have their own budget, not the shared 120."""
