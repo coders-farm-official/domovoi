@@ -235,7 +235,7 @@ final class PhoneBackupConfirmTests: XCTestCase {
         let outcome = await engine(house).run(sources: [src])
         guard case .stopped(let code, let said, let s) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(code, "limit_reached")
-        XCTAssertEqual(said, "Your space on the house is full, so the backup stopped.")
+        XCTAssertEqual(said, "Your space on the house is full, so the backup stopped. An admin can change it in Settings → Household → People.")
         XCTAssertEqual(said, PhoneBackupStrings.spaceFull)
         XCTAssertTrue(s.skipped.isEmpty, "it isn't a skipped file")
         let begins = await house.begins.map(\.path)
