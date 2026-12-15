@@ -683,8 +683,25 @@ public final class PhotoDetailsModel {
     public func fullSize() async -> Data? {
         guard canOpenFullSize, !fullSizeTooBig else { return nil }
         let path = FilePath.imageRaw(libraryID: item.libraryID, rel: item.path)
-        return try? await client.raw(method: "GET", path: path, trackPairing: false)
+        // The catalogue's size can lie (IOS-FIXES-7): stream to a temporary
+        // file under a byte cap enforced while it arrives, never read the
+        // body whole. Past the cap the transfer is aborted and this is nil.
+        let spool: URL
+        do { spool = try FileSaveModel.emptySpool(slot: "photofullsize") } catch { return nil }
+        defer { try? FileManager.default.removeItem(at: spool) }
+        let into = spool.appendingPathComponent("original", isDirectory: false)
+        do {
+            let landed = try await client.downloadFile(
+                path: path, into: into, trackPairing: false, maxBytes: fullSizeCap)
+            return try Data(contentsOf: landed)
+        } catch {
+            return nil
+        }
     }
+
+    /// The most ``fullSize()`` will take off the wire. A var only so a test
+    /// can use a small one.
+    var fullSizeCap: Int64 = PhotosRules.maxFullSizeBytes
 
     /// "show more frames" / "show more of what is said".
     public func more(frames: Bool) {
