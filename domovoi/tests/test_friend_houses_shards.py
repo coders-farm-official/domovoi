@@ -423,6 +423,13 @@ async def test_a_friend_file_reserves_its_shard_and_the_friend_lands_on_it(dbhou
     fourth = await fr.make_invite()
     async with fr._db() as s:
         assert (await store.invite(s, fourth["id"]))["shard"] == 0  # the cancelled file's place is free again
+    # An expired file frees its place the same way (Core, retest 3 item 8).
+    async with fr._db() as s:
+        await s.execute(text("UPDATE friend_houses_invites SET expires_at = now() - interval '1 minute' "
+                             "WHERE id = :i"), {"i": third["id"]})
+    fifth = await fr.make_invite()
+    async with fr._db() as s:
+        assert (await store.invite(s, fifth["id"]))["shard"] == 2  # the expired file's place is free again
 
 
 def _request_event(invite_id: str, asker: fid.HouseKeys, code: str = "123456") -> dict:
