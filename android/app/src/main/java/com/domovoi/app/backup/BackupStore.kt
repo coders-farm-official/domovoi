@@ -135,14 +135,18 @@ class BackupStore(private val dir: File) {
      */
     fun houseFor(server: String, fingerprint: String?): String? {
         val key = houseKey(fingerprint ?: return null)
-        val legacy = _data.value.legacy
-        if (legacy != null && key !in _data.value.houses) {
-            val evidence = oldLedgerFolders()
-            if (evidence == listOf(addressKey(server))) {
-                val old = File(dir, evidence.single())
-                val now = houseDir(key)
-                if (!now.exists()) old.renameTo(now)
-                change { it.copy(houses = it.houses + (key to legacy.forHouse()), legacy = null) }
+        // The check and the migration under one lock (change() takes it
+        // too, re-entrantly): two callers can't both migrate.
+        synchronized(this) {
+            val legacy = _data.value.legacy
+            if (legacy != null && key !in _data.value.houses) {
+                val evidence = oldLedgerFolders()
+                if (evidence == listOf(addressKey(server))) {
+                    val old = File(dir, evidence.single())
+                    val now = houseDir(key)
+                    if (!now.exists()) old.renameTo(now)
+                    change { it.copy(houses = it.houses + (key to legacy.forHouse()), legacy = null) }
+                }
             }
         }
         return key

@@ -29,6 +29,7 @@ object BackupWords {
         "Open Domovoi on your home Wi-Fi and it checks again."
     const val NOT_PROVED_NO_PIN = "This phone hasn't pinned this house's identity yet, so nothing is backed up to it. " +
         "Pair or reconnect to the house on your home Wi-Fi first."
+    const val UPLOAD_STALLED = "The house kept answering with the same place in this file, so it was left for the next backup."
     const val NOT_PROVED_MISMATCH = "Whatever answered isn't the house this phone paired with, so nothing is backed up to it."
     const val NOT_SET_UP = "Phone backup isn't set up for this house yet. Choose folders to start."
 
