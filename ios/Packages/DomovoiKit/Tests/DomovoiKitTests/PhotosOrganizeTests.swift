@@ -439,6 +439,23 @@ final class PhotosOrganizeTests: XCTestCase {
         XCTAssertEqual(200, bytes?.count)
     }
 
+    /// IOS-FIXES-7: the catalogue says 200 bytes, the body is bigger than
+    /// the cap: the capped stream aborts and nothing comes back.
+    func testFullSizeBodyOverTheCapIsDroppedEvenWhenTheCatalogueSizeLiesSmall() async {
+        let house = House()
+        house.on("GET /api/photos/items/21/albums", #"{"albums":[],"received":null}"#)
+        let details = fullSizeCase(house)
+        details.fullSizeCap = 100
+        details.start()
+        defer { details.stop() }
+        await settle("the details") { details.details != nil }
+        await details.loadSharing()
+        XCTAssertTrue(details.canOpenFullSize)
+        XCTAssertFalse(details.fullSizeTooBig, "the catalogue said 200 bytes")
+        let bytes = await details.fullSize()
+        XCTAssertNil(bytes, "200 bytes arrived against a cap of 100")
+    }
+
     func testTheFilesPictureReaderRefusesAReceivedFileWithoutFetching() async {
         let asked = Shared(0)
         let entry = FileEntry(name: "a.png", rel: "From Smiths/a.png", size: 10, kind: "image", fromFriend: "Smiths")
