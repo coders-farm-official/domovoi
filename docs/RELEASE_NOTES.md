@@ -151,6 +151,9 @@ lands.
   keeps working on the old address until it has used the new one, or for
   seven days after it was told. A friend that was never reached in seven days
   is put back on its old address and tried again later.
+* **Friends on Domovoi 1.5:** a 1.6.0 house's friend files use the new
+  pairing, which a house on 1.5 refuses ("from a newer Domovoi"). The
+  1.5 house makes the friend file instead; the page says so.
 * **Friend houses can chat faster:** a friend's house may now send up to 30
   messages in any 5 minutes and 300 an hour (it was 60 an hour); past that,
   a message still waits and goes a little later, never lost.

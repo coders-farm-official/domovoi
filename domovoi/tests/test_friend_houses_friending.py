@@ -106,6 +106,7 @@ async def test_a_friend_file_uses_the_household_default_or_a_chosen_length(house
     assert f.pairing_onion == PAIRING and f.invite_id.hex() == made["id"]
     assert f.house_key == fid.load().house_key
     assert made["file"]["filename"].endswith(".domovoi-friend")
+    assert made["file"]["older_houses_cannot_use"] is (f.version >= ff.VERSION_PQ)
     days = lambda m: round((ff.parse(m["file"]["text"]).expires_day * 86400 - time.time()) / 86400)  # noqa: E731
     assert days(made) in (7, 8)          # the default, rounded up to a whole day
     assert await fr.set_invite_days_default(30) == 30

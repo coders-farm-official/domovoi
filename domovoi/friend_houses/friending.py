@@ -207,7 +207,10 @@ async def invite_with_file(invite_id: str) -> dict[str, Any]:
     f = ff.make(keys, pairing_onion=pairing, invite_id=bytes.fromhex(invite_id),
                 expires_day=int(row["expires_at"].timestamp() // 86400) + 1,
                 name=await house_name(), version=int(row.get("version") or ff.VERSION))
-    out["file"] = {"text": f.to_text(), "filename": ff.filename_for(f.name)}
+    # A v3 file (hybrid pairing) says "from a newer Domovoi" on a house before
+    # 1.6.0; such a house can still make a file this one opens (retest 3, 8).
+    out["file"] = {"text": f.to_text(), "filename": ff.filename_for(f.name),
+                   "older_houses_cannot_use": f.version >= ff.VERSION_PQ}
     return out
 
 

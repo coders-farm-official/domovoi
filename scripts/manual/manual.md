@@ -364,6 +364,8 @@ card (or **Not a close friend** to free the place). Other friends show **Last se
 time you heard from them; opening their card checks once. They can still message and share as before.
 A house can have at most 150 friends (counting requests sent and friend files not used yet), because
 each friend's key is listed in the house's private Tor address and Tor limits that list.
+A house on Domovoi 1.5 or older can't open a friend file made by this one; it can still make a friend
+file for you to open here. Friends on 1.5 aren't told when you remove them.
 To send one a message, say "message" and its name with the message, like
 "message the Smiths dinner's at six" (or "tell the Smiths …" when AI
 features are on): Domovoi reads it back and sends it when you say yes. It says "Sent" once
