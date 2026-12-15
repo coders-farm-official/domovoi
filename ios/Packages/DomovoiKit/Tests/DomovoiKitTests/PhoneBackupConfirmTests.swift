@@ -1,0 +1,261 @@
+import Foundation
+import XCTest
+@testable import DomovoiKit
+
+// R8F-IOS-BACKUP-CONFIRM-1 (a confirmation ages from when the house said it,
+// holds for a week, and belongs to the house identity) and IOS-FIXES-3 (the
+// per-person limit on a file ends the run).
+
+final class PhoneBackupConfirmTests: XCTestCase {
+
+    final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ms: Int64
+        init(_ ms: Int64) { self.ms = ms }
+        var now: Int64 { lock.withLock { ms } }
+        func advance(_ by: Int64) { lock.withLock { ms += by } }
+    }
+
+    static let week = PhoneBackupLedger.confirmationMaxAgeMs
+    static let t0: Int64 = 1_800_000_000_000
+    static let key = "ios-folder:x"
+
+    let ledger = PhoneBackupMemoryLedger()
+    var clock = Clock(PhoneBackupConfirmTests.t0)
+
+    func engine(_ house: FakeHouse) -> PhoneBackupEngine {
+        let ledger = self.ledger, clock = self.clock
+        return PhoneBackupEngine(
+            house: house, ledgerFor: { _ in ledger },
+            hooks: .init(sleep: { _ in }, report: { _ in }, nowMs: { clock.now })
+        )
+    }
+
+    func source(_ n: Int = 3) throws -> FakeSource {
+        let src = try FakeSource(key: Self.key, photos: false)
+        for i in 0..<n { try src.add("f\(i)", path: "f\(i).txt", bytes: Data("file \(i)".utf8)) }
+        return src
+    }
+
+    /// The phone forgets that originals were sent (so each is in the plan
+    /// again): only the house's confirmations decide whether it asks.
+    func forgetSent() {
+        var saved = PhoneBackupLedger.decoded(ledger.load())
+        for id in saved.folders[Self.key]?.keys.map({ $0 }) ?? [] {
+            saved.update(Self.key, id) { $0.state = "pending" }
+        }
+        ledger.save(saved.encoded())
+    }
+
+    func asked(_ house: FakeHouse) async -> Int { await house.checks.flatMap { $0 }.count }
+
+    // MARK: - age
+
+    func testAConfirmationJustUnderAWeekOldIsNotAskedAbout() async throws {
+        let house = FakeHouse(), src = try source()
+        _ = await engine(house).run(sources: [src])
+        let asked1 = await asked(house)
+        XCTAssertEqual(asked1, 3)
+        forgetSent()
+        clock.advance(Self.week - 1)
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let asked2 = await asked(house)
+        XCTAssertEqual(asked2, 3, "still held at a week less a millisecond")
+        XCTAssertEqual(s.alreadyThere, 3)
+    }
+
+    func testAConfirmationAtAWeekIsUnconfirmedAndTheRunAsksAgain() async throws {
+        let house = FakeHouse(), src = try source()
+        _ = await engine(house).run(sources: [src])
+        forgetSent()
+        clock.advance(Self.week)
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let asked3 = await asked(house)
+        XCTAssertEqual(asked3, 6, "asked again at exactly a week")
+        XCTAssertEqual(s.alreadyThere, 3, "the house still has them")
+        XCTAssertEqual(s.uploaded, 0)
+    }
+
+    func testARunThatDidNotAskNeverRefreshesTheTime() async throws {
+        let house = FakeHouse(), src = try source()
+        _ = await engine(house).run(sources: [src])          // the house says so at t0
+        for _ in 0..<3 {                                     // runs at 2, 4, 6 days: no asking
+            forgetSent()
+            clock.advance(2 * 24 * 60 * 60 * 1000)
+            _ = await engine(house).run(sources: [src])
+        }
+        let asked4 = await asked(house)
+        XCTAssertEqual(asked4, 3)
+        forgetSent()
+        clock.advance(24 * 60 * 60 * 1000)                   // 7 days from t0, not from the last run
+        _ = await engine(house).run(sources: [src])
+        let asked5 = await asked(house)
+        XCTAssertEqual(asked5, 6, "it aged from what the house said, not from the runs between")
+    }
+
+    func testAnAskedRunTakesTheHousesNewWordAndItHoldsAnotherWeek() async throws {
+        let house = FakeHouse(), src = try source()
+        _ = await engine(house).run(sources: [src])
+        forgetSent()
+        clock.advance(Self.week)
+        _ = await engine(house).run(sources: [src])
+        let asked6 = await asked(house)
+        XCTAssertEqual(asked6, 6)
+        forgetSent()
+        clock.advance(Self.week - 1)
+        _ = await engine(house).run(sources: [src])
+        let asked7 = await asked(house)
+        XCTAssertEqual(asked7, 6, "the new word counts from when the house said it")
+        let held = PhoneBackupLedger.decoded(ledger.load()).confirmed[Self.key]?.values.map(\.atMs)
+        XCTAssertEqual(Set(held ?? []), [Self.t0 + Self.week])
+    }
+
+    func testTheLedgerRuleAtTheBoundary() {
+        var l = PhoneBackupLedger()
+        l.confirm("k", path: "A.txt", sha256: "aa", nowMs: 1000)
+        let w = PhoneBackupLedger.confirmationMaxAgeMs
+        XCTAssertEqual(w, 7 * 24 * 60 * 60 * 1000)
+        XCTAssertTrue(l.isConfirmed("k", path: "a.txt", sha256: "aa", nowMs: 1000 + w - 1))
+        XCTAssertFalse(l.isConfirmed("k", path: "a.txt", sha256: "aa", nowMs: 1000 + w))
+        XCTAssertFalse(l.isConfirmed("k", path: "a.txt", sha256: "bb", nowMs: 1000), "other bytes")
+        XCTAssertFalse(l.isConfirmed("k", path: "a.txt", sha256: "aa", nowMs: 999), "a clock that went back")
+    }
+
+    // MARK: - identity
+
+    func testADifferentHouseIdentityAtTheSameAddressStartsWithNoConfirmations() async throws {
+        let house = FakeHouse(), src = try source()
+        await house.configure { $0.identity = "tag-A" }
+        _ = await engine(house).run(sources: [src])
+        forgetSent()
+        _ = await engine(house).run(sources: [src])
+        let asked8 = await asked(house)
+        XCTAssertEqual(asked8, 3, "the same house: held")
+
+        // The house is rebuilt: same ledger (same address and person), new key.
+        let rebuilt = FakeHouse()
+        await rebuilt.configure { $0.identity = "tag-B" }
+        forgetSent()
+        let outcome = await engine(rebuilt).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let asked9 = await asked(rebuilt)
+        XCTAssertEqual(asked9, 3, "every file was asked about")
+        XCTAssertEqual(s.uploaded, 3, "and the new house had none of them")
+        let saved = PhoneBackupLedger.decoded(ledger.load())
+        XCTAssertEqual(saved.houseTag, "tag-B")
+    }
+
+    func testAHouseWithNoIdentityAfterOneThatHadStartsOverToo() async throws {
+        let house = FakeHouse(), src = try source(1)
+        await house.configure { $0.identity = "tag-A" }
+        _ = await engine(house).run(sources: [src])
+        forgetSent()
+        let bare = FakeHouse()
+        _ = await engine(bare).run(sources: [src])
+        let asked10 = await asked(bare)
+        XCTAssertEqual(asked10, 1)
+    }
+
+    // MARK: - what left the plan, and old ledgers
+
+    func testAConfirmationWhosePathOrBytesLeftThePlanIsDropped() {
+        var l = PhoneBackupLedger()
+        l.set("k", "1", .init(path: "a.txt", size: 1, mtimeMs: nil, sha256: "aa"))
+        l.set("k", "2", .init(path: "b.txt", size: 1, mtimeMs: nil, sha256: "bb",
+                              copy: .init(path: "b.jpg", sha256: "cc", state: "sent")))
+        let now: Int64 = 5000
+        l.confirm("k", path: "a.txt", sha256: "aa", nowMs: now)          // in the plan
+        l.confirm("k", path: "b.jpg", sha256: "cc", nowMs: now)          // a copy: in the plan
+        l.confirm("k", path: "b.txt", sha256: "OLD", nowMs: now)         // the bytes changed
+        l.confirm("k", path: "gone.txt", sha256: "dd", nowMs: now)       // the path left
+        l.confirm("k", path: "old.txt", sha256: "ee", nowMs: now)
+        l.set("k", "3", .init(path: "old.txt", size: 1, mtimeMs: nil, sha256: "ee"))
+        l.pruneConfirmations("k", nowMs: now + PhoneBackupLedger.confirmationMaxAgeMs)   // all a week old
+        XCTAssertTrue(l.confirmed["k"]?.isEmpty ?? false, "a week old: none held")
+        l.confirm("k", path: "a.txt", sha256: "aa", nowMs: now)
+        l.confirm("k", path: "b.jpg", sha256: "cc", nowMs: now)
+        l.confirm("k", path: "b.txt", sha256: "OLD", nowMs: now)
+        l.confirm("k", path: "gone.txt", sha256: "dd", nowMs: now)
+        l.pruneConfirmations("k", nowMs: now + 1)
+        XCTAssertEqual(Set(l.confirmed["k"]?.keys.map { $0 } ?? []), ["a.txt", "b.jpg"])
+    }
+
+    func testAFileThatChangedOnThePhoneIsAskedAboutAndOnlyTheNewBytesAreHeld() async throws {
+        let house = FakeHouse(), src = try source(1)
+        _ = await engine(house).run(sources: [src])
+        try src.add("f0", path: "f0.txt", bytes: Data("a different file, longer".utf8))
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.uploaded, 1)
+        let held = PhoneBackupLedger.decoded(ledger.load()).confirmed[Self.key] ?? [:]
+        XCTAssertEqual(held.values.map(\.sha256), [PhoneBackupRules.sha256(of: Data("a different file, longer".utf8))])
+    }
+
+    func testALedgerWithUntimedConfirmationsReadsAsUnconfirmedAndTheRunAsks() async throws {
+        let old = #"{"version":1,"folders":{},"openUploads":[],"confirmed":{"ios-folder:x":{"f0.txt":"abc"}}}"#
+        let decoded = PhoneBackupLedger.decoded(Data(old.utf8))
+        XCTAssertTrue(decoded.confirmed.isEmpty)
+        XCTAssertFalse(decoded.isConfirmed(Self.key, path: "f0.txt", sha256: "abc", nowMs: Self.t0))
+
+        let src = try source(1)
+        let house = FakeHouse()
+        let sha = PhoneBackupRules.sha256(of: Data("file 0".utf8))
+        await house.configure { $0.stored["f0.txt"] = sha }
+        let seed = #"{"version":1,"folders":{},"openUploads":[],"confirmed":{"ios-folder:x":{"f0.txt":"\#(sha)"}}}"#
+        ledger.save(Data(seed.utf8))
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let asked11 = await asked(house)
+        XCTAssertEqual(asked11, 1, "the old untimed record was not trusted")
+        XCTAssertEqual(s.alreadyThere, 1)
+    }
+
+    func testTimedConfirmationsSurviveSaveAndLoad() {
+        var l = PhoneBackupLedger()
+        l.bind(houseTag: "t")
+        l.confirm("k", path: "A.txt", sha256: "aa", nowMs: 42)
+        let back = PhoneBackupLedger.decoded(l.encoded())
+        XCTAssertEqual(back.houseTag, "t")
+        XCTAssertEqual(back.confirmed["k"]?["a.txt"], .init(sha256: "aa", atMs: 42))
+    }
+
+    // MARK: - IOS-FIXES-3: the per-person limit ends the run
+
+    func testTheHousesLimitOnACheckedFileEndsTheRunAndSaysSo() async throws {
+        let house = FakeHouse()
+        await house.configure { h in
+            h.checkOverride = { f in
+                f.path == "f1.txt"
+                    ? PhoneBackupCheckResult(path: f.path, status: "refused", code: "limit_reached", detail: nil) : nil
+            }
+        }
+        let src = try source(4)
+        let outcome = await engine(house).run(sources: [src])
+        guard case .stopped(let code, let said, let s) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(code, "limit_reached")
+        XCTAssertEqual(said, "Your space on the house is full, so the backup stopped.")
+        XCTAssertEqual(said, PhoneBackupStrings.spaceFull)
+        XCTAssertTrue(s.skipped.isEmpty, "it isn't a skipped file")
+        let begins = await house.begins.map(\.path)
+        XCTAssertTrue(begins.isEmpty, "nothing was sent after the house said the space is full: \(begins)")
+        let saved = PhoneBackupLedger.decoded(ledger.load())
+        XCTAssertFalse(saved.folders[Self.key]?.values.contains { $0.skippedCode != nil } ?? true,
+                       "no file was marked skipped for it")
+    }
+
+    func testTheHousesOwnWordsAreShownWhenItGivesThem() async throws {
+        let said = "You've reached your 50 GB phone backup limit."
+        let house = FakeHouse()
+        await house.configure { h in
+            h.checkOverride = { f in
+                PhoneBackupCheckResult(path: f.path, status: "refused", code: "limit_reached", detail: said)
+            }
+        }
+        let outcome = await engine(house).run(sources: [try source(2)])
+        guard case .stopped(let code, let detail, _) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(code, "limit_reached")
+        XCTAssertEqual(detail, said)
+    }
+}

@@ -48,6 +48,10 @@ actor FakeHouse: PhoneBackupHouse {
 
     func unprovedLine() async -> String? { unproved }
 
+    /// The identity this house proved (nil: none to name).
+    var identity: String?
+    func identityTag() async -> String? { identity }
+
     func configure(_ body: @Sendable (isolated FakeHouse) -> Void) { body(self) }
 
     func status() async throws -> PhoneBackupStatus {

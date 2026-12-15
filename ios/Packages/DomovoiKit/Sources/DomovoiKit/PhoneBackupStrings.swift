@@ -169,12 +169,15 @@ public enum PhoneBackupStrings {
 
     public static func stoppedFallback(_ code: String) -> String {
         switch code {
-        case "limit_reached": return "You've reached your phone backup limit. An admin can change it in Settings → Household → People."
+        case "limit_reached": return spaceFull
         case "house_full": return "The house ran out of space, so the backup stopped."
         case "no_pictures_folder": return "The house has no Pictures folder right now, so it can't take backups."
         default: return "The backup stopped."
         }
     }
+
+    /// The house's per-person limit, reached on a file (not at the start).
+    public static let spaceFull = "Your space on the house is full, so the backup stopped."
 
     public static func tooManyFiles(_ limit: Int) -> String {
         "That was \(limit.formatted()) files, the most one backup asks the house about. Back up again to go on."

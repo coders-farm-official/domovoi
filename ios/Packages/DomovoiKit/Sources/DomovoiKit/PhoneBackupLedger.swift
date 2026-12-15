@@ -32,24 +32,52 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
     public var photoChangeToken: Data?
     /// What the house has confirmed (R8-IOS-BACKUP-A-1): source key → the
     /// house path, lower-cased → the SHA-256 the house said it has (`have`,
-    /// `linked`, or a finished upload). A file whose path and bytes are here
-    /// is not asked about again. This ledger is one house's and one person's
-    /// (``PhoneBackupFileLedger/name(server:personID:)``), so these are that
-    /// house's. A path is dropped when the house says the file is gone.
-    public var confirmed: [String: [String: String]] = [:]
+    /// `linked`, or a finished upload) and when it said so. A file whose
+    /// path and bytes are here, and whose word is under a week old
+    /// (``confirmationMaxAgeMs``), is not asked about again.
+    ///
+    /// R8F-IOS-BACKUP-CONFIRM-1: a confirmation ages from when the HOUSE
+    /// last said it, never from a run that didn't ask; it belongs to the
+    /// house identity in ``houseTag`` (a different house at the same address
+    /// starts with none); a path is dropped when the house says the file is
+    /// gone, or when its path or bytes left the plan. A ledger saved with
+    /// untimed confirmations reads as having none.
+    public var confirmed: [String: [String: Confirmation]] = [:]
+    /// The pinned identity of the house the confirmations are from (a hash
+    /// of its key's fingerprint, never the key); nil for a house with none.
+    public var houseTag: String?
+
+    /// What the house said about one file, and when.
+    public struct Confirmation: Codable, Equatable, Sendable {
+        public var sha256: String
+        /// When the house said it has the file (ms since 1970).
+        public var atMs: Int64
+
+        public init(sha256: String, atMs: Int64) {
+            self.sha256 = sha256
+            self.atMs = atMs
+        }
+    }
+
+    /// How long the house's word holds: a week, as on Android. At exactly a
+    /// week it no longer does.
+    public static let confirmationMaxAgeMs: Int64 = 7 * 24 * 60 * 60 * 1000
 
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case version, folders, openUploads, photoChangeToken, confirmed }
+    enum CodingKeys: String, CodingKey { case version, folders, openUploads, photoChangeToken, confirmed, houseTag }
 
-    /// A ledger saved before `confirmed` existed reads as one with none.
+    /// A ledger saved before `confirmed` existed (or with untimed ones) reads as one with none.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         folders = try c.decodeIfPresent([String: [String: Entry]].self, forKey: .folders) ?? [:]
         openUploads = try c.decodeIfPresent([OpenUpload].self, forKey: .openUploads) ?? []
         photoChangeToken = try c.decodeIfPresent(Data.self, forKey: .photoChangeToken)
-        confirmed = try c.decodeIfPresent([String: [String: String]].self, forKey: .confirmed) ?? [:]
+        // The old untimed form (a plain sha per path) doesn't decode as
+        // this one: it reads as no confirmations, so the next run asks.
+        confirmed = (try? c.decodeIfPresent([String: [String: Confirmation]].self, forKey: .confirmed)) ?? [:]
+        houseTag = try c.decodeIfPresent(String.self, forKey: .houseTag)
     }
 
     public struct Entry: Codable, Equatable, Sendable {
@@ -170,9 +198,10 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
         folders[source]?[id] = e
     }
 
-    /// The house said it has these bytes at this path.
-    public mutating func confirm(_ source: String, path: String, sha256: String) {
-        confirmed[source, default: [:]][path.lowercased()] = sha256
+    /// The house said, at `nowMs`, that it has these bytes at this path.
+    /// Called only with an answer the house just gave.
+    public mutating func confirm(_ source: String, path: String, sha256: String, nowMs: Int64) {
+        confirmed[source, default: [:]][path.lowercased()] = Confirmation(sha256: sha256, atMs: nowMs)
     }
 
     /// The house said the file is gone (or it is being removed): ask again.
@@ -180,8 +209,39 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
         confirmed[source]?[path.lowercased()] = nil
     }
 
-    public func isConfirmed(_ source: String, path: String, sha256: String) -> Bool {
-        confirmed[source]?[path.lowercased()] == sha256
+    /// Whether the house's word on these very bytes still holds at `nowMs`:
+    /// under a week old (a time in the future, from a clock that moved back,
+    /// doesn't hold either).
+    public func isConfirmed(_ source: String, path: String, sha256: String, nowMs: Int64) -> Bool {
+        guard let c = confirmed[source]?[path.lowercased()], c.sha256 == sha256 else { return false }
+        let age = nowMs - c.atMs
+        return age >= 0 && age < Self.confirmationMaxAgeMs
+    }
+
+    /// Hold the confirmations to one house: a different identity than the
+    /// one that gave them (or none recorded) starts with none.
+    public mutating func bind(houseTag tag: String?) {
+        if houseTag != tag { confirmed = [:] }
+        houseTag = tag
+    }
+
+    /// Drop the confirmations of `source` that no longer match the plan
+    /// (the paths and bytes this folder's entries name) or are a week old.
+    public mutating func pruneConfirmations(_ source: String, nowMs: Int64) {
+        guard var mine = confirmed[source] else { return }
+        var live = Set<String>()
+        func add(_ path: String?, _ sha: String?) {
+            if let path, let sha { live.insert(path.lowercased() + "\n" + sha) }
+        }
+        for e in (folders[source] ?? [:]).values {
+            add(e.path, e.sha256)
+            add(e.copy?.path, e.copy?.sha256)
+            add(e.edit?.path, e.edit?.sha256)
+        }
+        mine = mine.filter { path, c in
+            live.contains(path + "\n" + c.sha256) && nowMs - c.atMs >= 0 && nowMs - c.atMs < Self.confirmationMaxAgeMs
+        }
+        confirmed[source] = mine
     }
 
     public mutating func opened(_ upload: OpenUpload) {
