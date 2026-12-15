@@ -159,10 +159,27 @@ public final class FileImageModel {
     }
 
     public convenience init(entry: FileEntry, in container: AppContainer) {
-        let client = container.client
-        self.init(entry: entry, fetch: { path in
-            try await client.raw(method: "GET", path: path, trackPairing: false, timeout: 30)
-        })
+        self.init(entry: entry, fetch: Self.cappedFetch(client: container.client))
+    }
+
+    /// The picture's bytes, streamed to a temporary file under a ceiling
+    /// enforced **while they arrive** (the listing may have lied small), then
+    /// read and the file removed. Past the ceiling the transfer is aborted
+    /// and this throws ``DomovoiError/notPermitted(_:)`` with
+    /// ``TransferStrings/overTheCap``, which ``read(from:)`` shows as
+    /// ``FileImageLoad/tooBig`` (IOS-FIXES-7's rule, for the Files viewer).
+    static func cappedFetch(
+        client: DomovoiClient,
+        cap: Int64 = FriendPicturePreview.maxBytes
+    ) -> @Sendable (String) async throws -> Data {
+        return { path in
+            let spool = try await FileSaveModel.emptySpool(slot: "fileimage\(UUID().uuidString.prefix(8))")
+            defer { try? FileManager.default.removeItem(at: spool) }
+            let landed = try await client.downloadFile(
+                path: path, into: spool.appendingPathComponent("picture", isDirectory: false),
+                trackPairing: false, maxBytes: cap)
+            return try Data(contentsOf: landed)
+        }
     }
 
     public func read(from libraryID: String) {
@@ -200,6 +217,10 @@ public final class FileImageModel {
                     : .failed(FileStrings.notAPicture)
             } catch {
                 guard let self, mine == self.epoch else { return }
+                if case .notPermitted(let why)? = error as? DomovoiError, why == TransferStrings.overTheCap {
+                    self.load = .tooBig
+                    return
+                }
                 self.load = .failed(FilesModel.why(error))
             }
         }
