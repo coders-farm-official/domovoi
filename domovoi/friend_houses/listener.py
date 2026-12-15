@@ -311,6 +311,7 @@ class State:
     _running: set = field(default_factory=set)
     _answered: set = field(default_factory=set)
     _message_times: dict[bytes, deque] = field(default_factory=dict)
+    _refusal_logged: dict[bytes, float] = field(default_factory=dict)
     _caps_times: dict[bytes, deque] = field(default_factory=dict)
     # house -> (proto, slugs) of the last CAPS reported to core (L8)
     _caps_reported: dict[bytes, tuple[int, tuple[str, ...]]] = field(default_factory=dict)
@@ -320,6 +321,18 @@ class State:
     direct_budgets: fb.DirectBudgets = field(default_factory=fb.DirectBudgets)
     # msg_id -> the future core's "stored"/"refused" line resolves
     _waiting: dict[bytes, asyncio.Future] = field(default_factory=dict)
+
+    def refusal_loggable(self, house: bytes) -> bool:
+        """Whether a refusal from ``house`` gets a log line: once per
+        :data:`MESSAGES_BURST_SEC` per friend, bounded like the other maps."""
+        now = time.monotonic()
+        last = self._refusal_logged.get(house)
+        if last is not None and now - last < MESSAGES_BURST_SEC:
+            return False
+        if house not in self._refusal_logged and len(self._refusal_logged) >= 4 * MAX_CONNECTIONS:
+            self._refusal_logged.pop(next(iter(self._refusal_logged)))
+        self._refusal_logged[house] = now
+        return True
 
     def message_allowed(self, house: bytes) -> bool:
         """People's budget: text and list changes only, never plugin mail.
@@ -832,7 +845,14 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                         await sess.send(fs.Kind.MESSAGE_ACK, env.msg_id)
                     continue
                 if not state.message_allowed(sess.peer_house_key):
-                    break  # over the hourly limit: the sender keeps it for later
+                    # Over the limit: the sender keeps it for later. Said in
+                    # the log (once per friend per 5 minutes), so a refusal
+                    # isn't read as a network failure (retest 3).
+                    if state.refusal_loggable(sess.peer_house_key):
+                        log.info("refused a message from %s: over its limit (%d in %d minutes, %d an hour); "
+                                 "it will send it again later", house[:8], MESSAGES_PER_BURST,
+                                 int(MESSAGES_BURST_SEC // 60), MESSAGES_PER_HOUR)
+                    break
                 env = fe.parse(body, sender=sess.peer_house_key, recipient=state.keys.house_key)
                 if env.kind not in fe.PEOPLE_KINDS:
                     break  # never: peek sorted it; checked again all the same

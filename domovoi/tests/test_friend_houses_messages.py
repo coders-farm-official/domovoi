@@ -176,6 +176,10 @@ def test_a_friends_messages_are_limited_per_5_minutes_and_per_hour(tmp_path, mon
     clock[0] += 3600.0
     assert state.message_allowed(house)
     assert (fl.MESSAGES_PER_BURST, fl.MESSAGES_PER_HOUR, fl.MESSAGES_BURST_SEC) == (30, 300, 300.0)
+    # A refusal is logged once per friend per 5 minutes (retest 3).
+    assert state.refusal_loggable(house) and not state.refusal_loggable(house)
+    clock[0] += fl.MESSAGES_BURST_SEC
+    assert state.refusal_loggable(house)
 
 
 # ─── speaking a friend's text ─────────────────────────────────────────────
