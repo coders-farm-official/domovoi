@@ -398,6 +398,15 @@ shares to them work exactly the same: they go when their house can be
 reached. An admin chooses close friends on the Friend Houses page with
 **Make close friend**.
 
+## Can I be friends with a house on an older Domovoi?
+
+Yes, with one difference in how you start. A house on Domovoi 1.5 or older
+can't open a friend file made by a 1.6 house (it says the file is "from a
+newer Domovoi"). Ask them to make a friend file and send it to you, and add
+them from it here. After that, messages, shared lists and "Online" work as
+usual; photos and files need both houses on 1.6, and a house on 1.5 isn't
+told when you remove it.
+
 ## How many friends can a house have?
 
 150, counting friend requests you've sent and friend files not used yet.

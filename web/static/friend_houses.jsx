@@ -343,6 +343,9 @@ const FhMadeFile = ({ made, fire, onDone }) => {
         <>
           <div><strong>Your friend file is ready.</strong>{made.label ? <> ({String(made.label)})</> : null} It works until {fhDay(made.expires_at)}.</div>
           <div>Anyone who gets this file can ask to be your friend. Nothing happens unless you accept.</div>
+          {made.file.older_houses_cannot_use ? (
+            <div>A house on Domovoi 1.5 or older can’t open this file. Ask them to update, or to make a friend file and send it to you.</div>
+          ) : null}
           <div style={fhRow}>
             <Button variant="primary" icon="download" onClick={() => fhDownload(made.file)}>Download</Button>
             <Button icon="copy" onClick={copy}>Copy as text</Button>
