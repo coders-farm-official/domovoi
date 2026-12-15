@@ -2,8 +2,9 @@
 
 Friend Houses ("serverless messaging and friend system between households")
 carries plugin mail ("apps with friends", 1.5.0) on a lane of its own,
-separate from people's messages: people's 60 an hour per friend
-(``listener.MESSAGES_PER_HOUR``) is spent only on text and list changes,
+separate from people's messages: people's 30 in any 5 minutes and 300 an
+hour per friend (``listener.MESSAGES_PER_BURST``, ``MESSAGES_PER_HOUR``) is
+spent only on text and list changes,
 and plugin mail spends only the buckets here (review D7).
 
 =============================  ===========  ==========

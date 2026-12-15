@@ -4307,8 +4307,9 @@ with **every piece of text as `FriendText`**, on every delivery.
   for). The plugin's `sdk.speech` lines get the same filter and cap.
 
 **Limits that keep one house from swamping this one.** A friend can send
-at most 60 messages an hour (text and list changes only: plugin mail
-never spends it); plugin mail has budgets of its own, each a sustained rate
+at most 30 messages in any 5 minutes and 300 an hour (text and list changes
+only: plugin mail never spends it; over either, a message is refused and the
+friend's house keeps it and sends it again later); plugin mail has budgets of its own, each a sustained rate
 plus a burst: 2,400 an hour per friend and app (burst 120), 3,600 an hour
 per friend over all its apps (180), 16 MiB an hour per friend (1 MiB),
 7,200 an hour for the whole house (360), and 64 MiB an hour of it
@@ -4398,8 +4399,8 @@ the friend's house keeps this house's signed messages.
 The connection uses fresh keys each time, so a stolen house key doesn't
 unlock recorded traffic. A message waits in the sender's outbox until the
 friend confirms it is stored, and is shown as "Not delivered" after 7
-days. A friend can send at most 60 messages an hour, and keep at most
-5,000 in this house's inbox.
+days. A friend can send at most 30 messages in any 5 minutes and 300 an
+hour, and keep at most 5,000 in this house's inbox.
 
 **What a new message does** is set per friend by an admin, and starts at
 the least intrusive: only the inbox. It can be turned up to announce who

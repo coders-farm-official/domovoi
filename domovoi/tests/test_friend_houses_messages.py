@@ -156,6 +156,28 @@ async def test_a_friend_over_the_hourly_limit_is_cut_off(tmp_path, monkeypatch) 
             await sess.recv(timeout=5)
 
 
+def test_a_friends_messages_are_limited_per_5_minutes_and_per_hour(tmp_path, monkeypatch) -> None:
+    """Owner 2026-12-13: up to 30 in any 5 minutes and 300 an hour, per friend."""
+    clock = [1000.0]
+    monkeypatch.setattr(fl.time, "monotonic", lambda: clock[0])
+    state = fl.State(tmp_path, fid.create(tmp_path / "k" / "house-keys.json"))
+    house = b"\x01" * 32
+    assert all(state.message_allowed(house) for _ in range(fl.MESSAGES_PER_BURST))
+    assert not state.message_allowed(house)                 # 31st within 5 minutes
+    assert state.message_allowed(b"\x02" * 32)              # another friend has its own
+    clock[0] += fl.MESSAGES_BURST_SEC + 1                    # 5 minutes on: a new burst
+    assert state.message_allowed(house)
+    # Over the hour: ten bursts of 30 fill 300, then nothing until the hour frees.
+    state._message_times[house].clear()
+    for _ in range(fl.MESSAGES_PER_HOUR // fl.MESSAGES_PER_BURST):
+        assert all(state.message_allowed(house) for _ in range(fl.MESSAGES_PER_BURST))
+        clock[0] += fl.MESSAGES_BURST_SEC + 1
+    assert not state.message_allowed(house)                 # 300 in the hour
+    clock[0] += 3600.0
+    assert state.message_allowed(house)
+    assert (fl.MESSAGES_PER_BURST, fl.MESSAGES_PER_HOUR, fl.MESSAGES_BURST_SEC) == (30, 300, 300.0)
+
+
 # ─── speaking a friend's text ─────────────────────────────────────────────
 
 PHRASES = ["hey jarvis", "alexa", "domovoi", "hey mycroft"]
