@@ -343,6 +343,32 @@ async def test_the_first_phone_is_answered_with_a_v2_document_once_the_house_spe
 
 
 @pytest.mark.asyncio
+async def test_a_set_up_again_answered_503_leaves_the_earlier_keys_as_they_were(away_db, monkeypatch) -> None:
+    """Security, round 8f: "nothing was set up" must be true for a phone that
+    had keys already: the row (keys and time) is put back exactly."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from sqlalchemy import text
+
+    _first_phone_core(monkeypatch, settles=True)
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        await enroll(c, p)
+        async with session_scope() as s:
+            before = dict((await s.execute(text("SELECT * FROM away_phones WHERE device_id = :d"),
+                                           {"d": p["id"]})).mappings().one())
+        _first_phone_core(monkeypatch, settles=False)
+        p["body"] = {**p["body"], "tor_auth_pub": tor_auth_pub(),
+                     "noise_pub": b64url(public_bytes(X25519PrivateKey.generate()))}
+        r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
+        assert r.status_code == 503 and r.json()["code"] == "starting"
+        async with session_scope() as s:
+            after = dict((await s.execute(text("SELECT * FROM away_phones WHERE device_id = :d"),
+                                          {"d": p["id"]})).mappings().one())
+        assert after == before
+
+
+@pytest.mark.asyncio
 async def test_the_first_phone_keeps_nothing_when_the_house_never_says(away_db, monkeypatch) -> None:
     _first_phone_core(monkeypatch, settles=False)
     async with web_client() as c:

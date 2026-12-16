@@ -43,6 +43,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 
 from domovoi import admin_auth, chat_access, server_identity
 from domovoi.admin_auth import (
@@ -313,6 +314,12 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
             return _refused(409, state, detail)
         if await away_store.noise_taken(s, noise, device_id):
             return _refused(400, "bad_key", "that key is already in use")
+        # The row as it was, put back exactly if the first-phone wait below
+        # ends in a 503 ("nothing was set up"): its keys and its time, so an
+        # enrolment that didn't count still doesn't (Security, round 8f).
+        earlier = (await s.execute(text("SELECT * FROM away_phones WHERE device_id = :d"),
+                                   {"d": device_id})).mappings().first() if _CORE["pq_idle"] else None
+        earlier = dict(earlier) if earlier is not None else None
         replaced = await away_store.enroll(s, device_id, key_hash, body.tor_auth_pub, noise)
         line = await away_store.note_enrolment(s, device_id, replaced)
         # Read back: the signature covers the keys as the house stored them.
@@ -336,8 +343,13 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
             state, left = await core_state(device_id)
         if _pq_unsettled():
             async with session_scope() as s:
-                if not replaced:
+                if earlier is None:
                     await away_store.revoke(s, device_id)
+                else:
+                    cols = [c for c in earlier if c != "device_id"]
+                    await s.execute(text(
+                        "UPDATE away_phones SET " + ", ".join(f"{c} = :{c}" for c in cols) + " WHERE device_id = :device_id"),
+                        earlier)
             await tell_core(request)
             return _refused(503, "starting", "the house is still starting; nothing was set up, try again "
                                              "in a few minutes")
