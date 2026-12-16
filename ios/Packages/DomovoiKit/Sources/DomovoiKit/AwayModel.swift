@@ -453,12 +453,15 @@ public final class AwayModel {
         guard keys.enrolment(for: at) != nil else { return nil }
         // A home check is waiting on the house's version: which line is true
         // isn't decided, so say nothing that could be wrong (IOS-FIXES-8).
-        if awaitingVersion { return AwayStrings.checkingHouse }
+        // A link already marked broken is stored fact, though: broken wins
+        // (``AwayStrings/futureProofLine``), so the neutral line is only for
+        // a link that isn't broken.
+        let link = keys.pqLink(for: at)
+        if awaitingVersion && !link.broken { return AwayStrings.checkingHouse }
         let read = keys.pinRead(for: at)
         if read == .unavailable { return nil }
         let pinned: Bool
         if case .pinned(let pin) = read { pinned = pin.speaks } else { pinned = false }
-        let link = keys.pqLink(for: at)
         return AwayStrings.futureProofLine(pinned: pinned, lastConnectionDAC2: link.lastDAC2, broken: link.broken,
                                            houseCheckFailed: link.houseCheckFailed)
     }
