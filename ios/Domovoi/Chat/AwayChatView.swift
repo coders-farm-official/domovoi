@@ -267,7 +267,8 @@ struct AwayChatView: View {
                             .foregroundStyle(Color.errInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Label(AwayStrings.notSent, systemImage: "arrow.clockwise")
+                    Label(message.mayHaveBeenSent ? AwayStrings.mayHaveBeenSent : AwayStrings.notSent,
+                          systemImage: "arrow.clockwise")
                         .font(.caption.weight(.semibold))
                 }
                 .frame(minHeight: 44)
