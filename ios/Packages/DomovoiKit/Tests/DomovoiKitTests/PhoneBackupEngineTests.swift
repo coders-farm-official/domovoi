@@ -93,6 +93,7 @@ actor FakeHouse: PhoneBackupHouse {
     func begin(folderID: Int, file: PhoneBackupFile) async throws -> PhoneBackupUploadAnswer {
         log.append("begin \(file.path)")
         begins.append(file)
+        if begins.count > putCap { throw PhoneBackupRefusal(status: 500, code: "test_runaway") }
         if let r = refuseBegin?(file) { throw r }
         if let (id, u) = uploads.first(where: { $0.value.file.path == file.path && $0.value.file.sha256 == file.sha256 }) {
             uploads[id]?.file = file
@@ -726,6 +727,41 @@ final class PhoneBackupEngineTests: XCTestCase {
         XCTAssertNotNil(edits[1].replacesSha256)
         XCTAssertNil(edits[2].replacesSha256, "re-sent without replaces_sha256")
         XCTAssertEqual(PhoneBackupLedger.decoded(ledger.load()).entry("ios-photos", "a")?.edit?.state, "sent")
+    }
+
+    // R8M-PHONES-4: a house that keeps answering not_replaceable does not loop the phone.
+
+    func testAHouseThatAlwaysSaysNotReplaceableAtFinishSkipsTheEditAfterOnePlainTry() async throws {
+        let house = FakeHouse()
+        let src = try FakeSource()
+        try src.add("a", path: "IMG_1.JPG", bytes: Self.bytes("original"))
+        src.setEdit("a", fingerprint: "r1", bytes: Data([0xFF, 0xD8, 0xFF]) + Self.bytes("one"))
+        _ = await engine(house).run(sources: [src])
+        let before = await house.finishes
+        await house.configure {
+            $0.finishAlwaysSays = PhoneBackupRefusal(status: 409, code: "not_replaceable", detail: "Changed.")
+        }
+        src.setEdit("a", fingerprint: "r2", bytes: Data([0xFF, 0xD8, 0xFF]) + Self.bytes("two"))
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let finishes = await house.finishes - before
+        XCTAssertLessThanOrEqual(finishes, 2, "one replace try, one plain try, then the file is skipped")
+        XCTAssertTrue(s.skipped.contains { $0.code == "not_replaceable" }, "\(s.skipped)")
+        XCTAssertEqual(s.edits, 0)
+    }
+
+    func testAHouseThatAlwaysSaysNotReplaceableAtBeginSkipsTheFile() async throws {
+        let house = FakeHouse()
+        await house.configure {
+            $0.refuseBegin = { _ in PhoneBackupRefusal(status: 409, code: "not_replaceable", detail: "Changed.") }
+        }
+        let src = try FakeSource()
+        try src.add("a", path: "IMG_1.JPG", bytes: Self.bytes("original"))
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let begins = await house.begins.count
+        XCTAssertLessThanOrEqual(begins, 2, "the plain try is the last")
+        XCTAssertEqual(s.skipped.first?.code, "not_replaceable")
     }
 
     func testNotReplaceableAtCheckIsSentThePlainWay() async throws {
