@@ -111,13 +111,29 @@ async function run (name, opts) {
       house.connected = true
       house.pq = attempt.pq
       stream.resume()
-      if (opts.mode === 'call' || opts.mode === 'raw' || opts.mode === 'nopsk') {
+      if (opts.mode === 'call' || opts.mode === 'raw' || opts.mode === 'nopsk' || opts.mode === 'hold') {
         // The link CallSession sees: the real stream, with one message from
         // the phone dropped (FEC on the house's side) or one of the house's
         // never sent (FEC on the phone's).
         const link = new EventEmitter()
         let blackout = false
         if (opts.blackoutAfterMs) setTimeout(() => { blackout = true }, opts.blackoutAfterMs)
+        if (opts.silentAfterMs !== undefined) {
+          // The house goes quiet: no audio, no reports, no CallSession keepalives (link.send is cut), and
+          // the stream's own keepalive and idle timeout are switched off (the test's stream object; the
+          // house's product code is untouched), so the house never ends the link before the phone does.
+          setTimeout(() => {
+            blackout = true
+            stream.setKeepAlive(0)
+            stream.setTimeout(0)
+            house.silentAtS = (Date.now() - t0) / 1000
+          }, opts.silentAfterMs)
+        }
+        if (opts.tickSec) {
+          const tick = setInterval(() => console.log(`house hold: ${((Date.now() - t0) / 1000).toFixed(0)} s, stream ${stream.destroyed ? 'closed' : 'open'}`), opts.tickSec * 1000)
+          tick.unref()
+          stream.on('close', () => { clearInterval(tick); house.streamClosedS = (Date.now() - t0) / 1000 })
+        }
         link.send = (buf) => {
           if (blackout) return
           const m = call.parse(buf)
@@ -248,6 +264,30 @@ async function main () {
   }
 
   console.log(`house: fh_direct link.js + call.js + opus.js (${opus.version()})`)
+
+  // A long call: INTEROP_HOLD_S=300 holds it that long with audio both ways, then the house hangs up;
+  // INTEROP_SILENT_HOLD_S=300 has both sides go quiet after INTEROP_QUIET_AFTER_S (default 5) and holds
+  // the call until the phone's link ends (or that many seconds pass). Prints a line every 30 s.
+  const holdS = Number(process.env.INTEROP_HOLD_S || 0)
+  const silentS = Number(process.env.INTEROP_SILENT_HOLD_S || 0)
+  if (holdS || silentS) {
+    const quiet = Number(process.env.INTEROP_QUIET_AFTER_S || 5)
+    const secs = holdS || silentS
+    const env = silentS ? { DC_PEER_SILENT_AFTER_S: String(quiet) } : {}
+    const opts = { mode: 'hold', step: 'dial', seconds: secs + 30, env, tickSec: 30 }
+    if (holdS) opts.houseEndsAfterMs = holdS * 1000
+    else opts.silentAfterMs = quiet * 1000
+    const r = await run(holdS ? `hold ${holdS} s, frames flowing` : `silent hold ${silentS} s`, opts)
+    console.log(JSON.stringify(r.phone))
+    const p = r.phone
+    check(p && p.connected && r.house.connected, 'hold: connected')
+    console.log(`RESULT ${r.name}: phone link ${p.ended} at ${p.ended_s} s after the call began` +
+      ` (state ${p.state}, reason ${p.reason_text}, house hang-ups seen ${p.byes}, audio in ${p.audio}, last frame from the house at ${p.last_rx_s} s);` +
+      ` house session ended: ${r.house.ended}; house stream closed at ${r.house.streamClosedS && r.house.streamClosedS.toFixed(1)} s` +
+      (r.house.silentAtS ? `; house went silent at ${r.house.silentAtS.toFixed(1)} s` : '') + `; run took ${(r.ms / 1000).toFixed(1)} s`)
+    console.log('hold done')
+    return
+  }
 
   if (process.env.INTEROP_JNI) {
     // A peer driving the Android app's JNI binding (NativeCalls): the link

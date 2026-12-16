@@ -7,7 +7,10 @@
  *
  * MODE: call (dc_call: PCM in and out), raw (dc_link_send/recv and dc_opus,
  * dropping one of the house's packets and recovering it from the next one's
- * FEC), nopsk (raw without the psk), stun (one STUN lookup to the "house
+ * FEC), hold (a long call: audio both ways for up to SECONDS, then it says
+ * how and when the link ended; DC_PEER_SILENT_AFTER_S stops this side's
+ * audio after that many seconds, nothing is sent but the library's own
+ * keepalive), nopsk (raw without the psk), stun (one STUN lookup to the "house
  * port", the harness's STUN answerer). Hex arguments; STEP dial or punch.
  * PSK_OVERRIDE (hex) replaces the derived psk: the wrong-psk test.
  * DC_PEER_HOUSE: the house's IPv4 address (default 127.0.0.1); DC_PEER_KIND:
@@ -239,6 +242,65 @@ int main(int argc, char **argv) {
            ci.bad, ci.decode_errors, ci.frames_lost, ci.frames_late, ci.report_seen, ci.far_loss_pct,
            ci.far_buffer_ms, info.rtt_ms);
     dc_call_free(call);
+    dc_link_free(link);
+    return 0;
+  }
+
+  if (strcmp(mode, "hold") == 0) {
+    /* A long call (tests/interop.js INTEROP_HOLD_S / INTEROP_SILENT_HOLD_S): audio both ways until the
+     * link ends or SECONDS pass. A line on stderr every 30 s; the last JSON line says how and when it ended. */
+    int err3 = 0;
+    dc_opus *enc = dc_opus_new(&err3);
+    const char *sa = getenv("DC_PEER_SILENT_AFTER_S");
+    double silent_after = sa ? atof(sa) : -1;
+    int frames = (int) (seconds * 50);
+    uint32_t seq = 0;
+    int16_t in[DC_FRAME_SAMPLES];
+    uint8_t pkt[DC_OPUS_MAX], msg[DC_MESSAGE_MAX];
+    int got_audio = 0, byes = 0, st = DC_LINK_CONNECTED;
+    double start = now_ms(), last_rx = 0, ended_at = -1, next_line = 30000;
+    for (int n = 0; n < frames; n++) {
+      sleep_until(start + n * 20.0);
+      double el = now_ms() - start;
+      if (silent_after < 0 || el < silent_after * 1000.0) {
+        voice(in, n, 440.0);
+        int len = dc_opus_encode(enc, in, pkt, sizeof(pkt));
+        if (len > 0) {
+          uint32_t ts = (uint32_t) n * DC_FRAME_SAMPLES;
+          uint8_t head[10] = {1, 1, (uint8_t) (seq >> 24), (uint8_t) (seq >> 16), (uint8_t) (seq >> 8), (uint8_t) seq,
+                              (uint8_t) (ts >> 24), (uint8_t) (ts >> 16), (uint8_t) (ts >> 8), (uint8_t) ts};
+          memcpy(msg, head, 10);
+          memcpy(msg + 10, pkt, (size_t) len);
+          dc_link_send(link, msg, 10 + (size_t) len);
+          seq++;
+        }
+      }
+      for (;;) {
+        int m = dc_link_recv(link, msg, sizeof(msg), 0);
+        if (m < 0) break;
+        last_rx = el;
+        if (m >= 10 && msg[0] == 1 && msg[1] == 4) byes++;
+        if (m >= 10 && msg[0] == 1 && msg[1] == 1) got_audio++;
+      }
+      st = dc_link_info_get(link, &info);
+      if (el >= next_line) {
+        fprintf(stderr, "dc-peer hold: %.0f s, link %s, last frame from the house %.1f s ago\n", el / 1000.0, state_name(st),
+                (el - last_rx) / 1000.0);
+        next_line += 30000;
+      }
+      if (st != DC_LINK_CONNECTED || byes > 0) { /* the link ended, or the house said BYE */
+        ended_at = el;
+        break;
+      }
+    }
+    double total = now_ms() - start;
+    const char *how = ended_at < 0 ? "still_up" : (byes > 0 || info.reason == DC_REASON_REMOTE) ? "house_hangup"
+                      : info.reason == DC_REASON_LOST ? "link_lost" : "other";
+    printf("{\"connected\":true,\"ended\":\"%s\",\"ended_s\":%.1f,\"held_s\":%.1f,\"last_rx_s\":%.1f,\"state\":\"%s\","
+           "\"reason\":%d,\"reason_text\":\"%s\",\"byes\":%d,\"audio\":%d,\"sent\":%u,\"silent_after_s\":%.0f}\n",
+           how, ended_at < 0 ? -1.0 : ended_at / 1000.0, total / 1000.0, last_rx / 1000.0, state_name(st), info.reason,
+           dc_reason_text(info.reason), byes, got_audio, seq, silent_after);
+    dc_opus_free(enc);
     dc_link_free(link);
     return 0;
   }
