@@ -195,6 +195,11 @@ jobs:
       - name: DAC2 floors
         run: python3 scripts/release/check_dac2_floor.py
 
+      # R8M-CALLSNATIVE-1: never a release with a calls library STAGED (its
+      # sources in the tree, the apps still on the published one).
+      - name: Calls library pin
+        run: python3 scripts/release/check_calls_pin.py
+
       - name: Plan
         id: plan
         env:

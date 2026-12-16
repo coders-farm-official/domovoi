@@ -58,6 +58,8 @@ for candidate in python3 python; do
 done
 [ -n "$dac2_py" ] || die "no Python to run the DAC2 floor check (scripts/release/check_dac2_floor.py)"
 "$dac2_py" scripts/release/check_dac2_floor.py || die "the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)"
+# R8M-CALLSNATIVE-1: the app pins the calls library the sources are (none staged).
+"$dac2_py" scripts/release/check_calls_pin.py || die "the calls library pin check refuses this tree (scripts/release/check_calls_pin.py)"
 
 # ─── tools ───────────────────────────────────────────────────────────────
 jdk_bin=""

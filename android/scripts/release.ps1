@@ -221,6 +221,13 @@ if ($null -eq $dac2) {
     if ($NoPublish) { Write-Warning 'the DAC2 floor check refuses this tree; going on only because -NoPublish publishes nothing' }
     else { Die 'the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)' }
 }
+# R8M-CALLSNATIVE-1: the apps pin the calls library the sources are (none staged).
+$callsPin = Invoke-Tool $python @((Join-Path $repo 'scripts\release\check_calls_pin.py'))
+if ($null -eq $callsPin) {
+    Show-ToolError
+    if ($NoPublish) { Write-Warning 'the calls library pin check refuses this tree; going on only because -NoPublish publishes nothing' }
+    else { Die 'the calls library pin check refuses this tree (scripts/release/check_calls_pin.py)' }
+}
 
 # git, gh and curl by their absolute paths, never a program inside this checkout.
 function Resolve-Tool([string]$name) {
