@@ -926,6 +926,11 @@ public actor PhoneBackupEngine {
         let house = self.house
         var file = start
         var restarts = 0
+        // Answers for this file that were not what an honest house says
+        // (R8F-BACKUP-OFFSET-1, and R8M-PHONES-4: a `not_replaceable` that
+        // sends the file the plain way). Declared here, outside the restart
+        // loop, so no restart gives the house a fresh budget.
+        var irregular = 0
         while true {
             try going()
             let request = file
@@ -938,6 +943,13 @@ public actor PhoneBackupEngine {
                     skip(file.path, code, detail)
                     return code
                 case .sendPlain:
+                    // R8M-PHONES-4: the plain way is tried once. A house that
+                    // says not_replaceable to a plain file is skipped, not looped on.
+                    guard file.replacesSha256 != nil, irregular < Self.irregularLimit else {
+                        skip(file.path, "not_replaceable", r.detail ?? PhoneBackupStrings.skippedFallback)
+                        return "not_replaceable"
+                    }
+                    irregular += 1
                     file = file.plain
                     continue
                 default:
@@ -963,10 +975,6 @@ public actor PhoneBackupEngine {
             defer { try? handle.close() }
             let size = file.size
             var restart = false
-            // Answers for this file that were not exactly what an honest
-            // house says (R8F-BACKUP-OFFSET-1): never reset by progress, so
-            // what the phone sends is bounded whatever the house answers.
-            var irregular = 0
             sending: while true {
                 while received < size {
                     try going()
@@ -1028,6 +1036,17 @@ public actor PhoneBackupEngine {
                         // 160-0025: the edit on the house changed meanwhile.
                         // The upload stays; sent again without the replace,
                         // it takes the normal path (the older edit is kept).
+                        // R8M-PHONES-4: once only, and it counts toward the
+                        // file's budget; a plain file the house still won't
+                        // replace is skipped.
+                        guard file.replacesSha256 != nil, irregular < Self.irregularLimit else {
+                            try? await house.cancel(uploadID: id)
+                            ledger.closed(id)
+                            changed()
+                            skip(file.path, "not_replaceable", r.detail ?? PhoneBackupStrings.skippedFallback)
+                            return "not_replaceable"
+                        }
+                        irregular += 1
                         file = file.plain
                         break sending
                     default:
