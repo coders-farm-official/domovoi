@@ -46,7 +46,7 @@ class BackupRound8F2Test {
         val house = ScriptedHouse(inner) { _, offset, _ -> offset }   // never moves
         val r = run(house, jpeg("a".repeat(500)))
         assertTrue(skippedStalled(r))
-        assertEquals("three answers, then stop", 3, house.calls)
+        assertEquals("eight irregular answers, then stop", 8, house.calls)
         assertTrue(inner.files(camera.key).isEmpty())
     }
 
@@ -55,7 +55,7 @@ class BackupRound8F2Test {
         val house = ScriptedHouse(inner) { _, offset, _ -> (offset - 1).coerceAtLeast(0) }
         val r = run(house, jpeg("b".repeat(500)))
         assertTrue(skippedStalled(r))
-        assertEquals(3, house.calls)
+        assertEquals(8, house.calls)
     }
 
     @Test fun aNormalUploadIsUntouched() {
@@ -67,7 +67,7 @@ class BackupRound8F2Test {
         assertArrayEquals(bytes, inner.files(camera.key)["IMG_1.jpg"])
     }
 
-    @Test fun twoStallsThenProgressResetsTheCount() {
+    @Test fun twoStallsThenHonestAnswersStillFinish() {
         val inner = FakeHouse()
         val bytes = jpeg("d".repeat(3000))
         // Calls 0 and 1 answer the offset sent (no progress, the real put is skipped); call 2 goes through.
@@ -85,12 +85,56 @@ class BackupRound8F2Test {
         assertTrue(skippedStalled(r))
     }
 
-    @Test fun theGuardCountsOnlyAnswersInARow() {
+    @Test fun theGuardCountsEveryIrregularAnswerAndNeverResets() {
         val g = OffsetGuard()
-        assertFalse(g.stalls(0, 0)); assertFalse(g.stalls(0, 0))
-        assertFalse(g.stalls(0, 10))        // progress resets
-        assertFalse(g.stalls(10, 10)); assertFalse(g.stalls(10, 5))
-        assertTrue(g.stalls(10, 10))
+        repeat(3) { assertFalse(g.answered(0, 100, 0)) }        // stuck
+        repeat(3) { assertFalse(g.answered(0, 100, 100)) }      // honest answers do not reset it
+        assertFalse(g.answered(100, 100, 201))                  // one past what was sent
+        assertFalse(g.resumed())                                // a resume is irregular too (5th)
+        repeat(2) { assertFalse(g.answered(200, 100, 250)) }    // 6th, 7th
+        assertTrue(g.answered(200, 100, 250))                   // 8th
+    }
+
+    @Test fun anAlternatingHouseIsStopped() {
+        val inner = FakeHouse()
+        // An earlier offset, then one byte past what was sent, again and again.
+        val house = ScriptedHouse(inner) { n, offset, length -> if (n % 2 == 0) (offset - 1).coerceAtLeast(0) else offset + length + 1 }
+        val r = run(house, jpeg("f".repeat(500)))
+        assertTrue(skippedStalled(r))
+        assertTrue(inner.files(camera.key).isEmpty())
+    }
+
+    @Test fun aHouseCreepingOneBytePerChunkIsStopped() {
+        val inner = FakeHouse()
+        val house = ScriptedHouse(inner) { _, offset, _ -> offset + 1 }
+        val r = run(house, jpeg("g".repeat(500)))
+        assertTrue(skippedStalled(r))
+        assertEquals(8, house.calls)
+    }
+
+    @Test fun aFinishThatKeepsSendingThePhoneBackIsStopped() {
+        val inner = FakeHouse()
+        repeat(30) { inner.refuse("finish", BackupRefused(409, "not_complete", "Not all of it.", received = 10)) }
+        val r = run(ScriptedHouse(inner) { _, _, _ -> null }, jpeg("h".repeat(500)))
+        assertTrue(skippedStalled(r))
+    }
+
+    @Test fun anHonestUploadFinishes() {
+        val inner = FakeHouse()
+        val bytes = jpeg("i".repeat(2000))
+        val r = run(ScriptedHouse(inner) { _, _, _ -> null }, bytes)
+        assertEquals(Outcome.DONE, r.outcome)
+        assertArrayEquals(bytes, inner.files(camera.key)["IMG_1.jpg"])
+    }
+
+    @Test fun oneRealResumeThenHonestAnswersFinishes() {
+        val inner = FakeHouse()
+        inner.refuse("put", BackupRefused(409, "wrong_offset", "Go on from received.", received = 0))
+        val bytes = jpeg("j".repeat(2000))
+        val r = run(ScriptedHouse(inner) { _, _, _ -> null }, bytes)
+        assertEquals(Outcome.DONE, r.outcome)
+        assertFalse(skippedStalled(r))
+        assertArrayEquals(bytes, inner.files(camera.key)["IMG_1.jpg"])
     }
 
     // ── the migration under one lock ─────────────────────────────────────
