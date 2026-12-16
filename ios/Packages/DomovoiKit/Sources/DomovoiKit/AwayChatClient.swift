@@ -75,8 +75,9 @@ public actor AwaySession {
     /// What this phone has pinned about the house's DAC2, read at each connect.
     private let pin: @Sendable () throws -> AwayPqPin?
     private let ownClose = AwayOwnClose()
-    /// A DAC2 handshake completed (the caller pins the house).
-    private let hybridCompleted: @Sendable () -> Void
+    /// A DAC2 handshake completed (the caller pins the house). False: the
+    /// pin couldn't be stored, so the session is closed and not used.
+    private let hybridCompleted: @Sendable () -> Bool
     /// A connection is open; `true` when it is a DAC2 one.
     private let opened: @Sendable (Bool) -> Void
     /// The previous session's stop (B3): nothing opens before it finished,
@@ -99,7 +100,7 @@ public actor AwaySession {
         after: Task<Void, Never>? = nil,
         closed: @Sendable @escaping (AwayClosed) -> Void = { _ in },
         pin: @Sendable @escaping () throws -> AwayPqPin? = { nil },
-        hybridCompleted: @Sendable @escaping () -> Void = {},
+        hybridCompleted: @Sendable @escaping () -> Bool = { true },
         opened: @Sendable @escaping (Bool) -> Void = { _ in }
     ) {
         self.pin = pin
@@ -166,7 +167,13 @@ public actor AwaySession {
                                                         clock: clock, timeout: handshakeTimeout,
                                                         closedSink: closedSink, silentIs: pinned ? .dac2Unanswered : nil,
                                                         ownClose: ownClose)
-                hybridCompleted()
+                // R8M-PHONES-6: a new DAC2 session whose pin isn't stored is
+                // not used: it is closed and the connect fails as "can't
+                // reach the house" (the next try handshakes and pins again).
+                guard hybridCompleted() else {
+                    await connection.close()
+                    throw AwayKeysUnavailable()
+                }
                 opened(true)
                 return connection
             } catch AwayClosed.silent {
