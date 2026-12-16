@@ -109,6 +109,20 @@ public final class VideoFeedModel {
 
     private var flashCount = 0
 
+    /// Bumped each time the proof an item was made under is gone. An
+    /// activation that began under an older number must not load what it
+    /// minted (``proofIsCurrent(_:)``).
+    public private(set) var proofEpoch = 0
+
+    /// Where the dropped item had got to, spent by the next load of the same
+    /// page so a re-proof resumes rather than restarts.
+    private var resumeAfterProofMs: Int64?
+    private var droppedKey: String?
+
+    /// The container sinks ``watchProof(in:lost:)`` registered.
+    private var proofSinks: (network: Int, selection: Int, container: AppContainer)?
+    private var proofLost: (@MainActor () -> Void)?
+
     public init(
         videos: [FeedVideo],
         startIndex: Int,
@@ -174,16 +188,75 @@ public final class VideoFeedModel {
         }
         failedKey = nil
         refusal = nil
-        let startMs = FeedRules.startPositionMs(
+        var startMs = FeedRules.startPositionMs(
             page: page,
             startIndex: startIndex,
             resumeSec: resumeSec,
             resumeUsed: resumeUsed
         )
+        // A re-proof of the same page picks up where the dropped item was.
+        if let again = resumeAfterProofMs {
+            if droppedKey == video.key { startMs = again }
+        }
+        resumeAfterProofMs = nil
+        droppedKey = nil
         resumeUsed = true
         loaded = video
         askForMoreIfNear()
         return .load(video, startMs: startMs)
+    }
+
+    // MARK: - the proof an item was made under
+
+    /// The proof under which the player's item was built is gone: the
+    /// network changed, the app came back to the foreground, or the phone was
+    /// pointed at another server.
+    ///
+    /// The item's URL carries the household token (``VideoStream``), so it
+    /// is **not usable** from here on. This forgets that the player holds
+    /// anything, which means the next ``settled(on:leavingAtSec:leavingDurationSec:)``
+    /// answers ``FeedAction/load(_:startMs:)`` — never ``FeedAction/play`` —
+    /// and loading goes through ``VideoStream/url(for:in:)``, which asks the
+    /// identity gate again. The caller must also empty the player now
+    /// (`replaceCurrentItem(with: nil)`).
+    ///
+    /// - Parameter atMs: where the dropped item had got to.
+    public func proofGone(atMs: Int64) {
+        proofEpoch += 1
+        if let held = loaded {
+            droppedKey = held.key
+            resumeAfterProofMs = max(0, atMs)
+        }
+        loaded = nil
+    }
+
+    /// Whether an activation that read ``proofEpoch`` before it asked the
+    /// gate may still hand its URL to the player.
+    public func proofIsCurrent(_ epoch: Int) -> Bool { epoch == proofEpoch }
+
+    /// Call `lost` whenever the network changes or the server selection
+    /// moves. `lost` is where the caller empties the player and calls
+    /// ``proofGone(atMs:)``, because only it knows the player's position.
+    /// Replaces an earlier watch.
+    public func watchProof(in container: AppContainer, lost: @escaping @MainActor () -> Void) {
+        stopWatchingProof()
+        proofLost = lost
+        let network = container.onNetworkChange { [weak self] in
+            Task { @MainActor in self?.proofLost?() }
+        }
+        let selection = container.onServerSelectionChange { [weak self] in
+            Task { @MainActor in self?.proofLost?() }
+        }
+        proofSinks = (network, selection, container)
+    }
+
+    public func stopWatchingProof() {
+        if let sinks = proofSinks {
+            sinks.container.removeNetworkChangeSink(sinks.network)
+            sinks.container.removeServerSelectionSink(sinks.selection)
+        }
+        proofSinks = nil
+        proofLost = nil
     }
 
     private func askForMoreIfNear() {
