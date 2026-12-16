@@ -70,17 +70,17 @@ internal fun AiOffNotice(text: String) {
  * shows only why), and [reason], the plain line for what happened.
  */
 @Composable
-internal fun NotSentMarker(reason: String?, canRetry: Boolean, onRetry: () -> Unit) {
+internal fun NotSentMarker(reason: String?, canRetry: Boolean, headline: String = NOT_SENT_LINE, onRetry: () -> Unit) {
     Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(top = 3.dp, end = 2.dp)) {
         if (canRetry) {
             Text(
-                NOT_SENT_LINE,
+                headline,
                 style = MaterialTheme.typography.labelMedium,
                 color = Domovoi.colors.err,
                 modifier = Modifier.clickable(role = Role.Button, onClickLabel = "retry", onClick = onRetry),
             )
         }
-        reason?.let {
+        reason?.takeIf { it.isNotBlank() }?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,

@@ -201,6 +201,85 @@ class AwayOutboxTest {
         assertEquals(listOf("a" to 0L, "b" to 20_000L), triesAt)
     }
 
+    /** A message whose tries may write the request ([wrote]) before the house is found unreachable. */
+    private class Wrote(val name: String, val clientId: String) { var mayHaveSent = false }
+
+    private fun takeBackHarness(scope: CoroutineScope, writes: Boolean, tries: MutableList<String>, stored: MutableSet<String>, up: () -> Boolean): Pair<AwayOutbox<Wrote>, MutableList<() -> Unit>> {
+        val hooks = mutableListOf<() -> Unit>()
+        var clock = 0L
+        val outbox = AwayOutbox<Wrote>(
+            scope,
+            attempt = { m ->
+                tries.add(m.clientId)
+                if (writes) m.mayHaveSent = true
+                if (up()) {
+                    stored.add(m.clientId)
+                    AwayAttempt.Reached
+                } else AwayAttempt.Unreachable
+            },
+            gaveUp = {},
+            now = { clock },
+            pause = { clock += it; hooks.firstOrNull()?.invoke(); yield() },
+            jitter = { 0.5 },
+        )
+        return outbox to hooks
+    }
+
+    @Test fun dontSendBeforeAnyWriteRemovesTheMessage() = runBlocking {
+        val tries = mutableListOf<String>()
+        val (outbox, hooks) = takeBackHarness(this, writes = false, tries, mutableSetOf()) { false }
+        val m = Wrote("a", "id-a")
+        outbox.enqueue(m)
+        hooks.add { outbox.cancel(m) }
+        settle { tries.size >= 1 }
+        repeat(200) { yield() }
+        assertFalse(m.mayHaveSent)
+        assertEquals(AwayTakeBack.Remove, awayTakeBack(m.mayHaveSent))
+        assertEquals("no more tries", 1, tries.size)
+    }
+
+    @Test fun dontSendAfterAWrittenTryKeepsItMarkedAndARetryReusesTheId() = runBlocking {
+        val tries = mutableListOf<String>()
+        val stored = mutableSetOf<String>()
+        var up = false
+        val (outbox, hooks) = takeBackHarness(this, writes = true, tries, stored) { up }
+        val m = Wrote("a", "id-a")
+        outbox.enqueue(m)
+        hooks.add { outbox.cancel(m) }
+        settle { tries.size >= 1 }
+        repeat(200) { yield() }
+        assertTrue(m.mayHaveSent)
+        assertEquals(AwayTakeBack.KeepMayHaveBeenSent, awayTakeBack(m.mayHaveSent))
+        assertEquals("tries stopped", 1, tries.size)
+        assertEquals("May have been sent. Tap to retry", AwayText.MAY_HAVE_BEEN_SENT)
+        // Tap to retry: the same message, the same client id; the house keeps one.
+        hooks.clear()
+        up = true
+        outbox.enqueue(m)
+        settle { stored.isNotEmpty() }
+        assertEquals(listOf("id-a", "id-a"), tries)
+        assertEquals(setOf("id-a"), stored)
+    }
+
+    @Test fun aCancelledTryLeavesNoEmptyReplyPlaceholder() {
+        val list = mutableListOf("user a", "", "user b")
+        awayRemovePlaceholderAfter(list, "user a") { it.isEmpty() }
+        assertEquals(listOf("user a", "user b"), list)
+        // A reply with words stays; so does a message with nothing after it.
+        val kept = mutableListOf("user a", "reply")
+        awayRemovePlaceholderAfter(kept, "user a") { it.isEmpty() }
+        awayRemovePlaceholderAfter(kept, "reply") { it.isEmpty() }
+        assertEquals(listOf("user a", "reply"), kept)
+    }
+
+    @Test fun theChatWiresWritingAndThePlaceholderCleanup() {
+        val root = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        val src = File(root, "com/domovoi/app/ui/screens/chat/AwayChatPlace.kt").readText()
+        assertTrue(src.contains("onWriting = { entry.mayHaveSent = true }"))
+        assertTrue(src.contains("catch (c: kotlinx.coroutines.CancellationException)"))
+        assertTrue(src.contains("if (e.mayHaveSent) AwayText.MAY_HAVE_BEEN_SENT else NOT_SENT_LINE"))
+    }
+
     @Test fun theRetryDelaysAndTheLine() {
         assertEquals(300L, AWAY_RETRY_WINDOW_SECONDS)
         assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L), (0..5).map { awayRetryDelayMs(it, 0.5, 300_000) })
@@ -224,7 +303,7 @@ class AwayOutboxTest {
         val src = File(root, "com/domovoi/app/ui/screens/chat/AwayChatPlace.kt").readText()
         // One id, made when the message is made; every try (and "Tap to retry") reads it back.
         assertEquals(1, Regex("AwayWire\\.newClientId\\(\\)").findAll(src).count())
-        assertTrue(src.contains("session.client.send(chatId, text, pic, entry.clientId!!)"))
+        assertTrue(src.contains("session.client.send(chatId, text, pic, entry.clientId!!, onWriting"))
         assertTrue(src.contains("outbox.enqueue(entry)"))
     }
 }

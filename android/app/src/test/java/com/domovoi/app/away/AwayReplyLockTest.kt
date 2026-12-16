@@ -327,6 +327,24 @@ class AwayReplyLockTest {
         assertEquals(32_000, AwayWire.codePoints(emoji))
     }
 
+    @Test fun theRequestCountsAsWrittenOnlyOnceTheConnectionIsOpen() = runBlocking {
+        // Never connected: nothing was written.
+        var writing = 0
+        val down = AwayClient { throw AwayDropped(null) }
+        val u = down.send(1, "hi", onWriting = { writing++ }).toList().single()
+        assertTrue(u is SendUpdate.Dropped)
+        assertEquals(0, writing)
+        // Connected: the request is about to go out.
+        FakeHouse { c ->
+            val m = c.next(3_000)
+            if (m != null) c.send(AwayWire.ERR, m.req, """{"code":"unavailable","detail":"x"}""")
+        }.use { house ->
+            val conn = connect(house)
+            AwayClient { conn }.send(1, "hi", onWriting = { writing++ }).toList()
+            assertEquals(1, writing)
+        }
+    }
+
     @Test fun aResendPassesTheSameClientId() = runBlocking {
         val seen = LinkedBlockingQueue<String>()
         FakeHouse { c ->
