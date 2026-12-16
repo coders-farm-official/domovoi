@@ -244,6 +244,25 @@ public final class VideoFeedModel {
     /// gate may still hand its URL to the player.
     public func proofIsCurrent(_ epoch: Int) -> Bool { epoch == proofEpoch }
 
+    /// Both epochs an activation must still be under when it hands its
+    /// address to the player: this model's, and the identity gate's. The gate's
+    /// can move while the player holds nothing (an activation awaiting its
+    /// address), when the drop path has nothing to drop and so does not bump
+    /// the model's; reading it again after the await closes that gap.
+    public struct ProofMark: Sendable, Equatable {
+        public let model: Int
+        public let gate: Int64
+    }
+
+    /// Read **before** asking for the address.
+    public func markProof(in container: AppContainer) -> ProofMark {
+        ProofMark(model: proofEpoch, gate: container.identity.currentEpoch)
+    }
+
+    public func proofIsCurrent(_ mark: ProofMark, in container: AppContainer) -> Bool {
+        mark.model == proofEpoch && mark.gate == container.identity.currentEpoch
+    }
+
     /// The player's item was just loaded under a proof taken just now (the
     /// address was minted through ``VideoStream/url(for:in:)``, which takes a
     /// new one): start counting its ten minutes.
