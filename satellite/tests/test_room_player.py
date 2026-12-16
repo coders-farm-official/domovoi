@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from satellite import room_player as R
+from domovoi.room_playout import protocol as P
 
 try:  # the end-to-end test's server; module level so FastAPI resolves the annotation
     from fastapi import WebSocket
@@ -347,11 +348,30 @@ def test_two_players_against_the_real_server_play_the_same_sample_together() -> 
     try:
         for rp, _ in devices:
             _wait(lambda rp=rp: rp.connected.is_set() and rp.player.fit.converged, 10)
-        fut = asyncio.run_coroutine_threadsafe(
-            playout.play_stream("kitchen", BufferSource(ramp_source(R.RATE * 12))), loops[0])
-        assert fut.result(5)
-        st = playout.streamers["kitchen"]
-        music_t0 = st.play_at(st.next_index)          # ramp index 0 plays here (server clock)
+        # Where ramp index 0 plays (server clock), taken from the frame the
+        # server actually sent it in. Reading the streamer's next_index
+        # from this thread after play_stream raced its sending loop: on a
+        # busy CI runner a chunk had already gone, and the reference moved
+        # by 960 samples (cycle 160, CI 49690223490: |a-due| 963).
+        first: list[int] = []
+
+        class FirstRampFrame:
+            def send_audio(self, frame: bytes) -> None:
+                f = P.decode_audio(frame)
+                if not first and f is not None and f.payload[:4] == np.array(
+                        [[-15000, 1]], dtype="<i2").tobytes():
+                    first.append(f.play_at_us)
+
+            def send_control(self, msg) -> None:
+                pass
+
+        async def play() -> bool:
+            playout.streamers["kitchen"].subscribe(FirstRampFrame())
+            return await playout.play_stream("kitchen", BufferSource(ramp_source(R.RATE * 12)))
+
+        assert asyncio.run_coroutine_threadsafe(play(), loops[0]).result(5)
+        _wait(lambda: bool(first), 5)
+        music_t0 = first[0]                           # ramp index 0 plays here (server clock)
         time.sleep(7.0)
         now = server_now()
         diffs, errs = [], []
