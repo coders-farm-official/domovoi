@@ -433,6 +433,62 @@ async def test_a_file_whose_mark_cant_be_written_never_lands(ff, monkeypatch) ->
     assert await _q("SELECT state FROM friend_share_items WHERE share_id = :i", i=offer.share_id) == [("refused",)]
 
 
+async def _land_one(ff, data: bytes):
+    env, offer = _files_offer(ff, [("a.txt", data)])
+    await _deliver(ff, env)
+    await shares.accept(ff.admin, offer.share_id.hex(), allow_sender=True)
+    inbox = ff.tmp / "fh" / "direct" / "in"
+    inbox.mkdir(parents=True, exist_ok=True)
+    (inbox / f"{offer.share_id.hex()}-0.part").write_bytes(data)
+    ctx = {"friend_id": "fthem", "friend_name": "The Smiths", "house_key": ff.them.house_key,
+           "index": [(len(data), pp.hashlist_digest(data))], "purpose": "files"}
+    return offer, ctx
+
+
+async def test_the_mark_is_visible_to_other_sessions_before_any_byte_is_in_place(ff, monkeypatch) -> None:
+    """R8M-FRIEND-1: while the file is being moved in, another session already
+    sees the mark; the bytes are under a hidden name, never at the final path."""
+    from web.backend.api.files_security import DOCUMENTS_LIBRARY_ID
+
+    offer, ctx = await _land_one(ff, b"hello there")
+    seen: dict = {}
+    real = sf._move_in
+
+    def spy(part, dest):
+        import asyncio as _a
+
+        seen["marked"] = _a.run_coroutine_threadsafe(
+            rf.raw_now(DOCUMENTS_LIBRARY_ID, dest.relative_to(ff.docs).as_posix()), seen["loop"]).result(10)
+        seen["final_bytes"] = dest.read_bytes() if dest.exists() else None
+        real(part, dest)
+
+    import asyncio
+
+    seen["loop"] = asyncio.get_running_loop()
+    monkeypatch.setattr(sf, "_move_in", spy)
+    assert await sf.land(offer.share_id, 0, ctx)
+    assert seen["marked"] is True
+    assert not seen["final_bytes"]                       # empty claim, never the friend's bytes
+    folder = ff.docs / "From The Smiths"
+    assert [p.name for p in folder.iterdir()] == ["a.txt"]
+    assert (folder / "a.txt").read_bytes() == b"hello there"
+
+
+async def test_a_failed_move_or_item_update_takes_the_file_and_the_mark_away(ff, monkeypatch) -> None:
+    offer, ctx = await _land_one(ff, b"hello there")
+
+    def broken(part, dest):
+        dest.write_bytes(b"half")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sf, "_move_in", broken)
+    assert not await sf.land(offer.share_id, 0, ctx)
+    folder = ff.docs / "From The Smiths"
+    assert not folder.exists() or not list(folder.iterdir())
+    assert await _q("SELECT count(*) FROM friend_received_files") == [(0,)]
+    assert await _q("SELECT state FROM friend_share_items WHERE share_id = :i", i=offer.share_id) == [("refused",)]
+
+
 async def test_the_audiobook_indexer_never_reads_a_received_book(ff, monkeypatch) -> None:
     from domovoi.config import settings
     from domovoi.workers import audiobook_indexer as ai
