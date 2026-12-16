@@ -240,6 +240,43 @@ static void test_close_race(void) {
   CHECK(true, "30 closes at every moment of a lookup");
 }
 
+/* R8M-CALLSNATIVE-1: the link's idle timer (IDLE_MS, 300 ms in this build)
+ * is refreshed by every ordered frame. It once used uv_timer_again on a
+ * timer without a repeat, which does nothing, so every call ended at the idle
+ * time. Here a link kept alive by frames outlives three idle times; one
+ * without frames idles out with LOST. */
+extern void dc_test_idle_op(dc_link *l, int op);
+
+static int idle_reason(dc_link *l, int *state) {
+  dc_link_info info;
+  dc_link_info_get(l, &info);
+  *state = info.state;
+  return info.reason;
+}
+
+static void test_idle_timer(void) {
+  int st;
+  dc_link *quiet = new_link();
+  dc_link *busy = new_link();
+  dc_test_idle_op(quiet, 1);
+  dc_test_idle_op(busy, 1);
+  for (int i = 0; i < 20; i++) { /* 20 x 60 ms = 1200 ms = 4 idle times */
+    sleep_ms(60);
+    dc_test_idle_op(busy, 2);
+  }
+  idle_reason(busy, &st);
+  CHECK(st == DC_LINK_CONNECTED, "a link with ordered frames flowing stays up past 4 idle times (state %d)", st);
+  int r = idle_reason(quiet, &st);
+  CHECK(st == DC_LINK_CLOSED && r == DC_REASON_LOST, "a link with no frames idles out as LOST (state %d, reason %d)", st,
+        r);
+  sleep_ms(500); /* frames stop: now it idles out too */
+  r = idle_reason(busy, &st);
+  CHECK(st == DC_LINK_CLOSED && r == DC_REASON_LOST, "...and once the frames stop, so does that one (state %d, reason %d)",
+        st, r);
+  dc_link_free(quiet);
+  dc_link_free(busy);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   test_public_rule();
@@ -254,6 +291,7 @@ int main(void) {
   test_close_during_lookup(100, 700, false, "close, then the lookup returns");
   test_close_during_lookup(100, 0, true, "close and free before the lookup returns");
   test_close_race();
+  test_idle_timer();
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }
