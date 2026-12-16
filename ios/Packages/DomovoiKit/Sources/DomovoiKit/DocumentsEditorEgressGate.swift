@@ -39,7 +39,10 @@ public final class EditorEgressGate {
         case shut
     }
 
-    public private(set) var standing: Standing = .open
+    /// **Starts shut.** Nothing the page sends is admitted until
+    /// ``reprove()`` has found a fresh proof for the current server, so the
+    /// page is not loaded, and the block is not lifted, before then.
+    public private(set) var standing: Standing = .shut
 
     private let admits: @MainActor () -> Bool
     private let prove: @MainActor () async -> Void

@@ -20,13 +20,32 @@ final class EditorEgressGateTests: XCTestCase {
         )
     }
 
-    func testStartsOpenBecauseTheHandoffWasProved() {
-        XCTAssertEqual(.open, Rig().gate.standing)
+    /// Red without the change: the gate started open, so the page's first
+    /// requests were admitted before any proof was re-taken.
+    func testStartsShutAndNothingOpensUntilAFreshProof() async {
+        let rig = Rig()
+        XCTAssertEqual(.shut, rig.gate.standing)
+        XCTAssertTrue(rig.applied.isEmpty, "the blocker installs itself shut; nothing is lifted")
+        rig.fresh = false
+        await rig.gate.reprove()
+        XCTAssertEqual(.shut, rig.gate.standing)
+        XCTAssertTrue(rig.applied.isEmpty, "a stale proof never lifts the block")
+        rig.fresh = true
+        await rig.gate.reprove()
+        XCTAssertEqual(.open, rig.gate.standing)
+        XCTAssertEqual([.open], rig.applied)
+    }
+
+    private func opened(_ rig: Rig) async {
+        await rig.gate.reprove()
+        rig.applied.removeAll()
+        rig.proofs = 0
     }
 
     /// Red without the fix: nothing shut the page on a network change.
-    func testProofGoneRefusesRequestsAtOnceBeforeAnythingIsAsked() {
+    func testProofGoneRefusesRequestsAtOnceBeforeAnythingIsAsked() async {
         let rig = Rig()
+        await opened(rig)
         rig.gate.proofGone()
         XCTAssertEqual(.shut, rig.gate.standing)
         XCTAssertEqual([.shut], rig.applied)
@@ -35,6 +54,7 @@ final class EditorEgressGateTests: XCTestCase {
 
     func testStaysShutWhenTheNewNetworkProvesNothing() async {
         let rig = Rig()
+        await opened(rig)
         rig.gate.proofGone()
         rig.fresh = false
         await rig.gate.reprove()
@@ -44,6 +64,7 @@ final class EditorEgressGateTests: XCTestCase {
 
     func testOpensAgainOnlyOnceTheProofIsFresh() async {
         let rig = Rig()
+        await opened(rig)
         rig.gate.proofGone()
         await rig.gate.reprove()
         XCTAssertEqual(.open, rig.gate.standing)
@@ -54,13 +75,16 @@ final class EditorEgressGateTests: XCTestCase {
     /// shuts a gate that was open.
     func testReproveShutsAnOpenGateThatIsNoLongerAdmitted() async {
         let rig = Rig()
+        await opened(rig)
         rig.fresh = false
         await rig.gate.reprove()
         XCTAssertEqual(.shut, rig.gate.standing)
+        XCTAssertEqual([.shut], rig.applied)
     }
 
     func testAReproveThatWasOverTakenByANewerLossDoesNotReopen() async {
         let rig = Rig()
+        await opened(rig)
         rig.gate.proofGone()
         rig.onProve = { rig.gate.proofGone() }
         await rig.gate.reprove()
