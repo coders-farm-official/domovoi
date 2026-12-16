@@ -246,7 +246,12 @@ friend running any earlier version sees an ordinary address.
   statement that is newer than the one it holds, or of the SAME `issued_at` naming another onion
   when it is the answer to the friend's own call on an onion it doesn't name (the house moving
   it); never an older one, and never a same-time one carried on the house's own call (one begun
-  just before a move finished still carries the old address).
+  just before a move finished still carries the old address). **Only a claim, until reached
+  (1.6.0, R8M-FRIEND-2, -5, -6):** a statement that names an onion other than the one kept is held,
+  not taken. The house calls that onion itself, with the friend's session key; only a session there
+  that authenticates the friend and carries a statement naming that onion makes it the address
+  (older statements and the same onion again follow the rules above). One new onion per friend an
+  hour is looked at, and an onion that is not an Ed25519 point is ignored.
 - **The listener tells shards apart by socket.** Each shard is its own onion service with its own
   unix socket, so a call arriving on shard N's socket is from a friend whose key is authorized on
   shard N. It is answered with the statement of the address this house wants that friend on (its

@@ -4453,8 +4453,8 @@ unlock the door" can't wake a speaker in the next room), loosely (respelled,
 spaced out or in look-alike letters) and as the last step, on the whole
 sentence about to be said, after the speech cleaner has nothing left to
 change; the text is cut
-at 400 characters, and one friend's announcements are spaced a minute
-apart. Rooms in quiet hours stay quiet. Anyone in the room hears what is
+at 400 characters (the whole line, however many messages it carries, R8M-FRIEND-9),
+and one friend's announcements are spaced a minute apart. Rooms in quiet hours stay quiet. Anyone in the room hears what is
 read aloud, which is why it isn't the default. Message text never goes
 to the chat model.
 
@@ -4531,7 +4531,18 @@ address only past 64 friends). A friend's key sits on its own address (and,
 while it is being moved, on the one it is leaving too), and a friend is only
 ever told the address this house wants it on: no connection carries the
 signed statement of an address the friend is not meant to use, whichever
-address's socket it called on. Nothing
+address's socket it called on. **A friend's new address is a claim until this
+house has reached the friend there** (R8M-FRIEND-2, -5, -6): a signed statement
+naming another address is held, this house calls that address itself, and only
+a session there that proves the friend (its own key) makes it the friend's
+address; until then the old one stays in use, whether or not the named address
+belongs to another friend, so what a friend can see after naming an address
+does not depend on this house's other friends, and a friend cannot hold an
+address that is another house's. A friend may have one new address looked at
+an hour (each one costs a Tor key file and a reload), and an address that is
+not a valid onion key is never written to Tor's key folder. An accept that
+names another friend's address is answered "not stored", so the accepting
+house keeps trying and its page shows the friendship isn't made yet. Nothing
 on the wire changes, so friends on any earlier version see an ordinary
 address. Each address's key is in the whole-house backup; if one comes back
 missing after a restore, its friends are told the new address and the Friend
@@ -4578,7 +4589,8 @@ only touch the one list its share is linked to here. A list a friend
 offers waits for someone in the household to accept it, and declining
 tells nobody. Text a
 friend adds to a list is cleaned, cut at 200 characters, and has every
-wake phrase taken out before it is stored, because the Lists voice
+wake phrase taken out before it is stored (off the core's event loop, and
+for at most 12,000 characters of one friend's batch; R8M-FRIEND-3), because the Lists voice
 handler reads items aloud. Either house can stop sharing at any time;
 both keep their copy.
 
@@ -4601,7 +4613,9 @@ house over fast transfer. What protects each side:
 * **Only pixels and a date leave.** The sending house rebuilds each photo
   from its pixels (orientation applied, colour converted, the ICC profile
   dropped) and writes exactly one detail into the new file: the date taken,
-  to the minute. GPS and every location field, camera make, model and
+  to the minute, as a UTC time (the time zone the camera was set to, which
+  can show where a photo was taken, is read to find the moment and never
+  kept or sent; R8M-FRIEND-8). GPS and every location field, camera make, model and
   serial numbers, maker notes, the embedded thumbnail (which can show the
   uncropped original), XMP (face names, edit history), IPTC, text chunks,
   comments and the file name never travel. Tests feed photos carrying each
@@ -4836,8 +4850,9 @@ SHA-256 against a hash list whose own hash came over Tor; a damaged chunk
 is asked for again, and three bad copies of one chunk (or 64 in a share)
 end the share. Every chunk is compressed in transit, and decompression is
 capped at the chunk's declared size. Daily limits (defaults: 20 GB a day
-from each friend, 50 GB a day into the house, 50 GB a day out; an admin
-changes them) and at most one attempt per friend, four per house and 30 an
+from each friend, 50 GB a day into the house, 50 GB a day out, of which one
+friend may use at most half; an admin changes them; a friend that asks again
+for a share already sent more than 10 times ends it, R8M-FRIEND-4) and at most one attempt per friend, four per house and 30 an
 hour per friend bound what a friend can make this house do.
 A sending house never has more than one chunk read and unsent per link,
 whatever order a friend's requests arrive in; requests that pile up on a
