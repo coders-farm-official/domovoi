@@ -4355,7 +4355,14 @@ until it expires (1–30 days). Nothing happens unless an admin here
 accepts. While any file is unused, the house runs a second, open onion
 service for requests (the pairing address), rate-limited and answering
 only for open files; it is deleted, and a new address made for the next
-file, as soon as none is left. The file's secret isn't stored: it is
+file, as soon as none is left. That address is open by design, so it can
+be flooded: at most 4 callers wait to name a file, and a fifth closes the
+oldest, so someone who knows the address (it is in every friend file made
+while it lives) and opens connections faster than a real asker's first
+message can arrive keeps real requests out for as long as they keep at it.
+Nothing is stored or shown, and the asking house simply tries again
+(R8M-STRANGER-6); an open service with no proof-of-work can't fully avoid
+it. The file's secret isn't stored: it is
 derived from the house key when needed, so a database dump can't be used
 to answer a file. Making, listing and cancelling files, and everything that changes who is
 trusted or what the house does (accepting, alert levels, marking a code
