@@ -283,3 +283,29 @@ async def test_revert_removes_only_the_phones_own_unchanged_edit(_db, db_session
     # X-Requested-With; the phone's own key, at home, in backup_caller).
     route = next(r for r in pb.router.routes if r.path == "/api/phone-backup/remove")
     assert [d.dependency for d in route.dependencies] == [d.dependency for d in pb.PHONE_WRITE]
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_dropping_the_replace_on_resume_checks_the_limit_again(_db, db_session, house) -> None:
+    """R8M-ARCHIVES-5: an upload admitted as "its size less the edit it
+    replaces" that then goes on as a plain upload (which keeps the old edit)
+    is checked against the limit without that credit."""
+    async with web_client() as c:
+        base, admin = await _claimed(c)
+        phone = await _phone(c, base)
+        r = await c.put(f"/api/phone-backup/people/{phone['person_id']}/limit", json={"limit_bytes": 100},
+                        headers=admin)
+        assert r.status_code == 200
+        folder = await _folder(c, phone)
+        await _upload(c, phone, folder, "IMG_1-edited.jpg", b"o" * 60)
+        new = b"n" * 70
+        r = await _begin(c, phone, folder, "IMG_1-edited.jpg", new, replaces=b"o" * 60)
+        assert r.status_code == 200, r.text
+        uid = r.json()["upload_id"]
+        # Resumed with the replace kept: still admitted.
+        r = await _begin(c, phone, folder, "IMG_1-edited.jpg", new, replaces=b"o" * 60)
+        assert r.status_code == 200 and r.json()["upload_id"] == uid
+        # Resumed without it: 60 kept + 70 is over 100.
+        r = await _begin(c, phone, folder, "IMG_1-edited.jpg", new)
+        assert r.status_code == 403 and r.json()["code"] == "limit_reached"

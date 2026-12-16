@@ -715,6 +715,16 @@ async def record(s: Any, folder: Folder, rel: str, sha: str, size: int, mtime_ms
                 {"f": folder.id, "r": "/earlier/" + secrets.token_hex(8), "h": previous.sha256,
                  "n": previous.size_bytes, "m": previous.phone_mtime, "sr": where,
                  "st": previous.stored_stamp, "at": previous.backed_up_at, "lib": where_lib})
+    if placed.earlier_rel and placed.earlier_stamp:
+        # A file moved aside must stay counted (R8M-ARCHIVES-9). On a folder
+        # that ignores case, "a.jpg" and "A.jpg" are one place: the first
+        # one's row (another path of this folder, same stamp) now points at
+        # its "(earlier)" name instead of at bytes it no longer holds.
+        await s.execute(text(
+            "UPDATE phone_backup_files SET stored_rel = :e WHERE folder_id = :f AND rel_path <> :r "
+            "AND library = :lib AND stored_stamp = :st AND lower(stored_rel) = lower(:orig)"),
+            {"e": placed.earlier_rel, "f": folder.id, "r": rel, "lib": lib, "st": placed.earlier_stamp,
+             "orig": placed.stored_rel})
     await s.execute(text(
         "INSERT INTO phone_backup_files (folder_id, rel_path, sha256, size_bytes, phone_mtime, stored_rel, "
         "stored_stamp, library) VALUES (:f, :r, :h, :n, CASE WHEN CAST(:m AS BIGINT) IS NULL THEN NULL "
@@ -1062,10 +1072,12 @@ class UploadIn(FileIn):
 
 
 _LOCKS: dict[str, asyncio.Lock] = {}
-#: upload id → (sha256 so far, bytes it has seen): the running hash, so a
-#: finish doesn't read the file again. Lost on a restart (finish then reads
-#: the file once).
-_HASHERS: dict[str, tuple[Any, int]] = {}
+#: upload id → (sha256 so far, bytes it has seen, the part file's stamp noted
+#: after the last chunk was written): the running hash, so a finish doesn't
+#: read the file again, but only while the file is still the one that was
+#: written (R8M-ARCHIVES-2). Lost on a restart (finish then reads the file
+#: once). An entry never outlives its upload row (R8M-ARCHIVES-8).
+_HASHERS: dict[str, tuple[Any, int, str | None]] = {}
 
 
 def _lock(upload_id: str) -> asyncio.Lock:
@@ -1108,6 +1120,10 @@ async def _drop_stale(s: Any, device_id: str, roots: dict[str, Path]) -> None:
         return
     _SWEPT = now
     named = {str(r[0]) for r in (await s.execute(text("SELECT part_name FROM phone_backup_uploads"))).all()}
+    # And a running hash whose row is gone (a cascade) has no one to ask for
+    # it (R8M-ARCHIVES-8); a missing entry only means finish reads the file.
+    for uid in [k for k in _HASHERS if f"{k}.part" not in named]:
+        _HASHERS.pop(uid, None)
 
     def _sweep() -> None:
         cutoff = time.time() - STALE_UPLOAD_SEC
@@ -1153,6 +1169,10 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
             "SELECT id, received, size_bytes, part_name, library FROM phone_backup_uploads "
             "WHERE folder_id = :f AND rel_path = :r AND sha256 = :h"),
             {"f": folder.id, "r": body.path, "h": sha})).first()
+        stored_replaces = None
+        if row is not None:
+            stored_replaces = (await s.execute(text(
+                "SELECT replaces_sha256 FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})).scalar_one_or_none()
         if row is not None and row.library != lib:
             # Staged for the other folder (an older house's choice): start again here.
             other = _staging_if_there(present_roots().get(row.library))
@@ -1170,11 +1190,22 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
                 _HASHERS.pop(row.id, None)
                 row = (await s.execute(text("SELECT id, received, size_bytes FROM phone_backup_uploads "
                                             "WHERE id = :i"), {"i": row.id})).first()
+            if stored_replaces is not None and replaces is None:
+                # Admitted as "its size less the edit it replaces", and now
+                # finishing as a plain upload that keeps the old edit: the
+                # person's limit is checked again without the credit
+                # (R8M-ARCHIVES-5). The upload is already in pending_bytes.
+                if not await person_has_sha(s, caller.person_id, sha, body.size):
+                    limit, _ = await ensure_limit(s, caller.person_id, pictures)
+                    if await used_bytes(s, caller.person_id) + await pending_bytes(s, caller.person_id) > limit:
+                        raise BackupRefused(403, "limit_reached", limit_message(limit), limit_bytes=limit,
+                                            used_bytes=await used_bytes(s, caller.person_id), changed_by="admin")
             await s.execute(text("UPDATE phone_backup_uploads SET replaces_sha256 = :rh, updated_at = now() "
                                  "WHERE id = :i"), {"rh": replaces, "i": row.id})
             return {**_upload_json(row), "resumed": int(row.received) > 0}
         if row is not None:      # same content, a different size: a broken client; start again
             await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": row.id})
+            _HASHERS.pop(row.id, None)
             (staging / row.part_name).unlink(missing_ok=True)
         open_count = int((await s.execute(text(
             "SELECT COUNT(*) FROM phone_backup_uploads WHERE device_id = :d"), {"d": caller.device_id})).scalar_one())
@@ -1206,7 +1237,7 @@ async def begin_upload(request: Request, body: UploadIn) -> dict[str, Any]:
             ":p, :lib, :rh)"),
             {"i": upload_id, "f": folder.id, "d": caller.device_id, "r": body.path, "h": sha,
              "n": body.size, "m": body.mtime_ms, "p": part_name, "lib": lib, "rh": replaces})
-    _HASHERS[upload_id] = (hashlib.sha256(), 0)
+    _HASHERS[upload_id] = (hashlib.sha256(), 0, stamp_of(staging / part_name))
     return {"upload_id": upload_id, "received": 0, "size": body.size, "chunk_max_bytes": CHUNK_MAX,
             "resumed": False}
 
@@ -1260,14 +1291,15 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
         _assert_room(root, len(data))
         part = staging_dir(root) / row.part_name
 
-        def _write() -> None:
+        def _write() -> str | None:
             with open(part, "r+b") as f:
                 f.seek(offset)
                 f.write(data)
                 f.truncate(offset + len(data))
+            return stamp_of(part)       # what the file looks like now: finish trusts the hash only for this
 
         try:
-            await anyio.to_thread.run_sync(_write)
+            stamp = await anyio.to_thread.run_sync(_write)
         except FileNotFoundError:
             raise BackupRefused(404, "no_upload", "That upload isn't on the house any more. Start the file again.")
         except OSError as e:
@@ -1275,16 +1307,33 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
                 raise BackupRefused(507, "house_full", "The house ran out of space, so this wasn't backed up.")
             raise BackupRefused(500, "write_failed", "The house couldn't write this file.")
         new = received + len(data)
+        async with session_scope() as s:
+            done = await s.execute(text("UPDATE phone_backup_uploads SET received = :n, updated_at = now() "
+                                        "WHERE id = :i AND received = :o"),
+                                   {"n": new, "i": upload_id, "o": received})
+        # An entry is kept only for an upload row that is still there
+        # (R8M-ARCHIVES-8): a chunk landing after the upload was deleted
+        # must not put one back.
         hasher = _HASHERS.get(upload_id)
-        if hasher is not None and hasher[1] == offset:
+        if done.rowcount and hasher is not None and hasher[1] == offset:
             hasher[0].update(data)
-            _HASHERS[upload_id] = (hasher[0], new)
+            _HASHERS[upload_id] = (hasher[0], new, stamp)
         else:
             _HASHERS.pop(upload_id, None)
-        async with session_scope() as s:
-            await s.execute(text("UPDATE phone_backup_uploads SET received = :n, updated_at = now() "
-                                 "WHERE id = :i AND received = :o"), {"n": new, "i": upload_id, "o": received})
     return {"received": new, "size": size}
+
+
+def _part_is_plain(part: Path, size: int) -> bool:
+    """The staged part is a regular file (not a link), has one name only (a
+    second name would let the bytes change through it), and is the declared
+    size."""
+    try:
+        st = part.lstat()
+    except OSError:
+        return False
+    import stat as stat_mod
+
+    return stat_mod.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == size
 
 
 def _hash_file(p: Path) -> str:
@@ -1313,13 +1362,21 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
             raise BackupRefused(409, "not_complete", "Not all of this file has arrived yet.", received=received)
         part = staging / row.part_name
         hasher = _HASHERS.pop(upload_id, None)
-        if hasher is not None and hasher[1] == size:
-            got = hasher[0].hexdigest()
-        else:
-            try:
-                got = await anyio.to_thread.run_sync(_hash_file, part)
-            except FileNotFoundError:
-                got = ""
+        # The bytes placed must be the bytes hashed (R8M-ARCHIVES-2): the
+        # running hash stands in for reading the file only while the file is
+        # the one that was written, by its stamp (inode, size, time) after
+        # the last chunk; otherwise the file is read. A part that is not a
+        # plain file of the declared size with no other name is refused.
+        got = ""
+        if await anyio.to_thread.run_sync(_part_is_plain, part, size):
+            if hasher is not None and hasher[1] == size and hasher[2] is not None \
+                    and hasher[2] == stamp_of(part):
+                got = hasher[0].hexdigest()
+            else:
+                try:
+                    got = await anyio.to_thread.run_sync(_hash_file, part)
+                except OSError:
+                    got = ""
         if got != row.sha256:
             async with session_scope() as s:
                 await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
