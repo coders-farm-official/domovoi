@@ -798,11 +798,14 @@ async def _reconcile() -> None:
     if w.away_onion and _AWAY["state"] != "ready":
         _AWAY["state"] = "starting"
     reload_roles: tuple[str, ...] = rt.ROLES
+    applied_roles = _STATE.get("applied_roles") or {}
+    # The client Tor's own files (its torrc, the keys for friends' onions)
+    # changed since it last read them; unknown counts as changed.
+    client_changed = applied_roles.get(rt.CLIENT) != role_digests.get(rt.CLIENT)
     if action == "reload":
         # Only the Tor whose files changed (R8M-STRANGER-2, item 10); both
         # when what was applied is unknown. A reload owed for the pairing
         # onion's keys is the serving one's.
-        applied_roles = _STATE.get("applied_roles") or {}
         reload_roles = tuple(r for r in rt.ROLES if applied_roles.get(r) != role_digests.get(r)) or (rt.SERVE,)
     # Reloads of the serving Tor are spaced (each briefly makes this
     # house's onions unreachable); the client's aren't (they touch none).
@@ -823,6 +826,12 @@ async def _reconcile() -> None:
             _STATE["deliver_after_reload"] = True
             if not w.pairing_onion:
                 _STATE["pairing"] = None
+            if rt.CLIENT in reload_roles:
+                # The client's reload isn't spaced (it touches no onion of
+                # this house): a new friend's key is read now, not with the
+                # serving reload (retest 5: a friend took ten minutes to be
+                # seen while the client Tor never read its key).
+                await rt.reload((rt.CLIENT,))
             _reload_later(wait)
             return
     if enabled:
@@ -839,7 +848,16 @@ async def _reconcile() -> None:
             log.info("Friend Houses: restarting its private connection (%s)", _restart_why(before, w, new_address))
             # An onion coming or going restarts only the serving Tor: the
             # client's circuits and friends' descriptors stay (R8M-STRANGER-2).
-            await rt.restart(tc.restart_roles(before, w))
+            roles = tc.restart_roles(before, w)
+            await rt.restart(roles)
+            if rt.CLIENT not in roles and client_changed:
+                # A restart for an onion coming or going is the serving
+                # Tor's alone, but the same change (a friend added on a new
+                # shard) also gave the client Tor a key to read: without
+                # this it never read it, and the friend's onion couldn't be
+                # opened (retest 5: "Fail to decrypt descriptor ... client
+                # authorization" until a manual SIGHUP).
+                await rt.reload((rt.CLIENT,))
         elif action == "reload":
             await rt.reload(reload_roles)
             if rt.SERVE in reload_roles:

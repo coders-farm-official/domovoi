@@ -291,6 +291,26 @@ async def test_friend_changes_reload_and_rewrite_the_key_files(house) -> None:
 
 
 @linux_only
+async def test_a_spaced_serving_reload_does_not_hold_back_the_clients(house, monkeypatch) -> None:
+    """The serving Tor's reloads are spaced; the client's are not: a new
+    friend's key is read at once, and the serving reload follows."""
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
+    later: list[float] = []
+    monkeypatch.setattr(svc, "_reload_later", lambda wait: later.append(wait))
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+    import dataclasses
+    import time as _time
+
+    svc._STATE["last_reload"] = _time.monotonic()           # a serving reload just now
+    house.friends.append(dataclasses.replace(_friend(2), onion_key=bytes([93]) * 32))
+    await svc.reconcile()
+    assert house.docker.reloaded and house.docker.reloaded[-1] == ("client",)
+    assert later and svc._STATE["reload_owed"] is True
+
+
+@linux_only
 async def test_a_reload_goes_only_to_the_tor_whose_files_changed(house, monkeypatch) -> None:
     """Item 10 / R8M-STRANGER-2: a friend's new address touches only the
     keys this house holds for friends (the client Tor); a friend's access
@@ -692,7 +712,10 @@ async def test_r24_the_first_friend_restart_says_why(house, caplog) -> None:
     await svc.reconcile()
     house.friends.append(_friend(1))
     await svc.reconcile()
-    assert house.docker.calls == ["start", "restart"]
+    # The serving Tor restarts (the main onion comes); the client Tor is
+    # reloaded for the friend's key it now holds (retest 5).
+    assert house.docker.calls == ["start", "restart", "reload"]
+    assert house.docker.restarted == [("serve",)] and house.docker.reloaded == [("client",)]
     assert "never goes in by reload" in caplog.text
 
 
@@ -803,7 +826,9 @@ async def test_r8_last_friend_removed_with_a_goodbye_pending_leaves_no_main_onio
     assert not (tor / "hs-main" / "authorized_clients" / "f1.auth").exists()
     # Tor still runs, outbound, for the notice.
     assert svc.tor_wanted() and svc.status()["status"] == "on"
-    assert house.docker.calls[-1] == "restart"
+    # The onion goes (a restart of the serving Tor); the client Tor's keys
+    # changed too (the friend's key is now the notice's), so it reloads.
+    assert house.docker.calls[-2:] == ["restart", "reload"] and house.docker.reloaded[-1] == ("client",)
     assert (tor / "clientauth" / ("bye" + f"{1:024x}" + ".auth_private")).exists()
     assert svc._STATE["onion"] is None
 
