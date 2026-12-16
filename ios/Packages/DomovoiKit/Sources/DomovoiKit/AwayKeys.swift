@@ -455,30 +455,35 @@ public final class AwayKeyStore: @unchecked Sendable {
     }
 
     /// A DAC2 handshake with `server`'s house completed: it speaks DAC2, so
-    /// this phone never says DAC1 to it again.
-    public func pinHandshake(server: String) {
-        guard let e = enrolment(for: server) else { return }
+    /// this phone never says DAC1 to it again. True when that is stored (or
+    /// already was); false when the Keychain wouldn't be read or written
+    /// (R8M-PHONES-6): the caller must not use that session.
+    @discardableResult
+    public func pinHandshake(server: String) -> Bool {
+        guard let e = enrolment(for: server) else { return true }
         lock.lock()
         defer { lock.unlock() }
         let record: PinRecord?
         switch readRecord(e) {
-        case .failed: return
+        case .failed: return false
         case .found(let r): record = r
         case .notFound: record = nil
         }
         let held = record?.pin ?? AwayPqPin()
-        guard !held.speaks else { return }
+        guard !held.speaks else { return true }
         var updated = record ?? PinRecord(server: e.server, owner: Self.owner(of: e), pin: held)
         updated.pin = held.afterHandshake()
-        writeRecord(updated)
+        return writeRecord(updated)
     }
 
-    private func writeRecord(_ record: PinRecord) {
+    @discardableResult
+    private func writeRecord(_ record: PinRecord) -> Bool {
         guard let data = try? JSONEncoder().encode(record),
               (try? items.set(data, account: Self.pinAccount)) != nil else {
             AwayLog.pinNotKept()
-            return
+            return false
         }
+        return true
     }
 
     // MARK: what the last away connection used (the settings card's line)

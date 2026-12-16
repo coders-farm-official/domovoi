@@ -199,3 +199,66 @@ final class AwayKeychainFailureTests: XCTestCase {
     }
 }
 
+
+// MARK: - R8M-PHONES-6: a new DAC2 session whose pin can't be stored is not used
+
+/// A Keychain whose write of the pin item can be made to fail.
+final class PinWriteFaultKeychain: KeychainItems, @unchecked Sendable {
+    let inner = InMemoryKeychain()
+    private let lock = NSLock()
+    private var _failPinWrites = false
+    var failPinWrites: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _failPinWrites }
+        set { lock.lock(); _failPinWrites = newValue; lock.unlock() }
+    }
+    func set(_ secret: Data, account: String) throws {
+        if account == AwayKeyStore.pinAccount, failPinWrites { throw TokenVaultError.keychain(errSecInteractionNotAllowed) }
+        try inner.set(secret, account: account)
+    }
+    func get(account: String) throws -> Data? { try inner.get(account: account) }
+    func remove(account: String) throws { try inner.remove(account: account) }
+}
+
+@MainActor
+final class AwayPinWriteFailureTests: XCTestCase {
+
+    func testAHandshakeWhosePinCannotBeWrittenIsNotUsedAndFailsAsCantReach() async throws {
+        try requireMlKem()
+        let house = FakeAwayHouse()
+        let items = PinWriteFaultKeychain()
+        let keys = AwayKeyStore(items: items)
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        items.failPinWrites = true
+        let transport = FakeAwayTransport(house: house)
+        let c = AwayChatController(keys: keys, transport: transport, version: "1.6.0", server: { home })
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        let failed = await awayEventually { c.phase == .failed(AwayStrings.unreachable) }
+        XCTAssertTrue(failed, "says it can't reach the house, try again: \(c.phase)")
+        XCTAssertNil(keys.pqPin(for: home), "nothing was pinned")
+        XCTAssertNil(keys.pqLink(for: home).lastDAC2, "the connection was not counted as open")
+        let carried = await house.received
+        XCTAssertTrue(carried.allSatisfy { $0.kind == AwayKind.bye.rawValue }, "only the goodbye went over that session: \(carried)")
+        XCTAssertFalse(carried.isEmpty, "the session was closed, not left open")
+
+        // The Keychain takes it again: the next try handshakes, pins and goes on.
+        items.failPinWrites = false
+        c.activeChanged(false)
+        c.activeChanged(true)
+        let pinned = await awayEventually { keys.pqPin(for: home)?.speaks == true }
+        XCTAssertTrue(pinned)
+        c.activeChanged(false)
+    }
+
+    func testPinHandshakeSaysWhetherThePinIsStored() async {
+        let house = FakeAwayHouse()
+        let items = PinWriteFaultKeychain()
+        let keys = AwayKeyStore(items: items)
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        items.failPinWrites = true
+        XCTAssertFalse(keys.pinHandshake(server: home))
+        items.failPinWrites = false
+        XCTAssertTrue(keys.pinHandshake(server: home))
+        XCTAssertTrue(keys.pinHandshake(server: home), "already pinned")
+    }
+}
