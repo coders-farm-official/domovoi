@@ -448,7 +448,15 @@ public actor PhoneBackupEngine {
             ledger.folders[source.key]?[item.id] = nil
             entry = nil
         }
-        let original = !(entry?.sent ?? false)
+        // R8M-PHONES-3: a "sent" mark alone never skips a file. It is left
+        // out of the plan only while the house's own word about these bytes
+        // at this path is under a week old, from the identity proved now
+        // (the ledger drops confirmations of any other identity).
+        var original = true
+        if let e = entry, e.sent,
+           ledger.isConfirmed(source.key, path: e.path, sha256: e.sha256, nowMs: hooks.nowMs()) {
+            original = false
+        }
         let copy = PhoneBackupLedger.needsWork(entry?.copy)
         var edit = EditTodo.none
         if source.fromPhotoLibrary, !item.isVideo, let edited = item.edited {
@@ -918,6 +926,11 @@ public actor PhoneBackupEngine {
         let house = self.house
         var file = start
         var restarts = 0
+        // Answers for this file that were not what an honest house says
+        // (R8F-BACKUP-OFFSET-1, and R8M-PHONES-4: a `not_replaceable` that
+        // sends the file the plain way). Declared here, outside the restart
+        // loop, so no restart gives the house a fresh budget.
+        var irregular = 0
         while true {
             try going()
             let request = file
@@ -930,6 +943,13 @@ public actor PhoneBackupEngine {
                     skip(file.path, code, detail)
                     return code
                 case .sendPlain:
+                    // R8M-PHONES-4: the plain way is tried once. A house that
+                    // says not_replaceable to a plain file is skipped, not looped on.
+                    guard file.replacesSha256 != nil, irregular < Self.irregularLimit else {
+                        skip(file.path, "not_replaceable", r.detail ?? PhoneBackupStrings.skippedFallback)
+                        return "not_replaceable"
+                    }
+                    irregular += 1
                     file = file.plain
                     continue
                 default:
@@ -955,10 +975,6 @@ public actor PhoneBackupEngine {
             defer { try? handle.close() }
             let size = file.size
             var restart = false
-            // Answers in a row that did not move the offset forward (R8
-            // IOS-FIXES-4): a house that keeps naming the same or an
-            // earlier offset would have the same chunk sent for ever.
-            var stuck = 0
             sending: while true {
                 while received < size {
                     try going()
@@ -975,13 +991,17 @@ public actor PhoneBackupEngine {
                     do {
                         let said = try await ask { try await house.put(uploadID: id, offset: offset, bytes: bytes) }.received
                         guard Self.validOffset(said, size: size) else { return await refuseOffset(id, file) }
-                        guard Self.moves(from: offset, to: said, stuck: &stuck) else { return await refuseOffset(id, file) }
+                        guard Self.regular(sentAt: offset, bytes: bytes.count, answer: said, irregular: &irregular) else {
+                            return await refuseOffset(id, file)
+                        }
                         received = said
                     } catch let r as PhoneBackupRefusal {
                         switch PhoneBackupRules.action(for: r) {
                         case .resume(let from):
                             guard Self.validOffset(from, size: size) else { return await refuseOffset(id, file) }
-                            guard Self.moves(from: offset, to: from, stuck: &stuck) else { return await refuseOffset(id, file) }
+                            guard Self.regular(sentAt: offset, bytes: bytes.count, answer: from, irregular: &irregular) else {
+                                return await refuseOffset(id, file)
+                            }
                             received = from
                         case .restartFile: restart = true; break sending
                         default: throw End.failed(r.detail ?? PhoneBackupStrings.failedFallback)
@@ -1002,12 +1022,10 @@ public actor PhoneBackupEngine {
                     switch PhoneBackupRules.action(for: r) {
                     case .resume(let from):
                         guard Self.validOffset(from, size: size) else { return await refuseOffset(id, file) }
-                        if from >= size {
-                            // Finish asked to go on from the very end: no
-                            // progress, so it counts toward the limit.
-                            stuck += 1
-                            guard stuck < Self.stallLimit else { return await refuseOffset(id, file) }
-                        }
+                        // A finish that sends the phone back is never what
+                        // an honest house does: it counts toward the limit.
+                        irregular += 1
+                        guard irregular < Self.irregularLimit else { return await refuseOffset(id, file) }
                         received = from
                         continue sending
                     case .restartFile:
@@ -1018,6 +1036,17 @@ public actor PhoneBackupEngine {
                         // 160-0025: the edit on the house changed meanwhile.
                         // The upload stays; sent again without the replace,
                         // it takes the normal path (the older edit is kept).
+                        // R8M-PHONES-4: once only, and it counts toward the
+                        // file's budget; a plain file the house still won't
+                        // replace is skipped.
+                        guard file.replacesSha256 != nil, irregular < Self.irregularLimit else {
+                            try? await house.cancel(uploadID: id)
+                            ledger.closed(id)
+                            changed()
+                            skip(file.path, "not_replaceable", r.detail ?? PhoneBackupStrings.skippedFallback)
+                            return "not_replaceable"
+                        }
+                        irregular += 1
                         file = file.plain
                         break sending
                     default:
@@ -1039,17 +1068,17 @@ public actor PhoneBackupEngine {
     /// anything else is a house this phone can't trust with this file.
     static func validOffset(_ offset: Int64, size: Int64) -> Bool { offset >= 0 && offset <= size }
 
-    /// Answers in a row that don't advance the offset before the file is
-    /// stopped. One backward answer is a resume; repeats count.
-    static let stallLimit = 3
+    /// Irregular answers for one file before it is stopped. An honest house
+    /// always answers exactly offset sent + bytes sent, so only real resumes
+    /// count, and a few are allowed.
+    static let irregularLimit = 8
 
-    /// Record the house's answer `to` to a chunk sent at `from`. False when
-    /// `stallLimit` answers in a row have not moved forward. An answer that
-    /// advances resets the count.
-    static func moves(from sent: Int64, to answer: Int64, stuck: inout Int) -> Bool {
-        if answer > sent { stuck = 0; return true }
-        stuck += 1
-        return stuck < stallLimit
+    /// Record the house's answer to a chunk of `bytes` sent at `sent`. An
+    /// answer that isn't exactly `sent + bytes` counts; the count never
+    /// resets. False once `irregularLimit` have been counted.
+    static func regular(sentAt sent: Int64, bytes: Int, answer: Int64, irregular: inout Int) -> Bool {
+        if answer != sent + Int64(bytes) { irregular += 1 }
+        return irregular < irregularLimit
     }
 
     /// The house gave an offset outside the file (R8-IOS-BACKUP-A-5): this

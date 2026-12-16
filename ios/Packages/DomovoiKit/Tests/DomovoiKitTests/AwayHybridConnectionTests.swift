@@ -251,7 +251,7 @@ final class AwayHybridConnectionTests: XCTestCase {
         let enrolment = await fakeEnrolment(house: house)
         let s = AwaySession(enrolment: enrolment, transport: transport, version: "1.6.0", handshakeTimeout: timeout,
                             pin: { pinned ? AwayPqPin(speaks: true) : nil },
-                            hybridCompleted: { handshakes.bump() })
+                            hybridCompleted: { handshakes.bump(); return true })
         return (s, transport)
     }
 
