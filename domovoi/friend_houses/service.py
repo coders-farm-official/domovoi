@@ -990,8 +990,10 @@ def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer], *, remove: bool = 
     held_ids: set[str] = set()
     skipped_ids: set[str] = set()
     seen_onions: set[bytes] = set()
+    # A removed house's peer (outbound_only or leaving) sorts last by what
+    # it is, never by its id's spelling (a friend's random id may begin "bye").
     for p in sorted((p for p in peers if p.reach_private is not None and p.onion_key is not None),
-                    key=lambda p: p.id.startswith("bye")):
+                    key=lambda p: bool(p.outbound_only or p.leaving)):
         assert p.onion_key is not None
         if bytes(p.onion_key) in seen_onions:
             skipped_ids.add(p.id)

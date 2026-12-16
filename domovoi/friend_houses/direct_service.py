@@ -505,7 +505,7 @@ def _calls_helper_gone() -> None:
         from domovoi import calls_away_media
 
         calls_away_media.helper_gone()
-    except Exception:  # noqa: BLE001 — never stops the stop
+    except Exception:  # noqa: BLE001 â€” never stops the stop
         log.exception("fast transfer: ending calls from away failed")
 
 
