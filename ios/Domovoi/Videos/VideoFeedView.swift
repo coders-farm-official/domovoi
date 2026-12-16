@@ -215,7 +215,7 @@ struct VideoFeedView: View {
                 let resume = away.onReturn()
                 if feed?.returnedToForeground() == true {
                     Self.log.notice("videofeed: returned, loading again under a fresh proof")
-                    reloadPaused = !resume
+                    reloadPaused = !(feed?.playOnReturn(wasPlaying: resume) ?? resume)
                     if let feed { Task { await activate(page: feed.current) } }
                 } else {
                     reprove(playing: resume)
