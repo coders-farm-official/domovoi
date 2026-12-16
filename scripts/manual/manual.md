@@ -371,7 +371,8 @@ To send one a message, say "message" and its name with the message, like
 features are on): Domovoi reads it back and sends it when you say yes. It says "Sent" once
 their house has it; when their house can't be reached, it says the message is queued and will go when
 it can. Ask "did my message send?" to hear where it is. Messages are read aloud only when you ask, and anyone in the
-room will hear them.
+room will hear them. After your house restarts, friends' messages may take a minute or two to arrive: their
+houses need a moment to find yours again.
 
 **Faster direct connections between friend houses** *(admin, off by default)*: under **Friends and
 connections**, an admin can let photos and files go straight between two friend houses over the

@@ -386,6 +386,13 @@ checked until it's unpacked, so Files marks it "locked, can't be checked";
 Extract asks for its password. Who may zip and unzip is who may upload in
 that library.
 
+## Why do friends' messages arrive late right after my house restarts?
+
+When your house (or its private connection) restarts, it gets a fresh
+spot on the Tor network, and your friends' houses still remember the old
+one for a little while. Their messages wait and then arrive on their own,
+usually within a minute or two. Nothing is lost.
+
 ## Why does a friend show "Last seen" when their house is on?
 
 Since 1.6.0 a house keeps an eye on up to 8 **close friends**: it checks
