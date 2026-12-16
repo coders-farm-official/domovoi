@@ -54,6 +54,7 @@ import logging
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +69,34 @@ SERVE = "serve"
 CLIENT = "client"
 ROLES = (SERVE, CLIENT)
 _BASES = {SERVE: CONTAINER, CLIENT: CLIENT_CONTAINER}
+
+#: When the client Tor last finished changing (start, stop, restart or
+#: reload; monotonic) and how many changes are under way. A dial begun
+#: before then, or during one, met a Tor that was changing
+#: (back_lookup.py, Security's condition 3).
+_CLIENT_CHANGE: dict[str, float] = {"at": float("-inf"), "busy": 0}
+
+
+def client_changed_at() -> float:
+    return _CLIENT_CHANGE["at"]
+
+
+def client_busy() -> bool:
+    return _CLIENT_CHANGE["busy"] > 0
+
+
+class _ClientChange:
+    def __init__(self, roles: tuple[str, ...]) -> None:
+        self.on = CLIENT in roles
+
+    def __enter__(self) -> None:
+        if self.on:
+            _CLIENT_CHANGE["busy"] += 1
+
+    def __exit__(self, *exc: object) -> None:
+        if self.on:
+            _CLIENT_CHANGE["busy"] -= 1
+            _CLIENT_CHANGE["at"] = time.monotonic()
 _ROLE_LABELS = {SERVE: "friend-houses-tor", CLIENT: "friend-houses-tor-client"}
 #: The mounts' layout: a container without this value (one Tor with the
 #: whole run folder, from before 1.6.0's split) is made again on start.
@@ -508,6 +537,11 @@ async def start(*, data: Path, run: Path) -> None:
     image_id = await ensure_image()
     await ensure_network()
     uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (10001, 10001)
+    with _ClientChange(ROLES):
+        await _start_roles(image_id, data, run, uid, gid)
+
+
+async def _start_roles(image_id: str, data: Path, run: Path, uid: int, gid: int) -> None:
     for role in ROLES:
         if await _made_again(role, image_id):
             await _remove(role)
@@ -530,29 +564,32 @@ async def stop() -> None:
     stop (going dark depends on it). An open copy question doesn't hold it
     back (docker_names.fh_stop_ready)."""
     await _names_ready(stopping=True)
-    for role in ROLES:
-        rc, _, err = await _docker("stop", "-t", "10", container(role), timeout=40.0)
-        if rc != 0 and "No such container" not in err:
-            raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])
+    with _ClientChange(ROLES):
+        for role in ROLES:
+            rc, _, err = await _docker("stop", "-t", "10", container(role), timeout=40.0)
+            if rc != 0 and "No such container" not in err:
+                raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def restart(roles: tuple[str, ...] = ROLES) -> None:
     """Restart the named Tors (tor_config.restart_roles: an onion coming or
     going restarts only the serving one)."""
     await _names_ready()
-    for role in roles:
-        rc, _, err = await _docker("restart", "-t", "10", container(role), timeout=60.0)
-        if rc != 0:
-            raise DockerFailed("restarting the Friend Houses connection failed: " + err.strip()[:200])
+    with _ClientChange(roles):
+        for role in roles:
+            rc, _, err = await _docker("restart", "-t", "10", container(role), timeout=60.0)
+            if rc != 0:
+                raise DockerFailed("restarting the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def reload(roles: tuple[str, ...] = ROLES) -> None:
     """SIGHUP: tor re-reads its config and key files (no control port)."""
     await _names_ready()
-    for role in roles:
-        rc, _, err = await _docker("kill", "-s", "HUP", container(role), timeout=15.0)
-        if rc != 0:
-            raise DockerFailed("reloading the Friend Houses connection failed: " + err.strip()[:200])
+    with _ClientChange(roles):
+        for role in roles:
+            rc, _, err = await _docker("kill", "-s", "HUP", container(role), timeout=15.0)
+            if rc != 0:
+                raise DockerFailed("reloading the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def _remove(role: str) -> None:

@@ -283,14 +283,24 @@ async def open_session(
         tor_ok()
         return stream
 
+    from domovoi.friend_houses import back_lookup
+
+    began = time.monotonic()
     try:
         sess = await asyncio.wait_for(dial(_counted, keys=keys, me=me, friend=friend, plan=plan), timeout)
         sess.dialled_onion = fid.parse_onion(onion)
+        back_lookup.dial_ok(friend.house_key)
         return sess
     except asyncio.TimeoutError as exc:
         fresh_route(onion)
         tor_failed("timed out reaching the friend house")
         raise Unreachable("timed out reaching the friend house") from exc
+    except Unreachable as exc:
+        fresh_route(onion)
+        # Tor won't look this onion up: after a friend's "I'm back", the
+        # client Tor may be restarted once (back_lookup.py).
+        back_lookup.dial_failed(friend.house_key, began, str(exc))
+        raise
     except Exception:
         fresh_route(onion)  # a refusal or a broken handshake: try a new circuit next time
         raise
