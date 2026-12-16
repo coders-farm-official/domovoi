@@ -101,10 +101,15 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             from domovoi.friend_houses import shard_move
 
             finished = await shard_move.finish(s, house_key, socket_shard)
-        if parsed is not None and parsed.house_key == house_key and newer(row[1], row[2]):
+        if parsed is not None and parsed.house_key == house_key and parsed.issued_at >= int(row[1]):
             # 1.6.0 (PQ-HYBRID 3, H2): the version only goes up, and the
-            # ML-DSA commitment is sticky from first sight, whatever the
-            # issue time says.
+            # ML-DSA commitment is sticky from first sight. That does not
+            # wait for the address to be "newer": a house signs its v1 and
+            # v2 statements with one issue time, so the v2 one arriving
+            # after the v1 one has the same time and must still pin the
+            # version and the commitment (R8M-HANDSHAKES-4). Only an
+            # older statement is left alone; the address below needs
+            # ``newer``.
             from domovoi.friend_houses import hybrid
 
             f = await hybrid.friend_pq(s, house_key)

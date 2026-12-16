@@ -294,3 +294,61 @@ async def test_a_house_still_starting_signs_no_v1_document(away_db, told, monkey
         assert r.status_code == 503 and r.json()["code"] == "starting"
         monkeypatch.setitem(away_api._CORE, "pq_pending", False)
         assert "signed" in (await c.get("/api/away/status", headers=p["headers"])).json()
+
+
+def _first_phone_core(monkeypatch, *, settles: bool):
+    """A core that says "pending, idle" before the first phone is enrolled
+    (nothing runs the listener yet), and after the web told it: still
+    pending once, then ready (``settles``) or pending for good."""
+    calls = {"n": 0, "told": 0}
+    for key in ("pq", "pq_pending", "pq_idle", "heard"):  # put back after the test
+        monkeypatch.setitem(away_api._CORE, key, away_api._CORE[key])
+
+    async def tell(_request):
+        calls["told"] += 1
+        return True
+
+    async def state(_device):
+        calls["n"] += 1
+        away_api._CORE["heard"] = True
+        if calls["told"] == 0:
+            away_api._CORE.update(pq=False, pq_pending=True, pq_idle=True)
+        elif settles and calls["n"] >= 3:
+            away_api._CORE.update(pq=True, pq_pending=False, pq_idle=False)
+        else:
+            away_api._CORE.update(pq=False, pq_pending=True, pq_idle=False)
+        return "starting", None
+
+    async def quick(_seconds):
+        return None
+
+    monkeypatch.setattr(away_api, "tell_core", tell)
+    monkeypatch.setattr(away_api, "core_state", state)
+    monkeypatch.setattr(away_api.asyncio, "sleep", quick)
+    monkeypatch.setattr(away_api, "PQ_FIRST_WAIT_SEC", 0.05 if not settles else 30.0)
+    monkeypatch.setattr(si, "pq_id_commitment", lambda *_a, **_k: "Y29tbWl0")
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_the_first_phone_is_answered_with_a_v2_document_once_the_house_speaks_dac2(away_db, monkeypatch) -> None:
+    """R8M-HANDSHAKES-5: no listener runs before the first enrolment, so the
+    answer waits for it and is signed for what the house speaks."""
+    _first_phone_core(monkeypatch, settles=True)
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        out = await enroll(c, p)
+        assert out["proto"] == 2 and out["signed"]["doc"]["proto"] == 2
+
+
+@pytest.mark.asyncio
+async def test_the_first_phone_keeps_nothing_when_the_house_never_says(away_db, monkeypatch) -> None:
+    _first_phone_core(monkeypatch, settles=False)
+    async with web_client() as c:
+        base, _, _ = await claimed(c)
+        p = await phone(c, base)
+        r = await c.post("/api/away/enroll", json=p["body"], headers=p["headers"])
+        assert r.status_code == 503 and r.json()["code"] == "starting"
+        async with session_scope() as s:
+            assert await away_store.is_enrolled(s, p["id"]) is False

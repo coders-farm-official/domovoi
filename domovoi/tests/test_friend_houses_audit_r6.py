@@ -395,7 +395,7 @@ async def test_fh3_core_handles_a_bounded_number_of_events_at_once(monkeypatch) 
 
 # ─── FH-10 / FH-11 in core: the listener's list comes first, friends win ──
 
-from domovoi.tests.test_friend_houses_service import _friend, house  # noqa: E402,F401  (fixture)
+from domovoi.tests.test_friend_houses_service import KnowsEveryone, _friend, house  # noqa: E402,F401  (fixture)
 
 linux_only = pytest.mark.skipif(sys.platform == "win32", reason="Friend Houses runs on Linux")
 
@@ -433,7 +433,7 @@ async def test_fh11_an_asked_house_cant_take_a_friends_entry(house, monkeypatch)
     # read remembered (none pinned) the entry is the plain one. Without it
     # every friend is written pinned, fail closed (R8-PQ-3), and this test
     # would depend on whether an earlier test left pins behind.
-    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": {}})
+    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": KnowsEveryone(), "versions": {}})
     friend = _friend(1)
     house.friends.append(friend)
     real_inputs = svc._inputs

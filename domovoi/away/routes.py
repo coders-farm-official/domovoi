@@ -75,4 +75,5 @@ async def away_state(device: str | None = Query(None, max_length=64)) -> dict[st
                  and calls_away.audio_ready())
     return {"state": service.away_status(device), "seconds_left": service.away_seconds_left(device),
             "pq": service.away_pq_ready(), "pq_pending": service.away_pq_pending(),
+            "pq_idle": service.away_pq_idle(),
             "calls": calls}
