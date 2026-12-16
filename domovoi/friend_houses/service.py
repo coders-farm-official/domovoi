@@ -523,9 +523,9 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
     return peers, {i["id"]: i["expires_at"].timestamp() for i in invites}
 
 
-async def _away_inputs() -> tuple[bool, list[Any]]:
-    """Whether "Chat from away" is on, and the current phones (none while
-    it is off): domovoi/away/store.py."""
+async def _away_rows() -> tuple[bool, list[Any]]:
+    """Whether "Chat from away" is on, and the phones stored (none while it
+    is off): domovoi/away/store.py."""
     from domovoi.away import store as away_store
     from domovoi.db.session import session_scope
 
@@ -533,6 +533,26 @@ async def _away_inputs() -> tuple[bool, list[Any]]:
         on = await away_store.setting_on(s)
         phones = await away_store.current_phones(s) if on else []
     return on, phones
+
+
+async def _away_inputs() -> tuple[bool, list[Any]]:
+    """Whether "Chat from away" is on, and the phones that count as
+    enrolled: those whose stored Tor key Tor can use. A key that is a
+    small-order X25519 point would give Tor an all-zero secret for that
+    client, so a phone holding one counts as not enrolled EVERYWHERE the
+    house decides about hs-away (whether the onion is wanted, its key
+    files, the fingerprint and phones.json), one list for all of them: with
+    no usable phone left the away onion goes by the going order, and the
+    reconcile never fails over it (Security, R8-DELTA-2). Enrolment refuses
+    such keys; only a row from before that check could hold one."""
+    from domovoi.away import store as away_store
+
+    on, phones = await _away_rows()
+    usable = [p for p in phones if away_store.tor_auth_usable(away_store.tor_auth_raw(p.tor_auth_pub))]
+    if len(usable) != len(phones):
+        log.warning("away chat: %d phone(s) have a Tor key that can't be used; they count as not set up",
+                    len(phones) - len(usable))
+    return on, usable
 
 
 def away_status(device_id: str | None = None) -> str | None:
@@ -1114,15 +1134,13 @@ def _sync_phone_files(folder: tc.TorFolder, phones: list[Any]) -> None:
     that fails (an onion with no clients is open, S1)."""
     from domovoi.away import store as away_store
 
-    # A key that isn't a usable X25519 point (zero, or another small-order
-    # point) gives Tor an all-zero shared secret for that client: anyone with
-    # the away address could read the descriptor. Never written for Tor
-    # (Security, 2026-12-16); enrolment refuses it too.
-    usable = [p for p in phones if away_store.tor_auth_usable(away_store.tor_auth_raw(p.tor_auth_pub))]
-    if len(usable) != len(phones):
-        log.warning("Friend Houses: %d phone(s) have a Tor key that can't be used; not given to Tor",
-                    len(phones) - len(usable))
-    phones = usable
+    # The phones come from _away_inputs, which already left out any whose
+    # Tor key can't be used, so the onion is wanted from the same list. A
+    # second look here is only a backstop: such a key is never written for
+    # Tor (Security, 2026-12-16), and nothing below removes the last key on
+    # its account while the torrc names hs-away (the caller writes the torrc
+    # without hs-away first when no phone is left).
+    phones = [p for p in phones if away_store.tor_auth_usable(away_store.tor_auth_raw(p.tor_auth_pub))]
     wanted_ids = {p.file_id for p in phones}
     for p in phones:
         folder.authorize_phone(p.file_id, p.tor_auth_pub)
