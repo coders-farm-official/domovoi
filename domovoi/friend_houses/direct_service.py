@@ -669,6 +669,7 @@ async def reconcile() -> None:
             live.cancel(dw.Reason.HELPER_DOWN if want else dw.Reason.OFF_HERE)
         _calls_helper_gone()
         await h.stop()
+        await _mapping_record(None)          # a helper that stops cleanly removes its own mapping
         _STATE["helper"] = None
         _STATE["map_users"] = 0
         h = None
@@ -683,6 +684,7 @@ async def reconcile() -> None:
         _STATE["helper"] = h
         _STATE["problem"] = None if h.bound else "port_busy"
         log.info("fast transfer: the helper is running")
+        await _remove_stale_mapping(h)
         # Every friend hears this house's fresh STATUS (its helper is up):
         # at boot and after a restart, so nobody keeps an old "down".
         _spawn(announce_on(None), "fh-direct-on")
@@ -729,6 +731,7 @@ async def shutdown() -> None:
     if h is not None:
         _calls_helper_gone()
         await h.stop()
+        await _mapping_record(None)
     # What the helper reported sending since the last 2 MiB write, written
     # now, while the database is still there (Testing r18/r20: a core
     # restart left the sender's usage short by exactly that, 1,054,028
@@ -777,6 +780,8 @@ async def probe(house: dr.Settings, *, map_router: bool, quick: bool = False) ->
             await release_mapping()
         raise HelperDown()
     report["_mapped"] = mapping
+    if mapping and report.get("mapping_ok"):
+        await _mapping_record(house.port)
     if quick:
         return report
     _STATE["last_probe"] = {
@@ -794,6 +799,48 @@ async def probe(house: dr.Settings, *, map_router: bool, quick: bool = False) ->
     return report
 
 
+MAPPING_KEY = "friend_houses_direct_mapping"
+
+
+async def _mapping_record(port: int | None) -> None:
+    """The port of the router mapping this house has made and not yet had
+    removed (None: none). If a helper dies, or core stops, with a mapping up,
+    the next helper removes it by this record instead of waiting out the
+    router's lease (R8M-DIRECT-7). Best effort."""
+    try:
+        async with _db() as s:
+            if port is None:
+                await s.execute(text("DELETE FROM household_settings WHERE key = :k"), {"k": MAPPING_KEY})
+            else:
+                await s.execute(text(
+                    "INSERT INTO household_settings (key, value) VALUES (:k, CAST(:v AS jsonb)) "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"),
+                    {"k": MAPPING_KEY, "v": json.dumps({"port": int(port)})})
+    except Exception as e:  # noqa: BLE001
+        log.info("fast transfer: the mapping record couldn't be kept (%s)", type(e).__name__)
+
+
+async def _remove_stale_mapping(h: Any) -> None:
+    """A fresh helper: remove the router mapping an earlier one left."""
+    try:
+        async with _db() as s:
+            row = (await s.execute(text("SELECT value FROM household_settings WHERE key = :k"),
+                                   {"k": MAPPING_KEY})).first()
+        if row is None:
+            return
+        port = row[0].get("port") if isinstance(row[0], dict) else None
+        if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+            await _mapping_record(None)
+            return
+        out = await h.call("upnp-unmap", timeout=30.0, stale_port=port)
+        if out.get("ev") == "unmapped" and out.get("ok") is not False:
+            await _mapping_record(None)
+    except HelperDown:
+        pass
+    except Exception as e:  # noqa: BLE001 - the router's lease is the backstop
+        log.info("fast transfer: an old router mapping couldn't be removed (%s)", type(e).__name__)
+
+
 async def release_mapping() -> None:
     """One user of the router mapping is done; the last one removes it."""
     _STATE["map_users"] = max(0, _STATE["map_users"] - 1)
@@ -801,7 +848,9 @@ async def release_mapping() -> None:
         h = helper()
         if h is not None:
             try:
-                await h.call("upnp-unmap", timeout=20.0)
+                out = await h.call("upnp-unmap", timeout=20.0)
+                if out.get("ok") is not False:
+                    await _mapping_record(None)
             except HelperDown:
                 pass
 

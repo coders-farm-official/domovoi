@@ -75,6 +75,11 @@ function parse (line, opts = {}) {
   if (!OPS.has(o.op)) throw new BadOrder('op')
   const out = { id, op: o.op }
   switch (o.op) {
+    case 'upnp-unmap':
+      // Optionally the port of a mapping an earlier helper left behind.
+      for (const key of Object.keys(o)) if (key !== 'id' && key !== 'op' && key !== 'stale_port') throw new BadOrder('field')
+      if (o.stale_port !== undefined) out.stalePort = int(o.stale_port, 1024, 65535, 'stale port')
+      break
     case 'probe-nat':
       out.stun = stunList(o.stun || [])
       out.router = o.router === true
