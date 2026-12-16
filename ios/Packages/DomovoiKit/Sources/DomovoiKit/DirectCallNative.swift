@@ -49,6 +49,33 @@ private func blocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) a
     }
 }
 
+/// The C arguments `dc_link_connect` keeps pointing at, freed with the link.
+private final class HeldConnectArguments: @unchecked Sendable {
+    private let lock = NSLock()
+    private var strings: [UnsafeMutablePointer<CChar>] = []
+    private var candidates: UnsafeMutablePointer<dc_candidate>?
+    private var psk: UnsafeMutablePointer<UInt8>?
+
+    func set(strings s: [UnsafeMutablePointer<CChar>], candidates c: UnsafeMutablePointer<dc_candidate>,
+             psk p: UnsafeMutablePointer<UInt8>) {
+        lock.withLock { strings += s; candidates = c; psk = p }
+    }
+
+    func releaseAll() {
+        lock.withLock {
+            for s in strings { free(s) }
+            strings = []
+            candidates?.deallocate()
+            candidates = nil
+            if let psk {
+                psk.update(repeating: 0, count: 32)
+                psk.deallocate()
+            }
+            psk = nil
+        }
+    }
+}
+
 /// One call's `dc_link`. The handle is freed once: after `close()` and when
 /// no thread is inside a call on it (the reader, a wait, a STUN lookup).
 final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
@@ -63,18 +90,25 @@ final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
     private static let openTimeoutMs = 30_000
 
     private let lock = NSLock()
-    private var link: OpaquePointer?
-    private var users = 0
-    private var closed = false
+    /// The link's handle, its caller count and its free (off the main thread).
+    private let counted: CallerCountedLink<DCLinkHandle>
     private var pub = [UInt8](repeating: 0, count: keyBytes)
     private var secret = [UInt8](repeating: 0, count: secretBytes)
     private var token = [UInt8](repeating: 0, count: keyBytes)
     /// What `dc_link_connect` was handed, kept until the link is freed.
-    private var heldStrings: [UnsafeMutablePointer<CChar>] = []
-    private var heldCandidates: UnsafeMutablePointer<dc_candidate>?
-    private var heldPSK: UnsafeMutablePointer<UInt8>?
+    private let held = HeldConnectArguments()
 
-    init() {}
+    init() {
+        let held = held
+        counted = CallerCountedLink<DCLinkHandle>(
+            wake: { dc_link_close($0.pointer) },
+            free: { handle in
+                // May wait out a DNS lookup the library can't cancel: this
+                // runs on the free queue, never on the main thread.
+                dc_link_free(handle.pointer)
+                held.releaseAll()
+            })
+    }
 
     deinit {
         close()
@@ -83,53 +117,13 @@ final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
     // MARK: the handle's life
 
     /// The link for a call into the library, or nil once closed.
-    private func acquire() -> DCLinkHandle? {
-        lock.withLock {
-            guard !closed, let link else { return nil }
-            users += 1
-            return DCLinkHandle(pointer: link)
-        }
-    }
+    private func acquire() -> DCLinkHandle? { counted.acquire() }
 
-    private func release() {
-        let free = lock.withLock { () -> OpaquePointer? in
-            users -= 1
-            return takeForFreeLocked()
-        }
-        if let free { freeNow(free) }
-    }
-
-    /// Under the lock: the handle, when it is closed and nobody is in it.
-    private func takeForFreeLocked() -> OpaquePointer? {
-        guard closed, users == 0, let l = link else { return nil }
-        link = nil
-        return l
-    }
-
-    private func freeNow(_ l: OpaquePointer) {
-        dc_link_free(l)
-        lock.withLock {
-            for s in heldStrings { free(s) }
-            heldStrings = []
-            heldCandidates?.deallocate()
-            heldCandidates = nil
-            if let psk = heldPSK {
-                psk.update(repeating: 0, count: Self.keyBytes)
-                psk.deallocate()
-            }
-            heldPSK = nil
-        }
-    }
+    private func release() { counted.release() }
 
     func close() {
-        let (toClose, toFree) = lock.withLock { () -> (OpaquePointer?, OpaquePointer?) in
-            guard !closed else { return (nil, nil) }
-            closed = true
-            for i in secret.indices { secret[i] = 0 }
-            return (link, takeForFreeLocked())
-        }
-        if let toClose { dc_link_close(toClose) }
-        if let toFree { freeNow(toFree) }
+        lock.withLock { for i in secret.indices { secret[i] = 0 } }
+        counted.close()
     }
 
     // MARK: prepare
@@ -149,9 +143,7 @@ final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
         var config = dc_link_config(port: 0, ipv6: 1, allow_loopback: 0)
         var error: Int32 = 0
         guard let made = dc_link_new(&config, &error) else { throw DirectCallLinkFailed(reason: "udp_blocked") }
-        let kept = lock.withLock { () -> Bool in
-            guard !closed, link == nil else { return false }
-            link = made
+        let kept = counted.install(DCLinkHandle(pointer: made)) && lock.withLock { () -> Bool in
             self.pub = pub
             self.secret = secret
             self.token = token
@@ -159,6 +151,7 @@ final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
         }
         for i in secret.indices { secret[i] = 0 }
         guard kept else {
+            // Not adopted (closed meanwhile): off the main thread already.
             dc_link_free(made)
             throw DirectCallLinkFailed(reason: "cancelled")
         }
@@ -250,11 +243,7 @@ final class NativeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
             (list + i).initialize(to: dc_candidate(family: Int32(c.family), kind: Self.kindCode(c.kind),
                                                    address: UnsafePointer(strings[i]), port: UInt16(c.port)))
         }
-        lock.withLock {
-            heldStrings += strings
-            heldCandidates = list
-            heldPSK = psk
-        }
+        held.set(strings: strings, candidates: list, psk: psk)
         params.psk = UnsafePointer(psk)
         params.candidates = UnsafePointer(list)
         params.candidate_count = houses.count
