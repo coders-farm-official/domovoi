@@ -1146,7 +1146,7 @@ def test_a_deferred_or_failed_reload_never_reaches_the_ready_mark() -> None:
 
     src = inspect.getsource(svc._reconcile)
     deferred = src.index("_reload_later(wait)")
-    applied = src.index("await rt.reload()")
+    applied = src.index("await rt.reload(reload_roles)")
     ready = src.index("await _moves_ready(peers, onions)")
     assert deferred < applied < ready                 # past the deferred return and the awaited Tor action
     assert src.count("_moves_ready") == 1
