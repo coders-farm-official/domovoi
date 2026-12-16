@@ -602,6 +602,31 @@ def _set_home(file: Path | None, *, old_folder: str = "other") -> None:
     _STATE.home = home_stamp(here, salt)
 
 
+def _folder_presence(folder: str | Path) -> str:
+    """``"there"``, ``"gone"`` (it does not exist: ``FileNotFoundError`` or
+    ``NotADirectoryError``), or ``"cant_look"`` (no permission, an I/O error,
+    anything else). ``os.path.exists`` answers False for all three, which
+    reads a folder this house's account may not look into as moved away
+    (R8M-ROOT-1): "can't look" is never "gone"."""
+    try:
+        os.stat(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone"
+    except (OSError, ValueError):
+        return "cant_look"
+    return "there"
+
+
+async def _is_gone(folder: str | Path) -> bool:
+    """True only when ``folder`` is looked at and does not exist. A timeout
+    or a folder this account can't look into is not gone."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_folder_presence, folder),
+                                      timeout=OTHER_FILE_TIMEOUT_SEC) == "gone"
+    except asyncio.TimeoutError:
+        return False
+
+
 async def _old_folder_state(file: Path | None) -> str:
     """Where the identity file says it was written: ``"here"``, ``"gone"``
     (no such folder any more: a move), ``"ours"`` (it exists and holds this
@@ -612,12 +637,14 @@ async def _old_folder_state(file: Path | None) -> str:
     if not folder or folder == here:
         return "here"
     try:
-        exists = await asyncio.wait_for(asyncio.to_thread(os.path.exists, folder),
-                                        timeout=OTHER_FILE_TIMEOUT_SEC)
+        presence = await asyncio.wait_for(asyncio.to_thread(_folder_presence, folder),
+                                          timeout=OTHER_FILE_TIMEOUT_SEC)
     except asyncio.TimeoutError:
         return "other"
-    if not exists:
+    if presence == "gone":
         return "gone"
+    if presence == "cant_look":
+        return "other"          # a folder this account may not look into is not a move (R8M-ROOT-1)
     if (_real(folder) or folder) == here:
         return "here"
     old_iid = await read_other_identity(Path(folder) / IDENTITY_FILE_NAME)
@@ -1292,7 +1319,7 @@ async def check_copy(
         for src, _ in _fh_mounts(await look(name)):
             kind = classify(src, folder)
             if (kind == "other" and moved_fh is not None and under(src, moved_fh)
-                    and not await asyncio.to_thread(os.path.exists, str(_STATE.moved_from))):
+                    and await _is_gone(str(_STATE.moved_from))):
                 # This house's own folder before a move (gone, and the
                 # identity file came from it with its salt): not a copy.
                 kind = "ours"
@@ -1600,7 +1627,7 @@ async def check_home_copy(
             doubts.append((name, home_dir))   # holds it too, while no new identity is taken
         elif (other_iid is None and _STATE.home_salt
               and stamp == home_stamp(home_dir, _STATE.home_salt)
-              and not await asyncio.to_thread(os.path.exists, home_dir)):
+              and await _is_gone(home_dir)):
             # This house's own stamp for a folder that is gone: the data
             # folder moved (the salt travelled with it). The container is
             # made again for the new folder; nothing to tell anyone.

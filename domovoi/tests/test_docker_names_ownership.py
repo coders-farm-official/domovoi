@@ -19,6 +19,7 @@ Docker and the database are fakes throughout."""
 
 from __future__ import annotations
 
+import os
 import json
 import sys
 import time
@@ -808,3 +809,91 @@ async def test_fh_mounts_from_the_folder_this_house_moved_from_are_a_move_not_a_
     table = {f"domovoi-tor-{SFX_A}": [(tmp_path / "elsewhere" / ".domovoi" / "friend-houses").as_posix()]}
     with pytest.raises(AssertionError, match="re-identified"):
         await dn.check_copy(inspect=_fh(table), root=new / "friend-houses")
+
+
+# ─── R8M-ROOT-1: "can't look" is never "gone" ────────────────────────────
+
+def _deny_looking_into(monkeypatch, folder) -> None:
+    """os.stat refuses (PermissionError) for the folder and anything under
+    it: a copy's account that may not traverse its original's home."""
+    real = os.stat
+    prefixes = {str(folder), str(folder.resolve())}
+
+    def stat(path, *a, **k):
+        if any(str(path).startswith(p) for p in prefixes):
+            raise PermissionError(13, "denied", str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def test_folder_presence_tells_missing_from_cant_look(monkeypatch, tmp_path) -> None:
+    here = tmp_path / "there"
+    here.mkdir()
+    assert dn._folder_presence(here) == "there"
+    assert dn._folder_presence(tmp_path / "nope") == "gone"
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    assert dn._folder_presence(tmp_path / "file" / "below") == "gone"      # NotADirectoryError
+    _deny_looking_into(monkeypatch, here)
+    assert dn._folder_presence(here) == "cant_look"
+
+
+async def test_an_original_folder_this_account_cant_look_into_is_not_a_move(monkeypatch, tmp_path) -> None:
+    import shutil
+
+    old = tmp_path / "home" / ".domovoi"
+    old.mkdir(parents=True)
+    dn.set_for_tests(HOUSE_A, required=True)
+    dn._set_home(old / dn.IDENTITY_FILE_NAME)
+    dn.write_identity_file((), path=old / dn.IDENTITY_FILE_NAME)
+    new = tmp_path / "home2" / ".domovoi"
+    shutil.copytree(old, new)
+    g = new / dn.IDENTITY_FILE_NAME
+    dn.set_for_tests(HOUSE_A, required=True)
+    _deny_looking_into(monkeypatch, tmp_path / "home")
+    assert await dn._old_folder_state(g) == "other"        # not "gone": the salt must not travel
+
+
+async def test_check_copy_does_not_call_an_unreadable_original_a_move(monkeypatch, tmp_path) -> None:
+    old = tmp_path / "home" / ".domovoi"
+    old.mkdir(parents=True)
+    new = tmp_path / "home2" / ".domovoi"
+    new.mkdir(parents=True)
+    dn.set_for_tests(HOUSE_A, required=True)
+    dn._STATE.moved_from = str(old)
+    _deny_looking_into(monkeypatch, old)
+
+    async def no(*a, **k):
+        raise AssertionError("re-identified")
+
+    monkeypatch.setattr(dn, "reidentify", no)
+    table = {f"domovoi-tor-{SFX_A}": [(old / "friend-houses").as_posix()]}
+    # Not read as this house's own folder from before a move: treated as another house's.
+    with pytest.raises(AssertionError, match="re-identified"):
+        await dn.check_copy(inspect=_fh(table), root=new / "friend-houses")
+
+
+async def test_is_gone_only_when_looked_at_and_missing(monkeypatch, tmp_path) -> None:
+    assert await dn._is_gone(tmp_path / "nope") is True
+    assert await dn._is_gone(tmp_path) is False
+    _deny_looking_into(monkeypatch, tmp_path)
+    assert await dn._is_gone(tmp_path / "anything") is False
+
+
+async def test_check_home_copy_files_an_unreadable_original_under_doubt_not_under_moved(
+        monkeypatch, tmp_path) -> None:
+    old = tmp_path / "home" / ".domovoi"
+    old.mkdir(parents=True)
+    mine = tmp_path / "home2" / ".domovoi"
+    mine.mkdir(parents=True)
+    dn.set_for_tests(HOUSE_A, required=True)
+    dn._set_home(mine / dn.IDENTITY_FILE_NAME)
+    stamp = dn.home_stamp(str(old), dn._STATE.home_salt)
+    _deny_looking_into(monkeypatch, old)
+
+    async def rows(sfx):
+        return [(f"domovoi-mpd-kitchen-{SFX_A}", stamp, str(old), time.time() - 3600)]
+
+    assert await dn.check_home_copy(list_stamped=rows) is False
+    assert dn._STATE.move_note is None                      # not "this house moved"
+    assert dn.problem()                                     # the doubt is shown instead
