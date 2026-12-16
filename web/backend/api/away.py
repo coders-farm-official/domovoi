@@ -317,8 +317,10 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
         # The row as it was, put back exactly if the first-phone wait below
         # ends in a 503 ("nothing was set up"): its keys and its time, so an
         # enrolment that didn't count still doesn't (Security, round 8f).
+        # Read under the same first_pq_wait the wait below runs under: a
+        # refresh of _CORE in between must not leave the row unsaved.
         earlier = (await s.execute(text("SELECT * FROM away_phones WHERE device_id = :d"),
-                                   {"d": device_id})).mappings().first() if _CORE["pq_idle"] else None
+                                   {"d": device_id})).mappings().first() if first_pq_wait else None
         earlier = dict(earlier) if earlier is not None else None
         replaced = await away_store.enroll(s, device_id, key_hash, body.tor_auth_pub, noise)
         line = await away_store.note_enrolment(s, device_id, replaced)
