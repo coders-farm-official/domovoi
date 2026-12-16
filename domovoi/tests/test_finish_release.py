@@ -2269,3 +2269,60 @@ def test_the_app_tag_and_its_notes_file_are_the_manifest_s_version_name():
     assert (REPO / fr.whats_new_path(rel["version_name"])).is_file()
     assert sorted(e["file"] for e in rel["apks"]) == sorted(
         f"domovoi-{rel['version_name']}-{abi}.apk" for abi in ("arm64-v8a", "armeabi-v7a"))
+
+
+# ─── R8M-ROOT-5: a re-run over a release that holds every upload ─────────
+
+def test_a_rerun_over_a_release_holding_every_uploaded_asset_passes():
+    apk = [{"file": "a.apk", "size": 1, "sha256": "1" * 64}]
+    names = {"a.apk", fr.SETUP_ASSET, fr.TRAY_ASSET, fr.SATELLITE_SETUP_ASSET, fr.SUMS_ASSET, *fr.SIGNATURE_ASSETS,
+             fr.MAC_SETUP_ASSET, *fr.MAC_SIGNATURE_ASSETS, *fr.SBOM_ASSETS, fr.FH_DIRECT_ASSET,
+             fr.provenance_asset("v1.0.0")}
+    rel = {"assets": [{"name": n, "size": 1} for n in sorted(names)]}
+    fr._check_published_apks(rel, apk, "v1.0.0")           # no Refused: nothing here is "unknown"
+    rel["assets"].append({"name": "stray.bin", "size": 1})
+    with pytest.raises(fr.Refused, match="doesn't know: stray.bin"):
+        fr._check_published_apks(rel, apk, "v1.0.0")
+
+
+# ─── R8M-ROOT-2: the DAC2 floor is checked on the fallback path too ──────
+
+class _Rev:
+    def __init__(self, files: dict[str, str]):
+        self.files = files
+
+    def git_bytes(self, *args: str):
+        path = args[-1].split(":", 1)[1]
+        return self.files[path].encode("utf-8") if path in self.files else None
+
+
+def _dac2_files(android: str) -> dict[str, str]:
+    return {
+        "domovoi/away/wire.py": 'DAC2_FIRST_VERSION = {"android": "1.6.0", "iphone": "1.0.0"}\n',
+        "android/app/build.gradle.kts": f'android {{\n    versionName = "{android}"\n}}\n',
+        "android/app/src/main/java/com/domovoi/app/away/HybridKem.kt": "// DAC2\n",
+    }
+
+
+def test_the_dac2_floor_stops_a_release_of_an_app_under_its_floor():
+    fr._dac2_floor_check(_Rev(_dac2_files("1.6.0")), "a" * 40)
+    with pytest.raises(fr.Refused, match="android is version 1.5.0"):
+        fr._dac2_floor_check(_Rev(_dac2_files("1.5.0")), "a" * 40)
+
+
+def test_the_dac2_floor_is_skipped_only_for_a_commit_with_no_dac2_file():
+    fr._dac2_floor_check(_Rev({}), "a" * 40)
+    # a handshake file without its floor file is a failure, not a pass
+    files = _dac2_files("1.6.0")
+    del files["domovoi/away/wire.py"]
+    with pytest.raises(fr.Refused, match="can't be checked"):
+        fr._dac2_floor_check(_Rev(files), "a" * 40)
+
+
+def test_every_app_build_and_publish_script_runs_the_dac2_floor_check():
+    for path in ("android/scripts/release.ps1", "android/scripts/release.sh",
+                 "android/scripts/play-bundle.ps1", "android/scripts/play-bundle.sh"):
+        text = (REPO / path).read_text(encoding="utf-8")
+        assert "check_dac2_floor.py" in text, path
+    # finish-release.ps1/.sh hand over to finish_release.py, which runs it on the tag
+    assert "_dac2_floor_check(t, tag_commit)" in (REPO / "scripts/release/finish_release.py").read_text(encoding="utf-8")

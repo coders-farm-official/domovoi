@@ -142,6 +142,9 @@ for candidate in python3 python; do
   fi
 done
 [ -n "$python" ] || die "no Python 3.11+ (it runs the server's own check of the APKs)"
+# R8M-ROOT-2: an app that carries the DAC2 handshake is not released under the
+# version at which the house starts pinning it (release.yml runs the same check).
+"$python" scripts/release/check_dac2_floor.py || die "the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)"
 if [ "$publish" = 1 ]; then
   command -v gh >/dev/null 2>&1 || die "no gh (GitHub CLI): install it and run gh auth login, or use --no-publish"
   command -v curl >/dev/null 2>&1 || die "no curl (it checks the published files)"

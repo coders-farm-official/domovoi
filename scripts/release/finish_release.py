@@ -1137,11 +1137,48 @@ def _digest(asset: dict[str, Any]) -> str | None:
     return d[len("sha256:"):] if d.startswith("sha256:") else None
 
 
+def _dac2_floor_check(t: Tools, rev: str) -> None:
+    """R8M-ROOT-2: an app carrying the DAC2 handshake must not be released
+    under the version at which the house starts pinning it. The same check
+    release.yml's plan job runs (scripts/release/check_dac2_floor.py), here
+    on the files of ``rev`` itself, so the fallback (owner's PC) path stops
+    too. A commit with no DAC2 file at all (a release from before the
+    handshake) has nothing to hold to a floor."""
+    import importlib.util
+    import tempfile
+
+    spec = importlib.util.spec_from_file_location("check_dac2_floor", Path(__file__).with_name("check_dac2_floor.py"))
+    chk = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(chk)  # type: ignore[union-attr]
+    wire = "domovoi/away/wire.py"
+    paths = [wire, *(p for p, _rx, _m in chk.APPS.values()), *(m for _p, _rx, m in chk.APPS.values())]
+    with tempfile.TemporaryDirectory(prefix="domovoi-dac2-") as tmp:
+        found = 0
+        for rel_path in paths:
+            data = t.git_bytes("show", f"{rev}:{rel_path}")
+            if data is None:
+                continue
+            found += 1
+            dest = Path(tmp) / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+        if found == 0 or not any((Path(tmp) / m).exists() for _p, _rx, m in chk.APPS.values()):
+            return
+        try:
+            bad = chk.problems(Path(tmp))
+        except (OSError, SystemExit, ValueError, SyntaxError) as e:
+            bad = [f"the DAC2 floor can't be checked at {rev[:12]}: {e}"]
+    if bad:
+        die("the DAC2 floor check (scripts/release/check_dac2_floor.py) fails at "
+            f"{rev[:12]}: " + "; ".join(bad))
+
+
 def _check_published_apks(release: dict[str, Any], apks: list[dict[str, Any]], tag: str | None = None) -> None:
     assets = {a["name"]: a for a in release.get("assets") or []}
     allowed = ({e["file"] for e in apks} | {SETUP_ASSET, TRAY_ASSET, SATELLITE_SETUP_ASSET, SUMS_ASSET, *SIGNATURE_ASSETS}
                | {MAC_SETUP_ASSET, *MAC_SIGNATURE_ASSETS}
                | set(ALWAYS_SBOM_ASSETS) | ({ANDROID_SBOM_ASSET} if apks else set())
+               | {FH_DIRECT_ASSET}
                | ({provenance_asset(tag)} if tag else set()))
     unknown = sorted(set(assets) - allowed)
     if unknown:
@@ -1682,16 +1719,19 @@ def plan(t: Tools, repo: Path, tag_arg: str | None = None) -> dict[str, Any]:
         doc.update(path="app" if app_changed else "server", sign_app=app_changed, finish_at=head)
         if app_changed:
             doc["app"] = {"version_name": name, "version_code": code}
+        _dac2_floor_check(t, head)
         return doc
 
     if on_github == head:
         app_changed = _manifest_at(t, head).get("tag") == tag
         doc.update(path="app" if app_changed else "server", sign_app=False, finish_at=head)
+        _dac2_floor_check(t, head)
         return doc
     parent = t.git("rev-parse", "--verify", "--quiet", f"{on_github}^", check=False).strip()
     if (parent == head and t.git("diff", "--name-only", head, on_github).split() == ["android/release.json"]
             and _manifest_at(t, on_github).get("tag") == tag):
         doc.update(path="app", sign_app=False, finish_at=on_github)
+        _dac2_floor_check(t, on_github)
         return doc
     die(f"the tag {tag} on GitHub is {on_github[:12]}, which is neither HEAD {head[:12]} nor its "
         "android/release.json commit: nothing for this run to make or finish")
@@ -1800,6 +1840,7 @@ def _run(argv: list[str], *, tools: Tools | None, repo: Path | None,
         tag_commit = head
     else:
         tag_commit = t.git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").strip()
+    _dac2_floor_check(t, tag_commit)
     rel = _manifest_at(t, tag_commit)
     if not rel:
         die("the tag's android/release.json names no release: android/scripts/release.ps1 makes the first one")

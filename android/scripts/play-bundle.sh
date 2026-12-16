@@ -50,6 +50,15 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 cd "$repo"
 
+# R8M-ROOT-2: an app that carries the DAC2 handshake is not bundled under the
+# version at which the house starts pinning it (release.yml runs the same check).
+dac2_py=""
+for candidate in python3 python; do
+  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys' >/dev/null 2>&1; then dac2_py="$candidate"; break; fi
+done
+[ -n "$dac2_py" ] || die "no Python to run the DAC2 floor check (scripts/release/check_dac2_floor.py)"
+"$dac2_py" scripts/release/check_dac2_floor.py || die "the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)"
+
 # ─── tools ───────────────────────────────────────────────────────────────
 jdk_bin=""
 for candidate in "${JAVA_HOME:-}/bin"; do

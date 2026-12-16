@@ -94,6 +94,17 @@ function Get-Sha256([string]$path) { (Get-FileHash -Algorithm SHA256 -LiteralPat
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location $repo
 
+# R8M-ROOT-2: an app that carries the DAC2 handshake is not bundled under the
+# version at which the house starts pinning it (release.yml runs the same check).
+$dac2Py = $null
+foreach ($candidate in @('python', 'py', 'python3')) {
+    $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+    if ($cmd) { $dac2Py = $cmd.Source; break }
+}
+if (-not $dac2Py) { Die 'no Python to run the DAC2 floor check (scripts/release/check_dac2_floor.py)' }
+& $dac2Py (Join-Path $repo 'scripts\release\check_dac2_floor.py')
+if ($LASTEXITCODE -ne 0) { Die 'the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)' }
+
 # --- tools ---------------------------------------------------------------
 $jdkBin = $null
 if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME 'bin\jarsigner.exe'))) {
