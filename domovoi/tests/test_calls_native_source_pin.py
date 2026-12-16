@@ -1,11 +1,12 @@
 """The calls library's sources are the ones the published binaries were built
 from (R8-CALLSNATIVE-1, Security 2026-12-13).
 
-Both apps pin `domovoi-calls-1.0.1` (android/app/build.gradle.kts
+Both apps pin `domovoi-calls-1.0.2` (android/app/build.gradle.kts
 `domovoiCallsRelease`, ios/Vendor/domovoi-calls/Package.swift), built on the
 Mac from native/domovoi-calls at the commit that carries the R8-CALLSNATIVE-1
 fix (dc_link.c's STUN request is freed only after libuv's name lookup has
-called back). The binaries' bytes are held by SHA256SUMS; this holds the
+called back) and the R8M-CALLSNATIVE-1 fix (the idle timer is restarted on
+every ordered frame, so a call no longer ends at 2 minutes). The binaries' bytes are held by SHA256SUMS; this holds the
 SOURCE to them, so the repository never shows one C file while the apps run
 another. Changing any file here means building and publishing a new
 `domovoi-calls-<version>`, moving both apps' pins, and updating this table.
@@ -21,16 +22,16 @@ REPO = Path(__file__).resolve().parents[2]
 FOLDER = REPO / "native/domovoi-calls"
 
 #: DC_VERSION these sources are.
-VERSION = "1.0.1"
-#: The git blob ids of the sources domovoi-calls-1.0.1 was built from.
-SOURCES_1_0_1 = {
+VERSION = "1.0.2"
+#: The git blob ids of the sources domovoi-calls-1.0.2 was built from.
+SOURCES = {
     "include/domovoi_calls.h": "2f78656bdd781c2f8102ec9dae3e3d9d9b2a852d",
     "include/module.modulemap": "9d8882cca5cf33066c166317073516cfd0e97f7c",
     "src/dc_call.c": "027903d54011980a9b5c543f281aeea23d981ab2",
     "src/dc_crypto.c": "8484d60cb6787b38f06a98f4968324362123706a",
-    "src/dc_internal.h": "4b193ce036cb551ee4844a25ab2ed4a37cda1417",
+    "src/dc_internal.h": "df6cf966a849d2ab670051637da972c773f0780d",
     "src/dc_jni.c": "4802a4e1bb50dd9c229b027817db4f23ec927e18",
-    "src/dc_link.c": "456c773900e82ef090ca75a3c4b32f8e986a79d8",   # the Mac's R8-CALLSNATIVE-1 fix
+    "src/dc_link.c": "f3b91c2c89c5a0e2e0301b5243f81904f052ebaf",   # R8-CALLSNATIVE-1 and R8M-CALLSNATIVE-1
     "src/dc_opus.c": "7a7dfe78f01b3dedf2edbb02c50ed868fdb590c6",
 }
 
@@ -46,10 +47,10 @@ def test_the_sources_are_the_ones_the_pinned_binaries_were_built_from() -> None:
     assert sources and sources.group(1) == VERSION, "a new DC_VERSION: update this table with its sources"
     on_disk = {p.relative_to(FOLDER).as_posix() for d in ("src", "include") for p in (FOLDER / d).rglob("*")
                if p.is_file()}
-    assert on_disk == set(SOURCES_1_0_1), "a source file was added or removed: build a new version"
-    changed = {rel: _blob(FOLDER / rel) for rel, want in SOURCES_1_0_1.items() if _blob(FOLDER / rel) != want}
+    assert on_disk == set(SOURCES), "a source file was added or removed: build a new version"
+    changed = {rel: _blob(FOLDER / rel) for rel, want in SOURCES.items() if _blob(FOLDER / rel) != want}
     assert changed == {}, (
-        "these differ from what domovoi-calls-1.0.1 was built from: build and publish a new version, "
+        f"these differ from what domovoi-calls-{VERSION} was built from: build and publish a new version, "
         f"move both apps' pins, and update this table: {sorted(changed)}")
 
 

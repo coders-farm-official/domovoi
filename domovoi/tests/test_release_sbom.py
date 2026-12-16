@@ -416,7 +416,7 @@ def _check_calls_libraries(comp, where):
         assert c.get("version") == version and c["licenses"] == [{"license": {"id": lic}}], name
         assert {"name": "domovoi:commit", "value": commit} in c["properties"] and commit in info
         assert c["externalReferences"][0]["url"].endswith(f"/commit/{commit}")
-    assert comp["name"] == "domovoi-calls" and comp["version"] == "1.0.1"
+    assert comp["name"] == "domovoi-calls" and comp["version"] == "1.0.2"
     assert comp["licenses"] == [{"license": {"id": "MIT"}}]
 
 
@@ -448,7 +448,7 @@ def test_the_iphone_sbom_lists_calls_from_away_and_the_libraries_inside_it():
     files = {f["name"]: f["hashes"][0]["content"] for f in calls["components"] if f["type"] == "file"}
     assert files == {f"{sbom.IOS_CALLS}/{n}": sums[n] for n in sbom.IOS_CALLS_FILES}
     assert sums["DomovoiCalls.xcframework.zip"] in (REPO / sbom.IOS_CALLS / "Package.swift").read_text(encoding="utf-8")
-    assert calls["externalReferences"][0]["url"].endswith("/domovoi-calls-1.0.1/DomovoiCalls.xcframework.zip")
+    assert calls["externalReferences"][0]["url"].endswith("/domovoi-calls-1.0.2/DomovoiCalls.xcframework.zip")
     _check_calls_libraries(calls, sbom.IOS_CALLS)
 
 
@@ -477,11 +477,11 @@ def test_calls_from_away_with_a_missing_line_or_release_is_refused(tmp_path):
         sbom.calls_component(tmp_path)
     info.write_text(good, encoding="utf-8")
     text = gradle.read_text(encoding="utf-8")
-    gradle.write_text(text.replace('val domovoiCallsRelease: String? = "domovoi-calls-1.0.1"',
+    gradle.write_text(text.replace('val domovoiCallsRelease: String? = "domovoi-calls-1.0.2"',
                                    "val domovoiCallsRelease: String? = null"), encoding="utf-8")
     with pytest.raises(sbom.Refused, match="domovoiCallsRelease"):
         sbom.calls_component(tmp_path)
-    gradle.write_text(text.replace('"domovoi-calls-1.0.1"', '"something-else"'), encoding="utf-8")
+    gradle.write_text(text.replace('"domovoi-calls-1.0.2"', '"something-else"'), encoding="utf-8")
     with pytest.raises(sbom.Refused, match="something-else"):
         sbom.calls_component(tmp_path)
     gradle.write_text(text, encoding="utf-8")
