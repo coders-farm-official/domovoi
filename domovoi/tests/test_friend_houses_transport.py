@@ -386,6 +386,15 @@ async def test_a_stretch_of_nothing_but_tor_timeouts_restarts_tor_and_an_offline
     monkeypatch.setattr(rt, "restart", restart)
     monkeypatch.setattr(service, "_TOR_RESTARTED", {"at": -1e9})
     monkeypatch.setattr(fc, "_TOR", {"since": None, "failures": 0})
+    # It restarts through the guarded restart: Friend Houses on and running.
+    from types import SimpleNamespace
+
+    from domovoi.friend_houses import back_lookup
+
+    back_lookup._reset_for_tests()
+    monkeypatch.setattr(service, "_LOCK", asyncio.Lock())
+    monkeypatch.setattr(service, "_STATE", {**service._STATE, "status": "on",
+                                            "applied": SimpleNamespace(run=True)})
     t0 = time.monotonic() - fc.TOR_STUCK_AFTER_SEC - 1
     # An offline friend answers quickly: never counted.
     for _ in range(10):
