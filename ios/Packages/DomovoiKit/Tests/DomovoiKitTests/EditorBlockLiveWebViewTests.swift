@@ -1,8 +1,12 @@
 import CryptoKit
 import Foundation
 import Network
-import UIKit
 import WebKit
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 import XCTest
 @testable import DomovoiKit
 
@@ -184,9 +188,19 @@ final class EditorBlockLiveWebViewTests: XCTestCase {
         let configuration = WKWebViewConfiguration()
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: configuration)
         // On screen, so the page is not throttled as a hidden one.
+        #if canImport(UIKit)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
         window.addSubview(web)
         window.makeKeyAndVisible()
+        #else
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 480),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView?.addSubview(web)
+        window.makeKeyAndOrderFront(nil)
+        #endif
+        withExtendedLifetime(window) {}
         let waiter = LoadWaiter()
         web.navigationDelegate = waiter
         await withCheckedContinuation { continuation in

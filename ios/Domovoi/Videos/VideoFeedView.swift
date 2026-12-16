@@ -406,21 +406,33 @@ struct VideoFeedView: View {
         case .play:
             engine.play()
         case .load(let video, let startMs):
-            do throws(DomovoiError) {
-                let epoch = feed.proofEpoch
-                let url = try await VideoStream.url(for: video.streamPath, in: model.container)
-                // The page may have moved on while the proof was taken, and
-                // the proof itself may have gone again.
-                guard feed.loaded?.key == video.key, feed.proofIsCurrent(epoch) else { return }
-                engine.onLoop = { [weak feed] duration in feed?.looped(durationSec: duration) }
-                let hold = reloadPaused
-                reloadPaused = false
-                engine.load(url, startMs: startMs, autoplay: !hold)
-                // The address was minted under a proof taken just now: its
-                // ten minutes count from here (``ProofLease``).
-                feed.proofTaken()
-            } catch let trouble {
-                feed.refused(trouble)
+            // An address minted while the gate's epoch moves is not loaded:
+            // the epoch is read before asking and again after, with no
+            // suspension between the second read and the load.
+            for _ in 0..<3 {
+                let mark = feed.markProof(in: model.container)
+                do throws(DomovoiError) {
+                    let url = try await VideoStream.url(for: video.streamPath, in: model.container)
+                    guard feed.loaded?.key == video.key else { return }
+                    guard feed.proofIsCurrent(mark, in: model.container) else {
+                        // Dropped (or the app left) meanwhile: whoever
+                        // dropped it re-activates. Only the gate's own
+                        // epoch moving leaves nobody to, so go round again.
+                        if !feed.proofIsCurrent(mark.model) { return }
+                        continue
+                    }
+                    engine.onLoop = { [weak feed] duration in feed?.looped(durationSec: duration) }
+                    let hold = reloadPaused
+                    reloadPaused = false
+                    engine.load(url, startMs: startMs, autoplay: !hold)
+                    // The address was minted under a proof taken in that
+                    // call: its ten minutes count from here (``ProofLease``).
+                    feed.proofTaken()
+                    return
+                } catch let trouble {
+                    feed.refused(trouble)
+                    return
+                }
             }
         }
     }

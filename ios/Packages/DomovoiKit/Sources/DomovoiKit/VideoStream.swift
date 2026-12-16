@@ -83,9 +83,18 @@ public enum VideoStream {
         // A **new** proof, not the cached one: the address's ten minutes are
         // counted from this proof (``ProofLease``), so it must not be one
         // that has already used most of its own.
-        _ = await client.renewIdentity(forAddress: base)
+        let renewed = await client.renewIdentity(forAddress: base)
         guard let token = try client.tokenForDownload(bare) else {
             throw DomovoiError.notPermitted(VideoStrings.pairToPlay)
+        }
+        // **Only under a proof taken in this very call.** The cached one may
+        // still have up to a minute, but the address's ten minutes
+        // (``ProofLease``) start from here, so an address is made only when
+        // the server has just proved itself; otherwise none is made.
+        guard renewed else {
+            throw DomovoiError.identityHeld(
+                "server identity not proved just now; no video address is made on an older proof"
+            )
         }
         let joiner = path.contains("?") ? "&" : "?"
         guard let url = URL(string: bare.absoluteString + joiner + "device_token=" + VideoPath.esc(token)) else {
