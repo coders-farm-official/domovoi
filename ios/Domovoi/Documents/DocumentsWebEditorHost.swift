@@ -372,6 +372,25 @@ final class DocumentsWebEditorModel {
     /// The block the gate installs and lifts on the live web view.
     let blocker = EditorRequestBlocker()
 
+    /// Open the page **shut**: install the block, take a fresh proof, lift the
+    /// block only if it is fresh, and only then load. A rule list that will
+    /// not compile means no page, and the existing can't-open state.
+    func begin(_ webView: WKWebView, request: URLRequest) {
+        Task { @MainActor in
+            guard await blocker.install(on: webView.configuration.userContentController) else {
+                state = .refused(DocumentsStrings.editorNotReached("could not guard the page"))
+                return
+            }
+            guard let egress else { return }
+            await egress.reprove()
+            guard egress.standing == .open else {
+                state = .refused(DocumentsStrings.editorNotPaired)
+                return
+            }
+            webView.load(request)
+        }
+    }
+
     /// Ask for a fresh proof and open or shut the page's requests by it.
     func reproveEgress() {
         guard let egress else { return }
@@ -850,7 +869,6 @@ struct DocumentsWebEditorHost: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         host.webView = webView
-        host.blocker.attach(to: configuration.userContentController)
 
         // The token on the app's **own** request, in the header every other
         // request of this app carries it in — never in the address
@@ -860,7 +878,10 @@ struct DocumentsWebEditorHost: UIViewRepresentable {
         var request = URLRequest(url: handoff.page)
         request.setValue(handoff.token, forHTTPHeaderField: deviceTokenHeader)
         request.setValue("DomovoiApp", forHTTPHeaderField: "X-Requested-With")
-        webView.load(request)
+        // **Not loaded here.** The page starts shut: the block-everything
+        // rule is installed first, then the gate opens under a fresh proof,
+        // and only then does the page load (R8M-PHONES-2).
+        host.begin(webView, request: request)
         return webView
     }
 
@@ -1046,20 +1067,24 @@ final class EditorRequestBlocker {
 
     private var list: WKContentRuleList?
     private weak var controller: WKUserContentController?
-    private var shut = false
+    /// Starts shut: the rule goes in before the page's first load.
+    private var shut = true
     private var installed = false
 
-    func attach(to controller: WKUserContentController) {
+    /// Compile the rule and install it. False when it will not compile, in
+    /// which case the page must not be loaded.
+    func install(on controller: WKUserContentController) async -> Bool {
         self.controller = controller
         let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
-        WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "domovoi-editor-egress", encodedContentRuleList: rules
-        ) { [weak self] compiled, _ in
-            MainActor.assumeIsolated {
-                self?.list = compiled
-                self?.sync()
-            }
+        let compiled: WKContentRuleList? = await withCheckedContinuation { continuation in
+            WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "domovoi-editor-egress", encodedContentRuleList: rules
+            ) { list, _ in continuation.resume(returning: list) }
         }
+        guard let compiled else { return false }
+        list = compiled
+        sync()
+        return installed
     }
 
     func set(_ standing: EditorEgressGate.Standing) {
