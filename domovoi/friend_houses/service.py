@@ -1977,6 +1977,11 @@ def handle_event(event: dict) -> None:
         # A try begun before the friend's Tor came back is dropped and the
         # friend dialled again at once (cycle 160 retest 3, item 10).
         messages.friend_back(back)
+        # ... and a lookup our own Tor then refuses restarts it once
+        # (back_lookup.py; retest 5, 9c).
+        from domovoi.friend_houses import back_lookup
+
+        back_lookup.note_back(back)
         # Under the retry pass's deadline: a friend that never acks
         # can't hold its flush (and an event-pool task) forever (R7-FH-2).
         _event(messages._flush_now(back), "friend-houses-flush")
