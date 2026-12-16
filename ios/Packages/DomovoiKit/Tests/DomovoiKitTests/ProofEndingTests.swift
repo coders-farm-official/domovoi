@@ -453,6 +453,32 @@ final class VideoProofEndingTests: XCTestCase {
         XCTAssertEqual(12_000, loads(feed.settled(on: 0)), "reloaded afresh where it was")
     }
 
+    /// Red without the fix: a feed built while the app was already in the
+    /// background started on screen, and its first activation loaded.
+    func testAFeedBuiltOffScreenRefusesItsFirstActivationAndTheReturnActivatesIt() {
+        let gate = IdentityGate(probe: { _, _ in nil }, pins: NoPinsForFeed())
+        gate.appBackgrounded()
+        XCTAssertTrue(gate.isBackgrounded)
+        let feed = VideoFeedModel(
+            videos: (0..<2).map {
+                FeedVideo(key: "aa:v\($0).mp4", title: "v\($0)", streamPath: "/p\($0)", sizeBytes: 1, location: "v\($0)")
+            },
+            startIndex: 0,
+            offScreen: gate.isBackgrounded
+        )
+        XCTAssertFalse(feed.activationAllowed(), "its first activation asks for nothing")
+        XCTAssertTrue(feed.returnedToForeground(), "the return activates it")
+        XCTAssertTrue(feed.activationAllowed())
+        gate.appForegrounded()
+        XCTAssertFalse(gate.isBackgrounded)
+    }
+
+    private struct NoPinsForFeed: IdentityGate.PinStore {
+        func pinFor(_ key: String) -> ServerIdentity.Pin? { nil }
+        func pin(_ key: String, _ pin: ServerIdentity.Pin) {}
+        func mayPinOnFirstProof(_ key: String) -> Bool { false }
+    }
+
     func testThreeRoundsOfAMovingProofShowALine() {
         let feed = feed()
         XCTAssertNil(feed.refusal)
