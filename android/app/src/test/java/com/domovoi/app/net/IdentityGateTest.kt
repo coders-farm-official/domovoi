@@ -1,6 +1,7 @@
 package com.domovoi.app.net
 
 import kotlinx.coroutines.runBlocking
+import android.os.SystemClock
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -128,13 +129,17 @@ class IdentityGateTest {
             probe = { base, challenge -> IdentityGate.httpProbe(Discovery.client(api.http, 1000), base, challenge) },
             pins = pins,
             network = { net },
-            clock = { now },
+            monotonicMs = { now },
             log = { log += it },
         )
         api = ApiClient({ fake.url }, { token }, gate)
     }
 
-    @After fun down() = fake.server.shutdown()
+    @After fun down() {
+        fake.server.shutdown()
+        Clocks.elapsedMs = { SystemClock.elapsedRealtime() }
+        Clocks.wallMs = { System.currentTimeMillis() }
+    }
 
     private fun read() = runBlocking { api.get("/api/timers") }
 
@@ -416,6 +421,38 @@ class IdentityGateTest {
         assertEquals(3, fake.reads().size)
     }
 
+    @Test fun movingTheWallClockNeitherStretchesNorCutsAProofButElapsedTimeDoes() {
+        // The gate as the app builds it: no clock passed, so it reads the
+        // elapsed-time clock. Wall and elapsed are driven apart here.
+        var elapsed = 5_000L
+        var wall = 1_700_000_000_000L
+        Clocks.elapsedMs = { elapsed }
+        Clocks.wallMs = { wall }
+        gate = IdentityGate(
+            probe = { base, challenge -> IdentityGate.httpProbe(Discovery.client(api.http, 1000), base, challenge) },
+            pins = pins,
+            network = { net },
+            log = { log += it },
+        )
+        api = ApiClient({ fake.url }, { token }, gate)
+        read()
+        assertEquals(1, fake.probes().size)
+        elapsed += IdentityGate.VERDICT_TTL_MS - 1
+        wall -= 86_400_000L
+        read()
+        assertEquals("a wall clock set back does not extend the proof", 1, fake.probes().size)
+        elapsed += 1
+        wall -= 86_400_000L
+        read()
+        assertEquals("ten minutes of elapsed time expire it, whatever the date says", 2, fake.probes().size)
+        wall += 365L * 86_400_000L
+        read()
+        assertEquals("a wall clock set forward does not expire the proof", 2, fake.probes().size)
+        elapsed += IdentityGate.VERDICT_TTL_MS
+        read()
+        assertEquals(3, fake.probes().size)
+    }
+
     @Test fun comingBackToTheForegroundAfterASpellInTheBackgroundProvesAgain() {
         read()
         // The first start is not a return from the background.
@@ -451,7 +488,7 @@ class IdentityGateTest {
             },
             pins = pins,
             network = { net },
-            clock = { now },
+            monotonicMs = { now },
             log = { log += it },
         )
         api = ApiClient({ fake.url }, { token }, gate)
