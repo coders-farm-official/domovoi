@@ -267,6 +267,9 @@ struct HouseholdRootView: View {
                 }
                 // Phone backup: Files' entry, Home's card and the screen.
                 .environment(root.backup)
+                #if DEBUG
+                .modifier(VideoFeedHarness(root: root))
+                #endif
     }
 }
 
@@ -502,3 +505,37 @@ extension Color {
 #Preview {
     FirstRunView()
 }
+
+#if DEBUG
+/// Simulator-only: `-DomovoiVideoFeedHarness` presents the video feed over the
+/// app with a fake list, so the drop on leaving can be watched without a house.
+/// Not in a Release build.
+private struct VideoFeedHarness: ViewModifier {
+    let root: HouseholdRoot
+    @State private var shown = ProcessInfo.processInfo.arguments.contains("-DomovoiVideoFeedHarness")
+    @State private var videos: VideosModel?
+    @State private var posters: VideoPosterStore?
+
+    private var open: OpenVideoFeed {
+        OpenVideoFeed(
+            from: .grid,
+            videos: (0..<3).map { VideoRow(libraryID: "demo", rel: "clip\($0).mp4", name: "clip\($0).mp4", title: "Clip \($0)") },
+            start: 0,
+            resumeSec: 0
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $shown) {
+            if let videos, let posters {
+                VideoFeedView(open: open, videos: videos, posters: posters, model: root.model)
+            } else {
+                Color.black.onAppear {
+                    videos = VideosModel(in: root.model.container, deviceID: nil)
+                    posters = VideoPosterStore(in: root.model.container)
+                }
+            }
+        }
+    }
+}
+#endif
