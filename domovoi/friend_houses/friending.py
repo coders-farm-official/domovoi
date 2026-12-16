@@ -765,6 +765,16 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
         if existing is not None:
             return True  # a repeat accept (our ACCEPT_OK was lost): already friends
         row = await store.request_by_house(s, "out", statement.house_key)
+        if row is not None and row["state"] == "unsent" and row["session_key"] == statement.session_key:
+            # Our own request is still being sent: the other house saw it and
+            # accepted before deliver_request recorded it as sent (retest 6:
+            # an accept 0.4 s after the request was seen came about 26 s
+            # before that, was dropped as matching nothing and answered
+            # "stored", and this house never listed the friend). Not settled:
+            # the accepting house sends it again, by then onto a sent request.
+            log.info("Friend Houses: an accept came before this house finished sending its "
+                     "request; it will be sent again")
+            return False
         if row is None or row["state"] != "sent" or row["session_key"] != statement.session_key:
             log.info("Friend Houses: an accept that matches no request was dropped")
             return True
