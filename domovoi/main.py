@@ -408,6 +408,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # without it (then nothing is signed; domovoi/crypto_backend.py).
     crypto_backend.backend()
 
+    # The internet answer and where it came from, said once at boot, so a
+    # log shows whether a download at start was allowed (retest 5, step 8).
+    from domovoi import egress as _egress
+
+    log.info("internet answer: %s", _egress.describe_policy())
+
     # Domovoi's own help (the manual, FAQ, troubleshooting) as the first
     # lookup source (domovoi/lookup.py, SDK 1.8): local, always on.
     from domovoi.help_desk.source import register_core_source
