@@ -384,6 +384,29 @@ async def test_a_friends_text_is_cut_before_the_wake_phrase_filter(house) -> Non
     assert "jarvis" not in title.lower() and len(title) <= 60
 
 
+async def test_friend_3_a_friends_text_is_filtered_off_the_event_loop_and_within_a_budget(house, monkeypatch) -> None:
+    import threading
+
+    seen: list[bool] = []
+    real = fm.safe_to_say
+
+    def spy(*a, **k):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(*a, **k)
+
+    monkeypatch.setattr(fm, "safe_to_say", spy)
+    monkeypatch.setattr(sl, "MAX_FILTER_CHARS", 50)
+    space_id, _ = await _offer(house, items=())
+    ops = [sp.Op("add", 10 + k, secrets.token_bytes(16), "x" * 20) for k in range(10)]
+    await sl.on_envelope(house.friend, _env(house.them, house.us, space_id, ops))
+    async with sl._db() as s:
+        stored = (await s.execute(text(
+            "SELECT count(*) FROM friend_houses_space_ops WHERE space_id = :s AND op = 'add'"),
+            {"s": space_id})).scalar_one()
+    assert stored == 2                      # the 50-character budget: two of the ten
+    assert seen and not any(seen)           # never on the loop's own thread
+
+
 # ─── a friend's list whose name is taken here ────────────────────────────
 
 

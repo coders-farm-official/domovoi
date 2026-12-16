@@ -397,6 +397,15 @@ async def on_batch(friend: Any, batch: sp.Batch) -> bool:
             stored += 1
             clock = sp.next_clock(int(clock), op.lamport)
             if op.op == "leave":
+                if state == "invited":
+                    # Withdrawn before anyone here accepted it: nothing local
+                    # to keep, so the offer and its changes are forgotten as a
+                    # decline would (R8M-FRIEND-7; lists do the same).
+                    await shares._cancel_live_for_space(s, batch.space_id, by=friend.local_name)
+                    await s.execute(text("DELETE FROM friend_houses_spaces WHERE id = :i"),
+                                    {"i": batch.space_id})
+                    log.info("Friend Houses: %s withdrew an album offer", friend.local_name)
+                    return True
                 await s.execute(text(
                     "UPDATE friend_houses_spaces SET state = 'left', local_album_id = NULL WHERE id = :i"),
                     {"i": batch.space_id})

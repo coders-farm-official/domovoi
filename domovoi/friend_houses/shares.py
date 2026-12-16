@@ -57,6 +57,10 @@ SETTINGS_KEY = "friend_shares"
 SETTINGS_DEFAULTS: dict[str, Any] = {"who_may_share": "people", "resize_default": True,
                                      "strip_location_in_files": True}
 EXPIRE_DAYS = 14
+#: How many times a friend may ask again for a share already sent in full
+#: before the share ends (R8M-FRIEND-4); counted in memory.
+MAX_RESENDS = 10
+_RESENDS: dict[bytes, int] = {}
 MAX_OFFERS_WAITING_PER_FRIEND = 20
 LIVE = ("offered", "waiting", "checking", "accepted", "moving", "paused")
 ENDED = ("done", "declined", "cancelled", "expired", "failed")
@@ -1134,7 +1138,19 @@ async def _on_state(friend: Any, st: sw.State) -> bool:
         if state in ENDED:
             return True
         if direction == "out":
-            if st.state == "accepted" and state in ("offered", "waiting", "accepted", "moving", "paused"):
+            again = 0
+            if st.state == "accepted" and state in ("accepted", "moving", "paused", "waiting"):
+                # An accept for a share already accepted: the friend asks
+                # again (for what didn't land, or a repeat). Only so many
+                # times (R8M-FRIEND-4).
+                if len(_RESENDS) > 4096:
+                    _RESENDS.clear()
+                again = _RESENDS[st.share_id] = _RESENDS.get(st.share_id, 0) + 1
+            if again > MAX_RESENDS:
+                _RESENDS.pop(st.share_id, None)
+                await _end(s, st.share_id, "failed", reason=None, by=friend.local_name)
+                _stop_transfer(st.share_id)
+            elif st.state == "accepted" and state in ("offered", "waiting", "accepted", "moving", "paused"):
                 # The first accept, or (after a send) the friend asking again
                 # for what didn't land there: it moves again, only the rest.
                 await s.execute(text("UPDATE friend_shares SET state = 'waiting', "

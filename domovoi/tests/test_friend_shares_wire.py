@@ -247,14 +247,14 @@ def test_only_pixels_and_the_date_leave_the_house() -> None:
         assert set(exif) <= {0x8769}                      # only the pointer to the Exif IFD
         sub = exif.get_ifd(0x8769)
         assert set(sub) == {36867, 36881}
-        assert sub[36867] == "2026:08:14 15:32:00"        # to the minute
-        assert sub[36881] == "+02:00"
+        assert sub[36867] == "2026:08:14 13:32:00"        # to the minute, in UTC (R8M-FRIEND-8)
+        assert sub[36881] == "+00:00"                     # never the zone the camera was in
         assert exif.get_ifd(0x8825) == {}                 # no GPS
         # Orientation applied: 3000x2000 rotated 90 is 2000x3000, then the long side 2048.
         assert im.size == (1365, 2048) or im.size == (1366, 2048)
         assert "icc_profile" not in im.info
-    assert prepared.taken and prepared.offset_min == 120
-    assert pp.date_name(prepared.taken, prepared.offset_min, "jpg") == "2026-08-14 1532.jpg"
+    assert prepared.taken and prepared.offset_min == 0
+    assert pp.date_name(prepared.taken, prepared.offset_min, "jpg") == "2026-08-14 1332.jpg"
 
 
 def test_full_size_keeps_the_resolution_and_a_small_photo_isnt_scaled_up() -> None:

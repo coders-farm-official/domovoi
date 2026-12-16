@@ -1656,6 +1656,36 @@ async def test_r17_the_sender_is_up_to_date_only_when_the_friend_says_everything
     assert (await _q("SELECT state FROM friend_share_items WHERE share_id = :i AND idx = 1", i=sid))[0][0] == "done"
 
 
+async def test_friend_7_an_album_offer_withdrawn_before_anyone_followed_it_leaves_nothing(fh) -> None:
+    ids = [secrets.token_bytes(16) for _ in range(3)]
+    for n, space_id in enumerate(ids):
+        await shared_albums.on_batch(await _friend_row(), sp.Batch(space_id, sp.KIND_ALBUM, (
+            sp.Op("share", 1, value=f"Album {n}"), sp.Op("leave", 2))))
+    assert await _q("SELECT count(*) FROM friend_houses_spaces WHERE kind = 'album'") == [(0,)]
+    assert await _q("SELECT count(*) FROM friend_houses_space_ops") == [(0,)]
+
+
+async def test_friend_4_a_friend_cant_ask_for_the_same_share_for_ever(fh) -> None:
+    out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
+    sid = bytes.fromhex(out["id"])
+    shares._RESENDS.clear()
+
+    async def accepted():
+        env = fe.signed(fh.them, kind=fe.KIND_SHARE, to=fh.us.house_key,
+                        body=sw.encode_state(sw.State(sid, "accepted", 0, ())), epoch=b"\x09" * 8,
+                        seq=secrets.randbelow(10 ** 6) + 10, sent_at=int(time.time()))
+        await _deliver(fh, env)
+
+    await accepted()                                         # the first accept
+    for _ in range(shares.MAX_RESENDS):
+        await _q("UPDATE friend_shares SET state = 'accepted' WHERE id = :i", i=sid)
+        await accepted()
+        assert (await _state_of(sid))[0] == "waiting"
+    await _q("UPDATE friend_shares SET state = 'accepted' WHERE id = :i", i=sid)
+    await accepted()
+    assert (await _state_of(sid))[0] == "failed"
+
+
 async def test_r17_a_share_moving_when_the_core_stopped_moves_again_after_boot(fh) -> None:
     out = await shares.send_photos(fh.admin, "fthem", [fh.ids["trip/a.jpg"]])
     sid = bytes.fromhex(out["id"])

@@ -81,7 +81,10 @@ async def _safe_text(value: str, phrases: list[str] | None = None, *,
 
     phrases = phrases if phrases is not None else await messages.wake_phrases()
     value = " ".join(str(value).split())[:cap]
-    cleaned = messages.safe_to_say(value, phrases, limit=10_000)
+    # In a worker thread: the sound match asks the speech model for each
+    # word, and a friend's text must never hold the core's event loop
+    # (R8M-FRIEND-3).
+    cleaned = await asyncio.to_thread(messages.safe_to_say, value, phrases, limit=10_000)
     return " ".join(cleaned.split())[:cap].strip()
 
 
@@ -103,6 +106,9 @@ async def _space(s, space_id: bytes) -> dict[str, Any] | None:
 
 
 MAX_OFFERS_PER_FRIEND = 5     # lists a friend has offered that wait for an admin (R6 FH-4)
+#: The most text one envelope's changes may have filtered (R8M-FRIEND-3): a
+#: batch of 200 changes of 200 characters each is not an honest list's.
+MAX_FILTER_CHARS = 12_000
 MAX_WAITING_OPS = 2_000       # changes an offered list may hold before it's accepted
 MAX_ITEMS_KEPT = 5_000        # items a shared list remembers, removed ones included
 OPS_KEPT = 2_000              # applied changes from a friend kept for spotting repeats
@@ -339,6 +345,7 @@ async def on_envelope(friend: Any, env: fe.Envelope) -> bool:
         items, local = await _items(s, space["id"])
         clock, state = space["clock"], space["state"]
         waiting = 0
+        filtered = 0
         if state == "invited":
             waiting = (await s.execute(text(
                 "SELECT count(*) FROM friend_houses_space_ops WHERE space_id = :s AND state = 'waiting'"),
@@ -358,6 +365,10 @@ async def on_envelope(friend: Any, env: fe.Envelope) -> bool:
                 continue
             value = op.value
             if op.op in ("add", "text", "share"):
+                filtered += len(value)
+                if filtered > MAX_FILTER_CHARS:
+                    log.info("Friend Houses: the rest of a shared-list batch was skipped (too much text)")
+                    continue
                 value = await _safe_text(value, phrases)
                 if not value:
                     continue
@@ -439,7 +450,7 @@ async def _safe_name(name: str, phrases: list[str] | None = None) -> str:
     phrases = phrases if phrases is not None else await messages.wake_phrases()
     for _ in range(8):
         cut = " ".join(str(name).split())[:core_lists.NAME_MAX].strip()
-        cleaned = " ".join(messages.safe_to_say(cut, phrases, limit=10_000).split())
+        cleaned = " ".join((await asyncio.to_thread(messages.safe_to_say, cut, phrases, limit=10_000)).split())
         if cleaned == cut:
             return cleaned
         name = cleaned

@@ -256,7 +256,8 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
             return
         house = await ds.load_settings()
         used = await ds.usage_today(friend_id)
-        if dr.daily_out_reason(size=min(total, dr.GB), house_out_today=used["house_out"], house=house):
+        if dr.daily_out_reason(size=min(total, dr.GB), house_out_today=used["house_out"], house=house,
+                               friend_out_today=used["friend_out"]):
             await shares._set_state(sid, "paused", reason="daily_limit")
             return
 
@@ -281,7 +282,8 @@ async def _run_out(sid: bytes, friend_id: str, purpose: str = "photos") -> None:
             return {"in": 0, "out": int(out.get("bytes") or 0)}
 
         _SENT[sid] = {"friend_id": friend_id, "bytes": 0, "sid": sid, "unrecorded": 0,
-                      "room": max(0, (house.limit("house_out_day_gb") or 0) * dr.GB - used["house_out"])}
+                      "room": max(0, min((house.limit("house_out_day_gb") or 0) * dr.GB - used["house_out"],
+                                         dr.friend_out_day_bytes(house) - used["friend_out"]))}
         got = await ds.run_initiator(f, purpose_of(purpose), total, work)
         sent_ctx = _SENT.pop(sid, {})
         if sent_ctx:

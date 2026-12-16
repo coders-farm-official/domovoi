@@ -143,6 +143,10 @@ def test_daily_limits() -> None:
     assert dr.daily_reason(size=gb + 1, friend_in_today=19 * gb, house_in_today=0, house=ON) is dw.Reason.DAILY_LIMIT
     assert dr.daily_reason(size=gb, friend_in_today=0, house_in_today=50 * gb, house=ON) is dw.Reason.DAILY_LIMIT
     assert dr.daily_out_reason(size=1, house_out_today=50 * gb, house=ON) is dw.Reason.DAILY_LIMIT
+    # R8M-FRIEND-4: one friend uses at most half the day's sending allowance.
+    assert dr.daily_out_reason(size=gb, house_out_today=0, house=ON, friend_out_today=24 * gb) is None
+    assert dr.daily_out_reason(size=gb + 1, house_out_today=0, house=ON, friend_out_today=24 * gb) \
+        is dw.Reason.DAILY_LIMIT
     custom = dr.apply_patch(ON, {"limits": {"friend_in_day_gb": 100, "house_in_day_gb": 200}}, by="admin")
     assert dr.daily_reason(size=gb, friend_in_today=50 * gb, house_in_today=50 * gb, house=custom) is None
     assert dr.share_reason(size=101 * gb, items=1, largest=1, house=ON) is dw.Reason.TOO_BIG

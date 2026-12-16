@@ -986,9 +986,18 @@ def _more_text(alert: str, name: str, bodies: list[str], phrases: list[str]) -> 
         spoken = (f"Another message from {name}: {safe_to_say(bodies[0], phrases)}" if alert == "read"
                   else f"Another message from {name}.")
     elif alert == "read":
-        said = [safe_to_say(b, phrases).rstrip(" .!?") for b in bodies[:BATCH_READ_MAX]]
-        spoken = f"{n} more messages from {name}: " + ". ".join(t for t in said if t)
-        spoken += f", and {n - BATCH_READ_MAX} more in Friend Houses." if n > BATCH_READ_MAX else "."
+        # The whole line is capped at READ_ALOUD_MAX_CHARS, not each message
+        # (R8M-FRIEND-9): what one friend can have said per gap is bounded.
+        said: list[str] = []
+        room = READ_ALOUD_MAX_CHARS
+        for b in bodies[:BATCH_READ_MAX]:
+            t = safe_to_say(b, phrases, limit=max(room, 0)).rstrip(" .!?") if room > 0 else ""
+            if t:
+                said.append(t)
+                room -= len(t) + 2
+        shown = len(said)
+        spoken = f"{n} more messages from {name}: " + ". ".join(said)
+        spoken += f", and {n - shown} more in Friend Houses." if n > shown else "."
     else:
         spoken = f"{n} more messages from {name}."
     return speakable(sanitize_for_speech(spoken), phrases)

@@ -534,6 +534,19 @@ async def test_a_message_inside_the_gap_is_said_when_it_ends(house, monkeypatch,
 
 
 @requires_db
+async def test_friend_9_what_one_gap_reads_aloud_is_capped_in_characters(house, monkeypatch, short_gap) -> None:
+    rooms = _Rooms(monkeypatch, ["kitchen"])
+    await fm.set_alert("fthem", "read")
+    long = ["w%d " % n * 60 for n in range(1, 6)]            # about 300 to 400 characters each
+    await _arrive(house, "zero", *long)
+    await house.drain()
+    line = rooms.said[-1][1]
+    assert line.startswith("5 more messages from The Smiths: ")
+    assert len(line) <= fm.READ_ALOUD_MAX_CHARS + 120        # the cap on the text, plus the wrapper words
+    assert "Friend Houses" in line                            # the rest is pointed to, not read
+
+
+@requires_db
 async def test_five_in_the_gap_read_three_and_count_the_rest(house, monkeypatch, short_gap) -> None:
     rooms = _Rooms(monkeypatch, ["kitchen"])
     await fm.set_alert("fthem", "read")

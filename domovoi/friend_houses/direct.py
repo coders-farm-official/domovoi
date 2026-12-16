@@ -390,8 +390,17 @@ def daily_reason(*, size: int, friend_in_today: int, house_in_today: int, house:
     return None
 
 
-def daily_out_reason(*, size: int, house_out_today: int, house: Settings) -> dw.Reason | None:
+def friend_out_day_bytes(house: Settings) -> int:
+    """One friend's part of the day's sending allowance: half the house's,
+    so one friend can never use it all (R8M-FRIEND-4)."""
+    return ((house.limit("house_out_day_gb") or 0) * GB) // 2
+
+
+def daily_out_reason(*, size: int, house_out_today: int, house: Settings,
+                     friend_out_today: int | None = None) -> dw.Reason | None:
     if house_out_today + size > (house.limit("house_out_day_gb") or 0) * GB:
+        return dw.Reason.DAILY_LIMIT
+    if friend_out_today is not None and friend_out_today + size > friend_out_day_bytes(house):
         return dw.Reason.DAILY_LIMIT
     return None
 

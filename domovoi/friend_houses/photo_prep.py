@@ -89,8 +89,9 @@ class Prepared:
 
 
 def _exif_date(im: Any) -> tuple[int, int]:
-    """(unix seconds, offset minutes) of the photo's EXIF DateTimeOriginal,
-    to the minute; (0, 0) when it has none or it isn't a real date."""
+    """(unix seconds, 0) of the photo's EXIF DateTimeOriginal, to the minute,
+    as the instant it was (the camera's UTC offset is read to find it and
+    never kept); (0, 0) when it has none or it isn't a real date."""
     try:
         exif = im.getexif()
         sub = exif.get_ifd(_EXIF_IFD)
@@ -116,7 +117,9 @@ def _exif_date(im: Any) -> tuple[int, int]:
         offset = 0
     when = naive.replace(tzinfo=timezone(timedelta(minutes=offset)))
     taken = int(when.timestamp())
-    return (taken, offset) if sane_date(taken) else (0, 0)
+    # The instant only (UTC): the zone the camera was in is not what the
+    # sheet says goes, so it stays here (R8M-FRIEND-8).
+    return (taken, 0) if sane_date(taken) else (0, 0)
 
 
 def sane_date(taken: int, *, now: float | None = None) -> bool:
@@ -243,7 +246,7 @@ def encode_pixels(width: int, height: int, channels: int, pixels: bytes, *, full
 
 
 def date_name(taken: int, offset_min: int, ext: str, taken_names: set[str] | None = None) -> str:
-    """``2026-08-14 1532.jpg`` (the date taken, in its own time zone), with
+    """``2026-08-14 1532.jpg`` (the date taken, in UTC), with
     a counter on a clash; ``Photo.jpg`` with no date. Never the file name."""
     if taken:
         local = datetime.fromtimestamp(taken, timezone(timedelta(minutes=offset_min)))
