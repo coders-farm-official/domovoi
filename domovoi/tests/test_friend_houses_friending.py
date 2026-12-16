@@ -406,6 +406,50 @@ async def test_asking_then_being_accepted(house, monkeypatch) -> None:
     assert len(await fr.list_friends()) == 1
 
 
+async def test_an_accept_that_beats_our_own_send_is_taken_on_its_next_try(house, monkeypatch) -> None:
+    """Retest 6: the other house accepted 0.4 s after seeing the request,
+    while this house was still inside its own send (the row still unsent).
+    That accept was dropped and answered "stored", so it never came again
+    and the friendship was one-sided. Now it is answered "not settled"
+    (False), and the accepting house's next try lands on a sent request."""
+    a, text_ = _their_file(house.tmp)
+    await fr.send_request(text_, local_name="Smiths")
+    statement = a.address_statement(ONION, int(time.time()))
+    event = {"event": "accepted", "house": a.house_key.hex(),
+             "statement": statement.to_bytes().hex(), "reach_private": (b"\x44" * 32).hex()}
+    early: list[bool] = []
+
+    async def open_stream(socks, *, onion, timeout=0):
+        return None, SimpleNamespace(close=lambda: None)
+
+    async def ask(r, w, *, file, keys, statement, reach_private, name):
+        # The accept arrives while our side of the pairing hasn't returned.
+        early.append(await fr.on_accepted(event))
+        return "567890"
+
+    monkeypatch.setattr(fc, "open_stream", open_stream)
+    monkeypatch.setattr(fp, "ask", ask)
+    await fr.deliver_pending()
+    assert early == [False]                     # not settled: the other house tries again
+    assert await fr.list_friends() == []
+    assert (await fr.list_requests())[0]["state"] == "sent"
+    assert await fr.on_accepted(event) is True  # its next try
+    assert [f["name"] for f in await fr.list_friends()] == ["Smiths"]
+
+
+async def test_an_early_accept_with_another_session_key_is_still_dropped(house) -> None:
+    a, text_ = _their_file(house.tmp)
+    await fr.send_request(text_, local_name="Smiths")
+    other = _other(house.tmp, "x")
+    forged = other.address_statement(ONION, int(time.time()))
+    assert forged.house_key != a.house_key
+    assert await fr.on_accepted({"event": "accepted", "house": other.house_key.hex(),
+                                 "statement": forged.to_bytes().hex(),
+                                 "reach_private": (b"\x44" * 32).hex()}) is True
+    assert await fr.list_friends() == []
+    assert (await fr.list_requests())[0]["state"] == "unsent"
+
+
 async def test_an_accept_nobody_asked_for_is_dropped(house) -> None:
     stranger = _other(house.tmp, "x")
     await fr.on_accepted({"event": "accepted", "house": stranger.house_key.hex(),
