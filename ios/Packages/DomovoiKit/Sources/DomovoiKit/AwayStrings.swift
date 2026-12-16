@@ -31,6 +31,14 @@ public enum AwayStrings {
     /// `unavailable`: the house couldn't answer this time.
     public static let unavailable = "Your house couldn't answer right now. Try again shortly."
     public static let somethingWrong = "Something went wrong."
+    /// Under a message away chat is still trying to send (the house can't be
+    /// reached yet: ``AwayRetry``).
+    public static let sending = "Sending…"
+    /// Where the chat shows its status, while at least one message waits
+    /// for the house (``AwayRetry``).
+    public static let reconnecting = "Your house is reconnecting. This can take a few minutes after it restarts."
+    /// Takes a waiting message back, so it is never sent.
+    public static let dontSend = "Don't send"
     /// Under a message that never reached the house (core-0098); tapping it
     /// sends it again with the same `client_id`.
     public static let notSent = "Not sent. Tap to retry"

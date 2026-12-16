@@ -609,8 +609,9 @@ final class AwaySendLockTests: XCTestCase {
     /// After each way a send can end, the model takes the next send.
     func testNoPathLeavesTheSendLockHeld() async {
         let endings: [(String, @Sendable () async throws -> AwaySendStart)] = [
-            ("a drop during connect", { try await Task.sleep(for: .milliseconds(20)); throw AwayClosed.timedOut }),
-            ("the publishing window", { throw AwayTransportError.unreachable("the house's onion wasn't found") }),
+            // (A connect that can't reach the house, or times out, is no
+            // longer an ending: it is tried again, see AwayRetryTests.)
+            ("a drop after the hellos", { throw AwayClosed.lost }),
             ("an exception", { throw URLError(.cannotParseResponse) }),
             ("the house's busy", { throw AwayErr(code: "busy") }),
             ("a stream that drops", {
@@ -906,7 +907,7 @@ final class AwayFailedSendTests: XCTestCase {
 
     func testANewChatsRetryIsStillANewChat() async {
         let link = AwaySendLockTests.ScriptedLink()
-        link.script = [{ throw AwayTransportError.unreachable("the house's onion wasn't found") }]
+        link.script = [{ throw AwayClosed.lost }]
         let m = model(link, newChat: true)
         XCTAssertTrue(m.send("hello"))
         _ = await awayEventually { !m.sending }
