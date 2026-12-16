@@ -147,7 +147,7 @@ these yet.
 
 As native/domovoi-tor's. Each version's binaries are a release of
 [coders-farm-official/domovoi-models](https://github.com/coders-farm-official/domovoi-models),
-tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.2, staged; the apps still pin the published 1.0.1):
+tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.2, the published one the apps pin):
 `libdomovoi_calls-<abi>.so` (arm64-v8a, armeabi-v7a, x86_64, x86),
 `DomovoiCalls.xcframework.zip`, `SHA256SUMS`, `BUILD-INFO.txt` and
 `THIRD-PARTY-LICENSES.txt`. The repository keeps only the hashes and what
@@ -155,11 +155,11 @@ built them: `android/native/domovoi-calls/SHA256SUMS` and `BUILD-INFO.txt`,
 `ios/Vendor/domovoi-calls/SHA256SUMS`, `BUILD-INFO.txt` and the `checksum`
 in its `Package.swift`.
 
-**Published.** The owner published `domovoi-calls-1.0.1`, so normal builds
+**Published.** The owner published `domovoi-calls-1.0.2`, so normal builds
 fetch it and check every byte:
 
 - Android: `domovoiCallsRelease` in `android/app/build.gradle.kts` is
-  `"domovoi-calls-1.0.1"`, so every build packages the library for each ABI
+  `"domovoi-calls-1.0.2"`, so every build packages the library for each ABI
   it ships (`NativeCalls.available` is true). `-Pdomovoi.calls.fromSource`
   (this computer's build-android.sh output, held to SHA256SUMS) or
   `-Pdomovoi.calls.url` take it from elsewhere, still hash-checked.

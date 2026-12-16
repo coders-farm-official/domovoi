@@ -141,7 +141,7 @@ public enum Licences {
         // third_party_licences.sh from each library's own licence files at
         // its pin), copied unchanged.
         LicenceRule(
-            title: "domovoi-calls 1.0.1 (libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0, libudx)",
+            title: "domovoi-calls 1.0.2 (libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0, libudx)",
             identities: ["domovoi-calls"],
             licence: "MIT AND ISC AND BSD-3-Clause AND Apache-2.0",
             source: "native/domovoi-calls (github.com/coders-farm-official/domovoi)",

@@ -262,7 +262,7 @@ those voices shaped it; **Synthetic voices only** avoids that.
 - **Calls from away, in both phone apps** (1.6.0): Domovoi's own small
   connection library `native/domovoi-calls` (MIT), built into
   `libdomovoi_calls.so` (Android) and `DomovoiCalls.xcframework` (iPhone)
-  as the domovoi-models release `domovoi-calls-1.0.1`; each app's build
+  as the domovoi-models release `domovoi-calls-1.0.2`; each app's build
   downloads it and stops on any SHA-256 other than the one the repository
   records. Built in, each from a pinned git submodule:
   [libsodium](https://github.com/jedisct1/libsodium) at commit 79a59b7a0, 37 commits after the
