@@ -1005,7 +1005,7 @@ async def test_unreadable_invite_versions_are_never_read_as_classical(tmp_path, 
 
     monkeypatch.setattr(service, "_inputs", inputs)
     monkeypatch.setattr(service, "_write_phones", nothing)
-    monkeypatch.setattr(service, "_write_invites", lambda invites, versions=None: written.append(dict(versions)))
+    monkeypatch.setattr(service, "_write_invites", lambda invites, versions=None, tries=None: written.append(dict(versions)))
     monkeypatch.setattr(service, "_LAST_PINS", {"pins": None, "versions": {}})
     monkeypatch.setattr(service, "pq_ready", lambda: True)
     monkeypatch.setattr(dbs, "session_scope", scope)
@@ -1475,7 +1475,7 @@ def test_idle_is_pending_without_a_clock_before_the_first_phone(monkeypatch) -> 
 async def test_the_state_route_says_idle(monkeypatch) -> None:
     from domovoi.away import routes
 
-    svc = _away_world(monkeypatch, listener=None, since=None, proc=None)
+    _away_world(monkeypatch, listener=None, since=None, proc=None)
     assert (await routes.away_state(None))["pq_idle"] is True
 
 

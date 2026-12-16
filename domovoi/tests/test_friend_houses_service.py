@@ -305,7 +305,9 @@ async def test_a_reload_goes_only_to_the_tor_whose_files_changed(house, monkeypa
     house.friends[0] = dataclasses.replace(house.friends[0], onion_key=bytes([90]) * 32)  # friend 1 moved
     await svc.reconcile()
     assert house.docker.calls == ["start", "reload"] and house.docker.reloaded == [("client",)]
-    house.friends.append(_friend(3))     # a new friend: its key on this house's onion, and ours for its
+    # A new friend (on an onion of its own: one key file per onion, R8M-STRANGER-1):
+    # its key on this house's onion, and ours for its.
+    house.friends.append(dataclasses.replace(_friend(3), onion_key=bytes([92]) * 32))
     await svc.reconcile()
     assert house.docker.reloaded[-1] == ("serve", "client")
     house.friends[2] = dataclasses.replace(house.friends[2], reach_public=bytes([91]) * 32)  # access only
