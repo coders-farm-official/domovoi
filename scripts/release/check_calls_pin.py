@@ -7,7 +7,9 @@ in a release, or the apps ship a library whose sources the release does not
 hold (1.0.2 staged with the apps on 1.0.1 is the build where calls from away
 end at two minutes). So both apps' pins (android/app/build.gradle.kts
 ``domovoiCallsRelease``; ios/Vendor/domovoi-calls/Package.swift ``release``)
-must name ``domovoi-calls-<DC_VERSION>``.
+must name ``domovoi-calls-<DC_VERSION>``, and the iPhone's package must use
+it (``let published = true``; false builds the app with an empty stand-in and
+no calls library at all).
 
     python3 scripts/release/check_calls_pin.py          # exit 1 and say why
 
@@ -34,6 +36,10 @@ PINS = {
 }
 
 
+#: The iPhone package's switch: false builds the empty stand-in module.
+PUBLISHED = re.compile(r"^\s*let\s+published\s*=\s*true\s*$", re.M)
+
+
 def problems(repo: Path = REPO) -> list[str]:
     try:
         text = (repo / SOURCES).read_text(encoding="utf-8")
@@ -56,6 +62,14 @@ def problems(repo: Path = REPO) -> list[str]:
             out.append(f"{app} pins domovoi-calls-{pinned.group(1)} ({rel}) but the calls sources are "
                        f"{want} ({SOURCES}): publish {want} and move the pin, or the release ships a "
                        "library whose sources it does not hold")
+    ios_rel = PINS["iphone"][0]
+    try:
+        ios_text = (repo / ios_rel).read_text(encoding="utf-8")
+    except OSError:
+        ios_text = None                     # said above
+    if ios_text is not None and not PUBLISHED.search(ios_text):
+        out.append(f"iphone: {ios_rel} does not say `let published = true`, so the app would be built with "
+                   "the empty stand-in and no calls library")
     return out
 
 
