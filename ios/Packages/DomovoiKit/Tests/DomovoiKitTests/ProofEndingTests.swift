@@ -125,6 +125,30 @@ final class EditorProofEndingTests: XCTestCase {
         rig.gate.stopListening()
     }
 
+    /// Red without the fix: the departure was heard one main-actor hop late.
+    func testTheShutOnLeavingHappensBeforeTheDepartureCallReturns() async {
+        let rig = Rig()
+        rig.gate.listen(to: rig.identity)
+        await rig.open()
+        rig.identity.appBackgrounded()
+        XCTAssertEqual(.shut, rig.gate.standing, "no await between the departure and the shut")
+        XCTAssertEqual([.shut], rig.applied)
+        rig.gate.stopListening()
+    }
+
+    /// Red without the fix: a gate nobody minds was left open.
+    func testStoppingListeningShutsTheGate() async {
+        let rig = Rig()
+        rig.gate.listen(to: rig.identity)
+        await rig.open()
+        rig.gate.stopListening()
+        XCTAssertEqual(.shut, rig.gate.standing)
+        XCTAssertEqual([.shut], rig.applied)
+        rig.identity.networkChanged()
+        await settle()
+        XCTAssertEqual(.shut, rig.gate.standing, "and nothing reopens it")
+    }
+
     // ---- the ten minutes -----------------------------------------------------
 
     /// Red without the fix: nothing renewed the proof, so it lapsed at ten
@@ -343,6 +367,53 @@ final class VideoProofEndingTests: XCTestCase {
         XCTAssertFalse(pause.onLeave(playing: false), "the .background that follows sees it paused")
         XCTAssertTrue(pause.onReturn(), "it was playing when the app was left")
         XCTAssertFalse(pause.onReturn())
+    }
+
+    /// Red without the second read: an epoch that moved while the player held
+    /// nothing (so the drop had nothing to drop) did not stale the activation.
+    func testAnAddressMintedAcrossAGateEpochIsNotCurrent() {
+        let feed = feed()
+        let container = container()
+        let mark = feed.markProof(in: container)
+        XCTAssertTrue(feed.proofIsCurrent(mark, in: container))
+        container.identity.pinChanged()
+        XCTAssertFalse(feed.proofIsCurrent(mark, in: container))
+        XCTAssertTrue(feed.proofIsCurrent(mark.model), "the model's own epoch did not move")
+        let again = feed.markProof(in: container)
+        feed.proofGone(atMs: 0)
+        XCTAssertFalse(feed.proofIsCurrent(again, in: container))
+    }
+
+    /// Red without the fix: the forced renewal's answer was thrown away and
+    /// the address was made under the cached proof, which could have up to a
+    /// minute left, and the ten minutes started from there.
+    func testAFailedRenewalWithAnOldProofStillValidMakesNoAddress() async throws {
+        let container = container()
+        let up = Shared<Bool>(true)
+        StubURLProtocol.dispatch { request in
+            if request.url?.path == "/api/health" {
+                if !up.current { return .init(error: URLError(.cannotConnectToHost)) }
+                return .json(TestIdentity.noIdentityBody)
+            }
+            return .json("{}")
+        }
+        let first = try await VideoStream.url(for: "/api/videos/stream?p=0", in: container)
+        XCTAssertTrue(first.absoluteString.contains("device_token="), "a proof just taken makes an address")
+        // The cached proof still stands (the container's clock does not move).
+        XCTAssertNotNil(container.identity.cachedVerdict(TokenScope.baseOf("http://10.0.0.42:6369")!))
+        up.set(false)
+        do {
+            let url = try await VideoStream.url(for: "/api/videos/stream?p=0", in: container)
+            XCTFail("an address was made on the old proof: \(url)")
+        } catch {
+            // No address, so the view loads nothing and starts no lease.
+        }
+        let feed = feed()
+        let time = ManualTime()
+        feed.watchProof(in: container, renew: { true }, sleep: { try await time.sleep($0) }) {}
+        await settle()
+        XCTAssertEqual(0, time.sleepers, "no lease runs until proofTaken()")
+        feed.stopWatchingProof()
     }
 
     func testAnIdentityEpochReachesTheFeed() async {
