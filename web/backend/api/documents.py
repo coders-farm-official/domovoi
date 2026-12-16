@@ -126,6 +126,7 @@ from domovoi.doc_extract import safe
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.api.files_security import (
     assert_storable,
+    entry_names,
     is_sensitive_name,
     os_error_detail,
     unstorable_reason,
@@ -310,6 +311,11 @@ def _safe_target(rel_path: str) -> Path:
             status_code=400,
             detail="That path is not inside the Documents folder.",
         )
+    # A name the folders do not hold, reached by another name of the file
+    # (a short name such as ``ID_ED2~1``), would slip every name rule
+    # (R8M-ARCHIVES-1): refused as the Files door refuses it.
+    if entry_names(base, cleaned.split("/")) is None:
+        raise HTTPException(status_code=404, detail="not found")
     return target
 
 

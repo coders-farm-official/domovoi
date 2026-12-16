@@ -44,9 +44,10 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from fastapi import HTTPException
 
@@ -99,6 +100,9 @@ CONFIG_DIR = Path.home() / ".domovoi"
 DENY_NAMES: frozenset[str] = frozenset(
     {
         "setup-code.txt", "pairing_token", ".env", "tls", ".domovoi",
+        # Phone backup's upload staging folder (R8M-ARCHIVES-2): the bytes of
+        # an upload in progress, which only the house may touch.
+        ".domovoi-upload-staging",
         ".ssh", ".gnupg", ".netrc", ".git-credentials", ".pgpass", ".aws",
         ".kube", "credentials.json", "secrets.json",
     }
@@ -120,6 +124,10 @@ DENY_PREFIXES: tuple[str, ...] = (
     # with the house's private key, as downloaded; a prefix also covers the
     # "(1)" a browser adds to a second copy (R8F-BACKUP-1a).
     "domovoi-house-identity",
+    # What an older restore left beside ~/.domovoi (R8M-ARCHIVES-7): the
+    # replaced house's private keys. A restore now keeps both inside
+    # ~/.domovoi/house_backup/.
+    ".domovoi-before-restore-", ".domovoi-restore-",
 )
 DENY_SUFFIXES: frozenset[str] = frozenset(
     {".env", ".key", ".pem", ".crt", ".p12", ".pfx", ".kdbx", ".gpg", ".ovpn"}
@@ -184,7 +192,74 @@ def is_sensitive_name(name: str) -> bool:
     return False
 
 
-def has_sensitive_segment(rel_path: str, target: Path | None = None, root: Path | None = None) -> bool:
+def _fold(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _listed_name(folder: Path, seg: str) -> str | None:
+    """The name ``folder`` holds for ``seg`` (the spelling its own listing
+    gives), or ``None`` when the listing has no entry of that name.
+
+    ``os.scandir`` hands back long names only, so a second name the file
+    system keeps for a file (the 8.3 short name ``DOMOVO~1.TAR`` on FAT and
+    on NTFS) is not found. Case is folded, because a file system that
+    ignores case answers a lookup in any case."""
+    fold = _fold(seg)
+    found: str | None = None
+    with os.scandir(folder) as it:
+        for e in it:
+            if e.name == seg:
+                return e.name
+            if found is None and _fold(e.name) == fold:
+                found = e.name
+    return found
+
+
+def entry_names(root: Path, parts: Sequence[str]) -> list[str] | None:
+    """The names the folders hold for ``parts`` below ``root`` (R8M-ARCHIVES-1).
+
+    Each segment that exists is looked up in its parent's listing; the
+    names found are returned (they differ from the spelling asked for only
+    in case), so a rule can judge the file's own name. ``None`` when a
+    segment that exists is NOT an entry of its folder: it was reached by
+    another name of the same file (a short name), and the deny list, which
+    knows only long names, would not have matched it. A segment that does
+    not exist yet (a file about to be made) is returned as sent, and so is
+    everything after it. One listing per existing segment; nothing is kept
+    between calls."""
+    cur = root
+    out: list[str] = []
+    for i, seg in enumerate(parts):
+        if seg in ("", "."):
+            continue
+        nxt = cur / seg
+        try:
+            os.lstat(nxt)
+        except OSError:
+            out.extend(p for p in parts[i:] if p not in ("", "."))
+            return out
+        try:
+            real = _listed_name(cur, seg)
+        except OSError:
+            return None
+        if real is None:
+            return None
+        out.append(real)
+        cur = cur / real
+    return out
+
+
+def name_is_alias(folder: Path, name: str) -> bool:
+    """True when ``folder / name`` exists but ``folder`` holds no entry of
+    that name: the file is being reached by a second name (see
+    :func:`entry_names`). A name that does not exist is not an alias."""
+    return entry_names(folder, [name]) is None
+
+
+def has_sensitive_segment(
+    rel_path: str, target: Path | None = None, root: Path | None = None,
+    verify_names: bool = True,
+) -> bool:
     """True when any segment of ``rel_path`` — as sent, and as it resolved
     (``target`` under ``root``) — is a secret-shaped name.
 
@@ -192,13 +267,26 @@ def has_sensitive_segment(rel_path: str, target: Path | None = None, root: Path 
     the list be read through: ``.ssh`` is hidden from the listing, but
     ``.ssh/config`` would still download. Asking about every segment of
     both spellings also covers a harmless-looking link that resolves into
-    such a folder, or onto such a file."""
+    such a folder, or onto such a file.
+
+    The rule also judges the names the folders HOLD (R8M-ARCHIVES-1): each
+    segment of ``target`` is looked up in its parent's listing, and a path
+    reached by another name of the file (``DOMOVO~1.TAR``) counts as
+    sensitive, so is refused like the file itself. A caller that walks a
+    tree from listings (every name it meets came out of a listing) passes
+    ``verify_names=False`` to skip the lookups."""
     segments = [seg for seg in rel_path.replace("\\", "/").split("/") if seg]
     if target is not None and root is not None:
         try:
-            segments += list(target.relative_to(root).parts)
+            parts = list(target.relative_to(root).parts)
         except ValueError:
             return True
+        segments += parts
+        if verify_names:
+            held = entry_names(root, parts)
+            if held is None:
+                return True
+            segments += held
     return any(is_sensitive_name(seg) for seg in segments)
 
 
@@ -295,6 +383,12 @@ def safe_join(root: Path, rel: str | None) -> Path:
     # Defense in depth — the realpath check below is the true guard.
     if any(seg == ".." for seg in cleaned.split("/")):
         raise HTTPException(status_code=400, detail="'..' rejected")
+    # The name asked for must be a name the folders hold (R8M-ARCHIVES-1):
+    # on FAT, and on NTFS, a file also answers to a short name
+    # (``DOMOVO~1.TAR``) that no deny-list rule would recognise. Every
+    # route that reads or writes a library path passes here.
+    if entry_names(root, cleaned.split("/")) is None:
+        raise HTTPException(status_code=404, detail="not found")
     target = (root / cleaned).resolve(strict=False)
     try:
         target.relative_to(root)
