@@ -244,6 +244,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     contract. Start order: poll loop first (so emit_for_channel is
     operational), then listen task; reverse on shutdown.
     """
+    # The internet answer as THIS process reads it (its own environment
+    # and domovoi/.env), said once at boot like the core's.
+    from domovoi import egress as _egress
+
+    log.info("internet answer: %s", _egress.describe_policy())
+
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
     from domovoi import image_safety
