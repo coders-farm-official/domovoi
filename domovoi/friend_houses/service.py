@@ -493,7 +493,17 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
     peers += [_Peer(r["id"], r["reach_public"], None, None, r["session_key"], r["house_key"], True,
                     shard=r["shard"])
               for r in asked if r["reach_public"] is not None]
-    from domovoi.friend_houses import goodbye
+    from domovoi.friend_houses import goodbye, presence
+
+    # An address a friend named and this house has not reached it at yet:
+    # a key to call it (and nothing else; the friend stays on its own
+    # address until it is reached there, R8M-FRIEND-6).
+    for f in friends:
+        named = presence.pending_for(f.house_key)
+        if named is not None and f.reach_private is not None and named.onion_key != bytes(f.onion_key):
+            peers.append(_Peer("adr" + bytes(f.house_key).hex()[:24], f.reach_public, f.reach_private,
+                               named.onion_key, named.session_key, f.house_key, False,
+                               outbound_only=True, shard=f.shard))
 
     current = {p.house_key for p in peers}
     for g in await goodbye.pending_houses():

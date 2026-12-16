@@ -122,6 +122,29 @@ def onion_address(onion_key: bytes) -> str:
     return base64.b32encode(raw).decode("ascii").lower() + ".onion"
 
 
+_P = 2**255 - 19
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+
+
+def valid_onion_key(onion_key: bytes) -> bool:
+    """Whether 32 bytes are an Ed25519 public key's encoding (the point
+    decodes), which every v3 onion service key is. A friend's address is
+    its own claim: a made-up one must never reach a Tor key file
+    (R8M-FRIEND, the lane's open question)."""
+    if not isinstance(onion_key, (bytes, bytearray)) or len(onion_key) != 32:
+        return False
+    y = int.from_bytes(onion_key, "little") & ((1 << 255) - 1)
+    if y >= _P:
+        return False
+    u, v = (y * y - 1) % _P, (_D * y * y + 1) % _P
+    if v == 0:
+        return False
+    x2 = u * pow(v, _P - 2, _P) % _P
+    if x2 == 0:
+        return not onion_key[31] & 0x80
+    return pow(x2, (_P - 1) // 2, _P) == 1
+
+
 def parse_onion(address: str) -> bytes | None:
     """The onion key inside a v3 address, or None if it isn't a valid one."""
     if not isinstance(address, str):
