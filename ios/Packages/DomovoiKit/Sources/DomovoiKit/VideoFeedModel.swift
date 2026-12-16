@@ -141,8 +141,13 @@ public final class VideoFeedModel {
         startIndex: Int,
         resumeSec: Int64 = 0,
         persist: @MainActor @escaping (FeedVideo, Int64, Int64?, Bool) -> Void = { _, _, _, _ in },
-        loadMore: (@MainActor () -> Void)? = nil
+        loadMore: (@MainActor () -> Void)? = nil,
+        offScreen: Bool = false
     ) {
+        // A feed built while the app is off screen (the resume read finished
+        // after the person left) starts off screen: its first activation asks
+        // for nothing, and the return activates it.
+        self.offScreen = offScreen
         self.queue = videos
         self.known = Set(videos.map(\.key))
         let last = max(0, videos.count - 1)
