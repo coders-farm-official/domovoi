@@ -81,6 +81,8 @@ public final class ChatModel {
     /// Messages written while it waited, oldest first: none is sent before
     /// the one ahead of it.
     @ObservationIgnored private var awayQueue: [(ordinal: Int, draft: AwayUnsent)] = []
+    /// The link has been told a stretch of waiting began (``AwayChatLink/retryStretch(_:)``).
+    @ObservationIgnored private var awayStretchOn = false
     /// Scales each wait before a new try (1 is none); the tests fix it.
     @ObservationIgnored var awayJitter: @Sendable () -> Double = { Double.random(in: 0.8...1.2) }
 
@@ -1525,9 +1527,12 @@ extension ChatModel {
                     break
                 } catch {
                     guard self.stillHome(epoch), !Task.isCancelled else { return }
-                    self.awayAnswered?(error)
+                    // The house's silence is reported once per waiting
+                    // stretch: by the first try, not by every one.
+                    if !suspended { self.awayAnswered?(error) }
                     if AwayRetry.unreachable(error), waited < AwayRetry.window {
                         if !suspended {
+                            self.beginAwayStretch(link)
                             suspended = true
                             self.transcript.suspendSend()
                             self.awayHead = (ordinal, draft)
@@ -1540,6 +1545,11 @@ extension ChatModel {
                         do { try await wait(Int64((seconds * 1000).rounded())) } catch { return }
                         guard self.stillHome(epoch), !Task.isCancelled else { return }
                         continue
+                    }
+                    if suspended {
+                        // The stretch is over: said once more, with how it ended.
+                        self.awayAnswered?(error)
+                        self.endAwayStretch()
                     }
                     let err = error as? AwayErr
                     if err?.code == "not_found" {
@@ -1584,6 +1594,7 @@ extension ChatModel {
                 }
             }
             if suspended {
+                self.endAwayStretch()
                 self.awayReconnecting = false
                 self.awayHead = nil
                 guard self.stillHome(epoch), !Task.isCancelled else { return }
@@ -1617,7 +1628,8 @@ extension ChatModel {
 
     /// Send the next message that waited its turn.
     private func pumpAway(_ link: any ChatAwayLink) {
-        guard !sending, awayBox.link === link else { return }
+        // Not while the house's `retry_after` runs: the hold's end pumps.
+        guard !sending, !awayWaiting, awayBox.link === link else { return }
         while !awayQueue.isEmpty {
             let next = awayQueue.removeFirst()
             var draft = next.draft
@@ -1639,6 +1651,18 @@ extension ChatModel {
         }
     }
 
+    private func beginAwayStretch(_ link: any ChatAwayLink) {
+        guard !awayStretchOn else { return }
+        awayStretchOn = true
+        link.retryStretch(true)
+    }
+
+    private func endAwayStretch() {
+        guard awayStretchOn else { return }
+        awayStretchOn = false
+        awayBox.link?.retryStretch(false)
+    }
+
     /// Nothing keeps trying: whatever still waits is marked "Not sent"
     /// (with its way to send it again), as the chat closes, away chat goes
     /// off, or the person moves to another chat.
@@ -1647,6 +1671,7 @@ extension ChatModel {
         awayHead = nil
         awayQueue = []
         awayReconnecting = false
+        endAwayStretch()
         for item in all {
             transcript.failWaiting(item.ordinal, AwayStrings.unreachable)
             unsentAway[item.ordinal] = item.draft
@@ -1670,6 +1695,8 @@ extension ChatModel {
         awayHead = nil
         awayReconnecting = false
         transcript.removeWaiting(ordinal)
+        // Whatever waits behind it carries on in the same stretch.
+        if awayQueue.isEmpty { endAwayStretch() }
         pumpAway(link)
         return true
     }
@@ -1775,7 +1802,10 @@ extension ChatModel {
         awayHold = Task { @MainActor [weak self] in
             try? await wait(Int64(seconds) * 1000)
             guard !Task.isCancelled else { return }
-            self?.awayWaiting = false
+            guard let self else { return }
+            self.awayWaiting = false
+            // What was written behind a refused message goes now.
+            if let link = self.awayBox.link { self.pumpAway(link) }
         }
     }
 

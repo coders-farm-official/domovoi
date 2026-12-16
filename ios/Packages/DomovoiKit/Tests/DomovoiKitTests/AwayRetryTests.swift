@@ -92,6 +92,9 @@ final class AwayRetryTests: XCTestCase {
                 c.finish()
             })
         }
+        private var marks: [Bool] = []
+        var stretches: [Bool] { lock.lock(); defer { lock.unlock() }; return marks }
+        func retryStretch(_ on: Bool) { lock.lock(); marks.append(on); lock.unlock() }
         func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>? { nil }
         func cancel(_ chatID: Int64) async throws -> Bool { true }
         func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
@@ -349,5 +352,102 @@ final class AwayRetryTests: XCTestCase {
         let failed = await awayEventually { !m.sending && mine(m, "lights")?.notSent != nil }
         XCTAssertTrue(failed)
         XCTAssertTrue(waits.millis.isEmpty)
+    }
+
+    // MARK: the house's silence is said once per stretch
+
+    func testTheGateLetsTheFirstSilenceThroughAndHoldsBackTheRestOfAStretch() {
+        let gate = AwayStretchGate()
+        XCTAssertFalse(gate.swallows(.dac2Unanswered), "outside a stretch: everything goes through")
+        XCTAssertFalse(gate.swallows(.dac2Unanswered))
+        gate.begin()
+        XCTAssertFalse(gate.swallows(.dac2Unanswered), "the first one")
+        XCTAssertTrue(gate.swallows(.dac2Unanswered))
+        XCTAssertTrue(gate.swallows(.silent))
+        XCTAssertTrue(gate.swallows(.timedOut))
+        XCTAssertFalse(gate.swallows(.bye("revoked")), "the house's own word is never held back")
+        XCTAssertFalse(gate.swallows(.lost))
+        gate.end()
+        XCTAssertFalse(gate.swallows(.silent), "a try got through, or nothing waits: again as usual")
+        gate.begin()
+        XCTAssertFalse(gate.swallows(.silent), "a new stretch says it once more")
+        XCTAssertTrue(gate.swallows(.silent))
+    }
+
+    func testAWaitingStretchReportsTheFailureOnceNotOnEveryTry() async {
+        let link = HouseLink()
+        let waits = ManualWaits()
+        let m = model(link, waits)
+        _ = await awayEventually { m.transcript.messages.isEmpty }
+        var answers: [Bool] = []   // true: a failure was reported
+        m.awayAnswered = { answers.append($0 != nil) }
+        // (the chat's own history read, if it is still on its way, says "worked")
+        XCTAssertTrue(m.send("lights"))
+        _ = await awayEventually { waits.pending == 1 }
+        for _ in 0..<4 { waits.releaseAllOnce(); _ = await awayEventually { waits.pending == 1 } }
+        XCTAssertGreaterThanOrEqual(link.attempts.count, 5)
+        XCTAssertEqual(answers.filter { $0 }.count, 1, "five tries, one report")
+        XCTAssertEqual(link.stretches, [true], "the link was told once that a stretch began")
+        link.up = true
+        waits.releaseAll()
+        let done = await awayEventually { !m.sending && link.delivered == ["lights"] }
+        XCTAssertTrue(done)
+        XCTAssertEqual(link.stretches, [true, false], "and that it ended when a try got through")
+        XCTAssertEqual(answers.filter { $0 }.count, 1)
+        XCTAssertEqual(answers.last, false, "the try that reached the house says so")
+    }
+
+    func testTheStretchEndsWhenTheWindowDoes() async {
+        let link = HouseLink()
+        let waits = ManualWaits()
+        let m = model(link, waits)
+        var failures = 0
+        m.awayAnswered = { if $0 != nil { failures += 1 } }
+        XCTAssertTrue(m.send("lights"))
+        _ = await awayEventually { waits.pending == 1 }
+        waits.releaseAll()
+        _ = await awayEventually { !m.sending && mine(m, "lights")?.notSent != nil }
+        XCTAssertEqual(link.stretches, [true, false])
+        XCTAssertEqual(failures, 2, "once when it began, once when it gave up")
+    }
+
+    func testDeletingTheLastWaitingMessageEndsTheStretch() async {
+        let link = HouseLink()
+        let waits = ManualWaits()
+        let m = model(link, waits)
+        XCTAssertTrue(m.send("lights"))
+        _ = await awayEventually { waits.pending == 1 }
+        XCTAssertTrue(m.deleteWaiting(mine(m, "lights")!))
+        XCTAssertEqual(link.stretches, [true, false])
+    }
+
+    // MARK: retry_after holds what is queued
+
+    func testARetryAfterHoldsTheQueueUntilItEnds() async {
+        let link = HouseLink()
+        let waits = ManualWaits()
+        let m = model(link, waits)
+        XCTAssertTrue(m.send("one"))
+        _ = await awayEventually { waits.pending == 1 }
+        XCTAssertTrue(m.send("two"))
+        // The house is back, and asks for 5 s before the next message.
+        link.down = AwayErr(code: "rate", detail: "", retryAfter: 5)
+        waits.releaseAllOnce()
+        let held = await awayEventually { m.awayWaiting && waits.pending == 1 }
+        XCTAssertTrue(held)
+        XCTAssertEqual(waits.millis.last, 5000)
+        XCTAssertEqual(mine(m, "one")?.notSent != nil, true, "the refused one is a definite refusal")
+        XCTAssertEqual(mine(m, "two")?.waiting, true, "two waits, shown as Sending…")
+        XCTAssertFalse(m.sending)
+        XCTAssertFalse(m.canSend, "the send button waits the hold out too")
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(Set(link.attempts.map(\.text)), ["one"], "nothing sent early")
+        link.up = true
+        link.down = AwayTransportError.unreachable("x")
+        waits.releaseAllOnce()
+        let done = await awayEventually { !m.sending && link.delivered == ["two"] }
+        XCTAssertTrue(done, "once the hold ends, the next one goes")
+        XCTAssertFalse(m.awayWaiting)
+        XCTAssertEqual(link.attempts.filter { $0.text == "two" }.count, 1)
     }
 }
