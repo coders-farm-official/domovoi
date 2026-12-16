@@ -161,6 +161,16 @@ object AwayText {
     /** Under a message that didn't reach the house (core-0098). */
     const val NOT_SENT = "Not sent. Tap to retry"
 
+    /** Under a message still going to the house (away chat keeps trying). */
+    const val SENDING = "Sending…"
+
+    /** Under a message that is still waiting: take it back, nothing is sent. */
+    const val DONT_SEND = "Don't send"
+
+    /** At the top of the chat while a message can't reach the house yet
+     *  (its away link takes a few minutes to come back after a restart). */
+    const val RECONNECTING = "Your house is reconnecting. This can take a few minutes after it restarts."
+
     /** A "May I look this up online?" card away: its buttons can't answer
      *  over the away link (core-0099). */
     const val LOOKUP_AT_HOME = "Looking things up online works when you're home."

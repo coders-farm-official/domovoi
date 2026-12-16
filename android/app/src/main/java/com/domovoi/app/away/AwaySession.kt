@@ -85,6 +85,22 @@ class AwaySession(
     private val lock = Mutex()
     @Volatile private var current: AwayConnection? = null
     private var users = 0
+
+    /** [onSilence] was called for the current stretch of unreachable tries:
+     *  not again until a connection works or [endUnreachableStretch] (a
+     *  message waiting through the retry window must not ask for a status
+     *  check at home on every try). */
+    private var silenceReported = false
+
+    /** The first unreachable try of a stretch asks for the check; later ones don't. */
+    private fun reportSilenceOnce(server: String) {
+        val first = synchronized(this) { !silenceReported.also { silenceReported = true } }
+        if (first) onSilence(server, null)
+    }
+
+    /** The stretch of waiting is over (the window ended, or nothing waits any
+     *  more): the next unreachable try counts as a first one again. */
+    fun endUnreachableStretch() = synchronized(this) { silenceReported = false }
     private var stopJob: Job? = null
 
     /** A transport stop on its way (off the main thread): the next
@@ -301,13 +317,13 @@ class AwaySession(
             }
             // Still coming up (its onion may not be out yet): not a house
             // that refused this phone, so no re-check; keep saying so.
-            if (!starting && held(server)) onSilence(server, null)
+            if (!starting && held(server)) reportSilenceOnce(server)
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         } catch (x: OnionRefused) {
             // F4/F5: the descriptor needs a client-auth key this phone
             // doesn't hold (any more). Like silence: re-check at home.
-            if (!starting && held(server) && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) onSilence(server, null)
+            if (!starting && held(server) && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) reportSilenceOnce(server)
             _link.value = AwayLink.Failed(unreachable(starting))
             throw AwayDropped(null)
         } catch (x: TorStopped) {
@@ -342,6 +358,7 @@ class AwaySession(
                 users == 0 -> false.also { queueStop(conn, unlessInUse = true) }
                 else -> true.also {
                     current = conn
+                    silenceReported = false
                     _link.value = AwayLink.Connected
                     _hybrid.value = conn.hybrid
                 }
