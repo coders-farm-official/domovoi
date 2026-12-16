@@ -130,6 +130,9 @@ final class FeedEngine {
     /// Let go of the item at once: its URL carries the household token and
     /// the proof it was made under is gone (R8M-PHONES-1). Where it had got
     /// to is the caller's to read **before** this.
+    /// Whether the player holds an item at all.
+    var hasItem: Bool { player.currentItem != nil }
+
     func dropItem() {
         player.pause()
         player.replaceCurrentItem(with: nil)

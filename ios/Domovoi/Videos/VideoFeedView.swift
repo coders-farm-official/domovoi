@@ -204,11 +204,27 @@ struct VideoFeedView: View {
             switch phase {
             case .active:
                 // Never replay the old item: it was minted under a proof
-                // that may be gone (R8M-PHONES-1). Drop it and ask again.
-                reprove(playing: away.onReturn())
-            case .background, .inactive:
+                // that may be gone (R8M-PHONES-1). Dropped on the way out
+                // (below) or dropped here, then asked for again.
+                let resume = away.onReturn()
+                if feed?.returnedToForeground() == true {
+                    reloadPaused = !resume
+                    if let feed { Task { await activate(page: feed.current) } }
+                } else {
+                    reprove(playing: resume)
+                }
+            case .inactive:
                 if away.onLeave(playing: engine.wantsToPlay) { engine.pause() }
                 feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
+            case .background:
+                // The app can be suspended from here, with the item's
+                // address, token included, still in the player: let go of it
+                // now, and come back for it under a fresh proof
+                // (R8M-PHONES-1). Position and whether it played are read
+                // **before** the drop.
+                if away.onLeave(playing: engine.wantsToPlay) { engine.pause() }
+                feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
+                if feed?.leftForeground(atMs: engine.positionMs) == true { engine.dropItem() }
             @unknown default:
                 break
             }
@@ -366,7 +382,10 @@ struct VideoFeedView: View {
     /// opened: it carries the household token and may only be minted while
     /// the server has proved itself (``VideoStream``).
     private func reprove(playing: Bool) {
-        guard let feed, feed.loaded != nil else { return }
+        // Nothing in the player is nothing to drop: an activation already
+        // waiting on a fresh proof is the answer to this loss too, and a
+        // second drop here would only restart it.
+        guard let feed, feed.loaded != nil, engine.hasItem else { return }
         let at = engine.positionMs
         engine.dropItem()
         feed.proofGone(atMs: at)
@@ -397,6 +416,9 @@ struct VideoFeedView: View {
                 let hold = reloadPaused
                 reloadPaused = false
                 engine.load(url, startMs: startMs, autoplay: !hold)
+                // The address was minted under a proof taken just now: its
+                // ten minutes count from here (``ProofLease``).
+                feed.proofTaken()
             } catch let trouble {
                 feed.refused(trouble)
             }
