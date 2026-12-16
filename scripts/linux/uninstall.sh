@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # uninstall.sh: take Domovoi off this Linux server.
 #
-#   sudo bash /opt/domovoi/scripts/linux/uninstall.sh                      # asks; keep data is the default
-#   sudo bash /opt/domovoi/scripts/linux/uninstall.sh --keep-data --yes
-#   sudo bash /opt/domovoi/scripts/linux/uninstall.sh --remove-everything  # asks you to type it
+#   COPY=$(sudo DOMOVOI_REPO_DIR=/opt/domovoi bash /usr/local/lib/domovoi-update/verify-update.sh export /run/domovoi-update-install)
+#   sudo bash "$COPY/scripts/linux/uninstall.sh"                      # asks; keep data is the default
+#   sudo bash "$COPY/scripts/linux/uninstall.sh" --keep-data --yes
+#   sudo bash "$COPY/scripts/linux/uninstall.sh" --remove-everything  # asks you to type it
+# (root runs the verified copy, not the service user's checkout:
+# docs/LINUX_HOST.md, "Uninstalling"; without the update unit,
+# /opt/domovoi/scripts/linux/update-verifier.sh does the export.)
 #
 # Two ways (docs/LINUX_HOST.md, "Uninstalling, and reinstalling without
 # losing your rooms"):
@@ -81,7 +85,8 @@ usage() {
   cat <<'EOF'
 Take Domovoi off this computer.
 
-  sudo bash /opt/domovoi/scripts/linux/uninstall.sh
+  COPY=$(sudo DOMOVOI_REPO_DIR=/opt/domovoi bash /usr/local/lib/domovoi-update/verify-update.sh export /run/domovoi-update-install)
+  sudo bash "$COPY/scripts/linux/uninstall.sh"
 
 Options:
   --keep-data          (the default) stop Domovoi and take it out of the
@@ -475,7 +480,9 @@ closing() {
     say "  The database is in Docker's volumes; the settings in $CHECKOUT/domovoi/.env and ${SVC_HOME:-~$SVC_USER}/.domovoi."
     say "To install again with all of it: run the same install command as before"
     say "(docs/LINUX_HOST.md, Install). To delete the kept data later:"
-    say "  sudo bash $CHECKOUT/scripts/linux/uninstall.sh --remove-everything"
+    say "  V=$CHECKOUT/scripts/linux/update-verifier.sh   # the update unit's own verifier is gone now"
+    say "  COPY=\$(sudo DOMOVOI_REPO_DIR=$CHECKOUT bash \"\$V\" export /run/domovoi-update-install)"
+    say "  sudo bash \"\$COPY/scripts/linux/uninstall.sh\" --remove-everything"
   else
     say "Domovoi is uninstalled and its data deleted."
   fi
