@@ -271,6 +271,20 @@ async def test_make_my_own_copy_by_id_keeps_the_files_rules(ff) -> None:
     assert got["path"] == "theirs (2).txt"
 
 
+async def test_my_own_copy_never_goes_into_a_withheld_folder(ff) -> None:
+    """Security round 8f, Info 1: the destination is judged like every
+    Files write's (R8M-ARCHIVES-2)."""
+    (ff.docs / "theirs.txt").write_text("theirs")
+    await _mark("core:documents", "theirs.txt")
+    staging = ff.docs / ".domovoi-upload-staging"
+    staging.mkdir()
+    with pytest.raises(shares.ShareError) as e:
+        await sf.make_own_copy_to(ff.adult, "core:documents", "theirs.txt", ".domovoi-upload-staging",
+                                  "core:documents")
+    assert e.value.code == 404
+    assert list(staging.iterdir()) == []
+
+
 async def test_a_file_marked_after_it_was_picked_doesnt_go(ff) -> None:
     (ff.docs / "a.txt").write_text("a")
     (ff.docs / "b.txt").write_text("b")

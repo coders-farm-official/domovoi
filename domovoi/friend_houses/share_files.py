@@ -929,7 +929,9 @@ async def make_own_copy(actor: Any, library_id: str, rel: str, to_path: str, lib
         raise _err("not found", 404) from None
     if not src.is_file() or src.is_symlink() or has_sensitive_segment(rel, src, lib.root_path):
         raise _err("not found", 404)
-    if not dst_dir.is_dir():
+    if not dst_dir.is_dir() or has_sensitive_segment(to_path or "", dst_dir, lib_for_write.root_path):
+        # A withheld folder (phone backup's staging, ``.ssh``) is never a
+        # place to copy into, as for every Files write (R8M-ARCHIVES-2).
         raise _err("That folder isn't there.", 404)
     rel = src.relative_to(lib.root_path).as_posix()
     async with _db() as s:

@@ -157,3 +157,29 @@ def test_upload_stream_replace_by_short_name_is_refused(registry, roots, aliased
         )
     assert r.status_code == 404, r.text
     assert (roots["music"] / LONG).read_bytes() == b"secret"
+
+
+@requires_db
+def test_upload_check_does_not_report_a_file_reached_through_a_folders_short_name(
+        registry, roots, monkeypatch):  # noqa: F811
+    """Security round 8f, Info 2: every segment is judged, not only the last."""
+    long_dir, short_dir = "Holiday Recordings", "HOLIDA~1"
+    folder = roots["music"] / long_dir
+    folder.mkdir()
+    (folder / "a.mp3").write_bytes(b"x")
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def _swap(p):
+        return os.fspath(p).replace(short_dir, long_dir)
+
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: real_lstat(_swap(p), *a, **k))
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: real_stat(_swap(p), *a, **k))
+    real_scandir = os.scandir
+    # Listing the folder by its short name works too (it is the folder).
+    monkeypatch.setattr(os, "scandir", lambda p=".": real_scandir(_swap(p)))
+    with _client() as c:
+        r = c.post("/api/files/upload-check", json={
+            "library_id": "core:music", "path": "", "device_id": "dev-test",
+            "rel_paths": [f"{short_dir}/a.mp3", f"{long_dir}/a.mp3"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["existing"] == [f"{long_dir}/a.mp3"]

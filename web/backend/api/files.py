@@ -124,6 +124,7 @@ from web.backend.api.files_security import (
     other_view,
     core_library,
     has_sensitive_segment,
+    entry_names,
     name_is_alias,
     is_sensitive_name,
     os_error_detail,
@@ -1614,9 +1615,10 @@ async def upload_check(request: Request, req: UploadCheckRequest) -> UploadCheck
             cand = base / rel
             if not _within(cand, root):
                 refused[rel] = "path escapes library root"
-            elif cand.exists() and not name_is_alias(cand.parent, cand.name):
-                # A short name answers like the file it stands for; it is
-                # not reported (R8M-ARCHIVES-1), and its upload is refused.
+            elif cand.exists() and entry_names(base, [seg for seg in rel.split("/") if seg]) is not None:
+                # A short name (of the file or of any folder on its way)
+                # answers like what it stands for; it is not reported
+                # (R8M-ARCHIVES-1), and its upload is refused.
                 existing.append(rel)
         return existing, refused
 
@@ -1889,6 +1891,7 @@ async def import_media(request: Request, req: ImportRequest) -> ImportResponse:
     dst_dir = safe_join(target.root_path, req.target_path)
     if not dst_dir.exists() or not dst_dir.is_dir():
         raise HTTPException(status_code=404, detail="target directory not found")
+    refuse_withheld_destination(req.target_path, dst_dir, target.root_path)
 
     name = _safe_basename(src.name)
     if not name or name in (".", "..") or is_sensitive_name(name):

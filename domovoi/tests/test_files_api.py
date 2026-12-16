@@ -447,6 +447,22 @@ def test_import_file_from_removable(registry, roots, reindex_spy):
 
 
 @requires_db
+def test_import_into_a_withheld_folder_is_refused(registry, roots):
+    """Security round 8f, Info 1: import's target folder is judged like
+    every Files write's (R8M-ARCHIVES-2)."""
+    (roots["usb"] / "track.flac").write_bytes(b"audio")
+    staging = roots["music"] / ".domovoi-upload-staging"
+    staging.mkdir()
+    with _client() as c:
+        r = c.post("/api/files/import", json={
+            "source_library_id": "removable:E", "source_path": "track.flac",
+            "target_library_id": "core:music", "target_path": ".domovoi-upload-staging",
+            "device_id": "browser-test"})
+    assert r.status_code == 404
+    assert list(staging.iterdir()) == []
+
+
+@requires_db
 def test_import_directory_confined(registry, roots):
     src = roots["usb"] / "album"
     (src / "inner").mkdir(parents=True)
