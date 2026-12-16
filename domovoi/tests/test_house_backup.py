@@ -510,11 +510,11 @@ def test_restore_round_trip_with_files_and_password(house):
     assert (house["music"] / "Artist" / "song.flac").read_bytes() == b"F" * 3000
     assert (house["podcasts"] / "ep1.mp3").read_bytes() == b"P" * 500
     # The file it replaced is kept, and nothing skipped came back.
-    before = list(house["home"].parent.glob(".domovoi-before-restore-*"))
+    before = list((house["home"] / "house_backup").glob("before-restore-*"))
     assert before and (before[0] / "server-identity.json").read_text() == '{"k": "new install"}'
     assert not (house["home"] / "models").exists() and not (house["home"] / "logs").exists()
     assert house["applied"] == [{"wake_word_threshold": "0.6"}]
-    assert not list(house["home"].parent.glob(".domovoi-restore-*"))  # staging gone
+    assert not list((house["home"] / "house_backup").glob("restore-*"))  # staging gone
     assert "sign in with the admin password" in job.message
     assert jobs.last_restore()["result"]["media_added"] == 2
 
@@ -591,7 +591,7 @@ def test_a_failing_database_restore_changes_nothing(house, monkeypatch):
     assert job.state == "failed" and "boom" in job.message
     assert house["pg"].swapped is None
     assert (house["home"] / "server-identity.json").read_text() == '{"k": "this house"}'
-    assert not list(house["home"].parent.glob(".domovoi-restore-*"))
+    assert not list((house["home"] / "house_backup").glob("restore-*"))
 
 
 def test_a_backup_changed_between_the_check_and_the_read_is_refused(house, monkeypatch):
@@ -911,3 +911,99 @@ def test_the_check_of_an_unlocked_backup_says_to_restore_only_your_own(house):
     assert "restore only a backup you made" in plain.message
     locked = _wait(jobs.start_verify(str(_backup(house, password=PW)), PW))
     assert locked.state == "done" and "restore only a backup you made" not in locked.message
+
+
+# ─── Round 8 final review: ARCHIVES-3, -4, -6, -7, -10 ────────────────────
+
+
+def test_a_sealed_backup_swapped_for_a_plain_one_is_refused(house):
+    """R8M-ARCHIVES-3: the seal is expected, and the file has none."""
+    sealed = _backup(house, password=PW)
+    plain = _backup(house)
+    sealed.write_bytes(plain.read_bytes())                  # someone's plain tar under the sealed name
+    with pytest.raises(archive.NotLocked):
+        archive.read_archive(sealed, PW)                     # a password was given
+    with pytest.raises(archive.NotLocked):
+        archive.read_archive(sealed, None)                   # the name says it is locked
+    listed = {a["name"]: a for a in jobs.archives_in(str(house["dest"]))}
+    assert listed[sealed.name]["encrypted"] is False and "no lock" in listed[sealed.name]["problem"]
+    assert "problem" not in listed[plain.name]
+    for start in (jobs.start_verify, jobs.start_restore):
+        for pw in (PW, None):
+            job = _wait(start(str(sealed), pw))
+            assert job.state == "failed" and "no lock" in job.message and "Don't restore it" in job.message
+    assert house["pg"].restored is None and house["pg"].swapped is None
+
+
+def test_a_password_for_a_plain_backup_is_not_silently_dropped(house):
+    plain = _backup(house)
+    with pytest.raises(archive.NotLocked):
+        archive.read_archive(plain, PW)
+    job = _wait(jobs.start_verify(str(plain), PW))
+    assert job.state == "failed" and "no lock" in job.message
+    # No password, plain name: still readable (a backup the admin made unlocked).
+    assert _wait(jobs.start_verify(str(plain), None)).state == "done"
+
+
+def test_the_check_says_whether_the_lock_was_opened_not_what_the_header_claims(house):
+    """R8M-ARCHIVES-4: a crafted plain archive claiming ``encrypted: true``."""
+    path = house["dest"] / "domovoi-backup-claims.tar"
+    _hand_made(path, [(c.HEADER, _header(encrypted=True)), (c.DB, b"x")])
+    job = _wait(jobs.start_verify(str(path), None))
+    assert job.state == "done", job.message
+    assert job.result["encrypted"] is False
+    assert "anyone who could reach the file could have changed it" in job.message
+    assert "restore only a backup you made" in job.message
+    sealed = _backup(house, password=PW)
+    job = _wait(jobs.start_verify(str(sealed), PW))
+    assert job.state == "done" and job.result["encrypted"] is True
+    assert "restore only a backup you made" not in job.message
+
+
+def test_the_info_says_whether_the_lock_was_opened(house):
+    info: dict = {}
+    archive.read_archive(_backup(house), None, info=info)
+    assert info == {"sealed": False}
+    info = {}
+    archive.read_archive(_backup(house, password=PW), PW, info=info)
+    assert info == {"sealed": True}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes")
+def test_the_backup_file_is_owner_only(house):
+    """R8M-ARCHIVES-6."""
+    assert _backup(house).stat().st_mode & 0o777 == 0o600
+    assert _backup(house, password=PW).stat().st_mode & 0o777 == 0o600
+
+
+def test_a_restore_keeps_its_folders_inside_the_state_folder(house):
+    """R8M-ARCHIVES-7: nothing beside ~/.domovoi."""
+    path = _backup(house)
+    (house["home"] / "server-identity.json").write_text('{"k": "new install"}')
+    job = _wait(jobs.start_restore(str(path), None))
+    assert job.state == "done", job.message
+    assert not [p for p in house["home"].parent.iterdir() if p.name.startswith(".domovoi-")]
+    before = list((house["home"] / jobs.STATE_DIR).glob("before-restore-*"))
+    assert before and (before[0] / "server-identity.json").exists()
+    from web.backend.api.files_security import is_sensitive_name
+
+    assert is_sensitive_name(".domovoi-before-restore-20261201010101")
+    assert is_sensitive_name(".domovoi-restore-20261201010101")
+
+
+def test_a_sparse_member_is_refused(house):
+    """R8M-ARCHIVES-10: a member that expands past what the archive holds."""
+    path = house["dest"] / "domovoi-backup-sparse.tar"
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as t:
+        doc = _header()
+        ti = tarfile.TarInfo(c.HEADER)
+        ti.size = len(doc)
+        t.addfile(ti, io.BytesIO(doc))
+        ti = tarfile.TarInfo(c.DB)
+        ti.type = tarfile.GNUTYPE_SPARSE
+        ti.size = 1
+        t.addfile(ti, io.BytesIO(b"x"))
+    with pytest.raises(archive.ArchiveError):
+        archive.read_archive(path, None)
+    job = _wait(jobs.start_verify(str(path), None))
+    assert job.state == "failed"

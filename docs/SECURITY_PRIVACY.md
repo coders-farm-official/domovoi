@@ -701,7 +701,18 @@ and the `.ssh`, `.gnupg`, `.aws` and `.kube` folders, dotenv variants
 encrypted files (`*.gpg`) and VPN profiles (`*.ovpn`). Every segment of a
 path is asked about, as sent and as resolved, so nothing inside such a
 folder is served either (`.ssh/config`), and neither is a harmless-looking
-name that links to one. The list is a backstop, not a vault: keep secrets
+name that links to one. The rule judges the name a folder **holds**, not
+the spelling that was asked for (R8M-ARCHIVES-1): on a FAT drive and on
+NTFS a file also answers to an 8.3 short name (`DOMOVO~1.TAR`,
+`ID_ED2~1`) that no name on the list matches. `safe_join`, which every
+read and write of a library path passes (and the Documents door's own
+resolver), looks each existing segment up in its parent's listing
+(`os.scandir` gives long names only) and answers `404` when the spelling
+sent is not an entry there (compared with case folded, because some file
+systems ignore case); `has_sensitive_segment` then applies the list to the
+entry's own name, and an upload that would overwrite a file by its short
+name is refused. One listing per existing segment per request, nothing
+kept between requests. The list is a backstop, not a vault: keep secrets
 out of the Documents folder. The music library has a door of its own, the dashboard's music
 upload (`POST /api/music/library/upload`), and since 2026-10-08 it asks the
 same block before writing a byte (WEB-12), identifying the caller the same
@@ -5810,7 +5821,13 @@ is the same tier, rate limit and home-network rule as every other backup
 write.
 
 **Integrity.** Each file is checked against the SHA-256 the phone declared
-before it is put in place; a mismatch deletes the upload. A backed-up file
+before it is put in place; a mismatch deletes the upload. The bytes placed
+are the bytes hashed (R8M-ARCHIVES-2): the staging folder
+(`Phone backups/.domovoi-upload-staging`) is refused by Files in every
+path, and `finish` trusts the running hash only while the part file's
+inode, size and modification time are the ones noted after the last chunk
+(otherwise it reads the file), and refuses a part that is not a regular
+file with a single name and the declared size. A backed-up file
 is trusted to still be the one written only while its inode, size and
 modification time match what the house recorded, so a file someone
 replaced or edited in Files is never taken for the backup (or linked as a
@@ -5874,7 +5891,17 @@ once in a POST body, used by the job and dropped: never logged, stored, put
 in a URL or in the job's state. Without a password the file is a plain tar
 that any archive tool opens, and it holds every secret above: the page
 says to keep it like a house key. Its list of SHA-256s catches damage, not
-a deliberate edit.
+a deliberate edit. Whether a file is locked is never taken from the file
+alone (R8M-ARCHIVES-3): when a password is given, or the name ends `.enc`,
+a file with no lock is refused ("supposed to be locked ... may have been
+replaced"), the list of backups says so beside it and offers neither Check
+nor Restore, and the page's restore question for a file with no lock says
+that anyone who could reach it could have changed it. "Check this backup"
+reports a lock as opened only when it opened one, never by the archive's own
+header (R8M-ARCHIVES-4). The file is created owner-only (0600) from its
+first byte (R8M-ARCHIVES-6), and only plain files are accepted from it, so a
+sparse member cannot make the check hash zeros without end
+(R8M-ARCHIVES-10).
 
 **Never a half-written backup.** The file is written under a hidden
 `.partial` name and renamed only once its manifest (every part's size and
@@ -5888,7 +5915,10 @@ doesn't have, or a higher version) is refused. The database is restored
 into a new database and swapped in by rename; the replaced one is kept as
 `<db>_before_restore_<time>` (the newest one only) until an admin drops it.
 Each replaced file in `~/.domovoi` is copied to
-`~/.domovoi-before-restore-<time>/` first. Media files are copied only
+`~/.domovoi/house_backup/before-restore-<time>/` first (inside the house's
+own state folder, which no backup holds and Files never shows; the restore's
+staging folder is there too, R8M-ARCHIVES-7; Files also refuses the old
+`.domovoi-before-restore-` and `.domovoi-restore-` names beside it). Media files are copied only
 where nothing is: a file already there is never overwritten, and media
 files on the house but not in the backup are kept (a restore never deletes
 files). The database's stored full file paths under the backed-up house's
