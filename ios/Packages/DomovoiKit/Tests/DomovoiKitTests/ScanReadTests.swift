@@ -39,15 +39,30 @@ final class ScanReadTests: XCTestCase {
         let asked = Shared<[Int64]>([])
         let gaveUp = Shared<Bool>(false)
         private let permits = Shared<Int>(0)
+        /// Bumped each time the model asks to wait. The poll loop asks again
+        /// only after it has handled the previous answer, so "asked n times"
+        /// is the signal that poll n - 1 is fully done: no wall time involved.
+        private let asks = CountGate()
 
         func tick(_ count: Int = 1) { permits.mutate { $0 += count } }
+
+        /// Suspend until the model has asked to wait `count` times.
+        func parked(
+            _ count: Int, _ what: String, file: StaticString = #filePath, line: UInt = #line
+        ) async {
+            if await !asks.wait(atLeast: count) {
+                XCTFail("\(what): the model never asked to wait \(count) times", file: file, line: line)
+            }
+        }
 
         var sleeper: @Sendable (Int64) async throws -> Void {
             let asked = self.asked
             let permits = self.permits
             let gaveUp = self.gaveUp
+            let asks = self.asks
             return { ms in
                 asked.mutate { $0.append(ms) }
+                asks.bump()
                 for _ in 0..<settleYieldLimit {
                     if permits.mutate({ (value: inout Int) -> Bool in
                         guard value > 0 else { return false }
@@ -192,11 +207,9 @@ final class ScanReadTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled", file: file, line: line)
+        // For answers from URLSession's own threads, with no clock wait to
+        // signal them: wall-time bounded (see `settleOnWall`).
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private func settleQuietly() async {
@@ -413,10 +426,12 @@ final class ScanReadTests: XCTestCase {
         XCTAssertFalse(model.offersFullText, "no full text before the read is done")
 
         clock.tick()
-        await settleUntil({ model.progressLine == "reading page 1 of 2" }, "the first poll")
+        await clock.parked(2, "the first poll")
+        XCTAssertEqual(model.progressLine, "reading page 1 of 2")
         XCTAssertEqual(clock.asked.current.first, ScanReadModel.pollMs)
         clock.tick()
-        await settleUntil({ model.progressLine == "reading page 2 of 2" }, "the second poll")
+        await clock.parked(3, "the second poll")
+        XCTAssertEqual(model.progressLine, "reading page 2 of 2")
         clock.tick()
         await settleUntil({ model.says != nil }, "the summary")
 
@@ -451,14 +466,17 @@ final class ScanReadTests: XCTestCase {
         let (model, clock) = sheet(house, read: Self.read("queued"))
         model.open()
 
+        // The model asks to wait again only once the failed check is handled
+        // (skipped), so waiting for the second ask is waiting for that.
         clock.tick()
-        await settleUntil({ house.count("GET /api/scan/reads/\(Self.readID)") == 1 }, "the failed check")
-        await settleQuietly()
+        await clock.parked(2, "the failed check")
+        XCTAssertEqual(house.count("GET /api/scan/reads/\(Self.readID)"), 1)
         XCTAssertEqual(model.progressLine, "waiting to be read")
         XCTAssertNil(model.trouble, "a failed check put an error on the sheet")
 
         clock.tick()
-        await settleUntil({ model.progressLine == "reading page 2 of 3" }, "the next check")
+        await clock.parked(3, "the next check")
+        XCTAssertEqual(model.progressLine, "reading page 2 of 3")
         model.close()
     }
 
@@ -669,11 +687,13 @@ final class ScanReadTests: XCTestCase {
         model.start()
         await settleUntil({ model.scan?.state == "saving" }, "the scan starting")
         clock.tick()
-        await settleUntil({ model.scan?.state == "done" }, "the save")
+        await clock.parked(2, "the save")
+        XCTAssertEqual(model.scan?.state, "done")
         XCTAssertEqual(model.scan.map { scanReadButtonLabel(readable: $0.readable, read: $0.read) },
                        "What does it say? (waiting to be read)")
         clock.tick()
-        await settleUntil({ model.scan?.read?.state == "running" }, "the reading")
+        await clock.parked(3, "the reading")
+        XCTAssertEqual(model.scan?.read?.state, "running")
         XCTAssertEqual(model.scan.map { scanReadButtonLabel(readable: $0.readable, read: $0.read) },
                        "What does it say? (reading page 2 of 2)")
         clock.tick()
