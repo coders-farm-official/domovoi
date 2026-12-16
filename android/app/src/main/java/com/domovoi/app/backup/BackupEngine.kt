@@ -145,17 +145,22 @@ internal fun pendingOf(key: String, files: List<PhoneFile>, ledger: BackupLedger
 internal class StopRun(val outcome: String, val detail: String?) : Exception(detail)
 
 /**
- * Counts the house's answers that did not move an upload's offset forward.
- * [stalls] is true on the [limit]th such answer in a row; progress resets it.
+ * Counts, over one whole file, the house's answers that were not exactly what
+ * an honest house says: the offset sent plus the bytes sent (R8F-BACKUP-OFFSET-1).
+ * A resume (`wrong_offset`, `not_complete`) is always irregular, since an honest
+ * house never sends the phone back. Nothing resets the count, so what goes out
+ * for one file is bounded whatever the house answers. [answered] and [resumed]
+ * are true on the [limit]th irregular answer.
  */
-internal class OffsetGuard(private val limit: Int = 3) {
-    private var run = 0
+internal class OffsetGuard(private val limit: Int = 8) {
+    private var count = 0
 
-    /** [sentAt] was the offset just sent; [answered] is what the house said. */
-    fun stalls(sentAt: Long, answered: Long): Boolean {
-        if (answered > sentAt) { run = 0; return false }
-        return ++run >= limit
-    }
+    /** A chunk of [bytes] went out at [sentAt]; the house said [answered]. */
+    fun answered(sentAt: Long, bytes: Long, answered: Long): Boolean =
+        if (answered == sentAt + bytes) false else ++count >= limit
+
+    /** The house sent the phone back (a refused chunk or finish). */
+    fun resumed(): Boolean = ++count >= limit
 }
 
 internal class BackupEngine(
@@ -664,8 +669,8 @@ internal class BackupEngine(
         val chunk = minOf(start.chunk_max_bytes, rules.chunk_max_bytes, PHONE_CHUNK_MAX).coerceAtLeast(64 * 1024)
         var restarted = false
         var waits = 0
-        // The house's answered offsets must move forward (R8 IOS-FIXES-4): an
-        // answer at or below the offset just sent was not progress.
+        // Irregular answers are counted over the whole file, never reset
+        // (R8F-BACKUP-OFFSET-1): only a house that sends the phone back adds up.
         val guard = OffsetGuard()
         while (true) {
             checkTime()
@@ -681,7 +686,7 @@ internal class BackupEngine(
                             val now = house.put(id, sentAt, n, s)
                             bytesSent.addAndGet((now - sentAt).coerceAtLeast(0))
                             received = now
-                            if (guard.stalls(sentAt, now)) stalled = true
+                            if (guard.answered(sentAt, n, now)) stalled = true
                             // Not where the stream is: read again from the house's offset.
                             if (stalled || now != sentAt + n) realign = true
                         }
@@ -695,9 +700,8 @@ internal class BackupEngine(
             } catch (e: BackupRefused) {
                 when {
                     e.code == "wrong_offset" || e.code == "not_complete" -> {
-                        val sentAt = received
                         received = e.received ?: paced { house.state(id) }.received
-                        if (guard.stalls(sentAt, received)) return Skipped("stalled", BackupWords.UPLOAD_STALLED)
+                        if (guard.resumed()) return Skipped("stalled", BackupWords.UPLOAD_STALLED)
                     }
                     e.code == "no_upload" && !restarted -> {
                         restarted = true
