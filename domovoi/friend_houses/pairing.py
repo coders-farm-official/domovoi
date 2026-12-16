@@ -232,8 +232,9 @@ async def answer(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     *,
-    keys: fid.HouseKeys,
+    keys: fid.HouseKeys | fid.ListenerKeys,
     invite_open: Callable[[bytes], Awaitable[bool]],
+    invite_secret: Callable[[bytes], bytes] | None = None,
     nonce_sent: Callable[[bytes], None] | None = None,
     hybrid: bool = False,
     invite_version: Callable[[bytes], int] | None = None,
@@ -270,7 +271,7 @@ async def answer(
             raise PairingRefused("no such invite")  # the file's version picks the pairing
         if not await invite_open(invite_id):
             raise PairingRefused("no such invite")
-        hs.provide_psk(keys.invite_secret(invite_id))
+        hs.provide_psk(invite_secret(invite_id) if invite_secret is not None else keys.invite_secret(invite_id))
         n_inviter = secrets.token_bytes(32)
         second = n_inviter
         if v3:

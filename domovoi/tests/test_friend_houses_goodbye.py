@@ -922,11 +922,14 @@ async def test_r22_a_notice_that_cant_reach_the_house_is_given_up(house, monkeyp
             assert (await _goodbyes() == []) == (n == limit), (sent_once, n)
 
 
-async def test_r22_a_new_request_from_a_one_sided_friend_replaces_it(tmp_path, house, monkeypatch) -> None:  # noqa: F811
+async def test_r22_a_new_request_from_a_one_sided_friend_is_listed_beside_it(
+        tmp_path, house, monkeypatch) -> None:  # noqa: F811
     """The removed house never heard (its notice was lost) and still counts
     the other as a friend; that house now asks again on a fresh friend file:
-    a new pairing, a new code. The old friendship goes and the request is
-    taken. An identical resend (same code) is still dropped."""
+    a new pairing, a new code. The core never ends the friendship on the
+    listener's word (R8M-STRANGER-3): the request is listed beside the friend
+    and the file stays open; the admin's accept replaces the old friendship.
+    An identical resend (same code) is still dropped."""
     from domovoi.friend_houses import store
 
     async with fm._db() as s:
@@ -937,13 +940,49 @@ async def test_r22_a_new_request_from_a_one_sided_friend_replaces_it(tmp_path, h
              "code": "765432", "name": "The Smiths"}
     await fr.on_request(event)
     async with fm._db() as s:
-        assert await store.friend_by_house(s, house.them.house_key) is None          # the old row went
+        old = await store.friend_by_house(s, house.them.house_key)
+        assert old is not None                                  # the friend is NOT dropped on the event alone
+        assert await store.invite_open(s, "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1")  # nor the file used up
         req = await store.request_by_house(s, "in", house.them.house_key)
     assert req is not None and req["code"] == "765432"
-    # The same pairing again (same code, the file now used): dropped.
+    # The same pairing again (same code): dropped.
     await fr.on_request(event)
     async with fm._db() as s:
         assert (await s.execute(text("SELECT count(*) FROM friend_houses_requests WHERE direction = 'in'"))).scalar() == 1
+
+
+async def test_r8m_stranger_3_a_forged_request_cannot_end_a_friendship_or_use_a_file(house) -> None:  # noqa: F811
+    """What a taken-over listener can send: a friend's own statement, an open
+    file's id and any code. Nothing is removed, nothing used up."""
+    from domovoi.friend_houses import store
+
+    async with fm._db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_invites (id, expires_at) VALUES ('c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3', now() + interval '1 day')"))
+        before = await store.friend_by_house(s, house.them.house_key)
+    statement = house.them.address_statement(bytes([5]) * 32, int(time.time()))
+    for code in ("111111", "222222", "333333"):
+        await fr.on_request({"invite": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "statement": statement.to_bytes().hex(),
+                             "reach_private": (b"\x09" * 32).hex(), "code": code, "name": "x"})
+    async with fm._db() as s:
+        after = await store.friend_by_house(s, house.them.house_key)
+        assert after is not None and after.id == before.id
+        assert await store.invite_open(s, "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3")
+
+
+async def test_r8m_stranger_3_a_request_naming_this_houses_own_key_is_dropped(house) -> None:  # noqa: F811
+    from domovoi.friend_houses import store
+
+    own = fid.load()
+    async with fm._db() as s:
+        await s.execute(text(
+            "INSERT INTO friend_houses_invites (id, expires_at) VALUES ('d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4', now() + interval '1 day')"))
+    statement = own.address_statement(bytes([5]) * 32, int(time.time()))
+    await fr.on_request({"invite": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4", "statement": statement.to_bytes().hex(),
+                         "reach_private": (b"\x09" * 32).hex(), "code": "123456", "name": "me"})
+    async with fm._db() as s:
+        assert await store.request_by_house(s, "in", own.house_key) is None
+        assert await store.invite_open(s, "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4")
 
 
 async def test_r22_a_request_with_the_friendships_own_code_is_a_repeat(house) -> None:  # noqa: F811

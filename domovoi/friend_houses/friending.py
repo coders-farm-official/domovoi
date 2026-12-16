@@ -411,6 +411,10 @@ async def on_request(event: dict[str, Any]) -> None:
         return
     from domovoi.friend_houses import blocking
 
+    own = fid.load()
+    if own is not None and statement.house_key == own.house_key:
+        log.warning("Friend Houses: a request naming this house's own key was dropped")
+        return
     if await blocking.is_blocked(statement.house_key):
         log.info("Friend Houses: a request from a blocked house was dropped")
         return
@@ -421,25 +425,24 @@ async def on_request(event: dict[str, Any]) -> None:
         if await store.is_full(s, invites=False) and await store.friend_by_house(s, statement.house_key) is None:
             log.info("Friend Houses: a friend request was dropped: this house is at its friend limit")
             return
-        stale = await store.friend_by_house(s, statement.house_key)
-        if stale is not None and (stale.code == code or not await store.invite_open(s, invite_id)):
-            stale = None
-    if stale is not None:
-        # A house this one counts as a friend asks again, on a friend file
-        # still open here, with another code: a new pairing, so on its side
-        # the old friendship is over (its removal notice was lost: Testing
-        # r22, a one-sided friendship that then refused every new request).
-        # The old row goes (no notice back: it already left), then the
-        # request is taken as usual.
-        log.warning("Friend Houses: a friend house asked to be friends again; its old friendship here "
-                    "had already ended on its side, so it was removed")
-        await drop_friend(stale.id)
+        # A house this one counts as a friend asks again on a file still
+        # open here, with another code: a new pairing, so on its side the
+        # old friendship is over (its removal notice was lost: Testing
+        # r22). The core cannot know that from the listener's word alone
+        # (R8M-STRANGER-3): the request is listed beside the friend, the
+        # file stays open, and an admin's accept replaces the old friendship.
+        friend = await store.friend_by_house(s, statement.house_key)
+        replaces = (friend is not None and friend.code != code
+                    and await store.invite_open(s, invite_id))
     async with _db() as s:
         invite_row = await store.invite(s, invite_id)
-        if not await store.use_invite(s, invite_id):
+        if replaces:
+            if not await store.invite_open(s, invite_id):
+                return
+        elif not await store.use_invite(s, invite_id):
             log.info("Friend Houses: a request on a used or closed friend file was dropped")
             return
-        if await store.friend_by_house(s, statement.house_key):
+        if not replaces and await store.friend_by_house(s, statement.house_key):
             log.info("Friend Houses: a repeat request from a known house was dropped")
             return
         earlier = await store.request_by_house(s, "in", statement.house_key)
@@ -544,6 +547,45 @@ async def on_invite_closed(event: dict[str, Any]) -> None:
         log.warning("Friend Houses: %s", INVITE_CLOSED_NOTICE)
 
 
+_TRIES_KEY = "invite_tries"
+
+
+async def invite_tries(s) -> dict[str, int]:
+    """The tries at each open friend file's code already used (kept here,
+    so a listener start doesn't give them back: R8M-STRANGER-5)."""
+    raw = (await store.household_settings(s)).get(_TRIES_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): int(v) for k, v in raw.items() if isinstance(v, int) and not isinstance(v, bool)}
+
+
+async def on_try_used(event: dict[str, Any]) -> None:
+    """The listener's ``try_used`` event: a run on a friend file broke off
+    after this house's nonce went out, one look at the code. Counted per
+    file, kept in the database; at :data:`pairing.ABANDONED_MAX` the file is
+    closed for good (the listener tells too, ``invite_closed``)."""
+    invite_id = str(event.get("invite", ""))
+    if len(invite_id) != 32:
+        return
+    async with _db() as s:
+        if not await store.invite_open(s, invite_id):
+            return
+        current = await store.household_settings(s)
+        tries = current.get(_TRIES_KEY)
+        tries = dict(tries) if isinstance(tries, dict) else {}
+        # Files that are no longer open take their count with them.
+        open_ids = {i["id"] for i in await store.open_invites(s)}
+        tries = {k: v for k, v in tries.items() if k in open_ids}
+        tries[invite_id] = min(int(tries.get(invite_id, 0)) + 1, fp.ABANDONED_MAX)
+        current[_TRIES_KEY] = tries
+        await store.save_household_settings(s, current)
+        used_up = tries[invite_id] >= fp.ABANDONED_MAX
+    if used_up:
+        await on_invite_closed({"invite": invite_id})
+    else:
+        _service().listener_files_soon()
+
+
 #: Refusing a friend file or a request from a house that is still a friend
 #: HERE. That house may have removed this one and its notice never reached
 #: it (testing, 2026-12-12): say what to do, never a dead end.
@@ -566,14 +608,26 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         statement = fid.AddressStatement.parse(row["statement"])
         if statement is None:
             raise FriendingError("That request is damaged; ask them to send a new one.")
-        already = await store.friend_by_house(s, statement.house_key) is not None
+        old_friend = await store.friend_by_house(s, statement.house_key)
+        # The house asked again with another code, on a file still open
+        # here: on its side the old friendship is over, so the admin's
+        # accept replaces it (R8M-STRANGER-3; Testing r22).
+        replaces = (old_friend is not None and old_friend.code != row["code"]
+                    and row["invite_id"] is not None)
+        already = old_friend is not None and not replaces
         if already:
             # Both houses imported each other's files and theirs accepted
             # first: already friends (this used to be a 500, R6 FH-11).
             await store.delete_request(s, request_id)
     if already:
         raise FriendingError(STILL_FRIENDS)
+    if replaces:
+        log.warning("Friend Houses: a friend house asked to be friends again and was accepted; its old "
+                    "friendship here was removed")
+        await drop_friend(old_friend.id)
     async with _db() as s:
+        if replaces:
+            await store.use_invite(s, row["invite_id"])
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
             raise FriendingError("That house's address clashes with another friend house's. "
                                  "Ask them for a new friend file.")
@@ -1106,6 +1160,8 @@ async def on_event(event: dict[str, Any]) -> None:
             await on_accepted(event)  # the service answers these itself (_accept_and_answer)
         elif kind == "invite_closed":
             await on_invite_closed(event)
+        elif kind == "try_used":
+            await on_try_used(event)
     except Exception:  # noqa: BLE001 — one bad event never stops the others
         log.exception("Friend Houses: handling a %s event failed", kind)
 

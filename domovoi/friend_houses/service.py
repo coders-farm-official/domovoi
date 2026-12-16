@@ -981,7 +981,24 @@ def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer], *, remove: bool = 
         wanted_by_shard.setdefault(p.shard, set()).add(p.id)
         if p.moving_from is not None:  # being moved: its key is on the old address too
             wanted_by_shard.setdefault(p.moving_from, set()).add(p.id)
-    held_ids = {p.id for p in peers if p.reach_private is not None and p.onion_key is not None}
+    # One key file per onion, whatever the database says (R8M-STRANGER-1):
+    # Tor refuses a ClientOnionAuthDir with two files for one address. A
+    # current friend (or a house asked) wins over a "bye" peer; the other
+    # is skipped, and its file taken out, even when only adding.
+    held_ids: set[str] = set()
+    skipped_ids: set[str] = set()
+    seen_onions: set[bytes] = set()
+    for p in sorted((p for p in peers if p.reach_private is not None and p.onion_key is not None),
+                    key=lambda p: p.id.startswith("bye")):
+        assert p.onion_key is not None
+        if bytes(p.onion_key) in seen_onions:
+            skipped_ids.add(p.id)
+            log.warning("friend houses: %s names an onion another house already uses; no second key file", p.id)
+            continue
+        seen_onions.add(bytes(p.onion_key))
+        held_ids.add(p.id)
+    for gone in skipped_ids:
+        folder.drop_key_for(gone)
     if remove:
         for shard, ids in folder.authorized_by_shard().items():
             for stale in ids - wanted_by_shard.get(shard, set()):
@@ -1122,14 +1139,29 @@ async def _away_watch() -> None:
             schedule_reconcile()
 
 
-def _write_invites(invites: dict[str, float], versions: dict[str, int] | None = None) -> None:
-    """The open friend files: each one's expiry and the friend file version
-    it hands out (2 or 3: which pairing the listener answers it on)."""
+def _write_invites(invites: dict[str, float], versions: dict[str, int] | None = None,
+                   tries: dict[str, int] | None = None) -> None:
+    """The open friend files: each one's expiry, the friend file version
+    it hands out (2 or 3: which pairing the listener answers it on), the
+    secret derived for it (the listener holds no seed to derive it:
+    R8M-STRANGER-4) and the tries at its code already used (kept by core, so
+    a listener start gives none back: R8M-STRANGER-5)."""
     folder = _listener_folder()
     folder.mkdir(parents=True, exist_ok=True)
     tc._chmod(folder, 0o700)
     versions = versions or {}
-    doc = {k: {"expires": v, "version": int(versions.get(k, 2))} for k, v in invites.items()}
+    tries = tries or {}
+    keys = fid.load() if invites else None
+    doc: dict[str, dict[str, Any]] = {}
+    for k, v in invites.items():
+        entry: dict[str, Any] = {"expires": v, "version": int(versions.get(k, 2)),
+                                 "tries": int(tries.get(k, 0))}
+        if keys is not None:
+            try:
+                entry["secret"] = keys.invite_secret(bytes.fromhex(k)).hex()
+            except ValueError:
+                continue
+        doc[k] = entry
     tc._write_private(folder / fl.INVITES_FILE, json.dumps(doc))
 
 
@@ -1337,8 +1369,18 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         # (Testing r25 M3: a removal stalled core A ~19 s, and an API call,
         # a friend's notice and a plugin's handler all timed out). Still
         # one at a time, in order, under the lock.
+        try:  # the tries used at each file's code (R8M-STRANGER-5); the last read stays if this fails
+            from domovoi.friend_houses import friending
+
+            async with session_scope() as s:
+                tries = await friending.invite_tries(s)
+            _LAST_PINS["tries"] = tries
+        except Exception as e:  # noqa: BLE001
+            log.warning("Friend Houses: the tries at the friend files couldn't be read (%s); keeping the last ones",
+                        type(e).__name__)
+            tries = _LAST_PINS.get("tries") or {}
         folder = await asyncio.to_thread(_write_friend_list, peers, pins, pins_unreadable=pins_unreadable)
-        await asyncio.to_thread(_write_invites, invites, versions)
+        await asyncio.to_thread(_write_invites, invites, versions, tries)
         await _write_full_flag(folder)
         await _write_phones(folder)
         if onion is _KEEP:
@@ -1615,7 +1657,14 @@ def _listener_command(folder: tc.TorFolder) -> list[str]:
 
     uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (10001, 10001)
     fh, away = _LISTENER.get("mode", (True, False))
-    return ["docker", *lrt.run_args(image_id=_LISTENER["image"], keys=fid.keys_path() if fh else None,
+    keys_file = None
+    if fh:
+        # Only what the listener uses: the session key and the public house
+        # key (R8M-STRANGER-4). A key file that can't be read is passed as it
+        # is, and the listener refuses it.
+        full = fid.load()
+        keys_file = fid.write_listener_keys(full) if full is not None else fid.keys_path()
+    return ["docker", *lrt.run_args(image_id=_LISTENER["image"], keys=keys_file,
                                     files=_listener_folder(), sockets=folder.listen,
                                     uid=uid, gid=gid,
                                     away_key=away_keys.noise_path() if away else None,
@@ -1790,7 +1839,7 @@ def handle_event(event: dict) -> None:
         # Answered like a message (Testing r26 F2): the listener sends
         # ACCEPT_OK only once core says the accept is stored.
         _event(_accept_and_answer(event), "friend-houses-event")
-    elif kind in ("request", "invite_closed"):
+    elif kind in ("request", "invite_closed", "try_used"):
         from domovoi.friend_houses import friending
 
         _event(friending.on_event(event), "friend-houses-event")

@@ -425,6 +425,70 @@ def load(path: Path | None = None) -> HouseKeys | None:
     return HouseKeys(seed, session, target, mldsa)
 
 
+LISTENER_KEYS_SCHEMA = 2  # a different schema number from the house keys: never read as them
+
+
+@dataclass(frozen=True)
+class ListenerKeys:
+    """What the listener's container is given (R8M-STRANGER-4): this house's
+    session key (the handshake) and its public house key (who a message is
+    for), and nothing that signs. A friend file's secret is derived by core
+    and handed over one invite at a time (``invites.json``), so the
+    container never holds the Ed25519 seed or the ML-DSA seed."""
+
+    session_private: bytes
+    house_key: bytes
+
+    @property
+    def session(self) -> X25519PrivateKey:
+        return X25519PrivateKey.from_private_bytes(self.session_private)
+
+    @property
+    def session_key(self) -> bytes:
+        return public_bytes(self.session)
+
+
+def write_listener_keys(keys: HouseKeys, path: Path | None = None) -> Path:
+    """Write the reduced key file the listener container mounts (atomic,
+    0600), beside the house keys. Rewritten at every listener start."""
+    target = path if path is not None else keys_path().with_name("listener-keys.json")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    doc = {"schema": LISTENER_KEYS_SCHEMA, "session_private": _b64(keys.session_private),
+           "house_key": _b64(keys.house_key)}
+    tmp = target.with_name(f".{target.name}.{secrets.token_hex(8)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        try:
+            os.write(fd, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def load_listener(path: Path) -> ListenerKeys | None:
+    """The listener's keys from the reduced file, or None (a full house-key
+    file is refused: the container is never meant to hold one)."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log.error("the listener's keys at %s can't be read (%s)", path, e)
+        return None
+    if not isinstance(doc, dict) or doc.get("schema") != LISTENER_KEYS_SCHEMA:
+        log.error("the listener's keys at %s are not a schema-%d file", path, LISTENER_KEYS_SCHEMA)
+        return None
+    session = _unb64(doc.get("session_private"), 32)
+    house = _unb64(doc.get("house_key"), 32)
+    if session is None or house is None:
+        log.error("the listener's keys at %s are damaged", path)
+        return None
+    return ListenerKeys(session, house)
+
+
 def add_mldsa(keys: HouseKeys) -> HouseKeys:
     """Give a house that has none its ML-DSA-65 key (PQ-HYBRID 3): the key
     file is rewritten with the new entry beside the others (atomically, 0600

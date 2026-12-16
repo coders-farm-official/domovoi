@@ -490,7 +490,10 @@ async def test_an_open_friend_file_runs_only_the_pairing_onion(house) -> None:
     torrc = (house.root / "friend-houses" / "tor" / "data" / "torrc").read_text()
     assert "hs-pairing" in torrc and "hs-main" not in torrc
     listed = json.loads((house.root / "friend-houses" / "listener" / "invites.json").read_text())
-    assert listed == {"ab" * 16: {"expires": 4_000_000_000.0, "version": 2}}  # v2: made by a classical house
+    # v2: made by a classical house; core derives the file's secret (the listener holds no seed)
+    # and keeps the tries used at its code (R8M-STRANGER-4, -5)
+    secret = svc.fid.load().invite_secret(bytes.fromhex("ab" * 16)).hex()
+    assert listed == {"ab" * 16: {"expires": 4_000_000_000.0, "version": 2, "tries": 0, "secret": secret}}
     assert svc.pairing_onion() == bytes([1]) * 32
     assert await svc.hello_for({"shard": 0}) is None  # no onion of its own yet
     assert house.listener["running"]

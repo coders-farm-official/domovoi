@@ -535,7 +535,15 @@ async def address_clash(s: AsyncSession, house_key: bytes, onion_key: bytes,
         "SELECT 1 FROM friend_houses_friends WHERE house_key <> :h "
         "AND (onion_key = :o OR session_key = :k) LIMIT 1"),
         {"h": house_key, "o": onion_key, "k": session_key})).first()
-    return row is not None
+    if row is not None:
+        return True
+    # A removed house whose notice still waits keeps a Tor key file for its
+    # onion too (R8M-STRANGER-1).
+    gone = (await s.execute(text(
+        "SELECT 1 FROM friend_houses_goodbyes WHERE house_key <> :h "
+        "AND (onion_key = :o OR session_key = :k) LIMIT 1"),
+        {"h": house_key, "o": onion_key, "k": session_key})).first()
+    return gone is not None
 
 
 async def session_key_taken(s: AsyncSession, session_key: bytes) -> bool:

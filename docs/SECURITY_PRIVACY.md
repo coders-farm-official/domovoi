@@ -4173,18 +4173,26 @@ the core like the Tor image (`domovoi/Dockerfile.fh-listener`: the same
 pinned Debian base, Debian's Python and cryptography, and only the
 listener's own modules). The container has **no network at all**, a
 read-only root, no capabilities, no new privileges, no variables from the
-core's environment and no logs kept by Docker. It sees three things: the
-house keys and the listener's files (the friend list, this house's hello,
-the open friend files), both read-only, and the folder its two sockets
+core's environment and no logs kept by Docker. It sees three things: a
+reduced key file and the listener's files (the friend list, this house's
+hello, the open friend files), both read-only, and the folder its two sockets
 live in, which holds nothing else (Tor's SOCKS socket is elsewhere). So a
 defect in the listener can't read the database, the settings or the
 house's files, can't change who is a friend, and can't reach the network:
 the most it can do is say something false to the core over its pipe, and
 the core checks every event again before acting on it. The container ends
 with the core, and the guard pins its image (docs/CONTAINER_GUARD.md).
-What a defect there could still read is the house keys, which the
-listener needs to answer the handshake; and it shares the kernel with the
-rest of the server, like any container.
+What a defect there could still read is the house's session key and
+public key, which the listener needs to answer the handshake, and one
+secret per open friend file (the core derives each from the house key and
+lists it in the file's entry): the key file the container is given has
+neither the house's signing seed nor its ML-DSA seed, so a taken-over
+listener can't sign anything as this house. It shares the kernel with the
+rest of the server, like any container. The core also doesn't take the
+listener's word for what ends a friendship or uses up a friend file: a
+`request` event naming a house that is already a friend only lists the
+request beside the friend, and the admin's accept replaces the old
+friendship.
 
 What the listener parses is small and bounded. Most frames have a fixed
 size and layout. Since 1.5.0 two don't: a friend's `CAPS` (at most 1,059
@@ -4361,7 +4369,9 @@ except by a 1-in-1,000,000 chance per try, and the tries are limited by
 the 20 requests an hour above and by the file's expiry. A request broken
 off after the two houses' random values are out counts as a try: the
 inviting house closes the friend file after three (runs in parallel
-included: each holds a try until it ends), and the asking house
+included: each holds a try until it ends; the core keeps each file's count
+in its database and lists it for the listener, so a listener restart
+doesn't give the tries back), and the asking house
 stops retrying on its own after one and says so (withdraw and import the
 file again, or ask for a new one). Comparing codes
 (by phone, in person) is optional; a friend shows "Not verified" until
