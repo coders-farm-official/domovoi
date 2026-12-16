@@ -132,6 +132,10 @@ public final class VideoFeedModel {
     /// (``leftForeground(atMs:)``), so the return reloads it.
     public private(set) var droppedOnLeaving = false
 
+    /// Between leaving the screen (``leftForeground(atMs:)``) and the return
+    /// (``returnedToForeground()``): **no address is asked for or loaded.**
+    public private(set) var offScreen = false
+
     public init(
         videos: [FeedVideo],
         startIndex: Int,
@@ -263,6 +267,24 @@ public final class VideoFeedModel {
         mark.model == proofEpoch && mark.gate == container.identity.currentEpoch
     }
 
+    /// Whether an activation may ask for an address, or load the one it has.
+    /// Off screen it may not: it is remembered as dropped on leaving, so the
+    /// return activates it, and with `resumeAtMs` (the second ask, with an
+    /// address in hand) the model forgets that it holds the page so the
+    /// return loads it afresh at that place.
+    public func activationAllowed(resumeAtMs: Int64? = nil) -> Bool {
+        guard offScreen else { return true }
+        if let resumeAtMs, loaded != nil { proofGone(atMs: resumeAtMs) }
+        droppedOnLeaving = true
+        return false
+    }
+
+    /// Three rounds of asking found the proof moving each time: say so, so
+    /// the person is not left with a black page and no line.
+    public func proofKeptMoving() {
+        refused(.notPermitted("The server's proof kept changing, so the video was not started. Swipe away and back to try again."))
+    }
+
     /// The player's item was just loaded under a proof taken just now (the
     /// address was minted through ``VideoStream/url(for:in:)``, which takes a
     /// new one): start counting its ten minutes.
@@ -276,6 +298,7 @@ public final class VideoFeedModel {
     /// read; the model forgets it (``proofGone(atMs:)``) so the return loads
     /// afresh and resumes there.
     public func leftForeground(atMs: Int64) -> Bool {
+        offScreen = true
         guard loaded != nil else { return false }
         proofGone(atMs: atMs)
         droppedOnLeaving = true
@@ -286,6 +309,7 @@ public final class VideoFeedModel {
     /// so the caller loads it again (under a fresh proof, at the saved
     /// position); spent by the call.
     public func returnedToForeground() -> Bool {
+        offScreen = false
         let was = droppedOnLeaving
         droppedOnLeaving = false
         return was
