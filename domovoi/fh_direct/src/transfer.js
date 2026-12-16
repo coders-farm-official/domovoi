@@ -23,6 +23,8 @@ const zlib = require('node:zlib')
 
 const CHUNK_SIZE = 1024 * 1024
 const WINDOW = 16
+// Requests a sender will hold while it serves one (R8M-DIRECT-1).
+const SERVE_QUEUE_MAX = WINDOW
 const BAD_PER_CHUNK = 3
 const BAD_PER_SHARE = 64
 const T = Object.freeze({ MANIFEST: 0x10, WANT: 0x11, CHUNK: 0x12, DONE: 0x13, ABORT: 0x14 })
@@ -142,6 +144,10 @@ class Sender {
     this.count = chunkCount(source.total, chunkSize)
     this.sent = 0
     this.bytes = 0
+    // Requests are served one at a time, whatever called onMessage and how
+    // often (R8M-DIRECT-1): never more than one chunk read and unsent.
+    this._tail = Promise.resolve()
+    this._queued = 0
     // A receiver may ask again for a damaged chunk, but not for ever.
     this.budget = this.count * (BAD_PER_CHUNK + 1) + BAD_PER_SHARE
     this.done = new Promise((resolve, reject) => { this._resolve = resolve; this._reject = reject })
@@ -164,7 +170,18 @@ class Sender {
     if (type !== T.WANT || body.length < 2) throw new TransferError('damaged', 'unexpected message')
     const n = body.readUInt16BE(0)
     if (n < 1 || n > WINDOW || body.length !== 2 + 4 * n) throw new TransferError('damaged', 'bad want')
+    // A receiver has at most WINDOW chunks outstanding, so it never has more
+    // requests waiting than this; past it the link is damaged.
+    if (this._queued >= SERVE_QUEUE_MAX) throw new TransferError('damaged', 'asked too often')
+    this._queued++
+    const run = this._tail.then(() => this._serve(body, n))
+    this._tail = run.catch(() => {})
+    try { await run } finally { this._queued-- }
+  }
+
+  async _serve (body, n) {
     for (let k = 0; k < n; k++) {
+      if (this.failed) return
       const index = body.readUInt32BE(2 + 4 * k)
       if (index >= this.count) throw new TransferError('damaged', 'want out of range')
       if (--this.budget < 0) throw new TransferError('damaged', 'asked too often')
@@ -187,7 +204,7 @@ class Sender {
     }
   }
 
-  fail (err) { this._reject(err) }
+  fail (err) { this.failed = true; this._reject(err) }
 }
 
 class Receiver {
@@ -303,6 +320,8 @@ class Mux {
     this.shares = new Map()
     this.held = []
     this.heldBytes = 0
+    this.pending = []
+    this.draining = null
   }
 
   add (shareId, endpoint) {
@@ -312,11 +331,36 @@ class Mux {
     this.held = this.held.filter(m => m.k !== k)
     for (const m of now) {
       this.heldBytes -= m.buf.length
-      this._deliver(endpoint, m.buf)
+      this.pending.push({ endpoint, buf: m.buf })
+    }
+    if (this.pending.length && !this.draining) this.draining = Promise.resolve().then(() => this._drain())
+  }
+
+  // Held messages go to their share one at a time, awaited, in the order they
+  // arrived and ahead of anything newer: the same pace as live ones, so a
+  // share never has several chunks in flight (R8M-DIRECT-1).
+  async _drain () {
+    try {
+      while (this.pending.length) {
+        const m = this.pending.shift()
+        await this._deliver(m.endpoint, m.buf)
+      }
+    } finally {
+      this.draining = null
     }
   }
 
+  // The link is over: nothing held or waiting is handed on any more.
+  close () {
+    this.closed = true
+    this.held = []
+    this.heldBytes = 0
+    this.pending = []
+  }
+
   async onMessage (buf) {
+    while (this.draining) await this.draining
+    if (this.closed) return
     if (buf.length < 17) throw new TransferError('damaged', 'short message')
     const k = buf.subarray(1, 17).toString('hex')
     const endpoint = this.shares.get(k)
@@ -338,6 +382,61 @@ class Mux {
       endpoint.fail(err instanceof TransferError ? err : new TransferError('damaged', err.message))
     }
   }
+}
+
+// The messages that arrived on one link and wait their turn: handled one at
+// a time, in order. While the handler at the head is slow (the link is full,
+// an item is being hashed) the stream is paused past a modest backlog, so the
+// transport's own window holds the other house back; a peer that keeps
+// sending anyway, or a backlog past the hard limit, ends the link, and what
+// is queued is dropped with it (R8M-DIRECT-2).
+const QUEUE_PAUSE_MESSAGES = 64
+const QUEUE_PAUSE_BYTES = 8 * 1024 * 1024
+const QUEUE_MAX_MESSAGES = 1024
+const QUEUE_MAX_BYTES = 40 * 1024 * 1024
+
+class InboundQueue {
+  // handle(buf) -> Promise. onEnd(): the link is to end (overflow or a
+  // handler error). pause()/resume(): the stream's flow control.
+  constructor (handle, { onEnd, pause = () => {}, resume = () => {}, pauseMessages = QUEUE_PAUSE_MESSAGES, pauseBytes = QUEUE_PAUSE_BYTES, maxMessages = QUEUE_MAX_MESSAGES, maxBytes = QUEUE_MAX_BYTES } = {}) {
+    Object.assign(this, { handle, onEnd, _pause: pause, _resume: resume, pauseMessages, pauseBytes, maxMessages, maxBytes })
+    this.tail = Promise.resolve()
+    this.count = 0
+    this.bytes = 0
+    this.paused = false
+    this.stopped = false
+  }
+
+  push (buf) {
+    if (this.stopped) return
+    this.count++
+    this.bytes += buf.length
+    if (this.count > this.maxMessages || this.bytes > this.maxBytes) return this._end()
+    if (!this.paused && (this.count >= this.pauseMessages || this.bytes >= this.pauseBytes)) {
+      this.paused = true
+      this._pause()
+    }
+    this.tail = this.tail.then(async () => {
+      try {
+        if (!this.stopped) await this.handle(buf)
+      } finally {
+        this.count--
+        this.bytes -= buf.length
+        if (this.paused && !this.stopped && this.count < this.pauseMessages / 2 && this.bytes < this.pauseBytes / 2) {
+          this.paused = false
+          this._resume()
+        }
+      }
+    }).catch(() => this._end())
+  }
+
+  _end () {
+    this.stop()
+    if (this.onEnd) this.onEnd()
+  }
+
+  // Nothing queued is handled after this.
+  stop () { this.stopped = true }
 }
 
 // A sink that writes a `.part` file at chunk offsets (inbox staging).
@@ -388,16 +487,24 @@ function itemId (shareId, index) {
 function fileSource (filePath, size) {
   const fsp = require('node:fs/promises')
   let fh = null
+  let opening = null
   return {
     total: size,
     read: async (offset, length) => {
-      if (!fh) fh = await fsp.open(filePath, 'r')
+      // One open, however many callers (R8M-DIRECT-1): a second open would
+      // lose the first handle.
+      if (!fh) opening = opening || fsp.open(filePath, 'r').then(h => { fh = h; return h }, e => { opening = null; throw e })
+      if (!fh) await opening
       const buf = Buffer.alloc(length)
       const { bytesRead } = await fh.read(buf, 0, length, offset)
       if (bytesRead !== length) throw new TransferError('changed', 'the file changed while it was being sent')
       return buf
     },
-    close: async () => { if (fh) { const h = fh; fh = null; await h.close() } }
+    close: async () => {
+      if (opening) await opening.catch(() => {})
+      opening = null
+      if (fh) { const h = fh; fh = null; await h.close() }
+    }
   }
 }
 
@@ -439,9 +546,11 @@ class ShareSender {
     const sender = new Sender(this.t, itemId(this.shareId, index), this.items[index].source,
       { chunkSize: this.chunkSize, pace: this.pace, onSent: this.onSent })
     this.opened.set(index, sender)
-    this.mux.add(sender.shareId, sender)
     sender.done.then(r => { this.bytes += r.bytes }, err => this.fail(err))
+    // Added after its manifest is out: requests that came early (held by the
+    // mux) are then served one at a time, never beside the hashing here.
     await sender.start()
+    this.mux.add(sender.shareId, sender)
   }
 
   async _close () {
@@ -528,7 +637,7 @@ function bitsOf (buf) {
 
 module.exports = {
   bitsOf,
-  CHUNK_SIZE, WINDOW, BAD_PER_CHUNK, BAD_PER_SHARE, T, S, ABORT, TransferError,
-  Sender, Receiver, Mux, pack, unpack, hashList, bufferSource, testSource, fileSink, nullSink,
+  CHUNK_SIZE, WINDOW, SERVE_QUEUE_MAX, BAD_PER_CHUNK, BAD_PER_SHARE, T, S, ABORT, TransferError,
+  Sender, Receiver, Mux, InboundQueue, pack, unpack, hashList, bufferSource, testSource, fileSink, nullSink,
   fileSource, itemId, ShareSender, ShareReceiver, pacer, chunkCount, chunkLength, sha256
 }
