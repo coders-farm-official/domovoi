@@ -384,3 +384,26 @@ async def test_info_marks_past_their_window_are_dropped_when_noting(house):
     bl._BACK[KEY] -= bl.BACK_WINDOW_SEC + 1
     bl.note_back(OTHER)
     assert KEY not in bl._BACK and OTHER in bl._BACK
+
+
+async def test_the_watch_takes_at_most_its_share_and_leaves_the_rest_for_friends(house, monkeypatch):
+    """Security, read of 72d0e07f6: a long outage restarts every 30 minutes
+    and would use up the house's 8; the watch takes at most WATCH_DAILY_MAX."""
+    for _ in range(bl.WATCH_DAILY_MAX + 3):
+        _stuck(monkeypatch)
+        await svc._tor_watch()
+        svc._TOR_RESTARTED["at"] = -1e9
+    assert len(house.calls) == bl.WATCH_DAILY_MAX
+    await _lockout()                          # a friend's real restart the next morning
+    assert len(house.calls) == bl.WATCH_DAILY_MAX + 1
+
+
+async def test_the_cap_line_is_written_once_an_hour_not_every_look(house, monkeypatch, caplog):
+    caplog.set_level("INFO", logger=bl.__name__)
+    bl._HOUSE_RESTARTS[:] = [time.monotonic() - 1] * bl.HOUSE_DAILY_MAX
+    for _ in range(5):
+        _stuck(monkeypatch)
+        await svc._tor_watch()
+        svc._TOR_RESTARTED["at"] = -1e9
+    assert caplog.text.count("automatic restarts in the last 24 hours") == 1
+    assert house.calls == []

@@ -26,7 +26,9 @@ Design: design-notes 1.6.0/RESTART-STALL.md. The conditions are Security's
 4. One clock with ``service._tor_watch``: every automatic restart is
    recorded in ``service._TOR_RESTARTED`` and in the house's daily count
    (:data:`HOUSE_DAILY_MAX` in any 24 hours, both causes together), and the
-   time-out count starts afresh.
+   time-out count starts afresh. The stuck-Tor watch may take at most
+   :data:`WATCH_DAILY_MAX` of them, so an internet outage leaves restarts
+   for a friend's real restart.
 
 The restart is ``docker restart`` of the client container
 (``tor_runtime.restart((CLIENT,))``): same container, DataDirectory on the
@@ -55,6 +57,12 @@ DAY_SEC = 24 * 3600
 FRIEND_DAILY_MAX = 2
 #: Automatic client-Tor restarts in any 24 hours, both causes together.
 HOUSE_DAILY_MAX = 8
+#: Of those, the most the stuck-Tor watch (``service._tor_watch``) may take:
+#: a long internet outage restarts every 30 minutes, and must not use up
+#: the restarts a friend's real restart needs the next morning.
+WATCH_DAILY_MAX = 4
+#: The "not restarting: at the cap" line at most this often.
+CAP_LOG_EVERY_SEC = 3600.0
 #: The most friends this module keeps marks for (a friend house key is 32
 #: bytes; anything else the listener names is ignored).
 MAX_MARKS = 512
@@ -74,6 +82,8 @@ _BACK: dict[bytes, float] = {}    # friend -> when it said "I'm back" (monotonic
 _SPENT: dict[bytes, float] = {}   # friend -> a restart was made for it and hasn't helped yet
 _FRIEND_RESTARTS: dict[bytes, list[float]] = {}   # friend -> restarts it caused (dial_ok keeps these)
 _HOUSE_RESTARTS: list[float] = []                 # every automatic client-Tor restart
+_WATCH_RESTARTS: list[float] = []                 # ... of which the stuck-Tor watch's
+_CAP_LOGGED: dict[str, float] = {}                # which cap line was last written, when
 _TASK: dict[str, asyncio.Task | None] = {"task": None}
 
 
@@ -99,6 +109,7 @@ def _prune(now: float) -> None:
         else:
             del _FRIEND_RESTARTS[k]
     _HOUSE_RESTARTS[:] = [t for t in _HOUSE_RESTARTS if now - t < DAY_SEC]
+    _WATCH_RESTARTS[:] = [t for t in _WATCH_RESTARTS if now - t < DAY_SEC]
     for table in (_BACK, _SPENT):
         while len(table) > MAX_MARKS:
             del table[min(table, key=table.__getitem__)]
@@ -172,6 +183,18 @@ def dial_failed(house_key: object, began: float, why: str) -> None:
         log.exception("Friend Houses: the lookup check failed")
 
 
+def _cap_line(which: str, now: float, msg: str, *args: object) -> None:
+    """A cap line, at most once an hour per cap (the watch asks every 5
+    minutes while Tor looks stuck)."""
+    last = _CAP_LOGGED.get(which)
+    if last is not None and now - last < CAP_LOG_EVERY_SEC:
+        return
+    if len(_CAP_LOGGED) >= MAX_MARKS:
+        _CAP_LOGGED.clear()
+    _CAP_LOGGED[which] = now
+    log.info(msg, *args)
+
+
 async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -> bool:
     """The one way the client Tor is restarted automatically (this module
     and ``service._tor_watch``). Under the reconcile lock it checks that
@@ -198,13 +221,18 @@ async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -
         if now - service._TOR_RESTARTED["at"] < gap:
             return False
         if len(_HOUSE_RESTARTS) >= HOUSE_DAILY_MAX:
-            log.info("Friend Houses: not restarting the private connection: %d automatic restarts "
-                     "in the last 24 hours", len(_HOUSE_RESTARTS))
+            _cap_line("house", now, "Friend Houses: not restarting the private connection: %d automatic "
+                      "restarts in the last 24 hours", len(_HOUSE_RESTARTS))
+            return False
+        if friend is None and len(_WATCH_RESTARTS) >= WATCH_DAILY_MAX:
+            _cap_line("watch", now, "Friend Houses: not restarting the private connection: it was "
+                      "restarted %d times in the last 24 hours for timing out", len(_WATCH_RESTARTS))
             return False
         if friend is not None:
             if len(_FRIEND_RESTARTS.get(friend, ())) >= FRIEND_DAILY_MAX:
-                log.info("Friend Houses: house %s caused %d restarts of the private connection in "
-                         "the last 24 hours; not another", friend.hex()[:12], FRIEND_DAILY_MAX)
+                _cap_line("friend:" + friend.hex(), now, "Friend Houses: house %s caused %d restarts of "
+                          "the private connection in the last 24 hours; not another",
+                          friend.hex()[:12], FRIEND_DAILY_MAX)
                 return False
             spent = _SPENT.get(friend)
             if spent is not None and now - spent < SPENT_FOR_SEC:
@@ -218,6 +246,8 @@ async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -
             _FRIEND_RESTARTS.setdefault(friend, []).append(now)
         service._TOR_RESTARTED["at"] = now
         _HOUSE_RESTARTS.append(now)
+        if friend is None:
+            _WATCH_RESTARTS.append(now)
         fc.tor_ok()  # the streams the restart breaks are not "nothing but time-outs"
         log.warning("Friend Houses: %s; restarting its private connection", why)
         try:
@@ -246,4 +276,6 @@ def _reset_for_tests() -> None:
     _SPENT.clear()
     _FRIEND_RESTARTS.clear()
     _HOUSE_RESTARTS.clear()
+    _WATCH_RESTARTS.clear()
+    _CAP_LOGGED.clear()
     _TASK["task"] = None
