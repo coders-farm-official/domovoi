@@ -281,10 +281,9 @@ ios/Domovoi.xcodeproj/
 ios/Domovoi/Info.plist
 ios/.build-device/
 # Derived-data folders a Mac build may make inside the repo (xcodebuild
-# -derivedDataPath ios/.dd-...): package binaries and files holding the
+# -derivedDataPath .../.dd-...), at any depth: package binaries and files holding the
 # build machine's home path. Never committed (Security, 2026-12-16).
-ios/.dd*/
-android/.dd*/
+.dd*/
 # release.sh (the owner's): its archives and exports, and his team id file.
 ios/.release/
 ios/release.local
