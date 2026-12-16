@@ -216,14 +216,19 @@ public enum FeedTapZone: Sendable, Equatable {
 public final class BackgroundPause {
 
     private var resumeOnReturn = false
+    private var away = false
 
     public init() {}
 
     /// The app left the screen while `playing`. True when the player should
-    /// pause now.
+    /// pause now. Only the **first** leave of a departure counts: `.inactive`
+    /// comes before `.background`, the pause the first one caused has made
+    /// the second read "not playing", and a video that was playing must still
+    /// come back playing.
     @discardableResult
     public func onLeave(playing: Bool) -> Bool {
-        resumeOnReturn = playing
+        if !away { resumeOnReturn = playing }
+        away = true
         return playing
     }
 
@@ -231,6 +236,7 @@ public final class BackgroundPause {
     /// **once**: the answer is spent by the call.
     @discardableResult
     public func onReturn() -> Bool {
+        away = false
         let resume = resumeOnReturn
         resumeOnReturn = false
         return resume

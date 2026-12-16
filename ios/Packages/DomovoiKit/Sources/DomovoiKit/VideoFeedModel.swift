@@ -120,8 +120,17 @@ public final class VideoFeedModel {
     private var droppedKey: String?
 
     /// The container sinks ``watchProof(in:lost:)`` registered.
-    private var proofSinks: (network: Int, selection: Int, container: AppContainer)?
+    private var proofSinks: (selection: Int, identity: Int, container: AppContainer)?
     private var proofLost: (@MainActor () -> Void)?
+
+    /// The ten minutes of the proof the loaded item was made under
+    /// (``ProofLease``): renewed at nine with no reload, and a failed renewal
+    /// is a loss like any other.
+    @ObservationIgnored private var lease: ProofLease?
+
+    /// The item was dropped because the app left the screen
+    /// (``leftForeground(atMs:)``), so the return reloads it.
+    public private(set) var droppedOnLeaving = false
 
     public init(
         videos: [FeedVideo],
@@ -223,6 +232,7 @@ public final class VideoFeedModel {
     /// - Parameter atMs: where the dropped item had got to.
     public func proofGone(atMs: Int64) {
         proofEpoch += 1
+        lease?.stop()
         if let held = loaded {
             droppedKey = held.key
             resumeAfterProofMs = max(0, atMs)
@@ -234,27 +244,79 @@ public final class VideoFeedModel {
     /// gate may still hand its URL to the player.
     public func proofIsCurrent(_ epoch: Int) -> Bool { epoch == proofEpoch }
 
-    /// Call `lost` whenever the network changes or the server selection
-    /// moves. `lost` is where the caller empties the player and calls
-    /// ``proofGone(atMs:)``, because only it knows the player's position.
-    /// Replaces an earlier watch.
-    public func watchProof(in container: AppContainer, lost: @escaping @MainActor () -> Void) {
+    /// The player's item was just loaded under a proof taken just now (the
+    /// address was minted through ``VideoStream/url(for:in:)``, which takes a
+    /// new one): start counting its ten minutes.
+    public func proofTaken() {
+        lease?.begin()
+    }
+
+    /// The app is leaving the screen, and may be suspended: **nothing that
+    /// carries the token stays loaded** (R8M-PHONES-1). True when there is an
+    /// item to drop, which the caller does now, after the position has been
+    /// read; the model forgets it (``proofGone(atMs:)``) so the return loads
+    /// afresh and resumes there.
+    public func leftForeground(atMs: Int64) -> Bool {
+        guard loaded != nil else { return false }
+        proofGone(atMs: atMs)
+        droppedOnLeaving = true
+        return true
+    }
+
+    /// The app is back on screen. True when the item was dropped on leaving,
+    /// so the caller loads it again (under a fresh proof, at the saved
+    /// position); spent by the call.
+    public func returnedToForeground() -> Bool {
+        let was = droppedOnLeaving
+        droppedOnLeaving = false
+        return was
+    }
+
+    /// Call `lost` whenever the proof the item was made under ends: the
+    /// network changes, the server selection moves, the identity gate's epoch
+    /// is bumped (a replaced pin, a return from the background) or the
+    /// proof's ten minutes run out unrenewed. `lost` is where the caller
+    /// empties the player and calls ``proofGone(atMs:)``, because only it
+    /// knows the player's position. Replaces an earlier watch.
+    ///
+    /// - Parameters:
+    ///   - renew: takes a new proof so the item can go on past nine minutes
+    ///     with no reload; false means it did not and `lost` follows.
+    ///     Defaults to the container's.
+    ///   - sleep: how time passes for the ten minutes; a test advances it.
+    public func watchProof(
+        in container: AppContainer,
+        renew: (@MainActor () async -> Bool)? = nil,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        lost: @escaping @MainActor () -> Void
+    ) {
         stopWatchingProof()
         proofLost = lost
-        let network = container.onNetworkChange { [weak self] in
-            Task { @MainActor in self?.proofLost?() }
-        }
+        lease = ProofLease(
+            sleep: sleep,
+            renew: renew ?? { await container.client.renewIdentity(forAddress: container.store.serverURL) },
+            lapsed: { [weak self] in self?.proofLost?() }
+        )
+        // A network change reaches here as the identity gate's epoch (the
+        // container bumps it before telling anyone else), so there is no
+        // separate network sink: it would drop the item twice.
         let selection = container.onServerSelectionChange { [weak self] in
             Task { @MainActor in self?.proofLost?() }
         }
-        proofSinks = (network, selection, container)
+        let identity = container.identity.onEvent { [weak self] event in
+            guard event == .epochChanged else { return }
+            Task { @MainActor in self?.proofLost?() }
+        }
+        proofSinks = (selection, identity, container)
     }
 
     public func stopWatchingProof() {
         if let sinks = proofSinks {
-            sinks.container.removeNetworkChangeSink(sinks.network)
             sinks.container.removeServerSelectionSink(sinks.selection)
+            sinks.container.identity.removeEventSink(sinks.identity)
         }
+        lease?.stop()
+        lease = nil
         proofSinks = nil
         proofLost = nil
     }

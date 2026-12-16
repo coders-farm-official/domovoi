@@ -120,6 +120,13 @@ public protocol TokenGate: Sendable {
     /// that follows fails on its own.
     func prepare(_ base: ServerURL) async
 
+    /// Ask the server for a **new** proof now, even when the cached one still
+    /// stands, and say whether the token may go afterwards. For a holder of
+    /// a token-bearing address (the video feed, the document editor's page)
+    /// that must not outlive the proof it was made under: it renews before
+    /// the old proof lapses (R8M-PHONES-1/2).
+    func renew(_ base: ServerURL) async -> Bool
+
     /// Throws when a token-bearing request to `base` must not go out now.
     /// Reads only what ``prepare(_:)`` left; it cannot ask the network.
     func requireAdmitted(_ base: ServerURL) throws
@@ -136,6 +143,12 @@ public extension TokenGate {
     /// A gate with nothing to take: the shape the tests' stubs want, and the
     /// reason adding ``prepare(_:)`` did not break them.
     func prepare(_ base: ServerURL) async {}
+
+    /// The shape the tests' stubs want: whatever they would admit now.
+    func renew(_ base: ServerURL) async -> Bool {
+        await prepare(base)
+        return (try? requireAdmitted(base)) != nil
+    }
 }
 
 /// A gate that admits no server: every token-bearing request is held, and no

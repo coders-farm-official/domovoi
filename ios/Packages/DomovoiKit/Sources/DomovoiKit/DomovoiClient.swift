@@ -456,6 +456,23 @@ public final class DomovoiClient: Sendable {
         await prepareIdentity(for: parsed, wsUpgrade: wsUpgrade)
     }
 
+    /// A **new** proof for `address`, even while the cached one stands, and
+    /// whether the token may go afterwards. What a holder of a token-bearing
+    /// address calls to renew before its proof lapses, and what it calls
+    /// instead of ``prepareIdentity(forAddress:wsUpgrade:)`` when the address
+    /// it is about to build must count its ten minutes from now. False when
+    /// there is nothing to prove (room mode, unpaired, a wait) or the server
+    /// did not prove itself.
+    public func renewIdentity(forAddress address: String) async -> Bool {
+        guard let parsed = ServerURL.parseAllowingWebSocket(address) else { return false }
+        switch tokenDecision(for: parsed, wsUpgrade: false) {
+        case .ask(let base, _, _):
+            return await gate.renew(base)
+        case .bare, .unpaired, .wait:
+            return false
+        }
+    }
+
     // ---- making a request --------------------------------------------------
 
     /// Whether and how a request may carry the token.
