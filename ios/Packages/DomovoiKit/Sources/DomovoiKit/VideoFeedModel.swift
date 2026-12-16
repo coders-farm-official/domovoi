@@ -136,6 +136,16 @@ public final class VideoFeedModel {
     /// (``returnedToForeground()``): **no address is asked for or loaded.**
     public private(set) var offScreen = false
 
+    /// The feed was opened to play and has not loaded yet (built off screen,
+    /// so nothing was ever playing for ``BackgroundPause`` to remember). Spent
+    /// by the first load.
+    public private(set) var openedToPlay = false
+
+    /// Whether the return should start the item playing: it was playing when
+    /// the app left (`wasPlaying`), or the feed was opened to play and never
+    /// got to. A feed the person actually paused comes back paused.
+    public func playOnReturn(wasPlaying: Bool) -> Bool { wasPlaying || openedToPlay }
+
     public init(
         videos: [FeedVideo],
         startIndex: Int,
@@ -148,6 +158,7 @@ public final class VideoFeedModel {
         // after the person left) starts off screen: its first activation asks
         // for nothing, and the return activates it.
         self.offScreen = offScreen
+        self.openedToPlay = offScreen
         self.queue = videos
         self.known = Set(videos.map(\.key))
         let last = max(0, videos.count - 1)
@@ -294,6 +305,7 @@ public final class VideoFeedModel {
     /// address was minted through ``VideoStream/url(for:in:)``, which takes a
     /// new one): start counting its ten minutes.
     public func proofTaken() {
+        openedToPlay = false
         lease?.begin()
     }
 
