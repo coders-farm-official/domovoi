@@ -338,7 +338,7 @@ async def test_a_new_key_is_publishing_for_its_window_then_ready(away, clock) ->
     clock[0] += svc.AWAY_PUBLISH_AFTER_RELOAD_SEC + 1
     assert svc.away_status("android-2") == "ready"
     # Enrolling again with a new Tor key: that phone waits out a window again.
-    away.phones[1] = Phone("android-2", "B" * 52, bytes([9]) * 32)
+    away.phones[1] = Phone("android-2", TOR_KEY[:20] + "Z" + TOR_KEY[21:], bytes([9]) * 32)
     await svc.reconcile()
     assert (svc.away_status("android-1"), svc.away_status("android-2")) == ("ready", "publishing")
     # A reload with nothing new starts no window.
@@ -675,7 +675,7 @@ def test_a_real_tor_key_is_usable_and_a_wrong_length_is_not() -> None:
     assert not tor_auth_usable(None) and not tor_auth_usable(b"\x09" * 31)
 
 
-async def test_a_phone_with_an_unusable_tor_key_is_never_given_to_tor(away) -> None:
+async def test_a_phone_with_an_unusable_tor_key_is_never_given_to_tor_and_counts_as_not_set_up(away) -> None:
     """Security's Info (2026-12-16): a key stored before enrolment checked it
     is skipped; alone, it leaves no away onion at all (never an open one)."""
     away.phones.append(Phone("android-zero", "A" * 52, bytes([9]) * 32))
@@ -685,3 +685,78 @@ async def test_a_phone_with_an_unusable_tor_key_is_never_given_to_tor(away) -> N
     away.phones.append(_phone(1))
     await svc.reconcile()
     assert tc.TorFolder(_tor(away).parent).phones_authorized() == {_phone(1).file_id}
+
+
+
+# ─── R8-DELTA-2: an unusable key counts as not enrolled everywhere ───────
+
+
+ZERO_PHONE = Phone("android-zero", "A" * 52, bytes([9]) * 32)
+
+
+def _watch_writes(monkeypatch) -> list[str]:
+    """Every torrc write: a failure if it names hs-away while the phones'
+    key folder is empty (the on-disk state R7-AWAY-4 closed)."""
+    bad: list[str] = []
+    real = tc.TorFolder.write_torrc
+    real_sync = svc._sync_phone_files
+
+    def write(self, w):
+        if w.away_onion and not self.phones_authorized():
+            bad.append("torrc names hs-away over an empty folder")
+        return real(self, w)
+
+    def sync(folder, phones):
+        real_sync(folder, phones)
+        try:
+            named = "hs-away" in (folder.data / "torrc").read_text()
+        except OSError:
+            named = False
+        if named and not folder.phones_authorized():
+            bad.append("keys emptied while the torrc names hs-away")
+
+    monkeypatch.setattr(tc.TorFolder, "write_torrc", write)
+    monkeypatch.setattr(svc, "_sync_phone_files", sync)
+    return bad
+
+
+async def test_r8_delta_2_the_last_usable_phone_leaving_takes_hs_away_by_reload(away, monkeypatch) -> None:
+    """Security's case 1: a friend, one good phone and one stored with 52 "A"s;
+    the good phone leaves. Before: status "error", the torrc still naming
+    hs-away over an empty folder, no reload."""
+    bad = _watch_writes(monkeypatch)
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.extend([_phone(1), ZERO_PHONE])
+    await svc.reconcile()
+    assert "hs-away" in (_tor(away) / "torrc").read_text()
+    away.phones.remove(_phone(1))
+    await svc.reconcile()
+    assert svc._STATE["status"] == "on"
+    assert away.docker.calls == ["start", "reload"]
+    assert "hs-away" not in (_tor(away) / "torrc").read_text()
+    assert tc.TorFolder(_tor(away).parent).phones_authorized() == set()
+    phones = _plain(json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text()))
+    assert phones == {"on": True, "phones": {}}
+    assert bad == []
+
+
+async def test_r8_delta_2_a_boot_with_only_an_unusable_phone_starts_tor_for_the_friends(away, monkeypatch) -> None:
+    """Security's case 2: before, status "error" and no Docker call at all
+    (Friend Houses down for as long as that row existed)."""
+    bad = _watch_writes(monkeypatch)
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.append(ZERO_PHONE)
+    await svc.reconcile()
+    assert svc._STATE["status"] == "on"
+    assert away.docker.calls == ["start"]
+    torrc = (_tor(away) / "torrc").read_text()
+    assert "hs-main" in torrc and "hs-away" not in torrc
+    assert bad == []
+
+
+async def test_r8_delta_2_only_an_unusable_phone_and_no_friends_runs_nothing(away) -> None:
+    away.phones.append(ZERO_PHONE)
+    await svc.reconcile()
+    assert away.docker.calls == [] and svc._STATE["status"] != "error"

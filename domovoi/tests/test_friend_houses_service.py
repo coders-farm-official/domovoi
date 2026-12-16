@@ -121,10 +121,12 @@ def house(tmp_path, monkeypatch):
     phones: list = []
     away = {"on": True}
 
-    async def fake_away_inputs():
+    async def fake_away_rows():
         return away["on"], (list(phones) if away["on"] else [])
 
-    monkeypatch.setattr(svc, "_away_inputs", fake_away_inputs)
+    # The stored rows are faked; _away_inputs' own filter (unusable Tor keys
+    # count as not enrolled) runs as in production.
+    monkeypatch.setattr(svc, "_away_rows", fake_away_rows)
     monkeypatch.setattr(svc, "_start_retries", lambda: None)
     # The Tor watch (a crash restarts Tor through a reconcile) is driven by
     # hand here: svc.check_tor().
