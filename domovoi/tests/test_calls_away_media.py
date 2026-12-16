@@ -282,6 +282,80 @@ async def test_switching_calls_from_away_off_ends_a_live_call(db_session, monkey
 
 
 @requires_db
+async def test_rotating_the_household_token_ends_a_live_call_when_its_link_is_cut(
+        db_session, monkeypatch, sent, helper):
+    """R8M-ROOMS-1: the lost-phone step (a new household token) cuts the
+    away link; the live call's direct link and the room's microphone went
+    on. Now the closed connection makes the call re-read the phone's
+    standing at once, and it ends."""
+    ids, app = await _away_house(db_session, monkeypatch)
+    room = _room(app, "office")
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False, hybrid=False))
+    assert await _wait(lambda: room.dropin_peer is not None)
+    async with session_scope() as s:
+        before = (await s.execute(text(
+            "SELECT token, token_hash, rotated_at FROM household_device_tokens WHERE id = 1"))).first()
+        await s.execute(text(
+            "INSERT INTO household_device_tokens (id, token, token_hash, rotated_at) "
+            "VALUES (1, 'new', 'new-hash', now() + interval '1 second') "
+            "ON CONFLICT (id) DO UPDATE SET rotated_at = now() + interval '1 second'"))
+    try:
+        calls_away.connection_closed(7)           # the listener cut the revoked phone's link
+        await asyncio.wait_for(task, 5)
+        assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "revoked"}
+        assert room.dropin_peer is None
+        assert calls_away_media._LIVE == {}
+    finally:
+        async with session_scope() as s:         # the token row is shared with later tests
+            if before is None:
+                await s.execute(text("DELETE FROM household_device_tokens WHERE id = 1"))
+            else:
+                await s.execute(text(
+                    "UPDATE household_device_tokens SET token = :t, token_hash = :h, rotated_at = :r "
+                    "WHERE id = 1"), {"t": before[0], "h": before[1], "r": before[2]})
+
+
+@requires_db
+async def test_a_live_call_rereads_the_phones_standing_on_its_own(db_session, monkeypatch, sent, helper):
+    """Without the link's close (the listener's word lost), the interval
+    look ends the call too: here the phone's away keys were dropped."""
+    monkeypatch.setattr(calls_away_media, "STANDING_EVERY_SEC", 0.1)
+    ids, app = await _away_house(db_session, monkeypatch)
+    room = _room(app, "office")
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False, hybrid=False))
+    assert await _wait(lambda: room.dropin_peer is not None)
+    await asyncio.sleep(0.3)
+    assert not task.done()                       # still standing: the call goes on
+    async with session_scope() as s:
+        await s.execute(text("DELETE FROM away_phones WHERE device_id = 'dad-phone'"))
+    await asyncio.wait_for(task, 5)
+    assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "revoked"}
+    assert room.dropin_peer is None
+
+
+@requires_db
+async def test_a_standing_that_cant_be_read_three_times_ends_the_call(db_session, monkeypatch, sent, helper):
+    monkeypatch.setattr(calls_away_media, "STANDING_EVERY_SEC", 0.05)
+    ids, app = await _away_house(db_session, monkeypatch)
+    room = _room(app, "office")
+    call_id = await _start(app, sent)
+    task = asyncio.ensure_future(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                                   ring_only=False, hybrid=False))
+    assert await _wait(lambda: room.dropin_peer is not None)
+
+    async def broken(device_id):
+        raise OSError("database away")
+
+    monkeypatch.setattr(calls_away_media, "_standing", broken)
+    await asyncio.wait_for(task, 5)
+    assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "unchecked"}
+
+
+@requires_db
 async def test_a_call_that_cant_connect_never_disturbs_the_room(db_session, monkeypatch, sent, helper):
     ids, app = await _away_house(db_session, monkeypatch)
     room = _room(app, "office")

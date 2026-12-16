@@ -252,6 +252,13 @@ socket is closed `1008`; if the database can't answer three checks in a
 row it is closed `1011` (CORE-44, round 6). Before that only the upgrade
 was checked, and an open call kept carrying the room's microphone until
 it was hung up or fell silent.
+A call from away (a phone's direct link, not a socket) is held to the
+same bound: every 30 seconds, and at once when the phone's away connection
+closes, the house reads again whether the phone is still a household
+member's own, its away enrolment still counts (a rotated household token,
+a changed device key or dropped away keys end it) and away chat is still
+on; if not, the call ends, and three reads the database can't answer end
+it too (R8M-ROOMS-1).
 
 **The chat mic.** A push-to-talk turn from the app's chat screen
 (`POST /v1/phone/voice`, reached through the dashboard's
