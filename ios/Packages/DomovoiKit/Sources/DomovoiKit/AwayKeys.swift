@@ -855,6 +855,25 @@ public struct AwayEnrolApi: Sendable {
     /// identifies the phone by its key alone; this says which id it means.
     public static let deviceIDHeader = "X-Domovoi-Device-Id"
 
+    /// How long the app waits for the enrolment itself. A phone's first
+    /// enrolment can wait up to 45 s while the house finishes its PQ check, so
+    /// this is past that: a shorter wait would time out and be asked again.
+    /// Nothing retries it on a timeout.
+    public static let enrollTimeout: TimeInterval = 60
+    /// Every other call here (the status, a DELETE through the plain call).
+    public static let callTimeout: TimeInterval = 20
+
+    /// The app's call: through its client, held to the active server, with the
+    /// enrolment's own ``enrollTimeout`` (this request only).
+    public static func over(_ client: DomovoiClient, server: @escaping @Sendable () -> String) -> Call {
+        { method, path, body, headers throws(DomovoiError) in
+            let enrolling = method == "POST" && path == enrollPath
+            return try await client.raw(method: method, path: path, body: body, trackPairing: false,
+                                        timeout: enrolling ? enrollTimeout : callTimeout,
+                                        headers: headers, onlyTo: server())
+        }
+    }
+
     /// A call held to one server, with its own timeout: the app's client
     /// with `onlyTo` (nothing is sent once the active server is another) —
     /// what a parting DELETE uses, so it goes to the house it was meant for
