@@ -26,6 +26,14 @@ public protocol ChatAwayLink: AnyObject, Sendable {
     /// (`chat.lookup`, 1.6.0): `decision` is `once`, `chat` or `no`. The
     /// RESP names the card's row; the reply's events follow, as a send's.
     func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart
+    /// A message is waiting for a house that can't be reached (`true`), or
+    /// nothing waits any more or a try got through (`false`). While it
+    /// waits, the link says "the house is silent" once, not on every try.
+    func retryStretch(_ on: Bool)
+}
+
+extension ChatAwayLink {
+    public func retryStretch(_ on: Bool) {}
 }
 
 /// A send the house has stored: its chat (new or not), the user turn's id,
@@ -61,6 +69,33 @@ final class AwayOwnClose: @unchecked Sendable {
     func set() { lock.lock(); flag = true; lock.unlock() }
 }
 
+/// Lets the first silent close of a waiting stretch through and holds back
+/// the rest (away chat retries a message for minutes; the house being silent
+/// is one fact, not one per try). A close that isn't silence always goes
+/// through, and so does everything outside a stretch.
+final class AwayStretchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = false
+    private var fired = false
+
+    func begin() { lock.lock(); active = true; fired = false; lock.unlock() }
+    func end() { lock.lock(); active = false; fired = false; lock.unlock() }
+
+    /// True when `why` is a repeat of silence already reported in this stretch.
+    func swallows(_ why: AwayClosed) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard active else { return false }
+        switch why {
+        case .silent, .dac2Unanswered, .timedOut:
+            if fired { return true }
+            fired = true
+            return false
+        default:
+            return false
+        }
+    }
+}
+
 /// Keeps one connection to the house open while it is wanted, opening a
 /// fresh one when the last one ended (an idle close, a replaced one, a
 /// dropped stream). The controller decides when it may run at all.
@@ -72,6 +107,7 @@ public actor AwaySession {
     private let clock: AwayClock
     private let handshakeTimeout: Double
     private let closedSink: @Sendable (AwayClosed) -> Void
+    let stretch = AwayStretchGate()
     /// What this phone has pinned about the house's DAC2, read at each connect.
     private let pin: @Sendable () throws -> AwayPqPin?
     private let ownClose = AwayOwnClose()
@@ -112,7 +148,16 @@ public actor AwaySession {
         self.version = version
         self.clock = clock
         self.handshakeTimeout = handshakeTimeout
-        self.closedSink = closed
+        let gate = stretch
+        self.closedSink = { why in
+            if gate.swallows(why) { return }
+            closed(why)
+        }
+    }
+
+    /// A message began (or stopped) waiting for the house: see ``AwayStretchGate``.
+    public nonisolated func retryStretch(_ on: Bool) {
+        if on { stretch.begin() } else { stretch.end() }
     }
 
     /// The open connection, or a new one.
@@ -300,6 +345,8 @@ public final class AwayChatClient: ChatAwayLink {
     private let session: AwaySession
 
     public init(session: AwaySession) { self.session = session }
+
+    public func retryStretch(_ on: Bool) { session.retryStretch(on) }
 
     // MARK: answers
 
