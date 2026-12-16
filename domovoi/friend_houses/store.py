@@ -324,6 +324,11 @@ async def delete_friend(s: AsyncSession, friend_id: str) -> bool:
     await s.execute(text(
         "DELETE FROM friend_shared_photos WHERE direction = 'in' AND house_key = :h AND state = 'removed' "
         "AND item_id IS NULL"), {"h": house})
+    # An album space of its that nobody here followed (left, no local album)
+    # leaves nothing behind either (R8M-FRIEND-7).
+    await s.execute(text(
+        "DELETE FROM friend_houses_spaces WHERE house_key = :h AND kind = 'album' AND state = 'left' "
+        "AND local_album_id IS NULL"), {"h": house})
     # A list it offered and nobody accepted yet goes with it.
     await s.execute(text(
         "DELETE FROM friend_houses_spaces WHERE house_key = :h AND state = 'invited'"),
