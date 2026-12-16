@@ -80,6 +80,7 @@ _PENDING: set[asyncio.Task] = set()
 _STATE: dict[str, Any] = {
     "applied": None,        # the last Wanted put into effect
     "applied_digest": None,  # tc.TorFolder.config_digest() of what Tor was last given
+    "applied_roles": None,   # tc.TorFolder.role_digests() of the same, per Tor
     "last_reload": 0.0,
     "status": "off",        # off | starting | on | stopped | unavailable | error
     "detail": None,
@@ -670,7 +671,7 @@ async def _reconcile() -> None:
         if _folder().root.exists():
             _folder().forget_onion("hs-pairing")  # the next friend file gets a new address
             _folder().set_applied(None)
-        _STATE["applied_digest"] = None
+        _STATE.update(applied_digest=None, applied_roles=None)
         _STATE["reload_owed"] = False
         _STATE.update(applied=w, onion=None, onions={}, pairing=None, was_on=False,
                       status="off" if not enabled else "stopped",
@@ -748,6 +749,7 @@ async def _reconcile() -> None:
     _sync_key_files(folder, peers)
     _AWAY["phones"] = _away_fingerprint(away_on, phones)
     digest = folder.config_digest()
+    role_digests = folder.role_digests()
 
     if _firewall_blocks_start():
         log.warning("Friend Houses: not starting its Tor container without the firewall rules "
@@ -756,7 +758,7 @@ async def _reconcile() -> None:
             with holds.holding(GUARD_HOLD, "Friend Houses is stopping", settle_sec=60):
                 await rt.stop()
         folder.set_applied(None)
-        _STATE.update(applied=None, applied_digest=None, onion=None, onions={}, pairing=None, was_on=False,
+        _STATE.update(applied=None, applied_digest=None, applied_roles=None, onion=None, onions={}, pairing=None, was_on=False,
                       status="error" if enabled else "off",
                       detail="The firewall rules that keep Friend Houses away from your home network "
                              "aren't in place. Update Domovoi, or run its installer again."
@@ -782,7 +784,16 @@ async def _reconcile() -> None:
         action = "none"
     if w.away_onion and _AWAY["state"] != "ready":
         _AWAY["state"] = "starting"
+    reload_roles: tuple[str, ...] = rt.ROLES
     if action == "reload":
+        # Only the Tor whose files changed (R8M-STRANGER-2, item 10); both
+        # when what was applied is unknown. A reload owed for the pairing
+        # onion's keys is the serving one's.
+        applied_roles = _STATE.get("applied_roles") or {}
+        reload_roles = tuple(r for r in rt.ROLES if applied_roles.get(r) != role_digests.get(r)) or (rt.SERVE,)
+    # Reloads of the serving Tor are spaced (each briefly makes this
+    # house's onions unreachable); the client's aren't (they touch none).
+    if action == "reload" and rt.SERVE in reload_roles:
         wait = RELOAD_MIN_INTERVAL_SEC - (time.monotonic() - _STATE["last_reload"])
         if wait > 0:
             # Reloads are spaced (S1: each one briefly makes the onions
@@ -807,7 +818,7 @@ async def _reconcile() -> None:
     # failure (even one Tor half took) never lets a later reconcile with
     # this same config skip the reload it needs.
     folder.set_applied(None)
-    _STATE["applied_digest"] = None
+    _STATE.update(applied_digest=None, applied_roles=None)
     with holds.holding(GUARD_HOLD, "Friend Houses is starting its connection", settle_sec=120):
         if action == "start":
             await rt.start(data=folder.data, run=folder.run)
@@ -817,14 +828,16 @@ async def _reconcile() -> None:
             # client's circuits and friends' descriptors stay (R8M-STRANGER-2).
             await rt.restart(tc.restart_roles(before, w))
         elif action == "reload":
-            await rt.reload()
-            _STATE["last_reload"] = time.monotonic()
+            await rt.reload(reload_roles)
+            if rt.SERVE in reload_roles:
+                _STATE["last_reload"] = time.monotonic()
     if action != "none":
         _STATE["reload_owed"] = False  # a start or restart reads everything too
         if _STATE.pop("deliver_after_reload", False) and fh_wanted:
             schedule_deliveries()
     _STATE["applied"] = w
     _STATE["applied_digest"] = digest
+    _STATE["applied_roles"] = role_digests
     folder.set_applied(digest)
     _start_tor_watch()
     if w.away_onion:
@@ -940,7 +953,7 @@ async def _stop_for_copy_question(enabled: bool) -> None:
         with holds.holding(GUARD_HOLD, "Friend Houses is stopping", settle_sec=60):
             await rt.stop()
         _folder().set_applied(None)
-    _STATE["applied_digest"] = None
+    _STATE.update(applied_digest=None, applied_roles=None)
     _STATE.update(applied=None, onion=None, onions={}, pairing=None, was_on=False,
                   status="stopped" if enabled else "off",
                   detail=COPY_QUESTION_STOPPED if enabled else None)

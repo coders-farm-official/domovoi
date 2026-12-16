@@ -30,6 +30,7 @@ class _Docker:
     def __init__(self, state: str = "absent") -> None:
         self.calls: list[str] = []
         self.restarted: list[tuple[str, ...]] = []   # which Tors each restart was for
+        self.reloaded: list[tuple[str, ...]] = []    # ...and each reload
         self.container = state
 
     async def state(self) -> str:
@@ -50,6 +51,7 @@ class _Docker:
 
     async def reload(self, roles=("serve", "client")) -> None:
         self.calls.append("reload")
+        self.reloaded.append(tuple(roles))
 
     async def image_current(self) -> bool:
         return self.container != "absent" and self.image_ok
@@ -286,6 +288,29 @@ async def test_friend_changes_reload_and_rewrite_the_key_files(house) -> None:
     assert list(listed) == [bytes([3]).hex() * 32]  # only friend 2's session key
     assert listed[bytes([3]).hex() * 32] == {"house": bytes([2]).hex() * 32, "pending": False, "apps": [],
                                              "shard": 0}  # every friend's address (R8F-SHARDMOVE-7a)
+
+
+@linux_only
+async def test_a_reload_goes_only_to_the_tor_whose_files_changed(house, monkeypatch) -> None:
+    """Item 10 / R8M-STRANGER-2: a friend's new address touches only the
+    keys this house holds for friends (the client Tor); a friend's access
+    touches this house's onions (the serving Tor). Neither disturbs the
+    other, and only the serving Tor's reloads are spaced."""
+    import dataclasses
+
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 0.0)
+    house.enable()
+    house.friends.extend([_friend(1), _friend(2)])
+    await svc.reconcile()
+    house.friends[0] = dataclasses.replace(house.friends[0], onion_key=bytes([90]) * 32)  # friend 1 moved
+    await svc.reconcile()
+    assert house.docker.calls == ["start", "reload"] and house.docker.reloaded == [("client",)]
+    house.friends.append(_friend(3))     # a new friend: its key on this house's onion, and ours for its
+    await svc.reconcile()
+    assert house.docker.reloaded[-1] == ("serve", "client")
+    house.friends[2] = dataclasses.replace(house.friends[2], reach_public=bytes([91]) * 32)  # access only
+    await svc.reconcile()
+    assert house.docker.reloaded[-1] == ("serve",)
 
 
 @linux_only
