@@ -268,8 +268,9 @@ final class AwayHouseStartingTests: XCTestCase {
     }
 
     /// IOS-FIXES-8: while the version is unknown the card says the neutral
-    /// line, whether the phone is pinned, never pinned, or already marked
-    /// broken by an earlier run; once the version arrives the real line shows.
+    /// line, whether the phone is pinned or never pinned; a link already
+    /// marked broken by an earlier run wins over it (see the broken-wins
+    /// test); once the version arrives the real line shows.
     func testWhileTheVersionIsUnknownTheCardSaysTheNeutralLine() async {
         let checking = AwayStrings.checkingHouse
         XCTAssertEqual(checking, "Checking your house\u{2026}")
@@ -287,12 +288,24 @@ final class AwayHouseStartingTests: XCTestCase {
         let (p, _) = await enrolledWithLateVersion(pinnedKeys)
         pinnedKeys.pinHandshake(server: home)
         pinnedKeys.recordConnection(server: home, dac2: true)
-        pinnedKeys.markPinBroken(server: home, cause: .homeV1Document(houseCheckFailed: true))
         await p.checkAtHome(force: true)
-        XCTAssertEqual(p.futureProofLine, checking, "an old broken mark is not said until the version is known")
+        XCTAssertEqual(p.futureProofLine, checking)
         for line in [lost, failed, AwayStrings.futureProofNeedsUpdate] {
             XCTAssertNotEqual(p.futureProofLine, line)
         }
+    }
+
+    /// R8 IOS-FIXES-8 wording: a pin already marked broken shows its broken
+    /// line even while the version is unknown, not "Checking".
+    func testAStoredBrokenLinkWinsOverTheCheckingLine() async {
+        let keys = AwayKeyStore()
+        let (p, _) = await enrolledWithLateVersion(keys)
+        keys.pinHandshake(server: home)
+        keys.recordConnection(server: home, dac2: true)
+        keys.markPinBroken(server: home, cause: .homeV1Document(houseCheckFailed: true))
+        await p.checkAtHome(force: true)
+        XCTAssertNotEqual(p.futureProofLine, AwayStrings.checkingHouse)
+        XCTAssertEqual(p.futureProofLine, failed)
     }
 
     // MARK: chat off clears the stored card state
