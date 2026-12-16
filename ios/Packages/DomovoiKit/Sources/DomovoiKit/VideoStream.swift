@@ -32,7 +32,7 @@ import Foundation
 /// difference from every other request this app makes, and the mitigations
 /// below are the reason it is acceptable rather than merely convenient.
 ///
-/// ### The gate is taken **every time**, not once
+/// ### The address dies with the proof it was made under
 ///
 /// `tokenForDownload` applies the same rule the request path does — the
 /// active server only, not room mode, not a refused token, nothing while the
@@ -42,14 +42,20 @@ import Foundation
 /// `identityHeld`, which is the right answer to "is this proved?" and the
 /// wrong answer to "may this play?".
 ///
+/// The gate answers once, at the moment the URL is built. After that the URL
+/// is a bearer address: whatever answers at the house's IP on another
+/// network would be handed the token. So an address that carries the token
+/// is **not usable after the proof it was made under is gone**
+/// (R8M-PHONES-1). The feed drops its `AVPlayerItem` on a network change, on
+/// a return to the foreground and on a server switch
+/// (``VideoFeedModel/proofGone(atMs:)``), then comes back through
+/// ``url(for:in:)`` for a fresh one under a fresh proof; and it keeps
+/// AirPlay off (``FeedRules/allowsExternalPlayback``), because a receiver
+/// would be handed the URL itself. A playing video may pause briefly while
+/// that happens.
+///
 /// A URL is built per activation rather than once when the feed opens, which
-/// is why ``FeedVideo`` holds a path. A feed left open while the phone moves
-/// to a different network cannot play a URL minted under the old proof,
-/// because there is no minted URL to go stale: the next page builds a new one
-/// and the gate answers again. That is strictly better than Android, where
-/// the interceptor re-proves per request but the feed's `uri` is fixed — and
-/// it is the reason this reads as a port with an improvement rather than a
-/// compromise.
+/// is why ``FeedVideo`` holds a path.
 public enum VideoStream {
 
     /// The absolute URL `AVPlayer` may fetch, or a failure that says why not.

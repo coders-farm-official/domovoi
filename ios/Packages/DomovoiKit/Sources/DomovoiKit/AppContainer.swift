@@ -655,15 +655,16 @@ public final class AppContainer: Sendable {
         self.networkSink = sink
         // Android's `onChange` does three things in order: invalidate every
         // verdict, cancel in-flight token-bearing system downloads, and kick
-        // the audiobook sync. Only the first is wired below, because the
-        // other two have nothing to act on yet — and that is a gap, not a
-        // design: `NetworkWatch.swift`'s own note says I1-C must cancel
-        // background downloads from this closure. There is no
-        // `URLSessionConfiguration.background` session in this package and
-        // ``DomovoiClient/tokenForDownload(_:)`` has no caller (checked by
-        // grep over `ios/` on 2026-10-29), so there is nothing in flight to
-        // cancel today; the batch that adds the first background download
-        // must add the cancellation here in the same change.
+        // the audiobook sync. Only the first is wired below. This closure
+        // only marks proofs stale: whatever holds a token-bearing address
+        // must drop it itself when told, through ``onNetworkChange(_:)``.
+        // ``DomovoiClient/tokenForDownload(_:)`` now has callers —
+        // ``VideoStream/url(for:in:)`` (the video feed's `AVPlayerItem`) and
+        // the document editor host — and the feed drops its item here
+        // (R8M-PHONES-1). There is still no
+        // `URLSessionConfiguration.background` session in this package, so
+        // nothing else is in flight to cancel; the batch that adds one must
+        // cancel it from this closure in the same change.
         self.network = NetworkWatch(onChange: { sink.fire() }, log: { log("NetworkWatch", $0) })
 
         self.tokenHealth = TokenHealth(
