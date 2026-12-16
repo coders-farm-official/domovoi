@@ -689,3 +689,29 @@ async def test_core_tells_the_listener_when_the_house_is_full(house, monkeypatch
 def test_the_wire_doc_says_what_an_old_house_sees() -> None:
     doc = (Path(__file__).resolve().parents[2] / "docs" / "FRIEND_HOUSES_WIRE.md").read_text(encoding="utf-8")
     assert re.search(r"0x02", doc) and "friend limit" in doc.lower()
+
+
+async def test_r8m_stranger_3_an_admins_accept_replaces_a_one_sided_friendship(house) -> None:
+    """A friend asks again on an open file with another code (its notice of
+    leaving never came): the request waits beside the friendship; only the
+    admin's accept replaces it, and uses the file."""
+    asker = fid.create(house.tmp / "c" / "house-keys.json")
+    async with presence._db() as s:
+        await store.insert_friend(
+            s, id="foldx", house_key=asker.house_key, session_key=asker.session_key,
+            onion_key=bytes([5]) * 32, statement=b"x", statement_at=1, reach_public=b"\x01" * 32,
+            reach_private=None, local_name="Old", code="111111", added_by=None)
+    made = await fr.make_invite()
+    event = {"event": "request", "invite": made["id"],
+             "statement": asker.address_statement(bytes([5]) * 32, int(time.time())).to_bytes().hex(),
+             "reach_private": (b"\x09" * 32).hex(), "name": "C", "code": "222222"}
+    await fr.on_request(event)
+    async with presence._db() as s:
+        assert (await store.friend_by_house(s, asker.house_key)).id == "foldx"   # still a friend
+        assert await store.invite_open(s, made["id"])                            # file not used up
+    request_id = (await fr.list_requests())[0]["id"]
+    done = await fr.accept(request_id, local_name="New")
+    async with presence._db() as s:
+        row = await store.friend_by_house(s, asker.house_key)
+        assert row.id == done["friend_id"] != "foldx" and row.code == "222222"
+        assert not await store.invite_open(s, made["id"])

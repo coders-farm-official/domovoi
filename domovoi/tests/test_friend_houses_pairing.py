@@ -457,7 +457,9 @@ async def test_runs_broken_off_after_the_nonce_close_the_friend_file(tmp_path, c
             assert await run_to_the_nonce()
         assert not await run_to_the_nonce()  # closed: no nonce any more
         events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
-        assert events == [{"event": "invite_closed", "invite": f.invite_id.hex()}]
+        # each broken-off run is reported (core keeps the count: R8M-STRANGER-5)
+        used = {"event": "try_used", "invite": f.invite_id.hex()}
+        assert events == [used] * fp.ABANDONED_MAX + [{"event": "invite_closed", "invite": f.invite_id.hex()}]
 
         # The asking side: an inviter that sends its nonce and then hangs up
         # leaves a refusal marked as past the nonces.

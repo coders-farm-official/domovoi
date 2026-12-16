@@ -283,12 +283,17 @@ class State:
     """What the listener knows, refreshed from core's files on change."""
 
     folder: Path
-    keys: fid.HouseKeys | None  # None: away chat only (Friend Houses is off)
+    # Only the session key and the public house key (R8M-STRANGER-4);
+    # a full ``fid.HouseKeys`` also works (tests, tools). None: away chat only.
+    keys: fid.ListenerKeys | fid.HouseKeys | None
     # This listener's own ML-KEM start-up check (set by main, M2).
     pq_ok: bool = False
     started: float = field(default_factory=time.monotonic)
     _friends: _Cached = field(default_factory=_Cached)
     _invites: _Cached = field(default_factory=_Cached)
+    _invite_secrets: _Cached = field(default_factory=_Cached)
+    _invite_tries: _Cached = field(default_factory=_Cached)
+    _seeded: set = field(default_factory=set)
     _open: int = 0
     _open_pairing: int = 0
     _handshaking: deque = field(default_factory=deque)          # main.sock writers
@@ -457,7 +462,30 @@ class State:
         """Current friends only (not pending, not leaving)."""
         return {k: p.friend for k, p in self.peers().items() if not p.pending and not p.leaving}
 
+    def _seed_tries(self, invite_id: bytes) -> None:
+        """Tries used in an earlier life of this listener, as core kept them
+        (invites.json): taken in once per file, so a start never gives them
+        back (R8M-STRANGER-5)."""
+        if invite_id in self._seeded:
+            return
+        self._seeded.add(invite_id)
+        used = self._reload(INVITES_FILE, self._invite_tries, _read_invite_tries).get(invite_id, 0)
+        if used:
+            self._abandoned[invite_id] = max(self._abandoned.get(invite_id, 0), used)
+
+    def invite_secret(self, invite_id: bytes) -> bytes:
+        """The secret core derived for this open friend file. A full
+        ``HouseKeys`` (tests only) derives its own; the container never has one."""
+        got = self._reload(INVITES_FILE, self._invite_secrets, _read_invite_secrets).get(invite_id)
+        if got is not None:
+            return got
+        derive = getattr(self.keys, "invite_secret", None)
+        if derive is None:
+            raise fp.PairingRefused("no such invite")
+        return derive(invite_id)
+
     def invite_open(self, invite_id: bytes) -> bool:
+        self._seed_tries(invite_id)
         if self._abandoned.get(invite_id, 0) >= fp.ABANDONED_MAX:
             return False  # closed here; core closes it for good
         entry = self._reload(INVITES_FILE, self._invites, _read_invites).get(invite_id)
@@ -650,6 +678,37 @@ def _read_invites(path: Path) -> dict[bytes, tuple[float, int]]:
         return {}
 
 
+def _read_invite_secrets(path: Path) -> dict[bytes, bytes]:
+    """``{invite id: its derived secret}`` from invites.json (core derives
+    them; the listener holds no seed). Entries without one are left out."""
+    out: dict[bytes, bytes] = {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        for k, v in doc.items():
+            if len(k) == 32 and isinstance(v, dict) and isinstance(v.get("secret"), str):
+                raw = bytes.fromhex(v["secret"])
+                if len(raw) == 32:
+                    out[bytes.fromhex(k)] = raw
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+    return out
+
+
+def _read_invite_tries(path: Path) -> dict[bytes, int]:
+    """``{invite id: tries at its code already used}``, as core counted them."""
+    out: dict[bytes, int] = {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        for k, v in doc.items():
+            if len(k) == 32 and isinstance(v, dict):
+                n = v.get("tries", 0)
+                if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                    out[bytes.fromhex(k)] = min(n, fp.ABANDONED_MAX)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+    return out
+
+
 def emit(event: str, **fields: str) -> None:
     """One event for core, on stdout. Hex strings, digits and one cleaned
     name only."""
@@ -754,7 +813,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
             # off at its next frame (R6 FH-10).
             if state.peers().get(caller) != peer:
                 break
-            if kind is fs.Kind.ACCEPT:
+            if kind is fs.Kind.ACCEPT and not peer.leaving:  # a removed house: CAPS and PING only (R8M-STRANGER-7)
                 # ACCEPT_OK only once core says it stored the accept (Testing
                 # r26 F2: it went even when the hourly event cap or core's
                 # event pool dropped it, and the accepting house, thinking it
@@ -950,7 +1009,7 @@ async def handle_pairing(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             # with no friends (a fresh one, or one that removed its last)
             # refused every v3 request: "unknown protocol" (Testing r19).
             fp.answer(reader, writer, keys=state.keys, invite_open=invite_open,
-                      nonce_sent=nonce_sent, hybrid=state.pq_ok,
+                      invite_secret=state.invite_secret, nonce_sent=nonce_sent, hybrid=state.pq_ok,
                       invite_version=state.invite_version, full=state.at_friend_limit),
             PAIRING_DEADLINE_SEC)
         done = True
@@ -974,7 +1033,11 @@ async def handle_pairing(reader: asyncio.StreamReader, writer: asyncio.StreamWri
             # A run broken off after the nonce went out is one try at the
             # code: a file allows only a few, then it is closed.
             invite_id = started[0]
-            if state.end_try(invite_id, counts=bool(revealed) and not done):
+            counted = bool(revealed) and not done
+            closed = state.end_try(invite_id, counts=counted)
+            if counted:
+                emit("try_used", invite=invite_id.hex())  # core keeps the count (R8M-STRANGER-5)
+            if closed:
                 emit("invite_closed", invite=invite_id.hex())
         writer.close()
 
@@ -1063,9 +1126,9 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover — run by c
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     keys = None
     if args.keys is not None:
-        keys = fid.load(args.keys)
+        keys = fid.load_listener(args.keys)
         if keys is None:
-            log.error("no house keys at %s", args.keys)
+            log.error("no listener keys at %s", args.keys)
             return 2
     away = None
     if args.away_socket is not None and args.away_key is not None:
