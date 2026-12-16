@@ -26,4 +26,10 @@ class AwayStartingRetryTest {
         assertFalse(enrollOffersRetry(EnrollResult.Refused(503, "identity_unavailable", AwayText.HOUSE_BUSY)))
         assertNull(enrollRetryBody(EnrollResult.Refused(200, null, AwayText.WRONG)))
     }
+
+    @Test fun theCardSaysWhatItIsDoingWhileEnrolling() {
+        assertEquals("Setting up a secure link to your house\u2026", awayEnrollingLine(true))
+        assertEquals(AwayText.ENROLLING, awayEnrollingLine(true))
+        assertNull(awayEnrollingLine(false))
+    }
 }

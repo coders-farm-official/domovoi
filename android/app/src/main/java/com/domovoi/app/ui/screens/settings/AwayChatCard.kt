@@ -156,6 +156,9 @@ internal suspend fun enrollAway(app: AppContainer): EnrollResult {
     return r
 }
 
+/** The card's line while a setup is in flight, or null when none is. */
+internal fun awayEnrollingLine(enrolling: Boolean): String? = if (enrolling) AwayText.ENROLLING else null
+
 /** The toast for a setup. */
 internal fun enrollToast(r: EnrollResult): String = when (r) {
     is EnrollResult.Ok -> "chat from away is on"
@@ -209,6 +212,8 @@ internal fun AwayChatCard() {
     val blocked = awayUnavailable(!token.isNullOrBlank(), hasKey, shared, HouseholdLock.roomModeActive)
     var status by remember(server) { mutableStateOf<AwayHouseStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // Only while the enrolment request itself is in flight (not for turning off).
+    var enrolling by remember { mutableStateOf(false) }
     var askOff by remember { mutableStateOf(false) }
     var offerRetry by remember { mutableStateOf<String?>(null) }
     // The enrolment's own state until the house has been asked (B1: the
@@ -240,8 +245,9 @@ internal fun AwayChatCard() {
                     return@toggleable
                 }
                 busy = true
+                enrolling = true
                 scope.launch {
-                    val r = enrollAway(app)
+                    val r = try { enrollAway(app) } finally { enrolling = false }
                     busy = false
                     toast(enrollToast(r))
                     offerRetry = enrollRetryBody(r)
@@ -254,7 +260,7 @@ internal fun AwayChatCard() {
                 color = Domovoi.colors.fg, modifier = Modifier.padding(start = 10.dp))
         }
         Text(
-            blocked?.takeIf { !enrolled } ?: awayCardLine(
+            awayEnrollingLine(enrolling) ?: blocked?.takeIf { !enrolled } ?: awayCardLine(
                 enrolled, status, notes[com.domovoi.app.data.ServerCredentials.normalize(server)],
                 state = status?.state ?: keptState, secondsLeft = secondsLeft,
             ),
@@ -275,8 +281,9 @@ internal fun AwayChatCard() {
             onRetry = {
                 offerRetry = null
                 busy = true
+                enrolling = true
                 scope.launch {
-                    val r = enrollAway(app)
+                    val r = try { enrollAway(app) } finally { enrolling = false }
                     busy = false
                     toast(enrollToast(r))
                     offerRetry = enrollRetryBody(r)
