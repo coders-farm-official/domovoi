@@ -211,6 +211,10 @@ foreach ($candidate in @('python', 'py', 'python3')) {
     if ((Test-Tool $cmd.Source @('-c', 'import sys; sys.exit(sys.version_info < (3, 11))')) -eq 0) { $python = $cmd.Source; break }
 }
 if (-not $python) { Die 'no Python 3.11+ (it runs the server''s own check of the APKs)' }
+# R8M-ROOT-2: an app that carries the DAC2 handshake is not released under the
+# version at which the house starts pinning it (release.yml runs the same check).
+$dac2 = Invoke-Tool $python @((Join-Path $repo 'scripts\release\check_dac2_floor.py'))
+if ($null -eq $dac2) { Show-ToolError; Die 'the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)' }
 
 # git, gh and curl by their absolute paths, never a program inside this checkout.
 function Resolve-Tool([string]$name) {
