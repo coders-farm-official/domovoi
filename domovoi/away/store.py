@@ -61,6 +61,24 @@ def tor_auth_raw(value: str) -> bytes | None:
     return raw
 
 
+def tor_auth_usable(raw: bytes | None) -> bool:
+    """Whether ``raw`` is an X25519 public key Tor can use for client
+    authorization: one exchange with a throwaway key must give a shared
+    secret that isn't all zeros (the library refuses that, for zero, one and
+    the other small-order points). With such a key Tor's secret for that
+    client would be all zeros, and anyone who knows the away address could
+    read the descriptor (Security, 2026-12-16)."""
+    if raw is None or len(raw) != 32:
+        return False
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+
+    try:
+        X25519PrivateKey.generate().exchange(X25519PublicKey.from_public_bytes(raw))
+    except ValueError:
+        return False
+    return True
+
+
 # ─── the house setting ────────────────────────────────────────────────────
 
 

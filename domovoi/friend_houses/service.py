@@ -693,9 +693,11 @@ async def _reconcile() -> None:
         _AWAY["phones"] = ()
         return
     # From here Tor runs. hs-away is in the torrc only while a phone has a
-    # client key on disk (tc.wanted, and the check below): an onion with no
-    # clients is open (S1), so the last phone going takes it away with a
-    # restart (or the stop above), never a reload.
+    # usable client key on disk (tc.wanted, and the check below): an onion
+    # with no clients is open (S1). Coming, the keys go first; going (the
+    # last phone, or away chat off), the torrc without it goes first; either
+    # way by reload (tc.plan_change), and the away listener refuses a removed
+    # phone at once whenever the reload lands.
 
     if fh_wanted and fid.load() is None:
         fid.create()
@@ -846,8 +848,9 @@ async def _reconcile() -> None:
             await rt.start(data=folder.data, run=folder.run)
         elif action == "restart":
             log.info("Friend Houses: restarting its private connection (%s)", _restart_why(before, w, new_address))
-            # An onion coming or going restarts only the serving Tor: the
-            # client's circuits and friends' descriptors stay (R8M-STRANGER-2).
+            # The main onion coming or going restarts only the serving Tor:
+            # the client's circuits and friends' descriptors stay
+            # (R8M-STRANGER-2). Shards and the away onion go by reload.
             roles = tc.restart_roles(before, w)
             await rt.restart(roles)
             if rt.CLIENT not in roles and client_changed:
@@ -927,10 +930,8 @@ def _restart_why(before: tc.Wanted | None, w: tc.Wanted, new_address: bool) -> s
         return ("the house's own address is added with its first friend's key; it never goes in by reload, "
                 "which would leave it briefly open to anyone" if w.main_onion
                 else "the house's own address is taken away with its last friend")
-    if before is not None and before.shards != w.shards:
-        return "one of the house's addresses was added (every earlier one is full) or taken away (its last friend left)"
-    if before is not None and before.away_onion != w.away_onion:
-        return "the address for away chat is added or taken away"
+    # A shard or the away address coming or going is a reload now
+    # (tc.plan_change), so it never reaches here.
     if before is not None and before.disguise != w.disguise:
         return "the bridge settings changed"
     return "an onion added or changed"
@@ -1111,6 +1112,17 @@ def _sync_phone_files(folder: tc.TorFolder, phones: list[Any]) -> None:
     The new keys first, then the old ones go: replacing the only phone
     never leaves the folder empty, even for a moment or after a write
     that fails (an onion with no clients is open, S1)."""
+    from domovoi.away import store as away_store
+
+    # A key that isn't a usable X25519 point (zero, or another small-order
+    # point) gives Tor an all-zero shared secret for that client: anyone with
+    # the away address could read the descriptor. Never written for Tor
+    # (Security, 2026-12-16); enrolment refuses it too.
+    usable = [p for p in phones if away_store.tor_auth_usable(away_store.tor_auth_raw(p.tor_auth_pub))]
+    if len(usable) != len(phones):
+        log.warning("Friend Houses: %d phone(s) have a Tor key that can't be used; not given to Tor",
+                    len(phones) - len(usable))
+    phones = usable
     wanted_ids = {p.file_id for p in phones}
     for p in phones:
         folder.authorize_phone(p.file_id, p.tor_auth_pub)

@@ -277,8 +277,9 @@ async def leave(device_id: str, noise_hex: str) -> bool:
     unavailable``: nothing happened, the phone may ask again).
 
     Tor's client keys follow in a reconcile (:func:`_kick_later`, asked for
-    as soon as the row is gone): a batched reload, or, for the last phone,
-    the restart or stop that takes ``hs-away`` away. Until then the phone's
+    as soon as the row is gone): a batched reload, which for the last phone
+    also takes ``hs-away`` out of the torrc first (or the stop, when nothing
+    else keeps Tor running). Until then the phone's
     ``.auth`` file stays on disk, so the onion is never left configured
     with no clients (an onion with no clients is open: tor_config, S1)."""
     from domovoi.away import store as away_store

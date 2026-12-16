@@ -305,6 +305,9 @@ def _req(addr: str):
     {"noise_pub": "A" * 43},                                  # all zero: a low-order key
     {"noise_pub": None},
     {"tor_auth_pub": 5},
+    {"tor_auth_pub": "A" * 52},                               # Tor key zero: small order
+    {"tor_auth_pub": "AEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},  # Tor key one
+    {"tor_auth_pub": "4DVXU7B3IG4K4FSW4P5PDH6ENLNATDPLTQZLD7MGMICRMX2JXAAA"},  # order 8
 ])
 async def test_bad_keys(away_db, told, change) -> None:
     async with web_client() as c:

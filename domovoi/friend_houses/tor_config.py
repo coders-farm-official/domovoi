@@ -32,9 +32,18 @@ and as the CLIENT daemon (``domovoi-fh-torclient``) sees it (it mounts
 Rules learned in spike S1 (spike-s1/RESULTS.md, kept outside the repo):
 
 * **An onion with no authorized clients is OPEN**, and adding the first
-  client by reload doesn't close it straight away. So the main onion isn't
-  configured at all until the first friend exists, and that change is
-  applied with a restart, never a reload (:func:`plan_change`).
+  client by reload to an onion Tor is already running doesn't close it
+  straight away. So an onion is never named in the torrc before a client
+  key is on disk for it: its keys are written first, then the torrc that
+  names it (service._apply). The main onion coming or going (the house's
+  first friend, or its last) is applied with a restart (:func:`plan_change`).
+  A shard or the away onion coming is a reload: Tor has never run that
+  onion, and it starts it with the keys already in place (Testing, retest 5
+  step 3b: 0 keyless connections in 1,182 tries, while the wrong order
+  leaked; design-notes 1.6.0/AWAY-RESTART-STALL.md, Security 2026-12-16).
+  A reload keeps every other running onion's intro points and descriptor;
+  a restart replaces them all, and clients then wait minutes for the new
+  descriptor (retest 6: away chat up to 4 minutes).
 * **A reload that changes the client list briefly makes the onion
   unreachable,** so reloads are batched by the caller, never per friend.
 * **The pairing onion is meant to be open**: it exists only while a friend
@@ -48,16 +57,22 @@ nothing moves on upgrade; shards 1, 2, ... are ``hs-main-1``, ``hs-main-2``,
 each with its own onion key, its own ``authorized_clients`` and its own unix
 socket. The same S1 rules hold for each: a shard with no authorized client is
 never named in the torrc (it would be open), so a shard is configured only
-while a friend is on it, and a shard coming or going is a restart; its folder
-and key stay on disk, so the same address comes back when it is used again.
+while a friend is on it. A shard coming or going is a reload (keys first
+when it comes, the torrc first when it goes); its folder and key stay on
+disk, so the same address comes back when it is used again.
 Tor's reload is one signal for the whole process, so reloads can't be
 per-shard; what is per shard is the digest of each shard's client folder,
 which says which shards a reload is for (:meth:`TorFolder.shard_digests`).
 
 Away chat (1.5.0) adds a third onion, ``hs-away``, for the household's own
 phones (domovoi/away/). The same S1 rules apply to it: it isn't configured
-until the first phone has enrolled (an onion with no clients is open), that
-change is a restart, and later client changes ride the batched reloads. It
+until the first phone has enrolled (an onion with no clients is open). It
+comes and goes by reload: coming, the phones' keys, then the torrc, then the
+reload; going, the torrc without it, then the keys, then the reload. Later
+client changes ride the batched reloads. The away listener is the gate
+either way: it reads phones.json (written before any of this) before every
+handshake and on every frame, so a phone removed is refused at once even
+while a reload waits. It
 has its own ``authorized_clients``, so a friend's key can never reach the
 phones' endpoint and a phone's can never reach friend messaging. Tor runs
 for it alone when there's nothing else to do; the internet answer "never"
@@ -197,6 +212,8 @@ def render_torrc(w: Wanted) -> str:
         "AvoidDiskWrites 1",
         "Log notice stdout",
     ]
+    if rend_info_log():
+        lines.append(REND_INFO_LOG_LINE)   # test houses only (warn_if_test_rend_log)
     if w.main_onion:
         # One onion per shard, each with its own folder (key and clients) and
         # its own socket. No HiddenServiceNumIntroductionPoints line: Tor's
@@ -222,60 +239,66 @@ def render_torrc(w: Wanted) -> str:
 
 def plan_change(before: Wanted | None, after: Wanted) -> str:
     """How to get the daemon from ``before`` to ``after``: ``"none"``,
-    ``"stop"``, ``"start"``, ``"reload"`` (key files or bridges changed) or
-    ``"restart"`` (an onion appeared or went away: see the module doc)."""
+    ``"stop"``, ``"start"``, ``"reload"`` or ``"restart"`` (the main onion
+    coming or going, or the bridges changing: see the module doc)."""
     if not after.run:
         return "stop" if before is not None and before.run else "none"
     if before is None or not before.run:
         return "start"
-    # The main and away onions coming or going are a restart (an onion with
-    # no authorized clients is open, S1). The pairing onion is open on
-    # purpose, so it comes and goes by reload (Testing r23: every friend
-    # file made, used or withdrawn restarted Tor, and the house's onion was
-    # unreachable for a while after).
-    if before.main_onion != after.main_onion or before.away_onion != after.away_onion:
+    # The main onion coming or going (the first friend, or the last) and the
+    # bridges changing are a restart: both are rare and a person's doing.
+    if before.main_onion != after.main_onion or before.disguise != after.disguise:
         return "restart"
-    # A shard coming is the same rule as the main onion (an onion with no
-    # authorized clients is open, S1). A shard GOING is a reload: an onion
-    # taken out of the config can't be left open, and a restart costs every
-    # friend on the other addresses a fresh descriptor (Testing, retest 4:
-    # up to two minutes). The test-only switch makes an addition a reload
-    # too, for the real-Tor check that a new onion whose keys are written
-    # before the reload is never open.
-    if before.shards != after.shards:
-        if set(after.shards) <= set(before.shards) or shard_add_by_reload():
-            return "reload"
-        return "restart"
-    if before.disguise != after.disguise:
-        return "restart"
+    # Everything else is a reload, which keeps every running onion's intro
+    # points and descriptor (a restart replaces them all: retest 4, friends
+    # on other addresses up to two minutes; retest 6, away chat up to four):
+    # - a shard or the away onion COMING: Tor has never run it, and
+    #   service._apply writes its client keys before the torrc that names
+    #   it, and refuses to write that torrc with none on disk. So Tor starts
+    #   it with its clients already in place, never open (S1; retest 5 step
+    #   3b proved the order on real Tor, and the wrong order leaking).
+    #   What a reload must never do, adding the first client to an onion Tor
+    #   is ALREADY running, can't happen: an onion is only ever named once
+    #   it has a client, and goes when its last does.
+    # - a shard or the away onion GOING: _apply writes the torrc without it
+    #   first, then takes its keys out; an onion taken out of the config
+    #   can't be left open. The away listener refuses a removed phone at once
+    #   (phones.json), whenever the reload lands.
+    # - the pairing onion, open on purpose (Testing r23).
     return "reload"
 
 
-SHARD_ADD_BY_RELOAD_ENV = "DOMOVOI_FH_SHARD_ADD_BY_RELOAD_FOR_TESTS"
+REND_INFO_LOG_ENV = "DOMOVOI_FH_TOR_REND_INFO_LOG_FOR_TESTS"
+#: The one line the switch adds to the SERVING Tor's torrc: its onion-service
+#: messages at info level (when a descriptor is uploaded). Fixed text;
+#: nothing of the variable is written. Never the client Tor's (that would
+#: log which friends this house dials and when).
+REND_INFO_LOG_LINE = "Log [rend]info stdout"
 
 
-def shard_add_by_reload() -> bool:
-    """For throwaway test houses only (Testing's retest 5, step 3b): a new
-    shard's onion comes in by reload instead of a restart. Only "1" turns
-    it on."""
-    return os.environ.get(SHARD_ADD_BY_RELOAD_ENV, "").strip() == "1"
+def rend_info_log() -> bool:
+    """For throwaway test houses only (retest 7: when a restarted serving Tor
+    uploads its descriptor). The core process's environment only; only "1"
+    turns it on."""
+    return os.environ.get(REND_INFO_LOG_ENV, "").strip() == "1"
 
 
-def warn_if_test_reload() -> bool:
-    """A WARNING when the test-only switch is set. True when it warned."""
-    if not shard_add_by_reload():
+def warn_if_test_rend_log() -> bool:
+    """A WARNING when the test-only log switch is set. True when it warned."""
+    if not rend_info_log():
         return False
     import logging
 
     logging.getLogger(__name__).warning(
-        "Friend Houses: %s is set: a new hidden address comes in by reload, not a restart. It is only "
-        "for test houses. Unset it on a house that is in use.", SHARD_ADD_BY_RELOAD_ENV)
+        "Friend Houses: %s is set: the house's Tor logs every inbound connection to its addresses, "
+        "with times and the relays it came through, which a house never keeps. It is only for test "
+        "houses. Unset it on a house that is in use.", REND_INFO_LOG_ENV)
     return True
 
 
 def restart_roles(before: Wanted | None, after: Wanted) -> tuple[str, ...]:
-    """Which of the two daemons a ``restart`` is for: the serving one for an
-    onion coming or going (the client's circuits and its friends'
+    """Which of the two daemons a ``restart`` is for: the serving one for the
+    main onion coming or going (the client's circuits and its friends'
     descriptors stay), both when the bridges changed (both reach the Tor
     network through them) or nothing ran before."""
     if before is None or not before.run or before.disguise != after.disguise:
@@ -283,7 +306,7 @@ def restart_roles(before: Wanted | None, after: Wanted) -> tuple[str, ...]:
     return ("serve",)
 
 
-warn_if_test_reload()
+warn_if_test_rend_log()
 
 
 # ─── key files ────────────────────────────────────────────────────────────
