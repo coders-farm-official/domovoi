@@ -149,6 +149,20 @@ final class EditorProofEndingTests: XCTestCase {
         XCTAssertEqual(.shut, rig.gate.standing, "and nothing reopens it")
     }
 
+    /// Red without the flag: a reprove queued in the same turn reopened the
+    /// page after `stopListening()`.
+    func testAReproveQueuedBeforeStopListeningCannotReopenTheGate() async {
+        let rig = Rig()
+        rig.gate.listen(to: rig.identity)
+        await rig.open()
+        rig.identity.networkChanged()      // shuts, and queues a reprove
+        rig.gate.stopListening()           // same turn
+        await settle()
+        XCTAssertEqual(.shut, rig.gate.standing)
+        await rig.gate.reprove()
+        XCTAssertEqual(.shut, rig.gate.standing, "stopped is final")
+    }
+
     // ---- the ten minutes -----------------------------------------------------
 
     /// Red without the fix: nothing renewed the proof, so it lapsed at ten
@@ -414,6 +428,37 @@ final class VideoProofEndingTests: XCTestCase {
         await settle()
         XCTAssertEqual(0, time.sleepers, "no lease runs until proofTaken()")
         feed.stopWatchingProof()
+    }
+
+    /// Red without the fix: an activation that began after the app left asked
+    /// for an address and loaded it while backgrounded.
+    func testAnActivationThatStartsAfterLeavingAsksForNoAddressAndTheReturnActivatesIt() {
+        let feed = feed()
+        XCTAssertTrue(feed.activationAllowed())
+        XCTAssertFalse(feed.leftForeground(atMs: 0), "nothing loaded yet")
+        XCTAssertFalse(feed.activationAllowed(), "off screen: no address is asked for")
+        XCTAssertTrue(feed.offScreen)
+        XCTAssertTrue(feed.returnedToForeground(), "the return activates it")
+        XCTAssertFalse(feed.offScreen)
+        XCTAssertTrue(feed.activationAllowed())
+        XCTAssertNotNil(loads(feed.settled(on: 0)))
+    }
+
+    func testAnAddressMadeAcrossLeavingIsNotLoadedAndTheReturnReloadsAtTheSavedPlace() {
+        let feed = feed()
+        XCTAssertNotNil(loads(feed.settled(on: 0)))   // the activation is waiting on its address
+        XCTAssertTrue(feed.leftForeground(atMs: 12_000))
+        XCTAssertFalse(feed.activationAllowed(resumeAtMs: 12_000), "the address arrived off screen: not loaded")
+        XCTAssertTrue(feed.returnedToForeground())
+        XCTAssertEqual(12_000, loads(feed.settled(on: 0)), "reloaded afresh where it was")
+    }
+
+    func testThreeRoundsOfAMovingProofShowALine() {
+        let feed = feed()
+        XCTAssertNil(feed.refusal)
+        feed.proofKeptMoving()
+        XCTAssertNotNil(feed.refusal)
+        XCTAssertFalse(feed.refusal?.title.isEmpty ?? true)
     }
 
     func testAnIdentityEpochReachesTheFeed() async {

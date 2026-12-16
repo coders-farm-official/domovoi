@@ -63,6 +63,10 @@ public final class EditorEgressGate {
     /// reopened until it is back.
     public private(set) var suspended = false
 
+    /// ``stopListening()`` is final: a reprove queued before it must not
+    /// reopen the page after it. ``listen(to:)`` lifts it.
+    private var stopped = false
+
     private let admits: @MainActor () -> Bool
     private let prove: @MainActor () async -> Void
     private let apply: @MainActor (Standing) -> Void
@@ -118,13 +122,13 @@ public final class EditorEgressGate {
     /// waiting on the house wins over it. While the app is off the screen it
     /// does nothing: the gate stays shut until ``returned()``.
     public func reprove() async {
-        guard !suspended else { return }
+        guard !suspended, !stopped else { return }
         epoch += 1
         let mine = epoch
         retryTask?.cancel()
         retryTask = nil
         await prove()
-        guard mine == epoch, !suspended else { return }
+        guard mine == epoch, !suspended, !stopped else { return }
         if admits() {
             set(.open)
             startLease()
@@ -141,6 +145,7 @@ public final class EditorEgressGate {
     /// (``IdentityGate/Event``), and reopen only under a fresh one.
     public func listen(to identity: IdentityGate) {
         unhook()
+        stopped = false
         let token = identity.onEvent { [weak self] event in
             // On the main thread (the shell's scene handler, which is where
             // the departure is marked) it is heard **right here**, so the
@@ -158,6 +163,7 @@ public final class EditorEgressGate {
     /// Stop following the identity gate, and **shut**: a gate nobody is
     /// minding must not leave the page open.
     public func stopListening() {
+        stopped = true
         unhook()
         proofGone()
     }
