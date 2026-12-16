@@ -262,8 +262,13 @@ async def flush(house_key: bytes) -> int:
                 # later flush then returned at once, with nothing noted).
                 total += await asyncio.wait_for(task, FLUSH_ONCE_DEADLINE_SEC)
             except asyncio.CancelledError:
-                if house_key not in _REDIAL:
-                    raise  # the flush itself was cancelled
+                # The flush itself was cancelled (a caller's deadline, a
+                # shutdown), even one landing while a redialled round still
+                # closes its session: it stops (R8F-REDIAL-1).
+                current = asyncio.current_task()
+                if house_key not in _REDIAL or (current is not None and current.cancelling()):
+                    _REDIAL.discard(house_key)
+                    raise
                 _REDIAL.discard(house_key)
                 log.info("Friend Houses: a friend is back; dialling it again on a new route")
                 onion = _ONION.get(house_key)
@@ -324,10 +329,12 @@ async def _flush_once(house_key: bytes) -> int:
         return 0
     from domovoi.friend_houses import presence
 
-    await presence.saw(house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
     stopped: str | None = None  # why this flush ended before everything went
     route_bad = False           # ... and whether the circuit itself is to blame
     try:
+        # Inside the try, so a cancel landing in this write still closes the
+        # session with its BYE (Security, round 8f).
+        await presence.saw(house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
         for row_id, msg_id, env, _attempts in queued:
             ok, why, route_bad = await _deliver_one(sess, bytes(msg_id), bytes(env))
             if not ok:
