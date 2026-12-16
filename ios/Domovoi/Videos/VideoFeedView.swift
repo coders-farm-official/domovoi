@@ -395,6 +395,8 @@ struct VideoFeedView: View {
 
     private func activate(page: Int) async {
         guard let feed else { return }
+        // Off screen nothing is asked for: the return activates it.
+        guard feed.activationAllowed() else { return }
         let action = feed.settled(
             on: page,
             leavingAtSec: engine.positionSec,
@@ -414,6 +416,9 @@ struct VideoFeedView: View {
                 do throws(DomovoiError) {
                     let url = try await VideoStream.url(for: video.streamPath, in: model.container)
                     guard feed.loaded?.key == video.key else { return }
+                    // Left the screen while the address was being made: it is
+                    // not loaded, and the return loads it afresh.
+                    guard feed.activationAllowed(resumeAtMs: startMs) else { return }
                     guard feed.proofIsCurrent(mark, in: model.container) else {
                         // Dropped (or the app left) meanwhile: whoever
                         // dropped it re-activates. Only the gate's own
@@ -434,6 +439,7 @@ struct VideoFeedView: View {
                     return
                 }
             }
+            feed.proofKeptMoving()
         }
     }
 
