@@ -84,12 +84,49 @@ internal object NativeDirectMedia {
         }
     }
 
+    /** The link calls [NativeAttempt] and [NativeLink] make, as one seam. */
+    internal interface LinkNative {
+        fun connect(
+            link: Long, attemptId: ByteArray, pub: ByteArray, secret: ByteArray, token: ByteArray,
+            houseToken: ByteArray, housePub: ByteArray, psk: ByteArray?, families: IntArray, kinds: IntArray,
+            addresses: Array<String>, ports: IntArray, step: Int, goDelayMs: Int,
+        ): Int
+        fun wait(link: Long, state: Int, timeoutMs: Int): Int
+        fun resultStep(link: Long): String?
+        fun info(link: Long, out: LongArray): String?
+        fun reasonText(reason: Int): String
+        fun send(link: Long, message: ByteArray): Int
+        fun recv(link: Long, buf: ByteArray, timeoutMs: Int): Int
+        fun close(link: Long)
+        fun free(link: Long)
+    }
+
+    private object RealLinkNative : LinkNative {
+        override fun connect(
+            link: Long, attemptId: ByteArray, pub: ByteArray, secret: ByteArray, token: ByteArray,
+            houseToken: ByteArray, housePub: ByteArray, psk: ByteArray?, families: IntArray, kinds: IntArray,
+            addresses: Array<String>, ports: IntArray, step: Int, goDelayMs: Int,
+        ) = NativeCalls.nativeLinkConnect(
+            link, attemptId, pub, secret, token, houseToken, housePub, psk, families, kinds, addresses, ports, step, goDelayMs,
+        )
+        override fun wait(link: Long, state: Int, timeoutMs: Int) = NativeCalls.nativeLinkWait(link, state, timeoutMs)
+        override fun resultStep(link: Long) = NativeCalls.nativeLinkResultStep(link)
+        override fun info(link: Long, out: LongArray) = NativeCalls.nativeLinkInfo(link, out)
+        override fun reasonText(reason: Int) = NativeCalls.nativeReasonText(reason)
+        override fun send(link: Long, message: ByteArray) = NativeCalls.nativeLinkSend(link, message, 0, message.size)
+        override fun recv(link: Long, buf: ByteArray, timeoutMs: Int) = NativeCalls.nativeLinkRecv(link, buf, timeoutMs)
+        override fun close(link: Long) = NativeCalls.nativeLinkClose(link)
+        override fun free(link: Long) = NativeCalls.nativeLinkFree(link)
+    }
+
     /**
      * One call's link. The native link runs its own network thread; here a
-     * waiter (the step's outcome) and a reader (the messages). It is freed
-     * once both have stopped, never from either of them while the other runs.
+     * waiter (the step's outcome) and a reader (the messages). Every call
+     * into the library goes through [guard]: none starts once close has
+     * begun, and the free (on a thread of its own, never the caller's: the
+     * library may block) waits for the calls already in it, then runs once.
      */
-    private class NativeAttempt(
+    internal class NativeAttempt(
         private val link: Long,
         override val pub: ByteArray,
         private val secret: ByteArray,
@@ -97,49 +134,51 @@ internal object NativeDirectMedia {
         override val pqHalf: ByteArray,
         override val localPort: Int,
         override val candidates: List<Candidate>,
+        private val lib: LinkNative = RealLinkNative,
     ) : DirectAttempt {
-        private val closed = AtomicBoolean(false)
-        private val freed = AtomicBoolean(false)
-        @Volatile private var waiter: Thread? = null
-        @Volatile private var reader: Thread? = null
+        private val guard = LinkGuard()
+        private val opened = AtomicBoolean(false)
 
         override fun open(params: DirectLinkParams, events: DirectLinkEvents): DirectLink {
+            check(opened.compareAndSet(false, true)) { "the link is already open" }
             val house = params.houseCandidates.filter { it.kind in KINDS }.take(NativeCalls.MAX_CANDIDATES)
-            val rc = NativeCalls.nativeLinkConnect(
-                link, params.attemptId, pub, secret, tokenHalf, params.houseTokenHalf, params.housePub, params.psk,
-                house.map { it.family }.toIntArray(), house.map { KINDS.getValue(it.kind) }.toIntArray(),
-                house.map { it.address }.toTypedArray(), house.map { it.port }.toIntArray(),
-                if (params.step == "dial") NativeCalls.STEP_DIAL else NativeCalls.STEP_PUNCH,
-                params.goDelayMs.coerceIn(0, 10_000).toInt(),
-            )
+            val rc = guard.enter(NativeCalls.ERR_CLOSED) {
+                lib.connect(
+                    link, params.attemptId, pub, secret, tokenHalf, params.houseTokenHalf, params.housePub, params.psk,
+                    house.map { it.family }.toIntArray(), house.map { KINDS.getValue(it.kind) }.toIntArray(),
+                    house.map { it.address }.toTypedArray(), house.map { it.port }.toIntArray(),
+                    if (params.step == "dial") NativeCalls.STEP_DIAL else NativeCalls.STEP_PUNCH,
+                    params.goDelayMs.coerceIn(0, 10_000).toInt(),
+                )
+            }
             // The library copied the secret key (and wipes its copy).
             secret.fill(0)
-            val direct = NativeLink(link, closed)
+            val direct = NativeLink(link, guard, lib)
             if (rc != NativeCalls.OK) {
-                events.failed("failed")
+                if (!guard.isClosing) events.failed("failed")
                 return direct
             }
             val deadline = System.currentTimeMillis() + params.goDelayMs + params.timeoutMs
-            waiter = thread(name = "away-call-link", isDaemon = true) {
+            thread(name = "away-call-link", isDaemon = true) {
                 var state = NativeCalls.LINK_PROBING
-                while (!closed.get() && state in WAITING) {
+                while (!guard.isClosing && state in WAITING) {
                     val left = deadline - System.currentTimeMillis()
                     if (left <= 0) break
-                    state = NativeCalls.nativeLinkWait(link, state, minOf(left, 1_000L).toInt())
+                    state = guard.enter(NativeCalls.LINK_CLOSED) { lib.wait(link, state, minOf(left, 1_000L).toInt()) }
                 }
                 when {
-                    closed.get() -> Unit
+                    guard.isClosing -> Unit
                     state == NativeCalls.LINK_CONNECTED -> {
-                        events.connected(NativeCalls.nativeLinkResultStep(link) ?: "dial")
-                        reader = thread(name = "away-call-recv", isDaemon = true) { read(events) }
+                        events.connected(guard.enter(null) { lib.resultStep(link) } ?: "dial")
+                        thread(name = "away-call-recv", isDaemon = true) { read(events) }
                     }
                     state == NativeCalls.LINK_FAILED || state == NativeCalls.LINK_CLOSED -> {
                         val info = LongArray(NativeCalls.INFO_SIZE)
-                        runCatching { NativeCalls.nativeLinkInfo(link, info) }
-                        events.failed(NativeCalls.nativeReasonText(info[NativeCalls.INFO_REASON].toInt()))
+                        runCatching { guard.enter(null) { lib.info(link, info) } }
+                        events.failed(guard.enter("failed") { lib.reasonText(info[NativeCalls.INFO_REASON].toInt()) })
                     }
                     else -> {
-                        NativeCalls.nativeLinkClose(link)
+                        guard.enter(Unit) { lib.close(link) }
                         events.failed("timeout")
                     }
                 }
@@ -149,41 +188,42 @@ internal object NativeDirectMedia {
 
         private fun read(events: DirectLinkEvents) {
             val buf = ByteArray(NativeCalls.MESSAGE_MAX)
-            while (!closed.get()) {
-                val n = NativeCalls.nativeLinkRecv(link, buf, RECV_WAIT_MS)
+            while (!guard.isClosing) {
+                val n = guard.enter(NativeCalls.ERR_CLOSED) { lib.recv(link, buf, RECV_WAIT_MS) }
                 when {
                     n > 0 -> events.message(buf.copyOf(n))
                     n == NativeCalls.ERR_TIMEOUT -> continue
                     else -> {
-                        if (!closed.get()) events.closed()
+                        if (!guard.isClosing) events.closed()
                         return
                     }
                 }
             }
         }
 
-        /** Closes the link now; frees it once the waiter and reader are done
-         *  (on a thread of its own: this may be called from either). */
+        /** Stops new calls into the library now; closes the link and frees it
+         *  (once, after the calls already in it return) on a thread of its
+         *  own: the caller may be the main thread. */
         override fun close() {
-            closed.set(true)
-            NativeCalls.nativeLinkClose(link)
-            secret.fill(0)
-            if (!freed.compareAndSet(false, true)) return
+            if (!guard.beginClose()) return
             thread(name = "away-call-free", isDaemon = true) {
-                waiter?.join()
-                reader?.join()
-                NativeCalls.nativeLinkFree(link)
+                // Closing first wakes a wait or recv that is still in the library.
+                runCatching { lib.close(link) }
+                guard.freeWhenIdle {
+                    secret.fill(0)
+                    lib.free(link)
+                }
             }
         }
     }
 
-    private class NativeLink(private val link: Long, private val closed: AtomicBoolean) : DirectLink {
+    private class NativeLink(private val link: Long, private val guard: LinkGuard, private val lib: LinkNative) : DirectLink {
         override fun send(message: ByteArray): Boolean =
-            !closed.get() && NativeCalls.nativeLinkSend(link, message, 0, message.size) == NativeCalls.OK
+            guard.enter(false) { lib.send(link, message) == NativeCalls.OK }
 
+        /** Closes the link now (the attempt's close frees it). */
         override fun close() {
-            closed.set(true)
-            NativeCalls.nativeLinkClose(link)
+            guard.enter(Unit) { lib.close(link) }
         }
     }
 
