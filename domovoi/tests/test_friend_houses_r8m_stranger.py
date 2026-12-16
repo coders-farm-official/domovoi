@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 import time
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
@@ -42,6 +41,13 @@ def test_stranger_1_a_friend_and_a_removed_house_naming_one_onion_get_one_key_fi
     folder.ensure()
     onion = bytes([77]) * 32
     peers = [_peer("byeaaaa", 1, onion), _peer("f1", 2, onion), _peer("f2", 3, bytes([78]) * 32)]
+    # A friend whose random id happens to begin "bye" is still a friend.
+    lucky = svc._Peer("byefriend", bytes([9]) * 32, bytes([70]) * 32, bytes([77]) * 32, bytes([29]) * 32,
+                      bytes([49]) * 32, False)
+    gone = _peer("byebbbb", 8, bytes([77]) * 32)
+    tc.TorFolder(tmp_path / "lucky").ensure()
+    svc._sync_key_files(tc.TorFolder(tmp_path / "lucky"), [gone, lucky])
+    assert _key_files(tc.TorFolder(tmp_path / "lucky")) == ["byefriend.auth_private"]
     svc._sync_key_files(folder, peers)
     assert _key_files(folder) == ["f1.auth_private", "f2.auth_private"]  # the friend wins, whatever the order
     # And on every other run: nothing writes a second file for that onion.
