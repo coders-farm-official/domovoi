@@ -49,13 +49,22 @@ class AwayEnrollTest {
 
     class Http(val answer: (String, String, JsonObject?) -> Pair<Int, String>) : AwayHttp {
         val calls = mutableListOf<Pair<String, JsonObject?>>()
+        /** The limit each call asked for (null: none, the client's own). */
+        val timeouts = mutableListOf<Pair<String, Long?>>()
         private fun go(method: String, path: String, body: JsonObject?): JsonElement {
             calls += "$method $path" to body
             val (status, text) = answer(method, path, body)
             if (status !in 200..299) throw AwayHttpError(status, text)
             return Json.parseToJsonElement(text)
         }
-        override suspend fun post(path: String, body: JsonObject) = go("POST", path, body)
+        override suspend fun post(path: String, body: JsonObject): JsonElement {
+            timeouts += "POST $path" to null
+            return go("POST", path, body)
+        }
+        override suspend fun postWithin(path: String, body: JsonObject, timeoutMs: Long): JsonElement {
+            timeouts += "POST $path" to timeoutMs
+            return go("POST", path, body)
+        }
         override suspend fun get(path: String) = go("GET", path, null)
         override suspend fun delete(path: String) = go("DELETE", path, null)
     }
@@ -116,6 +125,13 @@ class AwayEnrollTest {
         assertFalse("never prints a key", kept.toString().contains(kept.noisePrivate))
         // Round-trips through the vault's record.
         assertEquals(kept, AwayKeys.decode(AwayKeys.encode(kept)))
+    }
+
+    @Test fun theEnrolRequestWaitsSixtySeconds() = runBlocking {
+        val http = Http { _, _, b -> ok(b) }
+        AwayEnroll.enroll(http, Book(), "s", trust, AwayKeyPairs.generate())
+        assertEquals(listOf("POST /api/away/enroll" to 60_000L), http.timeouts)
+        assertEquals(60_000L, AwayEnroll.ENROLL_TIMEOUT_MS)
     }
 
     @Test fun everyRefusalHasItsLineAndKeepsNothing() = runBlocking {
