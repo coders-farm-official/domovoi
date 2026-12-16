@@ -173,12 +173,14 @@ final class PhoneBackupConfirmTests: XCTestCase {
     static let photoKey = "ios-photos"
     static let editBytes = Data([0xFF, 0xD8, 0xFF, 0xE0]) + Data("edit one".utf8)
 
+    let converter = CountingConverter()
+
     func photoEngine(_ house: FakeHouse) throws -> PhoneBackupEngine {
         let ledger = self.ledger, clock = self.clock
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pb-cf-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return PhoneBackupEngine(
-            house: house, ledgerFor: { _ in ledger }, converter: CountingConverter(),
+            house: house, ledgerFor: { _ in ledger }, converter: converter,
             hooks: .init(sleep: { _ in }, report: { _ in }, nowMs: { clock.now }),
             tempFile: { dir.appendingPathComponent(UUID().uuidString + ".jpg") }
         )
@@ -212,6 +214,51 @@ final class PhoneBackupConfirmTests: XCTestCase {
         XCTAssertTrue(paths.contains("IMG_1-edited.jpg"), "the edit is asked about: \(paths)")
         XCTAssertEqual(s.copies, 1)
         XCTAssertEqual(s.edits, 1)
+        let stored = await house.stored
+        XCTAssertNotNil(stored["IMG_1.jpg"])
+        XCTAssertNotNil(stored["IMG_1-edited.jpg"])
+    }
+
+    func testAWeekOldSentCopyAndEditAreAskedAboutByTheirStoredPathAndBytesWithNoExportOrConvert() async throws {
+        let house = FakeHouse()
+        let src = try await sentPhoto(house)
+        let saved = PhoneBackupLedger.decoded(ledger.load()).entry(Self.photoKey, "a")
+        let copySha = try XCTUnwrap(saved?.copy?.sha256), editSha = try XCTUnwrap(saved?.edit?.sha256)
+        let exports = src.exports, editExports = src.editExports, converted = converter.count
+        let before = await asked(house), begun = await house.begins.count
+        clock.advance(Self.week + 1)
+        let outcome = await (try photoEngine(house)).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let asked2 = await house.checks.flatMap { $0 }.dropFirst(before)
+        XCTAssertEqual(asked2.first { $0.path == "IMG_1.jpg" }?.sha256, copySha)
+        XCTAssertEqual(asked2.first { $0.path == "IMG_1-edited.jpg" }?.sha256, editSha)
+        XCTAssertEqual(src.exports, exports, "the original was not exported to ask")
+        XCTAssertEqual(src.editExports, editExports, "the edit was not rendered to ask")
+        XCTAssertEqual(converter.count, converted, "nothing was converted to ask")
+        let begun2 = await house.begins.count
+        XCTAssertEqual(begun2, begun)
+        XCTAssertEqual(s.copies + s.edits + s.uploaded, 0)
+        // The house's new word is held: a run just under a week later asks nothing.
+        let again = await asked(house)
+        clock.advance(Self.week - 1000)
+        _ = await (try photoEngine(house)).run(sources: [src])
+        let last = await asked(house)
+        XCTAssertEqual(last, again)
+    }
+
+    func testWhenTheHouseSaysUploadForAWeekOldCopyAndEditItThenExportsConvertsAndSends() async throws {
+        let house = FakeHouse()
+        let src = try await sentPhoto(house)
+        await house.configure { $0.stored["IMG_1.jpg"] = nil; $0.stored["IMG_1-edited.jpg"] = nil }
+        let exports = src.exports, editExports = src.editExports, converted = converter.count
+        clock.advance(Self.week + 1)
+        let outcome = await (try photoEngine(house)).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.copies, 1)
+        XCTAssertEqual(s.edits, 1)
+        XCTAssertGreaterThan(src.exports, exports)
+        XCTAssertGreaterThan(src.editExports, editExports)
+        XCTAssertEqual(converter.count, converted + 1)
         let stored = await house.stored
         XCTAssertNotNil(stored["IMG_1.jpg"])
         XCTAssertNotNil(stored["IMG_1-edited.jpg"])

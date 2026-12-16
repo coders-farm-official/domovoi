@@ -182,6 +182,7 @@ final class FakeSource: PhoneBackupSource, @unchecked Sendable {
     private var _fingerprints: [String: String] = [:]
     private var _edits: [String: Data] = [:]
     private var _exports = 0
+    private var _editExports = 0
 
     init(key: String = "ios-photos", photos: Bool = true) throws {
         self.key = key
@@ -191,6 +192,7 @@ final class FakeSource: PhoneBackupSource, @unchecked Sendable {
     }
 
     var exports: Int { lock.withLock { _exports } }
+    var editExports: Int { lock.withLock { _editExports } }
 
     /// The file an item's bytes live in (ids may hold `/`).
     func file(_ id: String) -> URL { dir.appendingPathComponent(id.replacingOccurrences(of: "/", with: "_")) }
@@ -238,6 +240,7 @@ final class FakeSource: PhoneBackupSource, @unchecked Sendable {
     }
 
     func exportEdit(_ item: PhoneBackupItem) async throws -> PhoneBackupExport {
+        lock.withLock { _editExports += 1 }
         guard let bytes = lock.withLock({ _edits[item.id] }) else { throw PhoneBackupRefusal(status: 0, code: "unreadable") }
         let url = dir.appendingPathComponent("edit-\(UUID().uuidString)")
         try bytes.write(to: url)

@@ -118,9 +118,13 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
         public var tries: Int
         /// Edits: the fingerprint of the edit the house has (or is getting).
         public var fingerprint: String?
+        /// The bytes' size (after `sent`): lets a stale part be asked about
+        /// without making it again. Nil in older ledgers.
+        public var size: Int64?
 
         public init(path: String? = nil, sha256: String? = nil, state: String = "pending", tries: Int = 0,
-                    fingerprint: String? = nil) {
+                    fingerprint: String? = nil, size: Int64? = nil) {
+            self.size = size
             self.path = path
             self.sha256 = sha256
             self.state = state
