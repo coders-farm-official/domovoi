@@ -1155,6 +1155,7 @@ async def upload(
         dest = safe_join(root, path)
     if not dest.exists() or not dest.is_dir():
         raise HTTPException(status_code=404, detail="destination directory not found")
+    refuse_withheld_destination(path, dest, root)
 
     # Every upload into ``dest`` is counted while it runs, from here (no
     # await since the folder was found) to its end: the folder this request
@@ -1482,6 +1483,7 @@ async def upload_stream(
     base = safe_join(root, path)
     if not base.is_dir():
         raise HTTPException(status_code=404, detail="destination directory not found")
+    refuse_withheld_destination(path, base, root)
     rel_dir = "/".join(folders)
     if rel_dir:
         # The whole folder path as a plain destination would be, before
@@ -1539,7 +1541,7 @@ async def upload_stream(
             return StreamUploadResponse(skipped="already there")
         else:
             target = await anyio.to_thread.run_sync(_reserve_unique, dest_dir, name)
-        await anyio.to_thread.run_sync(os.replace, part, target)
+        await anyio.to_thread.run_sync(_replace_into, part, target, dest_dir, name, replaced)
     except HTTPException:
         _unlink_quiet(part)
         raise
@@ -1594,6 +1596,7 @@ async def upload_check(request: Request, req: UploadCheckRequest) -> UploadCheck
     base = safe_join(root, req.path)
     if not base.is_dir():
         raise HTTPException(status_code=404, detail="destination directory not found")
+    refuse_withheld_destination(req.path, base, root)
 
     def check() -> tuple[list[str], dict[str, str]]:
         existing: list[str] = []
@@ -1611,7 +1614,9 @@ async def upload_check(request: Request, req: UploadCheckRequest) -> UploadCheck
             cand = base / rel
             if not _within(cand, root):
                 refused[rel] = "path escapes library root"
-            elif cand.exists():
+            elif cand.exists() and not name_is_alias(cand.parent, cand.name):
+                # A short name answers like the file it stands for; it is
+                # not reported (R8M-ARCHIVES-1), and its upload is refused.
                 existing.append(rel)
         return existing, refused
 
@@ -1678,6 +1683,27 @@ def new_folder_name_problem(name: str) -> str | None:
     return None
 
 
+def refuse_withheld_destination(path: str, target: Path, root: Path) -> None:
+    """404 when a write's destination folder is, or is inside, a withheld
+    folder (R8M-ARCHIVES-2): the rule browse and download apply, on every
+    segment as sent and as resolved, and on the names the folders hold.
+    Without it a folder no listing shows (phone backup's upload staging,
+    ``.ssh``) could still be written into by naming it in ``path``."""
+    if has_sensitive_segment(path or "", target, root):
+        raise HTTPException(status_code=404, detail="destination directory not found")
+
+
+def _replace_into(part: Path, target: Path, folder: Path, name: str, overwrite: bool) -> None:
+    """Move the finished part into place. An overwrite asks again, right
+    before the move, whether ``name`` is the folder's own name for the file:
+    a short name that came to answer for a protected file while the body
+    was on its way (a backup made meanwhile) is never overwritten
+    (R8M-ARCHIVES-1)."""
+    if overwrite and name_is_alias(folder, name):
+        raise HTTPException(status_code=404, detail="not found")
+    os.replace(part, target)
+
+
 def _make_upload_folder(root: Path, path: str) -> tuple[Path, bool]:
     """``create_dir=true``: make ``path`` (one new level under an existing
     folder) inside ``root`` and return it, with whether it was made now.
@@ -1698,6 +1724,7 @@ def _make_upload_folder(root: Path, path: str) -> tuple[Path, bool]:
     parent = safe_join(root, parent_rel)
     if not parent.is_dir():
         raise HTTPException(status_code=404, detail="destination's parent folder not found")
+    refuse_withheld_destination(parent_rel, parent, root)
     # The whole path as a plain upload's destination would be: a link in
     # the new name's place may point anywhere INSIDE the root, never out.
     safe_join(root, norm)

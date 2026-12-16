@@ -640,6 +640,28 @@ def _reserve(dirpath: Path, name: str) -> Path:
     return _reserve_unique(dirpath, name)
 
 
+class _PartChanged(OSError):
+    """The staged part is no longer the file finish checked."""
+
+
+def _move_checked(part: Path, dest: Path, part_stamp: str | None) -> None:
+    """``os.replace(part, dest)``, holding the file to ``part_stamp`` (the
+    stamp finish checked, R8M-ARCHIVES-2): before the move the part must
+    still be that file, and after it ``dest`` must be the same inode. Raises
+    :class:`_PartChanged` otherwise; the caller undoes the move."""
+    if part_stamp is not None and stamp_of(part) != part_stamp:
+        raise _PartChanged("the staged file changed after it was checked")
+    os.replace(part, dest)
+    if part_stamp is not None:
+        now = stamp_of(dest)
+        if now is None or now.split(":", 1)[0] != part_stamp.split(":", 1)[0]:
+            raise _PartChanged("the file placed is not the one checked")
+
+
+def _part_changed() -> BackupRefused:
+    return BackupRefused(422, "hash_mismatch", "The file changed or was damaged on the way. Start it again.")
+
+
 @dataclass
 class Placed:
     stored_rel: str
@@ -649,7 +671,8 @@ class Placed:
 
 
 def place(root: Path, folder: Folder, segs: list[str], *, part: Path | None = None,
-          link_from: Path | None = None, mtime: float | None = None) -> Placed:
+          link_from: Path | None = None, mtime: float | None = None,
+          part_stamp: str | None = None) -> Placed:
     """Put ``part`` (moved) or a hard link to ``link_from`` at the file's
     place in ``root`` (the file's backup folder). A file already there is never overwritten: it is kept beside as
     "<name> (earlier).<ext>"; a folder or a link in the way makes the file
@@ -671,18 +694,23 @@ def place(root: Path, folder: Folder, segs: list[str], *, part: Path | None = No
             os.replace(tmp, dest)
         else:
             assert part is not None
-            os.replace(part, dest)
+            _move_checked(part, dest, part_stamp)
             if mtime is not None:
                 try:
                     os.utime(dest, (mtime, mtime))
                 except OSError:
                     pass
-    except OSError:
+    except OSError as e:
+        changed = isinstance(e, _PartChanged)
         if earlier is not None:          # put things back as they were
             try:
                 os.replace(earlier, dest)
             except OSError:
                 pass
+        elif changed and dest.exists() and stamp_of(dest) != part_stamp:
+            dest.unlink(missing_ok=True)  # not the file checked: never kept or vouched for
+        if changed:
+            raise _part_changed() from None
         raise
     stamp = stamp_of(dest)
     if stamp is None:
@@ -803,7 +831,8 @@ async def freed_by(s: Any, person_id: int, folder_id: int, rel: str, row: Any) -
 
 
 def place_over(root: Path, target: Path, stamp: str, *, part: Path | None = None,
-               link_from: Path | None = None, mtime: float | None = None) -> Placed:
+               link_from: Path | None = None, mtime: float | None = None,
+               part_stamp: str | None = None) -> Placed:
     """Put ``part`` (moved) or a hard link to ``link_from`` in the place of
     ``target``, the phone's own edit, with no "(earlier)" file. Only this
     name changes: a hard link of the old bytes elsewhere (dedupe) stays as
@@ -821,7 +850,12 @@ def place_over(root: Path, target: Path, stamp: str, *, part: Path | None = None
             raise
     else:
         assert part is not None
-        os.replace(part, target)
+        try:
+            _move_checked(part, target, part_stamp)
+        except _PartChanged:
+            if stamp_of(target) != stamp:
+                target.unlink(missing_ok=True)  # not the file checked: never kept or vouched for
+            raise _part_changed() from None
         if mtime is not None:
             try:
                 os.utime(target, (mtime, mtime))
@@ -1291,15 +1325,16 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
         _assert_room(root, len(data))
         part = staging_dir(root) / row.part_name
 
-        def _write() -> str | None:
+        def _write() -> tuple[str | None, str | None]:
+            before = stamp_of(part)     # must be what the last chunk left (R8M-ARCHIVES-2)
             with open(part, "r+b") as f:
                 f.seek(offset)
                 f.write(data)
                 f.truncate(offset + len(data))
-            return stamp_of(part)       # what the file looks like now: finish trusts the hash only for this
+            return before, stamp_of(part)   # what the file looks like now: finish trusts the hash only for this
 
         try:
-            stamp = await anyio.to_thread.run_sync(_write)
+            before, stamp = await anyio.to_thread.run_sync(_write)
         except FileNotFoundError:
             raise BackupRefused(404, "no_upload", "That upload isn't on the house any more. Start the file again.")
         except OSError as e:
@@ -1315,7 +1350,11 @@ async def put_chunk(request: Request, upload_id: str, offset: int = Query(..., g
         # (R8M-ARCHIVES-8): a chunk landing after the upload was deleted
         # must not put one back.
         hasher = _HASHERS.get(upload_id)
-        if done.rowcount and hasher is not None and hasher[1] == offset:
+        # The running hash goes on only while every chunk went into the same
+        # file: a part replaced between two chunks (another file now at its
+        # name) drops it, and finish reads the file instead (R8M-ARCHIVES-2).
+        if done.rowcount and hasher is not None and hasher[1] == offset \
+                and hasher[2] is not None and hasher[2] == before:
             hasher[0].update(data)
             _HASHERS[upload_id] = (hasher[0], new, stamp)
         else:
@@ -1368,7 +1407,9 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
         # the last chunk; otherwise the file is read. A part that is not a
         # plain file of the declared size with no other name is refused.
         got = ""
+        checked: str | None = None
         if await anyio.to_thread.run_sync(_part_is_plain, part, size):
+            checked = await anyio.to_thread.run_sync(stamp_of, part)
             if hasher is not None and hasher[1] == size and hasher[2] is not None \
                     and hasher[2] == stamp_of(part):
                 got = hasher[0].hexdigest()
@@ -1377,7 +1418,9 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
                     got = await anyio.to_thread.run_sync(_hash_file, part)
                 except OSError:
                     got = ""
-        if got != row.sha256:
+                if checked is None or await anyio.to_thread.run_sync(stamp_of, part) != checked:
+                    got = ""            # changed while it was read
+        if got != row.sha256 or checked is None:
             async with session_scope() as s:
                 await s.execute(text("DELETE FROM phone_backup_uploads WHERE id = :i"), {"i": upload_id})
             part.unlink(missing_ok=True)
@@ -1414,7 +1457,7 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
                             placed = None
                     if placed is None:
                         placed = await anyio.to_thread.run_sync(functools.partial(
-                            place_over, root, target, old.stored_stamp, part=part, mtime=mtime))
+                            place_over, root, target, old.stored_stamp, part=part, mtime=mtime, part_stamp=checked))
                 except BackupRefused:
                     if hasher is not None:
                         _HASHERS[upload_id] = hasher
@@ -1442,7 +1485,7 @@ async def finish_upload(request: Request, upload_id: str) -> dict[str, Any]:
                 if placed is None:
                     try:
                         placed = await anyio.to_thread.run_sync(
-                            lambda: place(root, folder, segs, part=part, mtime=mtime))
+                            lambda: place(root, folder, segs, part=part, mtime=mtime, part_stamp=checked))
                     except HTTPException:
                         raise
                     except OSError as e:
