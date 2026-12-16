@@ -133,6 +133,13 @@ struct AwayChatView: View {
                     .accessibilityLabel(AwayStrings.markerLabel)
                 Spacer(minLength: 0)
             }
+            if let line = chat?.awayReconnectingLine {
+                // A message is waiting for the house: it may be restarting.
+                Text(line)
+                    .font(.footnote)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if controller.phase == .gettingReady, controller.readyBy != nil {
                 // The house's countdown (core-0107), a second at a time.
                 TimelineView(.periodic(from: .now, by: 1)) { _ in phaseText }
@@ -213,6 +220,7 @@ struct AwayChatView: View {
                                     isLastRow: index == messages.count - 1,
                                     actions: ChatMoreRowActions(source: { _ in }, draft: { _, _ in }, report: { _ in })
                                 )
+                                if message.waiting { waiting(message, chat) }
                                 if let why = message.notSent { notSent(why, message, chat) }
                             }
                             .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
@@ -227,6 +235,20 @@ struct AwayChatView: View {
             }
             composer(chat)
         }
+    }
+
+    /// Under a message still being sent while the house can't be reached:
+    /// "Sending…", and the way to take it back.
+    private func waiting(_ message: ChatLiveMessage, _ chat: ChatModel) -> some View {
+        HStack(spacing: 12) {
+            Text(AwayStrings.sending)
+                .font(.caption)
+                .foregroundStyle(Color.fgMuted)
+            Button(AwayStrings.dontSend) { chat.deleteWaiting(message) }
+                .font(.caption.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     /// Directly under a message that never reached the house (core-0098):
