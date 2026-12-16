@@ -53,8 +53,8 @@ def house(monkeypatch):
         yield None
 
     async def friend_by_house(_s, key):
-        state = states.get(bytes(key))
-        return None if state is None else SimpleNamespace(state=state)
+        state = states.get(bytes(key), "active")   # any other 32-byte key: a current friend
+        return None if state == "gone" else SimpleNamespace(state=state)
 
     monkeypatch.setattr(messages, "_db", db)
     monkeypatch.setattr(store, "friend_by_house", friend_by_house)
@@ -204,10 +204,7 @@ async def test_condition_2_internet_never_while_the_trigger_is_pending_restarts_
 
 @pytest.mark.parametrize("state", ["removed", "blocked", "pending", None])
 async def test_condition_3_only_a_current_friend_counts_and_its_marks_go(house, state):
-    if state is None:
-        del house.states[KEY]
-    else:
-        house.states[KEY] = state
+    house.states[KEY] = "gone" if state is None else state
     await _lockout()
     assert house.calls == []
     assert KEY not in bl._BACK and KEY not in bl._SPENT
@@ -276,3 +273,114 @@ async def test_the_im_back_event_marks_the_friend(monkeypatch):
     svc.handle_event({"event": "im_back", "house": KEY.hex()})
     assert KEY in bl._BACK
     bl._reset_for_tests()
+
+
+# ─── Security's delta read of 7e8b0f18d (R8-DELTA-1 and two Info notes) ──
+
+
+def _friend(i: int) -> bytes:
+    return bytes([i]) * 32
+
+
+async def test_r8_delta_1_a_reachable_unreachable_cycle_stops_at_the_friends_daily_cap(house):
+    """A friend that says "I'm back", fails the next dial, lets one through,
+    and repeats: at most FRIEND_DAILY_MAX restarts in 24 hours."""
+    for _ in range(bl.FRIEND_DAILY_MAX + 3):
+        await _lockout()
+        bl.dial_ok(KEY)                       # it lets one dial through
+        svc._TOR_RESTARTED["at"] = -1e9       # the house-wide gap has passed
+    assert house.calls == [("restart", (rt.CLIENT,))] * bl.FRIEND_DAILY_MAX
+
+
+async def test_r8_delta_1_friends_together_stop_at_the_houses_daily_cap(house, monkeypatch):
+    monkeypatch.setattr(bl, "HOUSE_DAILY_MAX", 3)
+    for i in range(1, 6):
+        await _lockout(_friend(i))
+        svc._TOR_RESTARTED["at"] = -1e9
+    assert house.calls == [("restart", (rt.CLIENT,))] * 3
+
+
+async def test_r8_delta_1_the_daily_counts_free_after_24_hours(house):
+    for _ in range(bl.FRIEND_DAILY_MAX):
+        await _lockout()
+        bl.dial_ok(KEY)
+        svc._TOR_RESTARTED["at"] = -1e9
+    bl._FRIEND_RESTARTS[KEY] = [t - bl.DAY_SEC - 1 for t in bl._FRIEND_RESTARTS[KEY]]
+    bl._HOUSE_RESTARTS[:] = [t - bl.DAY_SEC - 1 for t in bl._HOUSE_RESTARTS]
+    await _lockout()
+    assert len(house.calls) == bl.FRIEND_DAILY_MAX + 1
+
+
+def _stuck(monkeypatch) -> None:
+    t0 = time.monotonic() - fc.TOR_STUCK_AFTER_SEC - 1
+    monkeypatch.setattr(fc, "_TOR", {"since": None, "failures": 0})
+    for _ in range(fc.TOR_STUCK_FAILURES):
+        fc.tor_failed("timed out", now=t0)
+    assert fc.tor_looks_stuck()
+
+
+async def test_r8_delta_1_a_tor_watch_restart_counts_against_the_house_cap(house, monkeypatch):
+    _stuck(monkeypatch)
+    await svc._tor_watch()
+    assert house.calls == [("restart", (rt.CLIENT,))]
+    assert len(bl._HOUSE_RESTARTS) == 1
+
+
+async def test_r8_delta_1_tor_watch_is_held_by_the_house_cap(house, monkeypatch):
+    now = time.monotonic()
+    bl._HOUSE_RESTARTS[:] = [now - 1] * bl.HOUSE_DAILY_MAX
+    _stuck(monkeypatch)
+    await svc._tor_watch()
+    assert house.calls == []
+
+
+@pytest.mark.parametrize("how", ["never", "off", "not running"])
+async def test_info_tor_watch_meets_condition_2(house, monkeypatch, how):
+    """_tor_watch restarts only under the lock and while Tor is meant to run
+    (before, a stop could land between its check and its restart)."""
+    _stuck(monkeypatch)
+    if how == "off":
+        svc._STATE["status"] = "stopped"
+    elif how == "not running":
+        svc._STATE["applied"] = SimpleNamespace(run=False)
+    with egress.override_policy("never" if how == "never" else "always"):
+        await svc._tor_watch()
+    assert house.calls == []
+
+
+async def test_info_tor_watch_waits_for_a_reconcile_in_flight(house, monkeypatch):
+    _stuck(monkeypatch)
+    await svc._LOCK.acquire()
+    try:
+        task = asyncio.ensure_future(svc._tor_watch())
+        await asyncio.sleep(0)
+        assert house.calls == []              # waiting on the lock
+        svc._STATE["status"] = "stopped"      # the reconcile stopped Tor
+    finally:
+        svc._LOCK.release()
+    await task
+    assert house.calls == []
+
+
+@pytest.mark.parametrize("key", [b"", b"\x01" * 31, b"\x01" * 33, "not bytes", None])
+async def test_info_only_32_byte_keys_are_marked(house, key):
+    bl.note_back(key)
+    assert bl._BACK == {}
+    bl.dial_failed(key, time.monotonic(), NOT_FOUND)
+    await _settle()
+    assert house.calls == []
+
+
+async def test_info_the_marks_cannot_grow_past_their_bound(house, monkeypatch):
+    monkeypatch.setattr(bl, "MAX_MARKS", 8)
+    for i in range(1, 40):
+        bl.note_back(_friend(i))
+    assert len(bl._BACK) == 8
+    assert _friend(39) in bl._BACK and _friend(1) not in bl._BACK   # the oldest went
+
+
+async def test_info_marks_past_their_window_are_dropped_when_noting(house):
+    bl.note_back(KEY)
+    bl._BACK[KEY] -= bl.BACK_WINDOW_SEC + 1
+    bl.note_back(OTHER)
+    assert KEY not in bl._BACK and OTHER in bl._BACK

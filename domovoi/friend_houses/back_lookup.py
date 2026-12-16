@@ -1,30 +1,38 @@
-"""A friend is back, but this house's Tor won't look it up (cycle 160,
-retest 5: friends stuck 5 to 19 minutes after a house restarted).
+"""A friend is back, but this house's Tor won't reach it (cycle 160,
+retest 5: friends stuck 5 to 19 minutes after a house restarted; retest 6
+reproduced it and a client-Tor restart cured it), and the one guarded way
+the client Tor is restarted automatically.
 
 Tor asks each directory that holds an onion's descriptor at most once every
 15 minutes (``REND_HID_SERV_DIR_REQUERY_PERIOD``, tor's hs_common.h). A
-friend that keeps dialling while this house's friend restarts can use up
-every directory on the old descriptor. Its Tor then answers "onion
-descriptor not found" (or closes the request) for that onion until the 15
-minutes pass, whatever the restarted house does. Only NEWNYM clears it, and
-NEWNYM needs a control port, which this house doesn't run
-(tor_config.py). A restart of the client Tor clears it as well.
+friend that keeps dialling while this house's friend restarts can be left
+unable to reach that onion for many minutes, whatever the restarted house
+does. Only NEWNYM clears Tor's onion-service state, and NEWNYM needs a
+control port, which this house doesn't run (tor_config.py). A restart of
+the client Tor clears it as well.
 Design: design-notes 1.6.0/RESTART-STALL.md. The conditions are Security's
 (2026-12-16):
 
 1. A restart made for a friend is not repeated for that friend until a dial
-   to it gets through, or :data:`SPENT_FOR_SEC` passes.
+   to it gets through, or :data:`SPENT_FOR_SEC` passes; and whatever its
+   dials do in between, one friend causes at most :data:`FRIEND_DAILY_MAX`
+   in any 24 hours (R8-DELTA-1).
 2. It never starts a Tor that is meant to be stopped: it runs under the
    service's reconcile lock, and only while Friend Houses is on (status
-   "on", the applied state running, internet allowed).
+   "on", the applied state running, internet allowed). ``service._tor_watch``
+   restarts through the same function (:func:`restart_client`).
 3. Only a current friend counts, and only a dial begun after its "I'm back"
    and after the client Tor last finished changing (any cause).
-4. One clock with ``service._tor_watch``: the restart is recorded in
-   ``service._TOR_RESTARTED``, and the time-out count starts afresh.
+4. One clock with ``service._tor_watch``: every automatic restart is
+   recorded in ``service._TOR_RESTARTED`` and in the house's daily count
+   (:data:`HOUSE_DAILY_MAX` in any 24 hours, both causes together), and the
+   time-out count starts afresh.
 
 The restart is ``docker restart`` of the client container
 (``tor_runtime.restart((CLIENT,))``): same container, DataDirectory on the
-host, so its guards are kept.
+host, so its entry guards are kept. Its second-layer (vanguards-lite)
+guards are kept only in memory and are drawn anew, which is why the daily
+caps exist.
 """
 
 from __future__ import annotations
@@ -38,67 +46,120 @@ log = logging.getLogger(__name__)
 #: How long after a friend's "I'm back" a lookup failure counts (Tor's
 #: requery period).
 BACK_WINDOW_SEC = 15 * 60
-#: At most one such restart this often, for the whole house.
+#: At most one back-lookup restart this often, for the whole house.
 RESTART_GAP_SEC = 10 * 60
 #: A friend a restart didn't help can cause another only after this long.
 SPENT_FOR_SEC = 24 * 3600
+DAY_SEC = 24 * 3600
+#: Restarts one friend can cause in any 24 hours, whatever its dials do.
+FRIEND_DAILY_MAX = 2
+#: Automatic client-Tor restarts in any 24 hours, both causes together.
+HOUSE_DAILY_MAX = 8
+#: The most friends this module keeps marks for (a friend house key is 32
+#: bytes; anything else the listener names is ignored).
+MAX_MARKS = 512
+KEY_BYTES = 32
 
 #: Tor's own answers when it can't reach the onion: the descriptor isn't
 #: there, the request was closed with no answer, or Tor gave up on the
 #: stream or the introduction (SOCKS 6, 0xF7). Retest 6 (restore case): a
 #: friend locked out after the "I'm back" saw only "timed out" until its
 #: client Tor was restarted. Our own wait ("timed out reaching the friend
-#: house") and "Tor isn't running" don't count. Condition 1 bounds a friend
-#: that answers like this for ever to one restart.
+#: house") and "Tor isn't running" don't count. The caps bound a friend
+#: that answers like this.
 LOOKUP_FAILURES = frozenset({"onion descriptor not found", "the Tor daemon closed the connection",
                              "timed out", "onion introduction timed out"})
 
-_BACK: dict[bytes, float] = {}   # friend -> when it said "I'm back" (monotonic)
-_SPENT: dict[bytes, float] = {}  # friend -> when a restart was made for it
+_BACK: dict[bytes, float] = {}    # friend -> when it said "I'm back" (monotonic)
+_SPENT: dict[bytes, float] = {}   # friend -> a restart was made for it and hasn't helped yet
+_FRIEND_RESTARTS: dict[bytes, list[float]] = {}   # friend -> restarts it caused (dial_ok keeps these)
+_HOUSE_RESTARTS: list[float] = []                 # every automatic client-Tor restart
 _TASK: dict[str, asyncio.Task | None] = {"task": None}
 
 
-def note_back(house_key: bytes) -> None:
+def _key(house_key: object) -> bytes | None:
+    try:
+        key = bytes(house_key)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return None
+    return key if len(key) == KEY_BYTES else None
+
+
+def _prune(now: float) -> None:
+    """Drop marks past their use, and keep the tables at most
+    :data:`MAX_MARKS` friends (the oldest go first)."""
+    for k in [k for k, t in _BACK.items() if now - t > BACK_WINDOW_SEC]:
+        del _BACK[k]
+    for k in [k for k, t in _SPENT.items() if now - t >= SPENT_FOR_SEC]:
+        del _SPENT[k]
+    for k in list(_FRIEND_RESTARTS):
+        recent = [t for t in _FRIEND_RESTARTS[k] if now - t < DAY_SEC]
+        if recent:
+            _FRIEND_RESTARTS[k] = recent
+        else:
+            del _FRIEND_RESTARTS[k]
+    _HOUSE_RESTARTS[:] = [t for t in _HOUSE_RESTARTS if now - t < DAY_SEC]
+    for table in (_BACK, _SPENT):
+        while len(table) > MAX_MARKS:
+            del table[min(table, key=table.__getitem__)]
+    while len(_FRIEND_RESTARTS) > MAX_MARKS:
+        del _FRIEND_RESTARTS[min(_FRIEND_RESTARTS, key=lambda k: _FRIEND_RESTARTS[k][-1])]
+
+
+def note_back(house_key: object) -> None:
     """A current friend said "I'm back" (the listener takes it only from
-    one)."""
-    _BACK[bytes(house_key)] = time.monotonic()
+    one). Anything that isn't a 32-byte house key is ignored."""
+    key = _key(house_key)
+    if key is None:
+        return
+    now = time.monotonic()
+    _BACK[key] = now
+    _prune(now)
 
 
-def forget(house_key: bytes) -> None:
-    """The friend was removed or blocked: its marks go (a removal notice
-    still dials it; that dial must not count)."""
-    _BACK.pop(bytes(house_key), None)
-    _SPENT.pop(bytes(house_key), None)
+def forget(house_key: object) -> None:
+    """The friend was removed or blocked: its "I'm back" and "didn't help"
+    marks go (a removal notice still dials it; that dial must not count).
+    The restarts it caused stay counted for their 24 hours."""
+    key = _key(house_key)
+    if key is not None:
+        _BACK.pop(key, None)
+        _SPENT.pop(key, None)
 
 
-def dial_ok(house_key: bytes) -> None:
-    """A dial to the friend got through: a later lockout may restart again."""
-    _SPENT.pop(bytes(house_key), None)
-    _BACK.pop(bytes(house_key), None)
+def dial_ok(house_key: object) -> None:
+    """A dial to the friend got through: a later lockout may restart again,
+    within the daily caps (which this doesn't touch)."""
+    key = _key(house_key)
+    if key is not None:
+        _SPENT.pop(key, None)
+        _BACK.pop(key, None)
 
 
-def _counts(house_key: bytes, began: float, why: str, now: float) -> bool:
+def _counts(key: bytes, began: float, why: str, now: float) -> bool:
     from domovoi.friend_houses import tor_runtime as rt
 
     if why not in LOOKUP_FAILURES:
         return False
-    back = _BACK.get(house_key)
+    back = _BACK.get(key)
     if back is None or now - back > BACK_WINDOW_SEC or began < back:
         return False
     if rt.client_busy() or began <= rt.client_changed_at():
         return False  # the client Tor was changing when this dial began (a tie counts as during)
-    spent = _SPENT.get(house_key)
+    spent = _SPENT.get(key)
     if spent is not None and now - spent < SPENT_FOR_SEC:
         return False
     return True
 
 
-def dial_failed(house_key: bytes, began: float, why: str) -> None:
+def dial_failed(house_key: object, began: float, why: str) -> None:
     """A dial to ``house_key`` begun at ``began`` (monotonic) failed with
     ``why``. Starts the restart when every condition holds. Never raises,
     never waits."""
     try:
-        key = bytes(house_key)
+        key = _key(house_key)
+        if key is None:
+            return
         now = time.monotonic()
         if not _counts(key, began, why, now):
             return
@@ -111,9 +172,15 @@ def dial_failed(house_key: bytes, began: float, why: str) -> None:
         log.exception("Friend Houses: the lookup check failed")
 
 
-async def restart_for(house_key: bytes) -> bool:
-    """Restart the client Tor for ``house_key`` if every condition still
-    holds under the reconcile lock. Returns whether it restarted."""
+async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -> bool:
+    """The one way the client Tor is restarted automatically (this module
+    and ``service._tor_watch``). Under the reconcile lock it checks that
+    Friend Houses is on and its Tor meant to run, that ``gap`` seconds
+    passed since the last automatic restart, the house's daily cap, and,
+    for ``friend``, that it is a current friend under its own daily cap and
+    not marked "didn't help". Then it records the restart everywhere,
+    starts the time-out count afresh, logs ``why`` and restarts. Returns
+    whether it restarted."""
     from domovoi import egress
     from domovoi.friend_houses import connect as fc
     from domovoi.friend_houses import messages
@@ -127,31 +194,56 @@ async def restart_for(house_key: bytes) -> bool:
                 or not egress.internet_allowed():
             return False   # Friend Houses off, stopped, or "never": nothing to restart
         now = time.monotonic()
-        if now - service._TOR_RESTARTED["at"] < RESTART_GAP_SEC:
+        _prune(now)
+        if now - service._TOR_RESTARTED["at"] < gap:
             return False
-        spent = _SPENT.get(house_key)
-        if spent is not None and now - spent < SPENT_FOR_SEC:
+        if len(_HOUSE_RESTARTS) >= HOUSE_DAILY_MAX:
+            log.info("Friend Houses: not restarting the private connection: %d automatic restarts "
+                     "in the last 24 hours", len(_HOUSE_RESTARTS))
             return False
-        async with messages._db() as s:
-            friend = await store.friend_by_house(s, house_key)
-        if friend is None or friend.state != "active":
-            forget(house_key)
-            return False
+        if friend is not None:
+            if len(_FRIEND_RESTARTS.get(friend, ())) >= FRIEND_DAILY_MAX:
+                log.info("Friend Houses: house %s caused %d restarts of the private connection in "
+                         "the last 24 hours; not another", friend.hex()[:12], FRIEND_DAILY_MAX)
+                return False
+            spent = _SPENT.get(friend)
+            if spent is not None and now - spent < SPENT_FOR_SEC:
+                return False
+            async with messages._db() as s:
+                row = await store.friend_by_house(s, friend)
+            if row is None or row.state != "active":
+                forget(friend)
+                return False
+            _SPENT[friend] = now
+            _FRIEND_RESTARTS.setdefault(friend, []).append(now)
         service._TOR_RESTARTED["at"] = now
-        _SPENT[house_key] = now
+        _HOUSE_RESTARTS.append(now)
         fc.tor_ok()  # the streams the restart breaks are not "nothing but time-outs"
-        log.warning("Friend Houses: house %s is back but this house's Tor won't look it up; "
-                    "restarting its private connection", house_key.hex()[:12])
+        log.warning("Friend Houses: %s; restarting its private connection", why)
         try:
             await rt.restart((rt.CLIENT,))
-        except Exception as e:  # noqa: BLE001 - the next lockout (after the gap) tries again
+        except Exception as e:  # noqa: BLE001 - counted all the same; a later cause may try after the gap
             log.warning("Friend Houses: restarting the private connection failed (%s)", type(e).__name__)
             return False
-    service._event(messages._flush_now(house_key), "friend-houses-flush")
     return True
+
+
+async def restart_for(house_key: bytes) -> bool:
+    """The back-lookup restart for ``house_key``, then its flush at once."""
+    from domovoi.friend_houses import messages
+    from domovoi.friend_houses import service
+
+    done = await restart_client(
+        gap=RESTART_GAP_SEC, friend=house_key,
+        why=f"house {house_key.hex()[:12]} is back but this house's Tor won't reach it")
+    if done:
+        service._event(messages._flush_now(house_key), "friend-houses-flush")
+    return done
 
 
 def _reset_for_tests() -> None:
     _BACK.clear()
     _SPENT.clear()
+    _FRIEND_RESTARTS.clear()
+    _HOUSE_RESTARTS.clear()
     _TASK["task"] = None

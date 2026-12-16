@@ -2267,20 +2267,17 @@ _TOR_RESTARTED = {"at": -1e9}
 async def _tor_watch() -> None:
     """Every call has timed out for ten minutes and none got through: this
     house's Tor client is stuck (Testing r18: ~20 minutes, fixed by a core
-    restart). Restart it, at most every half hour."""
+    restart). Restart it, at most every half hour, through the one guarded
+    restart (back_lookup.restart_client: under the reconcile lock, only
+    while Tor is meant to run, within the house's daily cap; Security's
+    delta read of 7e8b0f18d)."""
+    from domovoi.friend_houses import back_lookup
     from domovoi.friend_houses import connect as fc
-    from domovoi.friend_houses import tor_runtime as rt
 
     if not fc.tor_looks_stuck() or time.monotonic() - _TOR_RESTARTED["at"] < TOR_RESTART_EVERY_SEC:
         return
-    _TOR_RESTARTED["at"] = time.monotonic()
-    fc.tor_ok()  # counted afresh after the restart
-    log.warning("Friend Houses: every call to a friend house timed out for 10 minutes; restarting its "
-                "private connection")
-    try:
-        await rt.restart((rt.CLIENT,))  # the calls go out through the client Tor
-    except Exception as e:  # noqa: BLE001 — the next reconcile or watch tries again
-        log.warning("Friend Houses: restarting the private connection failed (%s)", type(e).__name__)
+    await back_lookup.restart_client(
+        gap=TOR_RESTART_EVERY_SEC, why="every call to a friend house timed out for 10 minutes")
 
 
 #: Notices waiting for a word are checked against their 24 hours this
