@@ -168,6 +168,90 @@ final class PhoneBackupConfirmTests: XCTestCase {
         XCTAssertEqual(l.folders["k"]?["2"]?.state, "skipped:too_big", "a skip stays")
     }
 
+    // MARK: - R8M-PHONES-5: a sent copy and a sent edit are held to the same rule
+
+    static let photoKey = "ios-photos"
+    static let editBytes = Data([0xFF, 0xD8, 0xFF, 0xE0]) + Data("edit one".utf8)
+
+    func photoEngine(_ house: FakeHouse) throws -> PhoneBackupEngine {
+        let ledger = self.ledger, clock = self.clock
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pb-cf-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return PhoneBackupEngine(
+            house: house, ledgerFor: { _ in ledger }, converter: CountingConverter(),
+            hooks: .init(sleep: { _ in }, report: { _ in }, nowMs: { clock.now }),
+            tempFile: { dir.appendingPathComponent(UUID().uuidString + ".jpg") }
+        )
+    }
+
+    /// One HEIC photo with an edit, sent and confirmed by a first run.
+    func sentPhoto(_ house: FakeHouse) async throws -> FakeSource {
+        let src = try FakeSource()
+        try src.add("a", path: "IMG_1.HEIC", bytes: PhoneBackupEngineTests.heic("one"))
+        src.setEdit("a", fingerprint: "r1", bytes: Self.editBytes)
+        let outcome = await (try photoEngine(house)).run(sources: [src])
+        guard case .finished(let s) = outcome else { XCTFail("\(outcome)"); return src }
+        XCTAssertEqual(s.uploaded, 1)
+        XCTAssertEqual(s.copies, 1)
+        XCTAssertEqual(s.edits, 1)
+        let stored = await house.stored
+        XCTAssertEqual(Set(stored.keys), ["IMG_1.HEIC", "IMG_1.jpg", "IMG_1-edited.jpg"])
+        return src
+    }
+
+    func testASentCopyAndASentEditAWeekOldAreAskedAboutAgainAndSentWhenTheHouseLostThem() async throws {
+        let house = FakeHouse()
+        let src = try await sentPhoto(house)
+        await house.configure { $0.stored["IMG_1.jpg"] = nil; $0.stored["IMG_1-edited.jpg"] = nil }
+        clock.advance(Self.week + 1)
+        let before = await asked(house)
+        let outcome = await (try photoEngine(house)).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let paths = await house.checks.flatMap { $0 }.map(\.path).dropFirst(before)
+        XCTAssertTrue(paths.contains("IMG_1.jpg"), "the copy is asked about: \(paths)")
+        XCTAssertTrue(paths.contains("IMG_1-edited.jpg"), "the edit is asked about: \(paths)")
+        XCTAssertEqual(s.copies, 1)
+        XCTAssertEqual(s.edits, 1)
+        let stored = await house.stored
+        XCTAssertNotNil(stored["IMG_1.jpg"])
+        XCTAssertNotNil(stored["IMG_1-edited.jpg"])
+    }
+
+    func testWhenTheHouseAnswersUploadForTheOriginalTheCopyAndTheEditAreSentToo() async throws {
+        let house = FakeHouse()
+        let src = try await sentPhoto(house)
+        // The house lost everything and says "gone" for the original only (the
+        // other two confirmations are still fresh, under a week old).
+        var l = PhoneBackupLedger.decoded(ledger.load())
+        l.unconfirm(Self.photoKey, path: "IMG_1.HEIC")
+        ledger.save(l.encoded())
+        await house.configure { $0.stored = [:] }
+        clock.advance(1000)
+        let outcome = await (try photoEngine(house)).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.uploaded, 1)
+        XCTAssertEqual(s.copies, 1, "the copy follows its original")
+        XCTAssertEqual(s.edits, 1, "the edit follows its original")
+        let stored = await house.stored
+        XCTAssertEqual(Set(stored.keys), ["IMG_1.HEIC", "IMG_1.jpg", "IMG_1-edited.jpg"])
+    }
+
+    func testUnderAWeekWithTheSameIdentityTheCopyAndTheEditAreSkippedWithoutAsking() async throws {
+        let house = FakeHouse()
+        await house.configure { $0.identity = "tag-A" }
+        let src = try await sentPhoto(house)
+        let before = await asked(house)
+        let begun = await house.begins.count
+        clock.advance(Self.week - 1000)
+        let outcome = await (try photoEngine(house)).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let after = await asked(house)
+        XCTAssertEqual(after, before, "no new /check for the original, the copy or the edit")
+        let begun2 = await house.begins.count
+        XCTAssertEqual(begun2, begun)
+        XCTAssertEqual(s.copies + s.edits + s.uploaded, 0)
+    }
+
     // MARK: - identity
 
     func testADifferentHouseIdentityAtTheSameAddressStartsWithNoConfirmations() async throws {

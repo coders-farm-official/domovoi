@@ -179,6 +179,28 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
         return true
     }
 
+    /// R8M-PHONES-5: whether a copy or an edit still has work. A part marked
+    /// "sent" counts as done only while the house's own word about its bytes
+    /// at its own path is under a week old (the same rule as an original);
+    /// anything else is asked about again.
+    public func needsWork(_ source: String, _ part: Part?, nowMs: Int64) -> Bool {
+        guard let part else { return false }
+        if part.sent {
+            guard let path = part.path, let sha = part.sha256 else { return true }
+            return !isConfirmed(source, path: path, sha256: sha, nowMs: nowMs)
+        }
+        return Self.needsWork(part)
+    }
+
+    /// The house asked for the original again: what it had of that item's
+    /// copy and edit can't be trusted either, so both go back to pending.
+    public mutating func reopenDerived(_ source: String, _ id: String) {
+        update(source, id) { e in
+            if e.copy?.state == "sent" { e.copy?.state = "pending" }
+            if e.edit?.state == "sent" { e.edit?.state = "pending" }
+        }
+    }
+
     /// How many copies were given up on (the screen's one line about them).
     public var copyFailures: Int {
         folders.values.reduce(0) { n, items in
