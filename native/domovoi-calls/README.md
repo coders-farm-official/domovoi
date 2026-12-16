@@ -147,7 +147,7 @@ these yet.
 
 As native/domovoi-tor's. Each version's binaries are a release of
 [coders-farm-official/domovoi-models](https://github.com/coders-farm-official/domovoi-models),
-tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.1, the published one the apps pin):
+tagged `domovoi-calls-<version>` (`DC_VERSION` in `sources.sh`, today 1.0.2, staged; the apps still pin the published 1.0.1):
 `libdomovoi_calls-<abi>.so` (arm64-v8a, armeabi-v7a, x86_64, x86),
 `DomovoiCalls.xcframework.zip`, `SHA256SUMS`, `BUILD-INFO.txt` and
 `THIRD-PARTY-LICENSES.txt`. The repository keeps only the hashes and what
