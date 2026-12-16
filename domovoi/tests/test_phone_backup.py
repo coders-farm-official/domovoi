@@ -729,3 +729,146 @@ async def test_a_person_has_a_most_files_limit(_db, db_session, house, monkeypat
             {"path": "b.jpg", "size": 5, "sha256": sha(b"hello")}]}, headers=phone["h"])
         out = r.json()["files"][0]
         assert out["status"] == "refused" and out["code"] == "limit_reached"
+
+
+# ═══ Round 8 final review: ARCHIVES-2, -8, -9 ═════════════════════════════
+
+
+def test_files_never_opens_the_staging_folder() -> None:
+    """R8M-ARCHIVES-2: the staging folder is not a Files path."""
+    from web.backend.api.files import upload_segment_problem
+    from web.backend.api.files_security import has_sensitive_segment, is_sensitive_name
+
+    assert is_sensitive_name(pb.STAGING_DIR)
+    assert has_sensitive_segment(f"Phone backups/{pb.STAGING_DIR}/abc.part")
+    assert upload_segment_problem(pb.STAGING_DIR) is not None
+
+
+def test_a_part_must_be_a_plain_file_of_the_declared_size(tmp_path) -> None:
+    p = tmp_path / "x.part"
+    p.write_bytes(b"abcd")
+    assert pb._part_is_plain(p, 4)
+    assert not pb._part_is_plain(p, 5)
+    assert not pb._part_is_plain(tmp_path / "missing", 4)
+    assert not pb._part_is_plain(tmp_path, 4)
+    os.link(p, tmp_path / "second-name")
+    assert not pb._part_is_plain(p, 4)                 # two names: bytes could change through the other
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_bytes_swapped_in_the_staging_file_are_not_vouched_for(_db, db_session, house) -> None:
+    """R8M-ARCHIVES-2: ``finish`` trusts the running hash only while the
+    part file is the one that was written (its stamp)."""
+    pics, _ = house
+    good = b"the real photo"
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "a.jpg", "size": len(good), "sha256": sha(good)}, headers=phone["h"])
+        uid = r.json()["upload_id"]
+        await c.put(f"/api/phone-backup/uploads/{uid}", params={"offset": 0}, content=good, headers=phone["h"])
+        part = pics / "Phone backups" / pb.STAGING_DIR / f"{uid}.part"
+        st = part.stat()
+        part.write_bytes(b"x" * len(good))             # same size, other bytes
+        os.utime(part, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        r = await c.post(f"/api/phone-backup/uploads/{uid}/finish", headers=phone["h"])
+        assert r.status_code == 422 and r.json()["code"] == "hash_mismatch"
+        assert not (pics / "Phone backups/Sam/Pixel 8/Camera/a.jpg").exists()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_part_with_a_second_name_is_refused(_db, db_session, house, tmp_path) -> None:
+    pics, _ = house
+    good = b"the real photo"
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "a.jpg", "size": len(good), "sha256": sha(good)}, headers=phone["h"])
+        uid = r.json()["upload_id"]
+        await c.put(f"/api/phone-backup/uploads/{uid}", params={"offset": 0}, content=good, headers=phone["h"])
+        part = pics / "Phone backups" / pb.STAGING_DIR / f"{uid}.part"
+        os.link(part, tmp_path / "other-name")
+        r = await c.post(f"/api/phone-backup/uploads/{uid}/finish", headers=phone["h"])
+        assert r.status_code == 422 and r.json()["code"] == "hash_mismatch"
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_an_honest_finish_still_uses_the_running_hash(_db, db_session, house, monkeypatch) -> None:
+    good = b"photo bytes" * 5
+    reads: list[object] = []
+    real = pb._hash_file
+    monkeypatch.setattr(pb, "_hash_file", lambda p: reads.append(p) or real(p))
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        await _upload(c, phone, folder, "a.jpg", good)
+    assert reads == []
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_no_running_hash_outlives_its_upload(_db, db_session, house) -> None:
+    """R8M-ARCHIVES-8: the same content began again with another size."""
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        h = sha(b"same content")
+        ids = []
+        for size in (12, 13, 12, 13):
+            r = await c.post("/api/phone-backup/uploads", json={
+                "folder_id": folder, "path": "a.jpg", "size": size, "sha256": h}, headers=phone["h"])
+            assert r.status_code == 200, r.text
+            ids.append(r.json()["upload_id"])
+        assert set(pb._HASHERS) == {ids[-1]}
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_sweep_drops_a_running_hash_whose_row_is_gone(_db, db_session, house) -> None:
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "a.jpg", "size": 3, "sha256": sha(b"abc")}, headers=phone["h"])
+        uid = r.json()["upload_id"]
+        pb._HASHERS["ghost"] = (hashlib.sha256(), 0, None)
+        pb._SWEPT = None
+        async with session_scope() as s:
+            await pb._drop_stale(s, "nobody", pb.present_roots())
+        assert uid in pb._HASHERS and "ghost" not in pb._HASHERS
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_file_moved_aside_for_a_case_twin_stays_counted(_db, db_session, house) -> None:
+    """R8M-ARCHIVES-9 (only where the disk ignores case)."""
+    pics, _ = house
+    probe = pics / "CaseProbe"
+    probe.write_bytes(b"")
+    if not (pics / "caseprobe").exists():
+        pytest.skip("this disk tells a.jpg from A.jpg")
+    first, second = b"first photo", b"second photo, longer"
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        await _upload(c, phone, folder, "a.jpg", first)
+        await _upload(c, phone, folder, "A.jpg", second)
+        assert await pb.reconcile(phone["person_id"], force=True) == 0
+        async with session_scope() as s:
+            rows = (await s.execute(text(
+                "SELECT rel_path, stored_rel FROM phone_backup_files WHERE folder_id = :f"),
+                {"f": folder})).all()
+        by = {r[0]: r[1] for r in rows}
+        assert "a.jpg" in by and (pics / by["a.jpg"]).read_bytes() == first
+        assert (pics / by["A.jpg"]).read_bytes() == second
