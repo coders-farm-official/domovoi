@@ -436,6 +436,8 @@ public final class AwayModel {
 
     /// A turn on or off is on its way.
     public private(set) var busy = false
+    /// An enrolment request is in flight: ``shownLine`` says so, not a bare spinner.
+    public private(set) var enrolling = false
     /// The last thing Settings has to say (a refusal, "starting", the house's
     /// reason it can't work). Nil: nothing.
     public private(set) var line: String?
@@ -443,7 +445,8 @@ public final class AwayModel {
     /// ``line`` as Settings shows it now: "getting ready" with the house's
     /// countdown (core-0107), when it gave one.
     public var shownLine: String? {
-        AwayStrings.withCountdown(line, secondsLeft: controller.secondsLeft)
+        if enrolling { return AwayStrings.settingUpLink }
+        return AwayStrings.withCountdown(line, secondsLeft: controller.secondsLeft)
     }
     /// The settings card's DAC2 line (``AwayStrings/futureProofLine``), or
     /// nil: nothing known yet. Only for a phone that has this house's keys.
@@ -619,6 +622,8 @@ public final class AwayModel {
     /// the keys while it was on its way. True when it was kept.
     private func enrol(at: String) async -> Bool {
         retryOffered = false
+        enrolling = true
+        defer { enrolling = false }
         // Read BEFORE the request (R7-TOR-1 delta item 5): the token going,
         // a start-over or a server switch while it is on its way moves this,
         // and then nothing is kept.

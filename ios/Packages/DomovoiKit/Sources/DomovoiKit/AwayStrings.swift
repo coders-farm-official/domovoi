@@ -97,6 +97,9 @@ public enum AwayStrings {
     public static let deviceKeyNeeded = "This phone needs to reconnect to your house first. Try again in a moment."
     public static let houseNotSetUp = "Finish setting up your house on the dashboard first."
     public static let engineMissing = "This build can't reach your house from away yet."
+    /// Shown while the first enrolment is in flight: the house may be
+    /// finishing a security check, which can take up to 45 s.
+    public static let settingUpLink = "Setting up a secure link to your house\u{2026}"
     /// Shared with Android (B1, core-0077): the house's onion isn't ready for
     /// this phone yet (`starting`, `publishing` or any state but `ready`).
     public static let gettingReady = "Your house is getting ready. This can take a minute or two."
