@@ -101,6 +101,10 @@ Per friend, a house keeps (and never relaxes):
   taken as its address, whatever its `issued_at`;
 - **`pq_commit` is sticky from first sight**: a v2 statement with another value is refused, and
   the friend shows "Can't connect safely … friend them again". Only a new friending changes it.
+  The version and the commitment are taken from any verified statement whose `issued_at` is the
+  one held or later (a house signs its v1 and v2 statements with one `issued_at`, and the v2 one
+  may arrive second); only the address needs a newer statement, or a same-time one named in the
+  answer to this house's own call.
 
 ### `CAPS` proto 4
 
@@ -119,7 +123,7 @@ flag bit 0, or once its `CAPS` says 4 inside a `DFH1` call to a house that speak
 | Situation | What the caller does |
 |---|---|
 | Friend pinned | `DFH2` only. A close before message 2 is a failed call. |
-| Not pinned | `DFH2` first. **Only** a stream that closes before a complete message 2 falls back to `DFH1`; a bad message 2, a timeout, or a first frame that fails never does. A fallback is remembered for a day (then `DFH2` again, and at once after a new statement from that friend). |
+| Not pinned | `DFH2` first. **Only** a stream that closes before a complete message 2 falls back to `DFH1`; a bad message 2, a timeout, or a first frame that fails never does. A fallback is remembered for a day only once the friend has answered the `DFH1` call (its `PONG` after the `CAPS` check); a close at the `CAPS` check, which an upgraded friend does, remembers nothing (then `DFH2` again, and at once after a new statement from that friend). |
 | Every `DFH1` call by a house that speaks `DFH2` | First `CAPS` (proto 4) and `PING`, and **nothing else until the `PONG`**. A friend recorded as older than 1.5.0 before this house upgraded is called without it. |
 
 | Situation | What the answerer does |
@@ -184,7 +188,13 @@ house -> frame(IK msg 2)   payload: HOUSE_HELLO (proto u16 = 2, max_picture u32)
 
 - Prologue `domovoi-away-v2-pq`; combiner label `away`. `DAC1` is unchanged and its
   `PHONE_HELLO` says proto 1 only.
-- The house answers `DAC2` only while it speaks it (same start-up rule as above).
+- The house answers `DAC2` only while it speaks it (same start-up rule as above, but away chat's own:
+  its core and listener checks and the server identity's ML-DSA commitment, whatever the state of
+  Friend Houses' key). While it merely hasn't finished starting (counted from the listener's own
+  start) a classical hello from a pinned phone or a `DAC2` app is closed, not answered. Before the
+  first phone is enrolled no listener runs: the enrolment waits (a bounded time) for the house to say
+  it speaks `DAC2`, or that it can't, before signing, so the first document is a v2 one when the
+  house speaks it; if neither comes the answer is `503 starting` and nothing is kept.
 - **Pins.** The house pins each phone (by its current Noise key) the first time it completes `DAC2`
   and then refuses `DAC1` from that key; enrolling again at home starts over. Away chat has no
   `CAPS`, so the authenticated app version in `PHONE_HELLO` does that job: the house knows the first

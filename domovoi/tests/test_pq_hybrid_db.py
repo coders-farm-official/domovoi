@@ -88,6 +88,48 @@ async def test_statement_version_only_goes_up_and_the_commitment_is_sticky(house
     assert (await _f(them.house_key)).statement_at == 500
 
 
+async def test_a_v2_statement_with_the_issue_time_of_the_v1_one_held_still_pins(house) -> None:
+    """R8M-HANDSHAKES-4: a house signs its v1 and v2 statements with one issue
+    time, so the v2 one that comes second must pin the version and the
+    commitment all the same (the address stays what it was)."""
+    them = house.them
+    await fpres.saw(them.house_key, them.address_statement_v2(ONION, 100))  # same time, same onion as the v1 held
+    f = await _f(them.house_key)
+    assert f.statement_version == 2 and f.pq_commit == them.pq_commit and f.pinned and f.statement_at == 100
+
+
+async def test_an_older_statement_still_pins_nothing(house) -> None:
+    them = house.them
+    await fpres.saw(them.house_key, them.address_statement_v2(ONION, 50))
+    f = await _f(them.house_key)
+    assert f.statement_version == 1 and f.pq_commit is None and not f.pinned
+
+
+async def test_a_same_time_statement_naming_another_onion_pins_but_never_moves_the_address(house) -> None:
+    """The statement rule of presence.saw stays: another onion at the same
+    time is the address only as the answer to this house's own call."""
+    them = house.them
+    other = bytes([9]) * 32
+    await fpres.saw(them.house_key, them.address_statement_v2(other, 100))   # not the answer to a call
+    async with hybrid._db() as s:
+        row = (await s.execute(text("SELECT onion_key FROM friend_houses_friends WHERE id = 'fthem'"))).first()
+    assert bytes(row[0]) == ONION
+    assert (await _f(them.house_key)).statement_version == 2
+    await fpres.saw(them.house_key, them.address_statement_v2(other, 100), dialled=ONION)  # the answer: taken
+    async with hybrid._db() as s:
+        row = (await s.execute(text("SELECT onion_key FROM friend_houses_friends WHERE id = 'fthem'"))).first()
+    assert bytes(row[0]) == other
+
+
+async def test_a_same_time_statement_with_another_commitment_is_still_refused(house) -> None:
+    them = house.them
+    await fpres.saw(them.house_key, them.address_statement_v2(ONION, 100))
+    forged = fid.HouseKeys(them.house_seed, them.session_private, None, b"\x77" * 32)
+    await fpres.saw(them.house_key, forged.address_statement_v2(ONION, 100))
+    f = await _f(them.house_key)
+    assert f.pq_commit == them.pq_commit and f.pq_problem == "key_changed"
+
+
 async def test_a_different_commitment_is_refused_during_an_allowance_too(house) -> None:
     them = house.them
     await fpres.saw(them.house_key, them.address_statement_v2(ONION, 200))

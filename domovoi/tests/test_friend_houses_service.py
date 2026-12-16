@@ -57,6 +57,15 @@ class _Docker:
     image_ok = True
 
 
+class KnowsEveryone(dict):
+    """Remembered pins that count every friend as known (and unpinned): a
+    friend missing from the pins is written pinned (R8M-HANDSHAKES-6), which
+    these fixtures, with no database, are not about."""
+
+    def __contains__(self, _key) -> bool:
+        return True
+
+
 def _friend(n: int) -> store.FriendRow:
     return store.FriendRow(f"f{n}", bytes([n]) * 32, bytes([n + 1]) * 32, bytes(range(32)),
                            bytes([n + 2]) * 32, bytes([n + 3]) * 32, f"Friend {n}", "active")
@@ -103,7 +112,7 @@ def house(tmp_path, monkeypatch):
     # This house has no database, so the hybrid pins can't be read: it
     # starts from "a good read found none", not from whatever pins an
     # earlier test left (None there means fail closed, R8-PQ-3).
-    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": {}})
+    monkeypatch.setattr(svc, "_LAST_PINS", {"pins": KnowsEveryone(), "versions": {}})
     monkeypatch.setattr(svc, "_inputs", fake_inputs)
     # Away chat (1.5.0) rides the same reconcile: no phones unless a test
     # adds some (domovoi/tests/test_away_service.py).

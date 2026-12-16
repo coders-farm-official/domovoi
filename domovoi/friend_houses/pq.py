@@ -148,6 +148,8 @@ def combine(ss_kem: bytes, ck: bytes, h: bytes, ek: bytes, ct: bytes,
         raise ValueError("unknown hybrid label")
     if len(ss_kem) != SS_SIZE or len(ck) != 32 or len(h) != 32:
         raise ValueError("the hybrid inputs have the wrong sizes")
+    if len(ek) != EK_SIZE or len(ct) != CT_SIZE:  # the same two checks as the Rust and Kotlin combiners
+        raise ValueError("the hybrid inputs have the wrong sizes")
     ek_hash, ct_hash = hashlib.sha256(ek).digest(), hashlib.sha256(ct).digest()
     okm = _hkdf(h, ss_kem + ck, COMBINER_CONTEXT + label + ek_hash + ct_hash, 64)
     h_pq = hashlib.sha256(h + COMBINER_CONTEXT + ek_hash + ct_hash).digest()

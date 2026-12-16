@@ -232,7 +232,7 @@ def pq_ready() -> bool:
     return hybrid.house_ready()
 
 
-_AWAY_PQ: dict[str, Any] = {"commitment": None, "missing": False, "done": False}
+_AWAY_PQ: dict[str, Any] = {"commitment": None, "missing": False, "done": False, "since": None}
 
 
 def away_pq_ready() -> bool:
@@ -247,12 +247,27 @@ def away_pq_ready() -> bool:
 _PROCESS_STARTED = time.monotonic()
 
 
+def away_pq_idle() -> bool:
+    """Whether away chat will speak DAC2 as soon as a listener runs, and none
+    does yet (no phone is enrolled, so nothing started one): the core's check
+    passed, the ML-DSA commitment exists, and no check has failed. The first
+    enrolment waits for the listener then (R8M-HANDSHAKES-5), not for the
+    clock."""
+    from domovoi.friend_houses import hybrid
+
+    return (sys.platform != "win32" and bool(hybrid._HOUSE["core"]) and hybrid._HOUSE["listener"] is None
+            and _AWAY_PQ["commitment"] is not None and _LISTENER["proc"] is None)
+
+
 def away_pq_pending() -> bool:
     """Whether away chat can speak DAC2 but is merely not ready YET: no
-    check has failed, and it is still within the first minutes after a
-    start (the same wait as the friends' DFH2 hello, R8-PQ-2c). A house
-    whose check failed for good is not pending: it answers classically,
-    and says so (R8-DAC2-1)."""
+    check has failed, and it is still within the first minutes after the
+    listener started (the same wait as the friends' DFH2 hello, R8-PQ-2c;
+    counted from the listener's own start, not the core's, so a listener
+    that restarts later is waited for too, R8M-HANDSHAKES-2), or no
+    listener runs yet but one will once a phone is enrolled
+    (R8M-HANDSHAKES-5). A house whose check failed for good is not
+    pending: it answers classically, and says so (R8-DAC2-1)."""
     from domovoi.friend_houses import hybrid
     from domovoi.away.listener import PQ_WAIT_SEC
 
@@ -262,7 +277,12 @@ def away_pq_pending() -> bool:
         return False
     if _AWAY_PQ["done"] and _AWAY_PQ["commitment"] is None:
         return False
-    return time.monotonic() - _PROCESS_STARTED < PQ_WAIT_SEC
+    if away_pq_idle():
+        return True
+    since = _AWAY_PQ.get("since")
+    if since is None:
+        since = _PROCESS_STARTED
+    return time.monotonic() - since < PQ_WAIT_SEC
 
 
 async def _away_pq_start() -> None:
@@ -298,6 +318,21 @@ def _pq_changed() -> None:
     files (hello2.bin, the invites' versions) are written again."""
     fs.HOUSE["pq"] = pq_ready()
     listener_files_soon(onion=True)
+
+
+def _listener_checked(ok: bool | None) -> None:
+    """The listener reported its check (or restarted: ``None``). The
+    listener's files are written again when Friend Houses' readiness changed
+    (hello2.bin, the invites' versions: :func:`_pq_changed`) and also when
+    only away chat's changed, which does not depend on Friend Houses' key
+    (R8M-HANDSHAKES-1)."""
+    from domovoi.friend_houses import hybrid
+
+    before = (away_pq_ready(), away_pq_pending())
+    if hybrid.listener_checked(ok):
+        _pq_changed()
+    elif (away_pq_ready(), away_pq_pending()) != before:
+        listener_files_soon()
 
 
 def listener_files_soon(*, onion: bool = False) -> None:
@@ -594,6 +629,11 @@ async def _reconcile() -> None:
     w = tc.wanted(enabled=enabled, internet_policy=policy, friends=n_friends,
                   open_invites=len(invites), away_on=away_on, away_phones=len(phones),
                   outbound_only=len(peers) - n_friends, shards=active_shards)
+    if away_on and sys.platform != "win32":
+        # The house's DAC2 readiness starts with away chat being on, not with
+        # the first phone: the first enrolment is answered with what the
+        # house will speak (R8M-HANDSHAKES-5).
+        await _away_pq_start()
     before = _STATE["applied"]
     action = tc.plan_change(before, w)
     fh_wanted = w.main_onion or w.pairing_onion or w.outbound
@@ -1141,6 +1181,10 @@ async def _away_watch() -> None:
             continue
         if _away_fingerprint(on, phones) != _AWAY["phones"]:
             schedule_reconcile()
+        elif _AWAY.get("pq_written") != (away_pq_ready(), away_pq_pending()):
+            # phones.json says something else about DAC2 than the house
+            # does now (a rewrite failed, or a check came in meanwhile).
+            listener_files_soon()
 
 
 def _write_invites(invites: dict[str, float], versions: dict[str, int] | None = None,
@@ -1170,7 +1214,7 @@ def _write_invites(invites: dict[str, float], versions: dict[str, int] | None = 
 
 
 _HYBRID_STARTED = {"done": False}
-_LAST_PINS: dict[str, Any] = {"pins": None}  # None: no good read yet since the core started
+_LAST_PINS: dict[str, Any] = {"pins": None, "versions": {}}  # None: no good read yet since the core started
 
 
 async def _hybrid_start() -> None:
@@ -1274,7 +1318,7 @@ async def refresh_marker() -> None:
 
 
 def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None, *,
-                       pins_unreadable: bool = False) -> Path:
+                       pins_unreadable: bool = False, pins_unknown: frozenset = frozenset()) -> Path:
     """The listener's friend list. Friends are written over houses this
     one only asked, so an asked house can never take a friend's entry
     (audit R6 FH-11). Called only by :func:`write_listener_files`.
@@ -1284,7 +1328,9 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None,
     ``pins_unreadable``: the pins could not be read and none are remembered
     (the first write after a start): every friend is then written as
     pinned, so the listener refuses classical calls rather than allowing
-    them (R8-PQ-3)."""
+    them (R8-PQ-3). ``pins_unknown``: the session keys of friends made since
+    the last good read, whose pins nobody remembers: written pinned too
+    (R8M-HANDSHAKES-6)."""
     folder = _listener_folder()
     folder.mkdir(parents=True, exist_ok=True)
     tc._chmod(folder, 0o700)
@@ -1310,7 +1356,7 @@ def _write_friend_list(peers: list[_Peer], pins: dict[bytes, Any] | None = None,
             entry["pq"], entry["v2"] = bool(pinned), bool(v2)
             if commit is not None:
                 entry["commit"] = commit.hex()
-        elif f is None and pins_unreadable and not p.pending:
+        elif f is None and (pins_unreadable or p.session_key in pins_unknown) and not p.pending:
             entry["pq"], entry["v2"] = True, True  # fail closed, like a malformed entry
         elif f is not None:
             entry["pq"] = f.pinned
@@ -1350,19 +1396,26 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
         async with session_scope() as s:
             apps = await plugin_mail.listener_apps(s)
         pins_unreadable = False
+        pins_unknown: frozenset = frozenset()
         try:
             async with session_scope() as s:
                 pins = await hybrid.all_friends_pq(s)
                 versions = {str(r[0]): int(r[1]) for r in await s.execute(text(
                     "SELECT id, version FROM friend_houses_invites WHERE id = ANY(:ids)"),
                     {"ids": list(invites)})} if invites else {}
-            _LAST_PINS["pins"] = pins
+            _LAST_PINS["pins"], _LAST_PINS["versions"] = pins, dict(versions)
         except Exception as e:  # noqa: BLE001 — the last pins read stay: never fewer pins than before
             log.warning("Friend Houses: the hybrid pins couldn't be read (%s); keeping the last ones",
                         type(e).__name__)
-            pins, versions = _LAST_PINS["pins"], {}
+            pins, versions = _LAST_PINS["pins"], dict(_LAST_PINS.get("versions") or {})
+            # An unreadable invite version is never read as "classical": an
+            # invite made since the last good read is a v3 file when this
+            # house speaks it (R8M-HANDSHAKES-6).
+            versions.update({k: (3 if pq_ready() else 2) for k in invites if k not in versions})
             if pins is None:  # nothing remembered: an unreadable pin is never "not set"
                 pins, pins_unreadable = {}, True
+            else:
+                pins_unknown = frozenset(p.session_key for p in peers if p.session_key not in pins)
         peers = [_Peer(p.id, p.reach_public, p.reach_private, p.onion_key, p.session_key, p.house_key,
                        p.pending, tuple(apps.get(p.id, ())) if not p.pending else (), p.outbound_only,
                        p.leaving, p.leaving_pins, p.leaving_until, p.shard, p.moving_from,
@@ -1383,7 +1436,8 @@ async def write_listener_files(*, onion: Any = _KEEP) -> None:
             log.warning("Friend Houses: the tries at the friend files couldn't be read (%s); keeping the last ones",
                         type(e).__name__)
             tries = _LAST_PINS.get("tries") or {}
-        folder = await asyncio.to_thread(_write_friend_list, peers, pins, pins_unreadable=pins_unreadable)
+        folder = await asyncio.to_thread(_write_friend_list, peers, pins, pins_unreadable=pins_unreadable,
+                                       pins_unknown=pins_unknown)
         await asyncio.to_thread(_write_invites, invites, versions, tries)
         await _write_full_flag(folder)
         await _write_phones(folder)
@@ -1494,6 +1548,7 @@ async def _write_phones(folder: Path) -> None:
     from domovoi import egress
 
     doc: dict[str, Any] = {"on": False, "phones": {}}
+    ready, pending = away_pq_ready(), away_pq_pending()
     if sys.platform != "win32" and egress.policy() != "never":
         try:
             on, phones = await _away_inputs()
@@ -1502,13 +1557,14 @@ async def _write_phones(folder: Path) -> None:
                         type(e).__name__)
             on, phones = False, []
         doc = {"on": on, "phones": {p.noise_pub.hex(): p.device_id for p in phones}}
+        ready, pending = away_pq_ready(), away_pq_pending()
         # 1.6.0: DAC2 is answered only while the house speaks it (M2); a
         # pinned phone's DAC1 is refused (PQ-HYBRID 5.3). Left out when
         # neither applies (the listener reads a missing key as false/none).
         pinned = sorted(p.noise_pub.hex() for p in phones if p.pq)
-        if away_pq_ready() or pinned:
-            doc.update(pq_house=away_pq_ready(), pq=pinned)
-        if away_pq_pending():
+        if ready or pinned:
+            doc.update(pq_house=ready, pq=pinned)
+        if pending:
             # Not ready YET (R8-DAC2-1): the listener closes a classical
             # hello from a pinned phone or a DAC2 app instead of answering
             # it, and the phone dials again.
@@ -1516,6 +1572,7 @@ async def _write_phones(folder: Path) -> None:
     from domovoi.away import listener as al
 
     await asyncio.to_thread(tc._write_private, folder / al.PHONES_FILE, json.dumps(doc))
+    _AWAY["pq_written"] = (ready, pending)  # what the file says; the away watch compares (R8M-HANDSHAKES-1)
 
 
 def shard_onions() -> dict[int, bytes]:
@@ -1716,11 +1773,10 @@ async def _run_listener(folder: tc.TorFolder) -> None:
             backoff = min(backoff * 2, 60.0)
             continue
         _LISTENER["proc"] = proc
-        from domovoi.friend_houses import hybrid
-
-        if hybrid.listener_checked(None):  # a new listener: it reports its check again
-            _pq_changed()
         started = time.monotonic()
+        _AWAY_PQ["since"] = started  # the away wait counts from here (R8M-HANDSHAKES-2)
+        _listener_checked(None)  # a new listener: it reports its check again
+
         await asyncio.gather(_read_events(proc), _read_log(proc))
         await proc.wait()
         _stop_away_relays()  # its connections are gone with it
@@ -1846,7 +1902,8 @@ def handle_event(event: dict) -> None:
     elif kind in ("request", "invite_closed", "try_used"):
         from domovoi.friend_houses import friending
 
-        _event(friending.on_event(event), "friend-houses-event")
+        _event(_request_event(event) if kind == "request" else friending.on_event(event),
+               "friend-houses-event")
     elif kind == "message":
         _event(_store_and_answer(event), "friend-houses-message")
     elif kind == "share":
@@ -1997,6 +2054,30 @@ async def _away_link(event: dict) -> None:
         await away_store.record_link(s, device, bytes.fromhex(noise), dac2 == "1")
 
 
+async def _request_event(event: dict) -> None:
+    """A friend request from the listener, once its pairing (2: DFP2, 3: DFP3)
+    is the version of the friend file it came on: the listener picks the
+    pairing from the file it was last given, and a file it read wrongly
+    (a database error while it was written) must not let a request in on
+    the other pairing (R8M-HANDSHAKES-6)."""
+    from domovoi.db.session import session_scope
+    from domovoi.friend_houses import friending, store
+
+    pairing = event.get("pairing")
+    if pairing is not None:
+        try:
+            async with session_scope() as s:
+                row = await store.invite(s, str(event.get("invite", "")))
+        except Exception as e:  # noqa: BLE001 — a request that can't be checked is dropped
+            log.warning("Friend Houses: a friend request couldn't be checked (%s); dropped", type(e).__name__)
+            return
+        if row is not None and str(row["version"]) != str(pairing):
+            log.warning("Friend Houses: a friend request came in on another pairing than its friend "
+                        "file's; dropped")
+            return
+    await friending.on_event(event)
+
+
 def _on_pq_event(event: dict) -> None:
     """The listener's hybrid events: its start-up check, a friend to pin
     (a DFH2 handshake, or CAPS 4 inside DFH1), and a pinned friend refused
@@ -2008,8 +2089,7 @@ def _on_pq_event(event: dict) -> None:
         ok = event.get("ok") == "1"
         if not ok:
             log.warning("Friend Houses: the listener can't do ML-KEM; this house stays classical")
-        if hybrid.listener_checked(ok):
-            _pq_changed()
+        _listener_checked(ok)
         return
     try:
         house = bytes.fromhex(str(event.get("house", "")))

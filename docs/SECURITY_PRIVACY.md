@@ -4879,11 +4879,15 @@ hasn't updated yet. It is always on, with no switch. The byte layouts are in
   A failed new-style call falls back only if the stream closed before the
   answer, and even then the fallback says "I speak the new one" first and
   sends nothing else until the other house answers: an upgraded house closes
-  instead, so interference makes a call fail, never makes it classical.
+  instead, so interference makes a call fail, never makes it classical. The
+  "fell back" memory (a day of old-style first calls) is made only once the
+  other house has shown it is older, by answering the old-style call.
 - **Long-term identity, prepared:** each house makes an ML-DSA-65 key (kept
   with its other keys in `house-keys.json`, and beside the server identity
   for away chat; both in the whole-house backup). Only a hash of it is sent,
-  inside the signed address statement, and friends pin it from first sight.
+  inside the signed address statement, and friends pin it from first sight
+  (from any verified statement at the issue time they hold or later, so the
+  v2 statement a house signs beside its v1 one is not missed).
   Nothing signs with it yet; it lets a later Domovoi switch signatures
   without anyone re-friending. A house restored without that key says so
   instead of quietly making a new one.
@@ -4892,6 +4896,14 @@ hasn't updated yet. It is always on, with no switch. The byte layouts are in
   admin may allow that one friend without the extra protection for at most
   7 days (it ends sooner once they update); it is logged and shown on the
   card, and never resets the pinned key.
+- **Away chat's own readiness:** chat from away follows its own checks (core,
+  listener, the house's ML-DSA key beside the server identity), not Friend Houses'
+  key state, and the listener is told again whenever they change. While a
+  listener has not finished starting the house closes a classical hello from a
+  pinned phone or an updated app instead of answering it, counted from that
+  listener's own start; the first phone's enrolment waits a bounded time for
+  the house to say it speaks the new handshake (or that it can't) before it is
+  signed, and keeps nothing if neither comes.
 - **Only when it works:** a house uses it only when both its core and its
   Friend Houses listener passed an ML-KEM self-check at start; otherwise it
   stays classical and says "This house can't make future-proof connections

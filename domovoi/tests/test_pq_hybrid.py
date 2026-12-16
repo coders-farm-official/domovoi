@@ -19,6 +19,7 @@ import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from types import SimpleNamespace as NS
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import mlkem
@@ -132,10 +133,20 @@ def test_combiner_refuses_unknown_labels_and_sizes() -> None:
 
 
 def test_combiner_depends_on_both_secrets() -> None:
-    base = pq.combine(bytes(32), bytes(32), bytes(32), b"e", b"c", pq.LABEL_SESSION)
-    assert pq.combine(b"\x01" + bytes(31), bytes(32), bytes(32), b"e", b"c", pq.LABEL_SESSION) != base
-    assert pq.combine(bytes(32), b"\x01" + bytes(31), bytes(32), b"e", b"c", pq.LABEL_SESSION) != base
-    assert pq.combine(bytes(32), bytes(32), bytes(32), b"e", b"c", pq.LABEL_AWAY) != base
+    ek, ct = bytes(pq.EK_SIZE), bytes(pq.CT_SIZE)
+    base = pq.combine(bytes(32), bytes(32), bytes(32), ek, ct, pq.LABEL_SESSION)
+    assert pq.combine(b"\x01" + bytes(31), bytes(32), bytes(32), ek, ct, pq.LABEL_SESSION) != base
+    assert pq.combine(bytes(32), b"\x01" + bytes(31), bytes(32), ek, ct, pq.LABEL_SESSION) != base
+    assert pq.combine(bytes(32), bytes(32), bytes(32), ek, ct, pq.LABEL_AWAY) != base
+
+
+def test_combiner_refuses_a_wrong_sized_ek_or_ct() -> None:
+    """R8M-HANDSHAKES-8: the same two checks as the Rust and Kotlin combiners."""
+    ek, ct = bytes(pq.EK_SIZE), bytes(pq.CT_SIZE)
+    pq.combine(bytes(32), bytes(32), bytes(32), ek, ct, pq.LABEL_SESSION)
+    for bad_ek, bad_ct in ((ek[:-1], ct), (ek + b"\0", ct), (ek, ct[:-1]), (ek, ct + b"\0"), (b"", b"")):
+        with pytest.raises(ValueError):
+            pq.combine(bytes(32), bytes(32), bytes(32), bad_ek, bad_ct, pq.LABEL_SESSION)
 
 
 def test_rekey_vectors() -> None:
@@ -654,7 +665,9 @@ async def test_listener_without_hello2_closes_a_dfh2_speaking_dfh1_caller_before
     assert isinstance(got, fs.SessionRefused)
     events = _events(capsys)
     assert not [e for e in events if e["event"] in ("caps", "pq_pin")]
-    assert ("fell_back",) in seams   # the caller's day-long memory is set by the DFH2 close, not a PONG
+    # R8M-HANDSHAKES-3: the friend closed at the CAPS check, so it is not shown to be
+    # older: no day-long DFH1 memory from a close that could be the network's.
+    assert ("fell_back",) not in seams
 
 
 async def test_listener_without_hello2_still_answers_an_older_caller(tmp_path, monkeypatch, seams, capsys) -> None:
@@ -916,7 +929,7 @@ async def test_unreadable_pins_at_the_first_write_fail_closed(tmp_path, monkeypa
     async def all_pins(_s):
         if state["fail"]:
             raise RuntimeError("database error")
-        return {}
+        return {b"\x02" * 32: _fpq()}  # a good read lists every active friend, pinned or not
 
     @contextlib.asynccontextmanager
     async def scope():
@@ -925,7 +938,7 @@ async def test_unreadable_pins_at_the_first_write_fail_closed(tmp_path, monkeypa
     monkeypatch.setattr(service, "_inputs", inputs)
     monkeypatch.setattr(service, "_write_phones", nothing)
     monkeypatch.setattr(service, "_write_invites", lambda *a, **k: None)
-    monkeypatch.setattr(service, "_LAST_PINS", {"pins": None})
+    monkeypatch.setattr(service, "_LAST_PINS", {"pins": None, "versions": {}})
     monkeypatch.setattr(dbs, "session_scope", scope)
     monkeypatch.setattr(plugin_mail, "listener_apps", apps)
     monkeypatch.setattr(hybrid, "expire_allowances", nothing)
@@ -937,10 +950,102 @@ async def test_unreadable_pins_at_the_first_write_fail_closed(tmp_path, monkeypa
     assert entry["pq"] is True and entry["v2"] is True
     state["fail"] = False
     await service.write_listener_files()   # a good read: no pins, so unpinned
-    assert json.loads(path.read_text())[key].get("pq") is None
+    assert not json.loads(path.read_text())[key].get("pq")
     state["fail"] = True
     await service.write_listener_files()   # a failure now keeps the last good read
-    assert json.loads(path.read_text())[key].get("pq") is None
+    assert not json.loads(path.read_text())[key].get("pq")
+    # R8M-HANDSHAKES-6: a friend made since that read has no remembered pins
+    # and is written pinned, not open; an open invite keeps the version it had.
+    other = service._Peer("f2", b"\x03" * 32, None, None, b"\x04" * 32, b"\x05" * 32, False)
+    peers = [peer, other]
+
+    async def inputs2():
+        return peers, {}
+
+    monkeypatch.setattr(service, "_inputs", inputs2)
+    await service.write_listener_files()   # a failure, with a newer friend
+    doc = json.loads(path.read_text())
+    assert not doc[key].get("pq")
+    assert doc[(b"\x04" * 32).hex()]["pq"] is True and doc[(b"\x04" * 32).hex()]["v2"] is True
+
+
+async def test_unreadable_invite_versions_are_never_read_as_classical(tmp_path, monkeypatch) -> None:
+    """R8M-HANDSHAKES-6: a failed read keeps the last good versions, and a file
+    made since is a v3 file when the house speaks it."""
+    import contextlib
+
+    from domovoi.db import session as dbs
+    from domovoi.friend_houses import plugin_mail, service
+
+    monkeypatch.setattr(service, "_listener_folder", lambda: tmp_path / "l")
+    written: list = []
+    state = {"fail": False}
+
+    async def inputs():
+        return [], {"old": 1.0, "new": 2.0}
+
+    async def nothing(*a, **k):
+        return None
+
+    async def apps(_s):
+        return {}
+
+    async def all_pins(_s):
+        if state["fail"]:
+            raise RuntimeError("database error")
+        return {}
+
+    class _Scope:
+        async def execute(self, *_a, **_k):
+            return [("old", 3)]
+
+    @contextlib.asynccontextmanager
+    async def scope():
+        yield _Scope()
+
+    monkeypatch.setattr(service, "_inputs", inputs)
+    monkeypatch.setattr(service, "_write_phones", nothing)
+    monkeypatch.setattr(service, "_write_invites", lambda invites, versions=None: written.append(dict(versions)))
+    monkeypatch.setattr(service, "_LAST_PINS", {"pins": None, "versions": {}})
+    monkeypatch.setattr(service, "pq_ready", lambda: True)
+    monkeypatch.setattr(dbs, "session_scope", scope)
+    monkeypatch.setattr(plugin_mail, "listener_apps", apps)
+    monkeypatch.setattr(hybrid, "expire_allowances", nothing)
+    monkeypatch.setattr(hybrid, "all_friends_pq", all_pins)
+    await service.write_listener_files()
+    assert written[-1] == {"old": 3}
+    state["fail"] = True
+    await service.write_listener_files()
+    assert written[-1] == {"old": 3, "new": 3}   # the old one as it was; the new one as a v3 file
+
+
+async def test_a_request_on_another_pairing_than_its_file_is_dropped(monkeypatch) -> None:
+    """R8M-HANDSHAKES-6: the core compares the pairing the listener used with
+    the version of the friend file the request came on."""
+    import contextlib
+
+    from domovoi.db import session as dbs
+    from domovoi.friend_houses import friending, service, store
+
+    got: list = []
+
+    async def on_event(event):
+        got.append(event)
+
+    async def invite(_s, _id):
+        return {"version": 3}
+
+    @contextlib.asynccontextmanager
+    async def scope():
+        yield object()
+
+    monkeypatch.setattr(friending, "on_event", on_event)
+    monkeypatch.setattr(store, "invite", invite)
+    monkeypatch.setattr(dbs, "session_scope", scope)
+    await service._request_event({"event": "request", "invite": "ab", "pairing": "2"})
+    assert got == []
+    await service._request_event({"event": "request", "invite": "ab", "pairing": "3"})
+    assert len(got) == 1
 
 
 # ─── pairing v3 ───────────────────────────────────────────────────────────
@@ -1246,6 +1351,132 @@ def test_away_pq_pending_tells_not_ready_yet_from_failed_for_good(monkeypatch) -
     hybrid._HOUSE.update(listener=None)
     monkeypatch.setattr(svc, "_PROCESS_STARTED", svc.time.monotonic() - al.PQ_WAIT_SEC - 1)
     assert svc.away_pq_pending() is False  # waited long enough
+
+
+def _away_world(monkeypatch, *, core=True, listener=None, commitment="c", key_problem=None, since=None,
+                started_ago=0.0, proc=None):
+    from types import SimpleNamespace as NS
+
+    from domovoi.friend_houses import service as svc
+
+    monkeypatch.setattr(svc, "sys", NS(platform="linux"))
+    monkeypatch.setattr(svc, "_PROCESS_STARTED", svc.time.monotonic() - started_ago)
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": core, "listener": listener, "key_problem": key_problem})
+    monkeypatch.setattr(svc, "_AWAY_PQ", {"commitment": commitment, "missing": False,
+                                          "done": commitment is not None, "since": since})
+    monkeypatch.setitem(svc._LISTENER, "proc", proc)
+    return svc
+
+
+async def test_the_away_listener_follows_away_readiness_not_friend_houses_key(monkeypatch, tmp_path) -> None:
+    """R8M-HANDSHAKES-1: with a Friend Houses key problem the house is not
+    ready for friends, but away chat is, and phones.json says so."""
+    svc = _away_world(monkeypatch, key_problem="missing", since=0.0, started_ago=10_000.0)
+    svc._AWAY_PQ["since"] = svc.time.monotonic()
+    files: list = []
+    changed: list = []
+    monkeypatch.setattr(svc, "listener_files_soon", lambda **k: files.append(k))
+    monkeypatch.setattr(svc, "_pq_changed", lambda: changed.append(1))
+    svc._listener_checked(True)            # its check passed: away is ready, Friend Houses is not
+    assert svc.away_pq_ready() and not svc.pq_ready()
+    assert files == [{}] and not changed   # the files are written again anyway
+    files.clear()
+    svc._listener_checked(None)            # the listener restarted: waiting, not ready
+    assert files and not changed
+    files.clear()
+    svc._listener_checked(False)           # its check failed for good: pending ends, rewritten
+    assert files and not svc.away_pq_pending()
+
+    async def inputs():
+        return True, [NS(noise_pub=b"\x01" * 32, device_id="android-1", pq=False)]
+
+    monkeypatch.setattr(svc, "_away_inputs", inputs)
+    svc._listener_checked(None)
+    svc._listener_checked(True)
+    await svc._write_phones(tmp_path)
+    doc = json.loads((tmp_path / al.PHONES_FILE).read_text())
+    assert doc["pq_house"] is True and "pq_wait" not in doc
+
+
+def test_the_house_still_tells_friend_houses_readiness_changes(monkeypatch) -> None:
+    svc = _away_world(monkeypatch, listener=None, since=None)
+    changed: list = []
+    monkeypatch.setattr(svc, "_pq_changed", lambda: changed.append(1))
+    monkeypatch.setattr(svc, "listener_files_soon", lambda **k: None)
+    svc._listener_checked(True)   # nothing in the way: Friend Houses is ready too
+    assert changed == [1]
+
+
+async def test_the_away_watch_rewrites_a_phones_file_that_disagrees(monkeypatch) -> None:
+    """R8M-HANDSHAKES-1: a rewrite that failed (or a check that came in
+    meanwhile) is noticed by the away watch within one pass."""
+    svc = _away_world(monkeypatch, listener=True, since=None)
+    files: list = []
+    monkeypatch.setattr(svc, "listener_files_soon", lambda **k: files.append(k))
+    monkeypatch.setattr(svc, "AWAY_WATCH_SEC", 0.0)
+    passes = {"n": 0}
+
+    async def inputs():
+        passes["n"] += 1
+        if passes["n"] > 1:
+            raise asyncio.CancelledError
+        return True, []
+
+    monkeypatch.setattr(svc, "_away_inputs", inputs)
+    monkeypatch.setitem(svc._AWAY, "phones", svc._away_fingerprint(True, []))
+    monkeypatch.setitem(svc._AWAY, "pq_written", (False, True))  # the file says "not ready, pending"
+    with pytest.raises(asyncio.CancelledError):
+        await svc._away_watch()
+    assert files == [{}]
+
+
+def test_pending_counts_from_the_listeners_own_start_not_the_cores(monkeypatch) -> None:
+    """R8M-HANDSHAKES-2: a listener restarted long after the core started is
+    waited for too, and a listener that has waited long enough is not."""
+    svc = _away_world(monkeypatch, listener=None, since=None, started_ago=al.PQ_WAIT_SEC * 5, proc=object())
+    assert svc.away_pq_pending() is False          # no listener start seen: the core's clock is old
+    svc._AWAY_PQ["since"] = svc.time.monotonic()   # the listener just (re)started
+    assert svc.away_pq_pending() is True
+    svc._AWAY_PQ["since"] = svc.time.monotonic() - al.PQ_WAIT_SEC - 1
+    assert svc.away_pq_pending() is False
+    hybrid._HOUSE.update(listener=False)           # failed for good: never pending
+    svc._AWAY_PQ["since"] = svc.time.monotonic()
+    assert svc.away_pq_pending() is False
+
+
+async def test_phones_file_says_wait_after_a_late_listener_restart(monkeypatch, tmp_path) -> None:
+    svc = _away_world(monkeypatch, listener=None, since=None, started_ago=al.PQ_WAIT_SEC * 5, proc=object())
+    svc._AWAY_PQ["since"] = svc.time.monotonic()
+
+    async def inputs():
+        return True, [NS(noise_pub=b"\x01" * 32, device_id="android-1", pq=True)]
+
+    monkeypatch.setattr(svc, "_away_inputs", inputs)
+    await svc._write_phones(tmp_path)
+    doc = json.loads((tmp_path / al.PHONES_FILE).read_text())
+    assert doc["pq_wait"] is True and doc["pq"] == [(b"\x01" * 32).hex()] and not doc.get("pq_house")
+
+
+def test_idle_is_pending_without_a_clock_before_the_first_phone(monkeypatch) -> None:
+    """R8M-HANDSHAKES-5: no phone, so no listener: the house will speak DAC2
+    when one starts (core passed, commitment made), however old the core is."""
+    svc = _away_world(monkeypatch, listener=None, since=None, started_ago=al.PQ_WAIT_SEC * 5, proc=None)
+    assert svc.away_pq_idle() is True and svc.away_pq_pending() is True
+    svc._LISTENER["proc"] = object()               # a listener started: the clock counts from its start
+    assert svc.away_pq_idle() is False and svc.away_pq_pending() is False
+    svc._LISTENER["proc"] = None
+    svc._AWAY_PQ.update(commitment=None, done=True)  # no key: for good
+    assert svc.away_pq_idle() is False and svc.away_pq_pending() is False
+    svc._AWAY_PQ.update(commitment="c")
+    hybrid._HOUSE.update(core=False)
+    assert svc.away_pq_idle() is False and svc.away_pq_pending() is False
+
+
+async def test_the_state_route_says_idle(monkeypatch) -> None:
+    from domovoi.away import routes
+
+    svc = _away_world(monkeypatch, listener=None, since=None, proc=None)
+    assert (await routes.away_state(None))["pq_idle"] is True
 
 
 async def test_dac1_from_a_pinned_phone_is_refused(tmp_path) -> None:

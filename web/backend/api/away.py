@@ -34,8 +34,10 @@ over the onion.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -125,7 +127,11 @@ async def tell_core(request: Request | None) -> bool:
 
 #: What the core last said about the hybrid protocol (``pq`` in
 #: ``/v1/away/state``): only then are the signed documents v2 (PQ-HYBRID 5.3).
-_CORE: dict[str, bool] = {"pq": False, "calls": False, "pq_pending": False, "heard": False}
+#: How long the first phone's enrolment waits for the house to say it speaks
+#: DAC2 (or can't), R8M-HANDSHAKES-5.
+PQ_FIRST_WAIT_SEC = 45.0
+
+_CORE: dict[str, bool] = {"pq": False, "calls": False, "pq_pending": False, "pq_idle": False, "heard": False}
 
 
 def _pq_unsettled() -> bool:
@@ -159,6 +165,9 @@ async def core_state(device_id: str) -> tuple[str | None, int | None]:
             # v1 document is signed meanwhile, so a phone never reads a
             # house that is only starting as one that "can't".
             _CORE["pq_pending"] = said.get("pq_pending") is True and not _CORE["pq"]
+            # Pending only because no listener runs yet (no phone is
+            # enrolled): the first enrolment starts it (R8M-HANDSHAKES-5).
+            _CORE["pq_idle"] = said.get("pq_idle") is True and _CORE["pq_pending"]
             _CORE["heard"] = True
             state = said.get("state")
             if state not in STATES:
@@ -293,9 +302,10 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
             return caller
         device_id, key_hash = caller
         await core_state(device_id)  # refreshes what the core says about DAC2
-        if _pq_unsettled():
+        if _pq_unsettled() and not (_CORE["heard"] and _CORE["pq_idle"]):
             return _refused(503, "starting", "the house is still starting; nothing was set up, try again "
                                              "in a few minutes")
+        first_pq_wait = _CORE["pq_idle"]
         state = await away_store.house_state(s)
         if state != "on":
             detail = ("an admin turned Chat from away off for the house" if state == "away_off"
@@ -315,6 +325,22 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
              "set it up again (new keys)" if line["kind"] == "set_up_again" else "turned it on")
     await tell_core(request)
     state, left = await core_state(device_id)
+    if first_pq_wait:
+        # The first phone: the house starts speaking DAC2 only now (its
+        # listener starts with this enrolment), so the answer waits, a
+        # bounded time, for "ready" or an explicit "can't" and is signed
+        # for what the house speaks. Neither: nothing is kept (R8M-HANDSHAKES-5).
+        deadline = time.monotonic() + PQ_FIRST_WAIT_SEC
+        while _pq_unsettled() and time.monotonic() < deadline:
+            await asyncio.sleep(1.0)
+            state, left = await core_state(device_id)
+        if _pq_unsettled():
+            async with session_scope() as s:
+                if not replaced:
+                    await away_store.revoke(s, device_id)
+            await tell_core(request)
+            return _refused(503, "starting", "the house is still starting; nothing was set up, try again "
+                                             "in a few minutes")
     onion = away_keys.onion_address(seed)
     house_pub = away_keys.b64url(away_keys.noise_public(house_key))
     signed = _signed(identity, server_identity.AWAY_ENROLL_KIND, device_id, stored, onion, house_pub,

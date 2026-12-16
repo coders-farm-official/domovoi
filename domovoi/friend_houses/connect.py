@@ -313,6 +313,7 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
         plan = await PLAN(friend.house_key)
     if plan is not None:
         friend = plan.friend
+    fell_back = False
     me_v2 = await HYBRID_HELLO(me) if plan is not None and plan.hybrid_first else None
     if plan is not None and plan.hybrid_first and me_v2 is not None:
         reader, writer = await connect()
@@ -322,7 +323,10 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
             writer.close()
             if not plan.fallback:
                 raise
-            await FELL_BACK(friend.house_key)
+            # Remembered only once the friend has shown it is older (below):
+            # a close can be the network's, or an upgraded friend's busy
+            # slots (R8M-HANDSHAKES-3).
+            fell_back = True
         except BaseException:
             writer.close()
             raise
@@ -340,6 +344,8 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
         sess = await fs.initiate(reader, writer, keys=keys, me=me, friend=friend)
         if plan is not None and plan.gate:
             await fs.caps_gate(sess, await GATE_CAPS(friend))
+        if fell_back:
+            await FELL_BACK(friend.house_key)  # the friend answered DFH1 and its CAPS is below 4
     except BaseException:
         writer.close()
         raise
