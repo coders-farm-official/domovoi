@@ -248,6 +248,10 @@ private class AwayEntry(
      *  keeps trying while the house can't be reached). */
     var sending by mutableStateOf(false)
 
+    /** A try got as far as writing the request (or may have): the house may
+     *  have the message, so it is never said to be "not sent" or taken back. */
+    @Volatile var mayHaveSent = false
+
     /** How many times the outbox tried this message (every one with [clientId]). */
     var attempts = 0
 }
@@ -448,7 +452,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         var outcome = AwayAttempt.Reached
         try {
             var stored = false
-            var last = follow(session.client.send(chatId, text, pic, entry.clientId!!), { reply }) { s ->
+            var last = follow(session.client.send(chatId, text, pic, entry.clientId!!, onWriting = { entry.mayHaveSent = true }), { reply }) { s ->
                 stored = true
                 entry.sending = false
                 sending = true
@@ -523,6 +527,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 is SendUpdate.Failed -> chatId?.let { if (l.tooLarge || l.detail.isBlank()) loadHistory(it) }
                 else -> Unit
             }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            // Taken back ("Don't send") or the chat closed: no empty reply left.
+            entries.remove(replyEntry)
+            throw c
         } finally {
             reply.pending = false
             sending = false
@@ -569,7 +577,14 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     fun dontSend(e: AwayEntry) {
         outbox.cancel(e)
         e.sending = false
-        entries.remove(e)
+        awayRemovePlaceholderAfter(entries, e) { it.m.role != "user" && it.m.content.isEmpty() && it.m.error == null }
+        when (awayTakeBack(e.mayHaveSent)) {
+            AwayTakeBack.Remove -> entries.remove(e)
+            AwayTakeBack.KeepMayHaveBeenSent -> {
+                e.failed = ""
+                e.retryable = true
+            }
+        }
     }
 
     /**
@@ -728,7 +743,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                             }
                         }
                         e.failed?.let { why ->
-                            NotSentMarker(why, e.retryable && writable) { send(e.text, e.picture, again = e) }
+                            NotSentMarker(why, e.retryable && writable, if (e.mayHaveSent) AwayText.MAY_HAVE_BEEN_SENT else NOT_SENT_LINE) { send(e.text, e.picture, again = e) }
                         }
                         e.note?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 3.dp))

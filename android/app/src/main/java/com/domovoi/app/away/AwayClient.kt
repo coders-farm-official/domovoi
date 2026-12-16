@@ -161,6 +161,10 @@ object AwayText {
     /** Under a message that didn't reach the house (core-0098). */
     const val NOT_SENT = "Not sent. Tap to retry"
 
+    /** Under a message the person took back after a try may have reached the
+     *  house (or that ran out of tries after one did): it may be there. */
+    const val MAY_HAVE_BEEN_SENT = "May have been sent. Tap to retry"
+
     /** Under a message still going to the house (away chat keeps trying). */
     const val SENDING = "Sending…"
 
@@ -427,7 +431,16 @@ class AwayClient(
      * house answers the first send again (§4.3), so a retry of the same
      * message passes the same one.
      */
-    fun send(chatId: Long?, text: String, picture: ByteArray? = null, clientId: String = AwayWire.newClientId()): Flow<SendUpdate> =
+    fun send(
+        chatId: Long?,
+        text: String,
+        picture: ByteArray? = null,
+        clientId: String = AwayWire.newClientId(),
+        /** Called once the connection is open and the request is about to be
+         *  written: from then on the house may have the message (never called
+         *  for a try that failed to connect or was refused here). */
+        onWriting: () -> Unit = {},
+    ): Flow<SendUpdate> =
         flow {
             if (AwayWire.codePoints(text) > AwayWire.MAX_TEXT) {
                 emit(refusedHere("too_long", "the message is over 32,000 characters"))
@@ -457,6 +470,7 @@ class AwayClient(
                 return@flow
             }
             try {
+                onWriting()
                 conn.exchange(AwayWire.send(chatId, clientId, text, info), picture) { replies -> follow(replies) { emit(it) } }
             } catch (e: TooLarge) {
                 emit(refusedHere("too_long", "the message is too long"))
