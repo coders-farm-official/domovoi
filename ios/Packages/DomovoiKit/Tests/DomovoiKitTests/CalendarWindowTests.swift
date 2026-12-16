@@ -632,11 +632,7 @@ final class CalendarWindowTests: XCTestCase {
     }
 
     private func settleUntil(_ done: @MainActor () -> Bool, _ what: String) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields")
+        await settleOnWall(done, what)
     }
 
     private func everythingLands() async {

@@ -957,11 +957,7 @@ final class HomeModelTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, "the condition", file: file, line: line)
     }
 }
 

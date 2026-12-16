@@ -216,11 +216,7 @@ final class StationsRoomPlayTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private static let kestrel = StationsRow(id: 4, name: "Kestrel")
