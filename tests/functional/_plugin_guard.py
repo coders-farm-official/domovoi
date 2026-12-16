@@ -369,7 +369,8 @@ def fixed_container_refusal(slug: str, hits: list[dict]) -> FixedContainerRefuse
 #: throwaway unless ``--allow-fixed-containers``.
 CORE_FIXED_CONTAINERS: dict[str, tuple[str, ...]] = {
     # domovoi-fh-direct is the fast-transfer helper (friend_houses/direct_runtime.py).
-    "FRIEND_HOUSES_ENABLED": ("domovoi-tor", "domovoi-fh-listener", "domovoi-fh-direct",
+    # domovoi-fh-torclient is the client Tor (1.6.0, R8M-STRANGER-2).
+    "FRIEND_HOUSES_ENABLED": ("domovoi-tor", "domovoi-fh-torclient", "domovoi-fh-listener", "domovoi-fh-direct",
                               "domovoi-plugin-dec-<slug>-<n>"),
     "WAKE_WORD_TRAINER_ENABLED": ("domovoi-wake-warm",),
     "DOMOVOI_MANAGE_SEARXNG": ("domovoi-searxng",),
