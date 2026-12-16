@@ -27,7 +27,7 @@ leaves the house as it was:
 4. (point of no return) swap it in for the live one (the old one is kept
    as ``<db>_before_restore_<time>``);
 5. put the ``~/.domovoi`` files in place (each replaced file copied to
-   ``~/.domovoi-before-restore-<time>/`` first) and the dashboard settings
+   ``~/.domovoi/house_backup/before-restore-<time>/`` first) and the dashboard settings
    into .env;
 6. an older backup: run the database migrations (Flyway, as
    domovoi-db.service does);
@@ -66,6 +66,10 @@ STATE_DIR = "house_backup"
 LAST_RESTORE = "last-restore.json"
 KEEP_ROWS = 50
 _NAME_PREFIX = "domovoi-backup-"
+#: Folders of a restore, in the state folder: the plain files while it runs,
+#: and what it replaced (kept; the admin may delete them).
+RESTORE_PREFIX = "restore-"
+BEFORE_PREFIX = "before-restore-"
 
 _lock = threading.Lock()
 _job: "Job | None" = None
@@ -117,7 +121,8 @@ def state_dir() -> Path:
 _DUMP_GLOB = "dump-*.db.partial"
 
 
-def _dump_path(stamp: str) -> Path:
+def _private_state_dir() -> Path:
+    """The state folder, made owner-only."""
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name != "nt":
@@ -125,6 +130,11 @@ def _dump_path(stamp: str) -> Path:
             os.chmod(d, 0o700)
         except OSError:
             pass
+    return d
+
+
+def _dump_path(stamp: str) -> Path:
+    d = _private_state_dir()
     return d / f"dump-{stamp}-{secrets.token_hex(4)}.db.partial"
 
 
@@ -475,8 +485,13 @@ def archives_in(folder: object) -> list[dict[str, Any]]:
             st = f.stat()
         except OSError:
             continue
-        out.append({"path": str(f), "name": n, "size": st.st_size, "encrypted": archive.is_encrypted(f),
-                    "modified": _iso(st.st_mtime)})
+        sealed = archive.is_encrypted(f)
+        item = {"path": str(f), "name": n, "size": st.st_size, "encrypted": sealed,
+                "modified": _iso(st.st_mtime)}
+        if n.endswith(archive.SEALED_SUFFIX) and not sealed:
+            # R8M-ARCHIVES-3: named as locked, and it isn't: not to be opened.
+            item["problem"] = archive.NOT_LOCKED
+        out.append(item)
     out.sort(key=lambda a: a["name"], reverse=True)
     return out
 
@@ -500,12 +515,16 @@ def start_verify(path: object, password: str | None) -> Job:
     def work(job: Job) -> None:
         job.total = f.stat().st_size
         job.stage = "check"
-        header, manifest = _read_counting_file(job, f, password)
-        job.result.update(_describe(header, manifest))
+        info: dict[str, Any] = {}
+        header, manifest = _read_counting_file(job, f, password, info=info)
+        job.result.update(_describe(header, manifest, sealed=info["sealed"]))
         job.message = "This backup is complete and reads back correctly."
-        if not header.get("encrypted"):
+        if not info["sealed"]:
             # R8-BACKUP-3: the check can't tell who made an unlocked file.
-            job.message += " That doesn't show who made it: restore only a backup you made."
+            # Keyed on whether the lock was opened (R8M-ARCHIVES-4), never
+            # on the archive's own word about itself.
+            job.message += (" It has no password lock, so anyone who could reach the file could have "
+                            "changed it, and this doesn't show who made it: restore only a backup you made.")
 
     return _start("verify", work)
 
@@ -516,9 +535,9 @@ def _read_counting_file(job: Job, f: Path, password: str | None, **kw: Any) -> t
     return archive.read_archive(f, password, tick=job.tick, cancelled=job.cancelled, **kw)
 
 
-def _describe(header: dict, manifest: dict) -> dict[str, Any]:
+def _describe(header: dict, manifest: dict, *, sealed: bool) -> dict[str, Any]:
     return {"made_at": header.get("made_at"), "domovoi_version": header.get("domovoi_version"),
-            "include_media": bool(header.get("include_media")), "encrypted": bool(header.get("encrypted")),
+            "include_media": bool(header.get("include_media")), "encrypted": sealed,
             "plugins": [p for p in header.get("plugins") or [] if isinstance(p, dict)][:200],
             "files": manifest.get("count"), "bytes": manifest.get("total")}
 
@@ -529,8 +548,12 @@ class _Restorer:
     def __init__(self, job: Job, pg: pgmod.Pg, ts: str) -> None:
         self.job = job
         self.pg = pg
-        self.staging = c.home_dir().parent / f".domovoi-restore-{ts}"
-        self.before = c.home_dir().parent / f".domovoi-before-restore-{ts}"
+        # Inside the house's own state folder (R8M-ARCHIVES-7): never beside
+        # ~/.domovoi, where a Files library rooted at the home folder lists it.
+        # Not in a backup (``house_backup`` is skipped), refused as a place
+        # to keep one, and refused by Files with ~/.domovoi.
+        self.staging = state_dir() / f"{RESTORE_PREFIX}{ts}"
+        self.before = state_dir() / f"{BEFORE_PREFIX}{ts}"
         self.roots = {kind: path for kind, path in c.media_roots()}
         self.env: dict[str, Any] | None = None
         self.media_added = 0
@@ -756,11 +779,12 @@ def _do_restore(job: Job, f: Path, password: str | None, loop) -> None:
     size = f.stat().st_size
     job.total = size * 2
     job.stage = "check"
-    header, manifest = _read_counting_file(job, f, password)
+    info: dict[str, Any] = {}
+    header, manifest = _read_counting_file(job, f, password, info=info)
     problem = version_problem(header)
     if problem:
         raise Refused(problem)
-    job.result.update(_describe(header, manifest))
+    job.result.update(_describe(header, manifest, sealed=info["sealed"]))
     expect = {e["name"]: (e["size"], e["sha256"]) for e in manifest["files"]}
     if c.DB not in expect:
         raise archive.ArchiveError("this backup has no database in it")
@@ -769,6 +793,7 @@ def _do_restore(job: Job, f: Path, password: str | None, loop) -> None:
     restored_db: str | None = None
     try:
         job.stage = "read"
+        _private_state_dir()
         r.staging.mkdir(mode=0o700)
         _read_counting_file(job, f, password, on_member=r.on_member, expect=expect)
         job.stage = "database"
@@ -853,9 +878,8 @@ def tidy_at_start() -> None:
     goes to that folder.) A plain database dump left by a killed backup is
     removed too."""
     _sweep_dumps()
-    parent = c.home_dir().parent
     try:
-        for d in parent.glob(".domovoi-restore-*"):
+        for d in state_dir().glob(f"{RESTORE_PREFIX}*"):
             if d.is_dir() and not d.is_symlink():
                 shutil.rmtree(d, ignore_errors=True)
     except OSError:

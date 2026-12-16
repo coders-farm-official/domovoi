@@ -36,6 +36,19 @@ class ArchiveError(Exception):
     """The archive isn't a backup this Domovoi can read; plain words."""
 
 
+class NotLocked(ArchiveError):
+    """A password was given, or the name says the backup is locked, and the
+    file has no lock: it may be someone else's file under that name."""
+
+
+NOT_LOCKED = ("This backup is supposed to be locked with a password, but the file has no lock. It may have "
+              "been replaced by someone else, so it was not opened. Don't restore it.")
+
+#: A file name that says "locked with a password" (:mod:`.jobs` writes
+#: ``.tar.enc`` for a sealed backup).
+SEALED_SUFFIX = ".enc"
+
+
 class _HashingReader:
     """Reads exactly ``size`` bytes of ``f`` for tarfile, hashing them; a
     file that shrank meanwhile is padded with zeros (and marked changed)."""
@@ -92,7 +105,11 @@ class Writer:
         self.changed: list[str] = []
         if final.exists():
             raise ArchiveError("a backup with that name is there already")
-        self._raw = open(self.partial, "xb")
+        # Owner-only from the first byte (R8M-ARCHIVES-6): an unsealed backup
+        # holds the database dump and the house's private keys, so it is
+        # never more open than they are. O_EXCL as "xb" was.
+        fd = os.open(self.partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        self._raw = os.fdopen(fd, "wb")
         try:
             self._enc = crypto.EncryptingWriter(self._raw, password) if password else None
             self._tar = tarfile.open(fileobj=self._enc or self._raw, mode="w|", format=tarfile.PAX_FORMAT)
@@ -185,13 +202,20 @@ def read_archive(path: Path, password: str | None, *,
                  on_member: Callable[[str, int, Any], Any] | None = None,
                  tick: Callable[[int], None] = lambda n: None,
                  cancelled: Callable[[], bool] = lambda: False,
-                 expect: dict[str, tuple[int, str]] | None = None) -> tuple[dict, dict]:
+                 expect: dict[str, tuple[int, str]] | None = None,
+                 info: dict[str, Any] | None = None) -> tuple[dict, dict]:
     """Stream the whole archive once. ``on_member(name, size, reader)`` may
     consume the member's bytes through ``reader.read(n)`` (the hash is
     taken from what passes through either way); it returns a callable to
     run once the member's hash is known to match, or None. ``expect`` (from
     an earlier pass) is checked member by member as well. Returns (header,
-    manifest)."""
+    manifest).
+
+    Whether the file is locked is the FILE's word, and the file may be
+    someone else's (R8M-ARCHIVES-3): when a password was given, or the name
+    ends ``.enc``, a file without the lock is refused (:class:`NotLocked`)
+    instead of read as it is. ``info["sealed"]`` is set to whether the lock
+    was opened here (what the header says about itself proves nothing)."""
     raw = open(path, "rb")
     try:
         head = raw.read(len(crypto.MAGIC))
@@ -200,8 +224,14 @@ def read_archive(path: Path, password: str | None, *,
             if not password:
                 raise crypto.WrongPassword("this backup has a password")
             src: Any = crypto.DecryptingReader(raw, password)
+            sealed = True
         else:
+            if password or path.name.endswith(SEALED_SUFFIX):
+                raise NotLocked(NOT_LOCKED)
             src = raw
+            sealed = False
+        if info is not None:
+            info["sealed"] = sealed
         try:
             tar = tarfile.open(fileobj=src, mode="r|")
         except tarfile.TarError:
@@ -217,7 +247,12 @@ def read_archive(path: Path, password: str | None, *,
                 name = ti.name
                 if manifest is not None:
                     raise ArchiveError("the backup has something after its manifest")
-                if not ti.isreg() or c.safe_parts(name) is None or name in seen:
+                # A plain file only: a sparse member passes ``isreg()`` and its
+                # size is the expanded one, so a few kilobytes of archive would
+                # make the check hash zeros for as long as the header says
+                # (R8M-ARCHIVES-10).
+                plain = ti.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and ti.sparse is None
+                if not plain or c.safe_parts(name) is None or name in seen:
                     raise ArchiveError("the backup holds something a backup never does")
                 if first and name != c.HEADER:
                     raise ArchiveError("this file isn't a Domovoi backup")

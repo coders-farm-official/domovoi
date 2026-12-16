@@ -243,13 +243,15 @@ const BackupRestore = ({ st, reload, onStale, onRestoreStarted }) => {
     } catch (e) { setError(bkErr(e)); }
   };
   const run = async (what) => {
-    if (!pick) return;
+    if (!pick || pick.problem) return;
     if (what === 'restore' && !await askConfirm(
       'Restore this backup? It replaces everything in this house: people, rooms, settings, chats and plugins. '
       + 'Media files that are on this house but not in the backup are kept; restore never deletes files. '
       + 'The admin sign-in ends during the restore; sign in again with the admin password of the house '
       + 'you backed up. A restore brings back everything the backup holds, including plugins that then run, '
-      + 'so only restore a backup you made.')) return;
+      + 'so only restore a backup you made.'
+      + (pick.encrypted ? '' : ' This backup has no password lock, so anyone who could reach the file '
+         + 'could have changed it.'))) return;
     setBusy(true); setError(null);
     try {
       await apiPost(`/api/backup/${what}`, { path: pick.path, password: pick.encrypted ? pw : '' });
@@ -286,11 +288,14 @@ const BackupRestore = ({ st, reload, onStale, onRestoreStarted }) => {
               <input type="radio" name="bk-archive" checked={!!pick && pick.path === a.path} onChange={() => setPick(a)}/>
               <span className="mono">{a.name}</span>
               <span style={{ color: 'var(--fg-muted)', fontSize: 12 }}>
-                {BK_GB(a.size)}{a.encrypted ? ' · locked with a password' : ''}
+                {BK_GB(a.size)}{a.encrypted ? ' · locked with a password' : ' · no password lock'}
               </span>
             </label>
           ))}
         </div>
+      )}
+      {pick && pick.problem && (
+        <div role="alert" style={{ fontSize: 12, color: 'var(--err-ink)' }}>{pick.problem}</div>
       )}
       {pick && pick.encrypted && (
         <input type="password" className="input" autoComplete="off" placeholder="the backup’s password"
@@ -299,10 +304,10 @@ const BackupRestore = ({ st, reload, onStale, onRestoreStarted }) => {
       {error && <div role="alert" style={{ fontSize: 12, color: 'var(--err-ink)' }}>{error}</div>}
       {pick && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button variant="secondary" icon="check" disabled={busy || (pick.encrypted && !pw)} onClick={() => run('verify')}>
+          <Button variant="secondary" icon="check" disabled={busy || !!pick.problem || (pick.encrypted && !pw)} onClick={() => run('verify')}>
             Check this backup
           </Button>
-          <Button variant="primary" icon="upload" disabled={busy || (pick.encrypted && !pw)} onClick={() => run('restore')}>
+          <Button variant="primary" icon="upload" disabled={busy || !!pick.problem || (pick.encrypted && !pw)} onClick={() => run('restore')}>
             Restore…
           </Button>
         </div>
