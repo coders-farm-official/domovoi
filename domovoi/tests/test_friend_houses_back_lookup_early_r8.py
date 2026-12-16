@@ -1,0 +1,153 @@
+"""Security's read of the early lockout report (2026-12-16): its eight
+conditions, tested (design-notes 1.6.0/RESTART-STALL.md, "Delta 2026-12-16")."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from domovoi.friend_houses import back_lookup as bl
+from domovoi.friend_houses import connect as fc
+from domovoi.friend_houses import service as svc
+from domovoi.friend_houses import tor_runtime as rt
+from domovoi.tests.test_friend_houses_back_lookup import KEY, OTHER, _settle, house  # noqa: F401
+from domovoi.tests.test_friend_houses_back_lookup_early import _no_answer, _warm
+
+
+@pytest.fixture
+def reports(monkeypatch):
+    bl._reset_for_tests()
+    seen: list[tuple] = []
+    monkeypatch.setattr(bl, "dial_failed", lambda k, began, why: seen.append((k, why)))
+    monkeypatch.setattr(fc.sys, "platform", "linux")
+    yield seen
+    bl._reset_for_tests()
+
+
+async def test_an_answer_at_44_s_or_a_dial_ending_at_30_s_reports_nothing(reports, monkeypatch):
+    """Condition 2, scaled (with room for a coarse timer): the wait is
+    0.6 s; one dial ends at about 0.2 s, Tor answers the other at about
+    0.4 s."""
+    monkeypatch.setattr(bl, "BACK_SOCKS_WAIT_SEC", 0.6)
+    bl.note_back(KEY)
+    late_answer = bl.DialWatch(KEY, time.monotonic())
+    ended = bl.DialWatch(KEY, time.monotonic())
+    await asyncio.sleep(0.2)
+    ended.close()
+    await asyncio.sleep(0.2)
+    late_answer.answered()
+    await asyncio.sleep(0.6)
+    assert reports == []
+
+
+async def test_a_cancelled_dial_leaves_no_timer(reports, monkeypatch):
+    monkeypatch.setattr(bl, "BACK_SOCKS_WAIT_SEC", 0.1)
+    bl.note_back(KEY)
+
+    async def hang(connect, **kw):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(fc, "dial", hang)
+    task = asyncio.ensure_future(fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None,
+                                                 friend=SimpleNamespace(house_key=KEY)))
+    await asyncio.sleep(0.02)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.2)
+    assert reports == []
+
+
+async def test_a_socks_answer_then_a_failed_or_hung_handshake_reports_nothing_early(reports, monkeypatch):
+    """Condition 3: once Tor answered, the handshake's own deadlines apply;
+    the DFH1 fallback's second stream isn't watched either."""
+    monkeypatch.setattr(bl, "BACK_SOCKS_WAIT_SEC", 0.05)
+    bl.note_back(KEY)
+
+    class Writer:
+        def close(self):
+            pass
+
+    async def connected(path):
+        return object(), Writer()
+
+    async def socks_ok(reader, writer, onion, port=80, *, isolation=None):
+        return None                                          # Tor answered: the stream is open
+
+    async def two_streams_then_hang(connect, **kw):
+        await connect()                                      # DFH2, closed before message 2
+        await connect()                                      # the DFH1 fallback
+        await asyncio.sleep(0.2)                             # its handshake hangs
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    monkeypatch.setattr(fc.asyncio, "open_unix_connection", connected, raising=False)
+    monkeypatch.setattr(fc, "socks_connect", socks_ok)
+    monkeypatch.setattr(fc, "dial", two_streams_then_hang)
+    with pytest.raises(fc.Unreachable):
+        await fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None,
+                              friend=SimpleNamespace(house_key=KEY))
+    assert [why for _k, why in reports if why == bl.NO_ANSWER] == []
+
+
+async def test_an_early_report_then_tors_own_timeout_for_the_same_dial_is_one_restart(house, monkeypatch):  # noqa: F811
+    """Condition 4: the restart changes the client Tor, so the same dial's
+    later end (begun before that change) never counts."""
+    _warm(monkeypatch)
+    real = rt.restart
+
+    async def restart_marks_the_change(roles=rt.ROLES):
+        with rt._ClientChange(tuple(roles)):
+            await real(roles)
+
+    monkeypatch.setattr(rt, "restart", restart_marks_the_change)
+    bl.dial_ok(OTHER)
+    bl.note_back(KEY)
+    began = time.monotonic()                                 # after the "I'm back"
+    bl.dial_failed(KEY, began, bl.NO_ANSWER)
+    await _settle()
+    svc._TOR_RESTARTED["at"] = -1e9
+    bl._SPENT.pop(KEY, None)                                 # even without condition 1
+    for why in ("timed out", "the Tor daemon closed the connection"):
+        bl.dial_failed(KEY, began, why)
+        await _settle()
+    assert house.calls == [("restart", (rt.CLIENT,))]
+
+
+async def test_the_cycle_through_the_early_path_stops_at_the_friend_and_house_caps(house, monkeypatch):  # noqa: F811
+    _warm(monkeypatch)
+    for _ in range(bl.FRIEND_DAILY_MAX + 3):                 # one friend, reachable then not
+        bl.dial_ok(KEY)
+        bl.dial_ok(OTHER)
+        await _no_answer()
+        svc._TOR_RESTARTED["at"] = -1e9
+        _warm(monkeypatch)
+    assert len(house.calls) == bl.FRIEND_DAILY_MAX
+    monkeypatch.setattr(bl, "HOUSE_DAILY_MAX", bl.FRIEND_DAILY_MAX + 3)
+    for i in range(10, 15):                                  # five more friends
+        bl.dial_ok(OTHER)
+        await _no_answer(bytes([i]) * 32)
+        svc._TOR_RESTARTED["at"] = -1e9
+        _warm(monkeypatch)
+    assert len(house.calls) == bl.HOUSE_DAILY_MAX
+
+
+async def test_the_success_table_cannot_grow_past_its_bound(house, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(bl, "MAX_MARKS", 8)
+    for i in range(1, 40):
+        bl.dial_ok(bytes([i]) * 32)
+    bl.dial_ok(b"short")                                     # not a house key: ignored
+    assert len(bl._OK_AT) == 8 and b"short" not in bl._OK_AT
+    bl._OK_AT[bytes([39]) * 32] -= bl.OTHER_OK_WITHIN_SEC + 1
+    bl.dial_ok(OTHER)
+    assert bytes([39]) * 32 not in bl._OK_AT                 # past its age: pruned
+
+
+async def test_the_early_report_is_not_a_stuck_tor_count(house, monkeypatch):  # noqa: F811
+    """Condition 7: the early report never calls tor_failed."""
+    monkeypatch.setattr(fc, "_TOR", {"since": None, "failures": 0})
+    _warm(monkeypatch)
+    await _no_answer()
+    assert fc._TOR == {"since": None, "failures": 0}

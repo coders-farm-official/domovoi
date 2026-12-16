@@ -262,6 +262,14 @@ async def open_session(
     if sys.platform == "win32":  # pragma: no cover — the daemon runs on Linux
         raise Unreachable("Friend Houses runs on the Linux side of the server")
 
+    from domovoi.friend_houses import back_lookup
+
+    began = time.monotonic()
+    # After a friend's "I'm back", a SOCKS request Tor leaves unanswered for
+    # 45 s is reported early (back_lookup.DialWatch); Tor's own answer ends
+    # the watch, whichever it is.
+    watch = back_lookup.DialWatch(friend.house_key, began)
+
     async def _connect() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         try:
             reader, writer = await asyncio.open_unix_connection(str(socks_path))
@@ -272,6 +280,8 @@ async def open_session(
         except BaseException:
             writer.close()
             raise
+        finally:
+            watch.answered()
         return reader, writer
 
     async def _counted() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -283,9 +293,6 @@ async def open_session(
         tor_ok()
         return stream
 
-    from domovoi.friend_houses import back_lookup
-
-    began = time.monotonic()
     try:
         sess = await asyncio.wait_for(dial(_counted, keys=keys, me=me, friend=friend, plan=plan), timeout)
         sess.dialled_onion = fid.parse_onion(onion)
@@ -304,6 +311,8 @@ async def open_session(
     except Exception:
         fresh_route(onion)  # a refusal or a broken handshake: try a new circuit next time
         raise
+    finally:
+        watch.close()   # a dial that ended before Tor answered leaves no timer behind
 
 
 async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend, plan: Any = None) -> fs.Session:
