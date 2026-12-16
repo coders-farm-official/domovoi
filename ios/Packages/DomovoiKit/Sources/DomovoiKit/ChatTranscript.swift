@@ -75,6 +75,9 @@ public struct ChatLiveMessage: Equatable, Sendable {
     /// This phone's own message the house can't be reached for yet: away
     /// chat keeps trying for a while, and it reads "Sending…" meanwhile.
     public var waiting: Bool = false
+    /// A try for this message was in flight when it stopped: the house may
+    /// already have it. Drawn as "May have been sent. Tap to retry".
+    public var mayHaveBeenSent: Bool = false
 
     /// The list's identity, assigned once when the message joins the
     /// transcript and never reused.
@@ -434,9 +437,10 @@ public struct ChatTranscript: Equatable, Sendable {
 
     /// A waiting message ran out of time: marked not sent, as any send that
     /// never reached the house.
-    public mutating func failWaiting(_ ordinal: Int, _ line: String, retryable: Bool = true) {
+    public mutating func failWaiting(_ ordinal: Int, _ line: String, retryable: Bool = true, mayHaveBeenSent: Bool = false) {
         guard let i = messages.firstIndex(where: { $0.ordinal == ordinal && $0.waiting }) else { return }
         messages[i].waiting = false
+        messages[i].mayHaveBeenSent = mayHaveBeenSent
         messages[i].notSent = line
         messages[i].notSentRetryable = retryable
     }
