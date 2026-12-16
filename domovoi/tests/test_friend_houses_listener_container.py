@@ -365,7 +365,10 @@ def mounts(tmp_path):
     (tmp_path / "listener" / fl.HELLO_FILE).write_bytes(hello.to_bytes())
     sockets = tmp_path / "listen"
     sockets.mkdir(mode=0o700)
-    return tmp_path / "keys" / "house-keys.json", tmp_path / "listener", sockets
+    # The reduced key file, as the core mounts it (R8M-STRANGER-4): the
+    # listener refuses the full house keys.
+    reduced = fid.write_listener_keys(keys, tmp_path / "keys" / "listener-keys.json")
+    return reduced, tmp_path / "listener", sockets
 
 
 @needs_docker
