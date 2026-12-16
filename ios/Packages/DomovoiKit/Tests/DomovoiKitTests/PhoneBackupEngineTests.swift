@@ -30,6 +30,7 @@ actor FakeHouse: PhoneBackupHouse {
     var maxOpen = 0
     var putDelayNs: UInt64 = 0
     var nextID = 0
+    var finishes = 0
 
     var refuseStatus: PhoneBackupRefusal?
     var refuseChecks: [PhoneBackupRefusal] = []
@@ -49,6 +50,8 @@ actor FakeHouse: PhoneBackupHouse {
     /// A runaway guard so a test of a loop can't hang: past this many puts
     /// the house fails the run.
     var putCap = 60
+    /// A finish that always sends the phone back (a bad house's).
+    var finishAlwaysSays: PhoneBackupRefusal?
     /// Why this house hasn't proved its pinned key (nil: it has).
     var unproved: String?
 
@@ -129,6 +132,9 @@ actor FakeHouse: PhoneBackupHouse {
     }
 
     func finish(uploadID: String) async throws -> PhoneBackupFinishAnswer {
+        finishes += 1
+        if finishes > putCap { throw PhoneBackupRefusal(status: 500, code: "test_runaway") }
+        if let r = finishAlwaysSays { throw r }
         guard let u = uploads[uploadID] else { throw PhoneBackupRefusal(status: 404, code: "no_upload") }
         if let r = refuseFinish.removeValue(forKey: u.file.path), u.file.replacesSha256 != nil || r.code != "not_replaceable" {
             throw r
