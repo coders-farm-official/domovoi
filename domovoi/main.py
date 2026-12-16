@@ -7929,6 +7929,17 @@ async def _after_moves(moves: list[tuple[str, str]]) -> list[str]:
     reg = room_devices.registry(app)
     live: list[str] = []
     for sid, room in moves:
+        before = reg.satellites.get(sid)
+        if (before is not None and before.room_id != room
+                and getattr(before, "dropin_peer", None) is not None):
+            # A call the device is in ends before it moves, under its old
+            # room's id: a call doesn't follow a device into another room
+            # (a kids' room's rules are the room's), and active_dropins
+            # keeps no stale row (R8M-ROOMS-2).
+            try:
+                await before._end_dropin(ended_by="system")
+            except Exception as e:  # noqa: BLE001 — the move goes on
+                log.warning("rooms: ending %s's call before its move failed: %s", sid, e)
         sess = reg.moved(sid, room)
         if sess is not None:
             live.append(sid)
@@ -11621,6 +11632,19 @@ async def _phone_caller(ws: WebSocket) -> tuple[str | None, dict[str, Any]]:
     return dev.person_name, fields
 
 
+def _phone_leg_id(raw_phone_id: str | None, device_id: str | None) -> str:
+    """A phone leg's id in ``active_dropins``: ``phone-<device>`` for a
+    device the server proved (by its key), else ``phone-anon-<the query's
+    id>``, an id of another kind, so a caller without a key can never hold
+    a keyed device's id (R8M-ROOMS-3). Never a room's id: the prefix."""
+    if device_id:
+        return f"phone-{device_id}"
+    raw = raw_phone_id or "phone"
+    if raw.startswith("phone-"):
+        raw = raw[len("phone-"):]
+    return f"phone-anon-{raw}"
+
+
 @app.websocket("/v1/dropin/{room_id}")
 async def phone_dropin(ws: WebSocket, room_id: str) -> None:
     """Drop-in-only stream for phones — joins the existing intercom bridge
@@ -11698,12 +11722,11 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
         return
     keyed_device = log_fields.get("caller_device_id")
     # A keyed phone's id comes from who its key proves it is, never from the
-    # query: it cannot claim another device's id (R8-CALLS-1).
-    phone_id = str(keyed_device) if keyed_device else (raw_phone_id or "phone")
-    # Namespace the id so a phone can never collide with (or masquerade
-    # as) a real room in the active_dropins registry.
-    if not phone_id.startswith("phone-"):
-        phone_id = f"phone-{phone_id}"
+    # query: it cannot claim another device's id (R8-CALLS-1). A phone with
+    # no key gets an id of its own kind, so it can never hold
+    # phone-<device>, the id the house uses for a keyed device's calls, and
+    # keep that phone from calling (R8M-ROOMS-3).
+    phone_id = _phone_leg_id(raw_phone_id, keyed_device)
     if phone_id in ws.app.state.active_sessions:
         await _refuse_ws(ws, "bad_phone_id", f"/v1/dropin/{room_id}: phone_id names a room")
         return
@@ -11716,10 +11739,33 @@ async def phone_dropin(ws: WebSocket, room_id: str) -> None:
         return
     session = PhoneDropinSession(ws, phone_id=phone_id, target_room=room_id,
                                  caller_label=caller_label, call_log_fields=log_fields)
-    # CORE-44: the credential that opened the call is read again every 30 s;
-    # a rotated token, a sign-out or an idled-out session ends it (1008).
+
+    async def _still() -> bool | str:
+        # CORE-44: the credential that opened the call is read again every
+        # 30 s; a rotated token, a sign-out or an idled-out session ends it
+        # (1008). And what the upgrade checked about the room and the
+        # caller still holds (R8M-ROOMS-2): the room didn't become a kids'
+        # room, a keyed phone's key still names that device, not a shared
+        # screen.
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            return False
+        if await kids_room.is_kids_room(room_id):
+            return "kids_room"
+        if keyed_device:
+            # Read directly, so a database error counts as a failed check
+            # (three in a row end the call), never as a changed device.
+            from domovoi import calls_store
+
+            async with session_scope() as s:
+                now = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+            if now is None or now.device_id != keyed_device:
+                return "device_changed"
+            if now.shared_screen:
+                return "not_a_member"
+        return True
+
     await admin_auth_mod.run_while_admitted(
-        ws, verdict, session.run(), what=f"drop-in {phone_id}->{room_id}")
+        ws, verdict, session.run(), what=f"drop-in {phone_id}->{room_id}", still=_still)
 
 
 @app.websocket("/v1/kids-listen/{room_id}")
@@ -11771,13 +11817,6 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
     if raw_phone_id is not None and raw_phone_id != "" and not PHONE_ID_RE.match(raw_phone_id):
         await _refuse_ws(ws, "bad_phone_id", f"/v1/kids-listen/{room_id}: phone_id is not a device id")
         return
-    phone_id = raw_phone_id or "phone"
-    if not phone_id.startswith("phone-"):
-        phone_id = f"phone-{phone_id}"
-    if phone_id in ws.app.state.active_sessions:
-        await _refuse_ws(ws, "bad_phone_id", f"/v1/kids-listen/{room_id}: phone_id names a room")
-        return
-
     try:
         async with session_scope() as s:
             who = await kids_room.listener_from(ws, s)
@@ -11790,6 +11829,12 @@ async def kids_listen(ws: WebSocket, room_id: str) -> None:
         return
     if code is not None or room is None:
         await _refuse_ws(ws, code or kids_room.NOT_KIDS_ROOM, f"/v1/kids-listen/{room_id}: {code}")
+        return
+    # The leg's id is the device the server just proved, never the query's
+    # (R8M-ROOMS-3); the query's id only names a caller with no device.
+    phone_id = _phone_leg_id(raw_phone_id, who.device_id)
+    if phone_id in ws.app.state.active_sessions:
+        await _refuse_ws(ws, "bad_phone_id", f"/v1/kids-listen/{room_id}: phone_id names a room")
         return
 
     session = KidsListenSession(ws, phone_id=phone_id, room=room, listener=who)
@@ -11899,11 +11944,11 @@ async def calls_listen(ws: WebSocket) -> None:
                             person_name=dev.person_name, ws=ws)
     old = reg.add_line(line)
     if old is not None:
-        old.closed = True
-        try:
-            await old.ws.close(code=1000, reason="replaced")
-        except Exception:  # noqa: BLE001 — already gone
-            pass
+        # A home socket closes; an away line's request ends (R8M-ROOMS-6:
+        # it had no socket, and its phone went on thinking it listened).
+        from domovoi import calls_away
+
+        await calls_away.close_line(old, "replaced")
     await line.send({"type": "listening", "calls": 1,
                      "ring_timeout_sec": int(getattr(settings, "dropin_ring_timeout_sec", 30.0) or 30)})
 
@@ -11935,7 +11980,7 @@ async def calls_audio(ws: WebSocket, call_id: str) -> None:
     (context ``domovoi-calls-audio-v1``). The id never reaches a log line:
     this route logs ``/v1/calls/{call_id}/audio`` and uvicorn's line is
     rewritten (domovoi/calls.py CallIdLogFilter)."""
-    from domovoi import calls
+    from domovoi import calls, calls_store
 
     what = "calls audio /v1/calls/{call_id}/audio"
     if not calls.valid_call_id(call_id):
@@ -11955,6 +12000,13 @@ async def calls_audio(ws: WebSocket, call_id: str) -> None:
     call = reg.reserve_audio(call_id, dev.device_id)
     if call is None:
         await _refuse_ws(ws, "no_such_call", f"{what}: no answered call for this phone")
+        return
+    if calls.phone_leg_id(dev.device_id) in ws.app.state.active_dropins:
+        # The phone is already in a call under this id: a second leg would
+        # take its place in active_dropins, and the first call would drop
+        # off the dashboard's live list (R8M-ROOMS-3).
+        reg.fail_audio(call)
+        await _refuse_ws(ws, "busy", f"{what}: this phone is already in a call")
         return
     await ws.accept()
     proof = await calls.prove(ws, context=calls.AUDIO_CONTEXT, subject=call_id, ring_key=dev.ring_key,
@@ -11977,7 +12029,20 @@ async def calls_audio(ws: WebSocket, call_id: str) -> None:
             pass
         return
     session = calls.CallAudioSession(ws, phone_id=calls.phone_leg_id(dev.device_id), call=call)
-    await admin_auth_mod.run_while_admitted(ws, verdict, session.run(), what="call audio")
+
+    async def _still() -> bool | str:
+        # The credential, and (as the waiting line does) the same key still
+        # naming the same device, claimed by the same person (R8M-ROOMS-2).
+        if not await admin_auth_mod.device_websocket_still_admitted(ws, verdict):
+            return False
+        async with session_scope() as s:
+            now = await calls_store.device_for_key(s, chat_access.presented_device_key(ws))
+        if (now is None or calls_store.listen_refusal(now) is not None or now.device_id != dev.device_id
+                or now.person_id != dev.person_id):
+            return "device_changed"
+        return True
+
+    await admin_auth_mod.run_while_admitted(ws, verdict, session.run(), what="call audio", still=_still)
 
 
 def ws_max_message_bytes() -> int:

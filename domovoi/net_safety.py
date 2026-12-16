@@ -231,6 +231,16 @@ def is_home_peer(host: str | None) -> bool:
         ip = ipaddress.ip_address(raw)
     except ValueError:
         return False
+    if ip.version == 6:
+        # Only the IPv4-mapped form is the IPv4 itself. A 6to4 or NAT64
+        # address merely carries one (the outbound rule above judges it by
+        # what it carries, the right way round for a fetch): as a CALLER it
+        # comes from outside, whatever IPv4 is inside (R8M-ROOMS-5).
+        mapped = ip.ipv4_mapped
+        if mapped is not None:
+            return not is_public_address(mapped)
+        if ip in _NAT64 or ip.sixtofour is not None:
+            return False
     return not is_public_address(ip)
 
 

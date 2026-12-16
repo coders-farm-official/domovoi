@@ -1144,7 +1144,7 @@ async def test_a_phone_starts_at_most_20_calls_an_hour(monkeypatch):
     app = _app()
     reg = calls.registry(app)
     for _ in range(calls.PHONE_CALLS_PER_HOUR):
-        assert reg.phone_may_call("phone-abc")
+        assert reg.phone_may_call("phone-anon-abc")   # a phone with no key: its own kind of id
     up = Upgrade(app=app, query="phone_id=abc")
     await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
     assert up.error_code() == "rate"
@@ -1615,7 +1615,131 @@ async def test_a_keyed_phone_cannot_claim_another_devices_id_in_the_query(monkey
     _fake_phone_lookup(monkeypatch, None)
     up = Upgrade(app=_app(), query="phone_id=guest-1")
     await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
-    assert made[-1] == "phone-guest-1"
+    assert made[-1] == "phone-anon-guest-1"   # no key: never a keyed device's id (R8M-ROOMS-3)
+
+
+def test_a_phone_legs_id_is_its_proven_device_or_an_id_of_another_kind():
+    """R8M-ROOMS-3: a caller with no key never holds phone-<device>."""
+    from domovoi.main import _phone_leg_id
+
+    assert _phone_leg_id("moms-phone", "sams-phone") == "phone-sams-phone"
+    assert _phone_leg_id("moms-phone", None) == "phone-anon-moms-phone"
+    assert _phone_leg_id("phone-moms-phone", None) == "phone-anon-moms-phone"
+    assert _phone_leg_id(None, None) == "phone-anon-phone"
+    assert _phone_leg_id("", None) == "phone-anon-phone"
+
+
+def test_a_6to4_or_nat64_caller_is_not_at_home():
+    """R8M-ROOMS-5: an address that only carries a private IPv4 comes from
+    outside; the IPv4-mapped form is the IPv4 itself."""
+    from domovoi import net_safety
+
+    for outside in ("2002:c0a8:0101::1", "64:ff9b::c0a8:101", "2002:0a00:0001::5"):
+        assert not net_safety.is_home_peer(outside), outside
+    assert net_safety.is_home_peer("::ffff:192.168.1.5")
+    assert not net_safety.is_home_peer("::ffff:8.8.8.8")
+
+
+async def test_an_open_drop_in_ends_when_its_room_or_its_phone_changes(monkeypatch):
+    """R8M-ROOMS-2: what the upgrade checked is read again with the
+    credential: the room became a kids' room, the keyed phone's key names
+    another device (or none), the device became a shared screen."""
+    import dataclasses
+
+    import domovoi.phone_dropin as pd
+    from domovoi.main import phone_dropin
+    from domovoi.tests.test_ws_gates import Upgrade
+
+    _admit_everyone(monkeypatch)
+    sam = calls_store.CallDevice(device_id="sams-phone", name="Sam's phone", shared_screen=False, person_id=7,
+                                 person_name="Sam", ring_key=None)
+    _fake_phone_lookup(monkeypatch, sam)
+    seen: dict = {}
+
+    async def run_while(ws, verdict, work, *, what="", still=None):
+        work.close()
+        seen["still"] = still
+
+    async def admitted_still(ws, verdict):
+        return True
+
+    class Spy:
+        def __init__(self, ws, **kw):
+            pass
+
+        async def run(self):
+            return
+
+    monkeypatch.setattr(admin_auth, "run_while_admitted", run_while)
+    monkeypatch.setattr(admin_auth, "device_websocket_still_admitted", admitted_still)
+    monkeypatch.setattr(pd, "PhoneDropinSession", Spy)
+    up = Upgrade(app=_app(), query="")
+    await asyncio.wait_for(phone_dropin(up.ws, "kitchen"), 5)
+    still = seen["still"]
+    assert await still() is True
+    kids = {"on": True}
+
+    async def is_kids(room_id):
+        return kids["on"]
+    monkeypatch.setattr(kids_room, "is_kids_room", is_kids)
+    assert await still() == "kids_room"
+    kids["on"] = False
+    _fake_phone_lookup(monkeypatch, dataclasses.replace(sam, shared_screen=True))
+    assert await still() == "not_a_member"
+    _fake_phone_lookup(monkeypatch, dataclasses.replace(sam, device_id="moms-phone"))
+    assert await still() == "device_changed"
+    _fake_phone_lookup(monkeypatch, None)
+    assert await still() == "device_changed"
+
+
+async def test_a_moved_devices_call_ends_under_its_old_room_before_the_move(monkeypatch):
+    """R8M-ROOMS-2: a call doesn't follow a device into another room, and
+    active_dropins keeps no row for the old room."""
+    import domovoi.main as core_main
+    from domovoi import room_devices
+
+    order: list[str] = []
+
+    class Sess:
+        def __init__(self):
+            self.room_id, self.dropin_peer = "nursery", object()
+
+        async def _end_dropin(self, *, ended_by):
+            order.append(f"end {self.room_id} {ended_by}")
+
+        async def moved_to(self, room):
+            order.append(f"told {room}")
+
+    sess = Sess()
+
+    class Reg:
+        satellites = {"sat-1": sess}
+
+        def moved(self, sid, room):
+            order.append(f"moved {room}")
+            sess.room_id = room
+            return sess
+
+    monkeypatch.setattr(room_devices, "registry", lambda app: Reg())
+    assert await core_main._after_moves([("sat-1", "kitchen")]) == ["sat-1"]
+    assert order == ["end nursery system", "moved kitchen", "told kitchen"]
+
+
+def test_the_calls_consent_settings_and_people_list_have_no_pre_setup_grace():
+    """R8M-ROOMS-4: as the kids' room routes (R8-KIDS-1)."""
+    from domovoi.admin_auth import require_admin_security
+    from web.backend.api import calls as web_calls
+    from web.backend.api.kids_rooms import require_kids_admin_read
+
+    def deps(method, path):
+        for r in web_calls.router.routes:
+            if r.path == path and method in r.methods:
+                return {d.call for d in r.dependant.dependencies}
+        raise AssertionError(path)
+
+    assert require_admin_security in deps("PUT", "/api/calls/rooms/{room_id}")
+    assert require_admin_security in deps("PUT", "/api/calls/people/{person_id}")
+    assert require_kids_admin_read in deps("GET", "/api/calls/people")
 
 
 @requires_db

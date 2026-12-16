@@ -37,13 +37,13 @@ from sqlalchemy import text
 
 from domovoi import admin_auth, calls_store, chat_access, net_safety, room_ids, server_identity
 from domovoi.admin_auth import (
-    require_admin_mutation,
-    require_admin_read,
+    require_admin_security,
     require_device,
     require_device_after_setup,
     require_device_read,
 )
 from domovoi.room_devices import require_id_paths
+from web.backend.api.kids_rooms import require_kids_admin_read
 from web.backend.db import session_scope
 
 log = logging.getLogger(__name__)
@@ -52,8 +52,12 @@ router = APIRouter(prefix="/api/calls", tags=["calls"], dependencies=[Depends(re
 
 READ = [Depends(require_device_read)]
 DEVICE = [Depends(require_device)]
-ADMIN_READ = [Depends(require_admin_read)]
-ADMIN = [Depends(require_admin_mutation)]
+# The settings that decide whether a room is asked before its microphone
+# opens ("Ask first", an admin's "ringing off"), and the people list (names,
+# the child marker), have no pre-setup grace, like the kids' room routes
+# (R8M-ROOMS-4, as R8-KIDS-1).
+ADMIN_READ = [Depends(require_kids_admin_read)]
+ADMIN = [Depends(require_admin_security)]
 
 
 def _refused(status: int, code: str, detail: str) -> JSONResponse:
