@@ -44,6 +44,93 @@ extension Shared where Value == Int64 {
     }
 }
 
+/// A counter a test can `await`: `bump()` from the code under test (a stub
+/// clock's sleeper, a stub request handler), `wait(atLeast:)` from the test.
+///
+/// This is the deterministic alternative to `for _ in 0..<settleYieldLimit {
+/// await Task.yield() }` for waits that depend on work done off the main
+/// actor (URLSession answering a stub): a yield loop is a CPU-speed bound, not
+/// a signal, and a loaded runner spends the whole budget before the I/O thread
+/// is scheduled. This one suspends until the count is reached; the long
+/// wall-time `limit` only turns a wiring that never signals into a failure
+/// instead of a hang.
+final class CountGate: @unchecked Sendable {
+    // Both stored properties are read and written only inside `lock`, which is
+    // never held across a suspension or while resuming a continuation.
+    private let lock = NSLock()
+    private var count = 0
+    private var waiters: [(id: Int, target: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+    private var nextID = 0
+
+    var current: Int { lock.withLock { count } }
+
+    func bump() {
+        let ready: [CheckedContinuation<Bool, Never>] = lock.withLock {
+            count += 1
+            let now = count
+            let hit = waiters.filter { $0.target <= now }
+            waiters.removeAll { $0.target <= now }
+            return hit.map(\.continuation)
+        }
+        for continuation in ready { continuation.resume(returning: true) }
+    }
+
+    /// Whether the count reached `target` before `limit` seconds passed.
+    func wait(atLeast target: Int, limit: Double = 60) async -> Bool {
+        let id: Int = lock.withLock { nextID += 1; return nextID }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(limit))
+            guard !Task.isCancelled else { return }
+            self?.expire(id)
+        }
+        let reached = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let done: Bool = lock.withLock {
+                if count >= target { return true }
+                waiters.append((id, target, continuation))
+                return false
+            }
+            if done { continuation.resume(returning: true) }
+        }
+        timer.cancel()
+        return reached
+    }
+
+    private func expire(_ id: Int) {
+        let hit: CheckedContinuation<Bool, Never>? = lock.withLock {
+            guard let at = waiters.firstIndex(where: { $0.id == id }) else { return nil }
+            return waiters.remove(at: at).continuation
+        }
+        hit?.resume(returning: false)
+    }
+}
+
+/// Wait for `done`, bounded by **wall time**, for conditions that depend on an
+/// answer arriving from URLSession's own threads (a stubbed request).
+///
+/// A count of `Task.yield()`s is a CPU-speed bound, not a time bound: on an
+/// idle pool 20 000 yields pass in microseconds, so a loaded CI runner can use
+/// the whole budget before the I/O thread has run at all (the 4.09 s "never
+/// settled" in `ScanReadTests`). This yields, naps for a millisecond every 64
+/// spins so the I/O threads get the CPU, and gives up after `limit` seconds.
+/// Where a stub clock can signal the wait, prefer `CountGate`.
+@MainActor
+func settleOnWall(
+    _ done: @MainActor () -> Bool,
+    _ what: String,
+    limit: Double = 60,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    let deadline = ContinuousClock.now + .seconds(limit)
+    var spins = 0
+    while ContinuousClock.now < deadline {
+        if done() { return }
+        spins += 1
+        if spins % 64 == 0 { try? await Task.sleep(for: .milliseconds(1)) } else { await Task.yield() }
+    }
+    XCTFail("\(what) never settled in \(Int(limit)) s", file: file, line: line)
+}
+
 /// How many `Task.yield()`s a `settle` waits before it gives up. Enough that
 /// a loop on the cooperative pool has every chance to run, and small enough
 /// that giving up takes no time at all.
