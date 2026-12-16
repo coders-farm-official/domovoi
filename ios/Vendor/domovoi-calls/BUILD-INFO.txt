@@ -1,5 +1,5 @@
-DomovoiCalls.xcframework (libdomovoi_calls.a) 1.0.1, built by native/domovoi-calls/build-ios.sh
-source: domovoi-calls at commit 2cae80d03af964e3f0db026a3fc4e95000896fbc (native/domovoi-calls/src tree f3fc74d46703b43637849b37ddd6a6db488ff178, include tree ed9e5467fe1d0a077a2d49de4b04df01f670fbf7)
+DomovoiCalls.xcframework (libdomovoi_calls.a) 1.0.2, built by native/domovoi-calls/build-ios.sh
+source: domovoi-calls at commit ff01f08a9e7a6d432979f5c93bf7b1c68569df63 (native/domovoi-calls/src tree ee4fafde4d522c96ba91f9817b8694dd26e0f902, include tree ed9e5467fe1d0a077a2d49de4b04df01f670fbf7)
 Xcode: Xcode 26.4 Build version 17E192
 clang: Apple clang version 21.0.0 (clang-2100.0.123.102)
 targets: arm64-apple-ios; arm64 and x86_64 Simulator (one universal Simulator library)

@@ -14,7 +14,7 @@ import class Foundation.ProcessInfo
 // this file). A different file fails the build. SHA256SUMS and
 // BUILD-INFO.txt say which bytes and what built them.
 //
-// Published: the owner published domovoi-calls-1.0.1
+// Published: the owner published domovoi-calls-1.0.2
 // (native/domovoi-calls/README.md, "Releases"), so `published` is true and
 // every build fetches it. DOMOVOI_CALLS_XCFRAMEWORK names a local build
 // instead (Debug only; offline, or testing a new build):
@@ -27,8 +27,8 @@ import class Foundation.ProcessInfo
 // empty stand-in module, Unpublished/, and `canImport(DomovoiCallsFFI)` is
 // false) until its release is published; set it to true in the same change
 // that names that release, so a build never fetches one that isn't there.
-let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-calls-1.0.1"
-let checksum = "8e567af1aba1c9cda89225843fa848be1847f5633482c5320b58f9cbfbef5171"
+let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-calls-1.0.2"
+let checksum = "8ab6cd2fc8af076db135d2835de973c1d089ee7953177e54029d9c959cc4daeb"
 let published = true
 
 let calls: Target

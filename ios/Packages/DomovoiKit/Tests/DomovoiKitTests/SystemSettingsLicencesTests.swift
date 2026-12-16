@@ -15,7 +15,7 @@ final class SystemSettingsLicencesTests: XCTestCase {
     func testNoRowNamesSomethingThisAppDoesNotLink() {
         let parts = systemSettingsLicenceParts()
         let calls = DirectCallNative.available
-            ? ["domovoi-calls 1.0.1 (libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0, libudx)"] : []
+            ? ["domovoi-calls 1.0.2 (libsodium 1.0.21, libopus 1.5.2, libuv 1.51.0, libudx)"] : []
         XCTAssertEqual([SystemSettingsStrings.applesFrameworks, "ONNX Runtime 1.24.2",
                         "Arti 2.9 (arti-client 0.49.0), the Tor Project's Tor in Rust"] + calls, parts.map(\.title))
         let text = parts.map { [$0.title, $0.licence, $0.source ?? "", $0.note ?? ""].joined(separator: " ") }
