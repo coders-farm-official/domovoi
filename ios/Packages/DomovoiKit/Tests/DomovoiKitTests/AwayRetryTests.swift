@@ -85,6 +85,7 @@ final class AwayRetryTests: XCTestCase {
         }
         func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?) async throws -> AwaySendStart {
             let isUp = record(clientID, text)
+            while stall && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
             if let refusal { throw refusal }
             if !isUp { throw down }
             return AwaySendStart(chatID: chatID ?? 5, messageID: 1, events: AsyncThrowingStream { c in
@@ -92,6 +93,10 @@ final class AwayRetryTests: XCTestCase {
                 c.finish()
             })
         }
+        /// While set, a send hangs after it is recorded (a try in flight,
+        /// which may have written the message before the connection gave).
+        private var _stall = false
+        var stall: Bool { get { lock.lock(); defer { lock.unlock() }; return _stall } set { lock.lock(); _stall = newValue; lock.unlock() } }
         private var marks: [Bool] = []
         var stretches: [Bool] { lock.lock(); defer { lock.unlock() }; return marks }
         func retryStretch(_ on: Bool) { lock.lock(); marks.append(on); lock.unlock() }

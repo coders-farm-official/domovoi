@@ -37,6 +37,10 @@ public enum AwayStrings {
     /// Where the chat shows its status, while at least one message waits
     /// for the house (``AwayRetry``).
     public static let reconnecting = "Your house is reconnecting. This can take a few minutes after it restarts."
+    /// Under a message whose last try was in flight when it stopped: the
+    /// house may already have it, so it is never said to be taken back.
+    /// Tapping it sends it again with the same `client_id`.
+    public static let mayHaveBeenSent = "May have been sent. Tap to retry"
     /// Takes a waiting message back, so it is never sent.
     public static let dontSend = "Don't send"
     /// Under a message that never reached the house (core-0098); tapping it

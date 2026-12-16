@@ -83,6 +83,10 @@ public final class ChatModel {
     @ObservationIgnored private var awayQueue: [(ordinal: Int, draft: AwayUnsent)] = []
     /// The link has been told a stretch of waiting began (``AwayChatLink/retryStretch(_:)``).
     @ObservationIgnored private var awayStretchOn = false
+    /// The head message has a try out: it may already have been written to
+    /// the house. False between tries (a try that failed to reach the house
+    /// wrote nothing).
+    @ObservationIgnored private var awayTryInFlight = false
     /// Scales each wait before a new try (1 is none); the tests fix it.
     @ObservationIgnored var awayJitter: @Sendable () -> Double = { Double.random(in: 0.8...1.2) }
 
@@ -1523,10 +1527,13 @@ extension ChatModel {
             var suspended = false
             while true {
                 do {
+                    self.awayTryInFlight = true
                     start = try await link.send(chatID: chatID, clientID: draft.clientID, text: draft.content, picture: picture)
+                    if !Task.isCancelled { self.awayTryInFlight = false }
                     break
                 } catch {
                     guard self.stillHome(epoch), !Task.isCancelled else { return }
+                    self.awayTryInFlight = false
                     // The house's silence is reported once per waiting
                     // stretch: by the first try, not by every one.
                     if !suspended { self.awayAnswered?(error) }
@@ -1668,12 +1675,18 @@ extension ChatModel {
     /// off, or the person moves to another chat.
     private func dropAwayOutbox() {
         let all = (awayHead.map { [$0] } ?? []) + awayQueue
+        let headMaybeSent = awayHead != nil && awayTryInFlight
+        awayTryInFlight = false
         awayHead = nil
         awayQueue = []
         awayReconnecting = false
         endAwayStretch()
-        for item in all {
-            transcript.failWaiting(item.ordinal, AwayStrings.unreachable)
+        for (n, item) in all.enumerated() {
+            if n == 0, headMaybeSent {
+                transcript.failWaiting(item.ordinal, "", mayHaveBeenSent: true)
+            } else {
+                transcript.failWaiting(item.ordinal, AwayStrings.unreachable)
+            }
             unsentAway[item.ordinal] = item.draft
         }
     }
@@ -1694,7 +1707,17 @@ extension ChatModel {
         sending = false
         awayHead = nil
         awayReconnecting = false
-        transcript.removeWaiting(ordinal)
+        if awayTryInFlight {
+            // A try is out: it may have written the message, and the house
+            // may keep it. Never say it was taken back: it stays, marked,
+            // with the way to send it again under the same `client_id`.
+            awayTryInFlight = false
+            transcript.failWaiting(ordinal, "", mayHaveBeenSent: true)
+            unsentAway[ordinal] = head.draft
+        } else {
+            // Nothing was written: it is simply not sent.
+            transcript.removeWaiting(ordinal)
+        }
         // Whatever waits behind it carries on in the same stretch.
         if awayQueue.isEmpty { endAwayStretch() }
         pumpAway(link)
