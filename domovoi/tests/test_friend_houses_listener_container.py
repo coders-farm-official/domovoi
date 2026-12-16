@@ -185,21 +185,21 @@ def test_no_folder_the_listener_writes_is_in_view_of_a_tor_socks_or_control_sock
         assert "--memory" in a and a[a.index("--memory") + 1] == "256m"
 
 
-def test_a_shard_going_is_a_reload_and_coming_only_with_the_test_switch(monkeypatch) -> None:
+def test_a_shard_coming_or_going_is_a_reload_and_the_test_switch_is_gone(monkeypatch) -> None:
     """Retest 4: a restart costs friends on other addresses a fresh
     descriptor. A removed onion can't be left open, so it goes by reload; an
-    added one stays a restart unless the test-only switch is set."""
+    added one comes by reload with its keys written first (retest 5 step 3b,
+    now the default: the test-only switch is gone, whatever the
+    environment says)."""
     def w(*shards: int) -> tc.Wanted:
         return tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=shards)
 
-    monkeypatch.delenv(tc.SHARD_ADD_BY_RELOAD_ENV, raising=False)
+    monkeypatch.setenv("DOMOVOI_FH_SHARD_ADD_BY_RELOAD_FOR_TESTS", "0")
     assert tc.plan_change(w(0, 1), w(0)) == "reload"
-    assert tc.plan_change(w(0), w(0, 1)) == "restart"
+    assert tc.plan_change(w(0), w(0, 1)) == "reload"
     assert tc.restart_roles(w(0), w(0, 1)) == ("serve",)          # the client Tor stays up
-    monkeypatch.setenv(tc.SHARD_ADD_BY_RELOAD_ENV, "1")
-    assert tc.plan_change(w(0), w(0, 1)) == "reload" and tc.warn_if_test_reload()
-    monkeypatch.setenv(tc.SHARD_ADD_BY_RELOAD_ENV, "yes")
-    assert tc.plan_change(w(0), w(0, 1)) == "restart"
+    for gone in ("SHARD_ADD_BY_RELOAD_ENV", "shard_add_by_reload", "warn_if_test_reload"):
+        assert not hasattr(tc, gone)
     bridges = tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=(0,),
                         disguise=("UseBridges 1",))
     assert tc.restart_roles(w(0), bridges) == ("serve", "client")

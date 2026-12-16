@@ -273,8 +273,9 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
     authorization: 52 characters of upper-case base32; Noise static: 43
     characters of base64url); the answer is the away onion, its port, the
     house's away Noise key, the protocol number and whether the onion is
-    ``ready``, still ``starting`` (the first phone's enrolment restarts
-    Tor; later ones ride a batched reload) or ``publishing`` (Tor has the
+    ``ready``, still ``starting`` (the first phone's enrolment brings the
+    away onion in, by a reload or Tor's start; later ones ride a batched
+    reload) or ``publishing`` (Tor has the
     new key, and the onion's descriptor carrying it is on its way: about a
     minute; ``seconds_left`` then estimates how long, else null).
 
@@ -289,6 +290,11 @@ async def enroll(body: EnrollBody, request: Request) -> Any:
     noise = away_keys.unb64url(body.noise_pub, 32) if isinstance(body.noise_pub, str) else None
     if tor_raw is None or noise is None or tor_raw == noise or noise == bytes(32):
         return _refused(400, "bad_key", "a key has the wrong shape or length, or the two keys are the same")
+    if not away_store.tor_auth_usable(tor_raw):
+        # A small-order point would give Tor an all-zero secret for this
+        # phone, so the away onion's descriptor could be read by anyone with
+        # its address (Security, 2026-12-16).
+        return _refused(400, "bad_key", "the phone's Tor key can't be used; make a new one")
     if _bad_challenge(body.challenge):
         return _refused(400, "bad_challenge", "the challenge is too long or has characters that can't be signed")
     # Before anything is stored: an answer the app can't verify is one it

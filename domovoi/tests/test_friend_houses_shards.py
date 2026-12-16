@@ -93,14 +93,16 @@ def test_shard_zero_is_the_house_s_old_address_with_nothing_changed() -> None:
             tc.shard_dir(bad)  # type: ignore[arg-type]
 
 
-def test_a_shard_coming_or_going_is_a_restart_the_same_shards_a_reload() -> None:
+def test_a_shard_coming_or_going_is_a_reload() -> None:
+    """AWAY-RESTART-STALL: a restart replaces every onion's intro points; a
+    shard comes with its friends' keys already on disk (retest 5 step 3b)."""
     def w(*shards: int) -> tc.Wanted:
         return tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=shards)
 
-    assert tc.plan_change(w(0), w(0, 1)) == "restart"   # an onion with no clients is open: never by reload
+    assert tc.plan_change(w(0), w(0, 1)) == "reload"    # its keys are on disk before the torrc names it
     assert tc.plan_change(w(0, 1), w(0)) == "reload"    # one going can't be left open (retest 4)
     assert tc.plan_change(w(0, 1), w(1)) == "reload"
-    assert tc.plan_change(w(0), w(1)) == "restart"     # one comes in
+    assert tc.plan_change(w(0), w(1)) == "reload"      # one comes in, one goes
     assert tc.plan_change(w(0, 1), w(0, 1)) == "reload"
     assert w(0, 1).shards == (0, 1) and w(1, 0, 1).shards == (0, 1)
     # No friends: no friends' onion at all.
@@ -742,19 +744,20 @@ async def test_an_empty_shard_is_not_served_open_but_keeps_its_folder_and_key(tw
     # A friend arriving on it later gets the same address back.
     house.friends.append(_on(_friend(4), 1))
     await svc.reconcile()
-    assert house.docker.calls == ["start", "reload", "restart"]   # one coming is a restart (S1)
-    assert house.docker.restarted[-1] == ("serve",)                # of the serving Tor only
+    assert house.docker.calls == ["start", "reload", "reload"]    # one coming too: its keys first
+    assert "serve" in house.docker.reloaded[-1]
     assert "hs-main-1" in (house.tor / "torrc").read_text()
     assert (house.tor / "hs-main-1" / "hs_ed25519_secret_key").read_text() == "the shard's key"
 
 
 @linux_only
-async def test_a_friend_on_a_new_shard_restarts_the_serving_tor_and_reloads_the_client(two_shards) -> None:
-    """Retest 5 (d60c79a04): a friend landing on a new shard restarts the
-    serving Tor alone (an onion comes, S1), but the same change gives the
-    client Tor that friend's key for its onion. It is reloaded too, or it
-    never reads the key: "Fail to decrypt descriptor ... client
-    authorization" for that friend until a manual SIGHUP."""
+async def test_a_friend_on_a_new_shard_reloads_the_serving_and_the_client_tor(two_shards) -> None:
+    """Retest 5 (d60c79a04): a friend landing on a new shard brings an onion
+    to the serving Tor and that friend's key to the client Tor, which must be
+    reloaded too or it never reads the key ("Fail to decrypt descriptor ...
+    client authorization"). AWAY-RESTART-STALL: the new shard comes by
+    reload, with its keys first, so both go in one reload and no other
+    onion loses its intro points."""
     house = two_shards
     house.enable()
     house.friends.append(_on(_friend(1), 0))
@@ -762,9 +765,9 @@ async def test_a_friend_on_a_new_shard_restarts_the_serving_tor_and_reloads_the_
     new = dataclasses.replace(_on(_friend(2), 1), onion_key=bytes([92]) * 32)  # its own onion
     house.friends.append(new)
     await svc.reconcile()
-    assert house.docker.calls == ["start", "restart", "reload"]
-    assert house.docker.restarted == [("serve",)]                 # this house's onions: the new shard
-    assert house.docker.reloaded == [("client",)]                 # and the key for the friend's onion
+    assert house.docker.calls == ["start", "reload"]
+    assert house.docker.restarted == []
+    assert set(house.docker.reloaded[-1]) == {"serve", "client"}  # the new shard, and the friend's key
     assert "HiddenServiceDir /var/lib/fh/hs-main-1\n" in (house.tor / "torrc").read_text()
     assert (house.tor / "clientauth" / "f2.auth_private").exists()
 
@@ -780,7 +783,7 @@ async def test_a_first_friend_arriving_on_shard_zero_after_it_emptied_is_served_
     assert svc._LISTENER["want_shards"] == 2 and svc.shard_onions() == {1: house.onions["hs-main-1"]}
     house.friends.append(_on(_friend(1), 0))
     await svc.reconcile()
-    assert house.docker.calls == ["start", "restart"]
+    assert house.docker.calls == ["start", "reload"]             # shard 0 comes by reload, keys first
     assert "HiddenServiceDir /var/lib/fh/hs-main\n" in (house.tor / "torrc").read_text()
 
 
@@ -960,12 +963,13 @@ async def test_a_tor_start_or_restart_flushes_the_outbox_and_says_im_back(two_sh
     assert house.docker.calls[-1] == "start"
     assert "friend-houses-im-back" in spawned             # say_im_back flushes the outbox itself
     spawned.clear()
-    house.friends.append(_on(_friend(2), 1))                # a new shard: a restart
+    house.friends.append(_on(_friend(2), 1))                # a new shard: a reload now (keys first)
     await svc.reconcile()
-    assert house.docker.calls[-1] == "restart"
-    assert "friend-houses-flush-after-restart" in spawned
-    spawned.clear()
-    house.friends.append(_on(_friend(3), 1))                # a key on a running shard: a reload only
-    await svc.reconcile()
+    assert house.docker.calls[-1] == "reload"
     assert "friend-houses-flush-after-restart" not in spawned
+    spawned.clear()
+    await svc.move_to_new_address(1)                        # a block's new address: still a restart
+    assert house.docker.calls[-1] == "restart"
+    # Its own path says "I'm back", which flushes the outbox itself.
+    assert {"friend-houses-flush-after-restart", "friend-houses-im-back"} & set(spawned)
 

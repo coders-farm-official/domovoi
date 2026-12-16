@@ -498,3 +498,51 @@ def test_a_house_whose_entry_changed_has_its_next_caps_reported(tmp_path, monkey
     state.peers()
     write({"house": them.house_key.hex(), "pending": False})
     assert state.caps_reportable(them.house_key, caps)
+
+
+
+# ─── the test-only [rend]info log switch (Security, 2026-12-16) ──────────
+
+
+def test_the_rend_log_switch_off_leaves_the_torrc_as_it_was(monkeypatch) -> None:
+    w = tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=(0,),
+                  away_on=True, away_phones=1)
+    monkeypatch.delenv(tc.REND_INFO_LOG_ENV, raising=False)
+    off = tc.render_torrc(w)
+    assert "[rend]" not in off and "SafeLogging" not in off
+    for other in ("0", "yes", "true", " 2 "):
+        monkeypatch.setenv(tc.REND_INFO_LOG_ENV, other)
+        assert tc.render_torrc(w) == off and not tc.warn_if_test_rend_log()
+
+
+def test_the_rend_log_switch_on_adds_exactly_one_fixed_line_to_the_serving_tor(monkeypatch, caplog) -> None:
+    w = tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=(0,),
+                  away_on=True, away_phones=1)
+    monkeypatch.delenv(tc.REND_INFO_LOG_ENV, raising=False)
+    off, client_off = tc.render_torrc(w), tc.render_client_torrc(w)
+    monkeypatch.setenv(tc.REND_INFO_LOG_ENV, "1")
+    on = tc.render_torrc(w)
+    added = [line for line in on.splitlines() if line not in off.splitlines()]
+    assert added == ["Log [rend]info stdout"] and len(on.splitlines()) == len(off.splitlines()) + 1
+    assert "SafeLogging" not in on
+    assert tc.render_client_torrc(w) == client_off           # never the client Tor's
+    caplog.set_level("WARNING")
+    assert tc.warn_if_test_rend_log() and "only for test houses" in caplog.text
+
+
+def test_main_onion_and_bridges_stay_restarts_everything_else_reloads() -> None:
+    """plan_change for every pair Security reads (AWAY-RESTART-STALL)."""
+    def w(*, friends=1, shards=(0,), phones=0, invites=0, disguise=()):
+        return tc.wanted(enabled=True, internet_policy="always", friends=friends, open_invites=invites,
+                         shards=shards, away_on=True, away_phones=phones, disguise=disguise)
+
+    none = w(friends=0, phones=1)                 # Tor runs for away alone
+    assert tc.plan_change(none, w(phones=1)) == "restart"                     # main onion coming
+    assert tc.plan_change(w(phones=1), none) == "restart"                     # main onion going
+    assert tc.plan_change(w(), w(disguise=("UseBridges 1",))) == "restart"    # bridges
+    assert tc.plan_change(w(), w(shards=(0, 1))) == "reload"                  # shard coming
+    assert tc.plan_change(w(shards=(0, 1)), w()) == "reload"                  # shard going
+    assert tc.plan_change(w(), w(phones=1)) == "reload"                       # away coming
+    assert tc.plan_change(w(phones=1), w()) == "reload"                       # away going
+    assert tc.plan_change(w(), w(invites=1)) == "reload"                      # pairing
+    assert tc.plan_change(w(friends=0, invites=1), w(phones=1)) == "restart"  # main coming wins

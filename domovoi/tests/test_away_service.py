@@ -2,7 +2,7 @@
 
 DB-free. The plan rules (the S1 rules from spike S1, applied to
 ``hs-away``): absent until the first phone has enrolled, the first one is a
-restart (never a reload), later phones ride the batched reloads; Tor runs
+reload whose keys are written first (AWAY-RESTART-STALL), later phones ride the batched reloads; Tor runs
 for it with no friends and Friend Houses off; "never" or "Chat from away"
 off removes it. The reconcile reuses test_friend_houses_service's fake
 house (Docker and the database faked), run as on Linux.
@@ -23,7 +23,8 @@ from domovoi.friend_houses import tor_config as tc
 from domovoi.tests.friend_houses_testkit import no_tasks_left_behind  # noqa: F401  (autouse)
 from domovoi.tests.test_friend_houses_service import _friend, house  # noqa: F401  (fixture)
 
-TOR_KEY = "A" * 52
+# A real X25519 key: 52 "A"s (32 zero bytes) is a small-order point Tor must never get.
+TOR_KEY = "R5AMLLNWR4SWESXFWIKOU5T2N3EU3AU5HV5V4GWRXJXT4IJYFBPQ"
 
 
 def _plain(doc: dict) -> dict:
@@ -33,7 +34,9 @@ def _plain(doc: dict) -> dict:
 
 
 def _phone(n: int) -> Phone:
-    return Phone(f"android-{n}", TOR_KEY[:-1] + "ABCDEFGH"[n % 8], bytes([n]) * 32)
+    # A different real key per phone: a middle character changes (the last
+    # one carries padding bits, so changing it isn't a key at all).
+    return Phone(f"android-{n}", TOR_KEY[:10] + "ABCDEFGH"[n % 8] + TOR_KEY[11:], bytes([n]) * 32)
 
 
 # ─── the plan (pure) ─────────────────────────────────────────────────────
@@ -68,15 +71,19 @@ def test_friends_unchanged_by_away() -> None:
     assert (w.run, w.main_onion, w.pairing_onion, w.away_onion) == (True, True, True, False)
 
 
-def test_the_first_phone_is_a_restart_later_ones_a_reload() -> None:
+def test_the_away_onion_comes_and_goes_by_reload() -> None:
+    """AWAY-RESTART-STALL (retest 6): a restart replaces every onion's intro
+    points and clients wait minutes for the new descriptor. The away onion
+    comes with its keys already on disk (never open) and goes with the torrc
+    written first, so both are reloads."""
     friends = tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0)
     with_away = tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0,
                           away_on=True, away_phones=1)
     two = tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0,
                     away_on=True, away_phones=2)
-    assert tc.plan_change(friends, with_away) == "restart"      # never a reload (S1)
+    assert tc.plan_change(friends, with_away) == "reload"       # its keys first (Security 2026-12-16)
     assert tc.plan_change(with_away, two) == "reload"           # batched
-    assert tc.plan_change(two, friends) == "restart"            # away off / last phone gone
+    assert tc.plan_change(two, friends) == "reload"             # away off / last phone gone: torrc first
     assert tc.plan_change(None, with_away) == "start"
     alone = tc.wanted(enabled=False, internet_policy="always", friends=0, open_invites=0,
                       away_on=True, away_phones=1)
@@ -106,7 +113,8 @@ def test_a_phone_file_id_follows_tors_rule() -> None:
 
 
 def test_tor_auth_key_shape() -> None:
-    assert tor_auth_raw(TOR_KEY) == bytes(32)
+    assert tor_auth_raw("A" * 52) == bytes(32)                  # the shape is right ...
+    assert len(tor_auth_raw(TOR_KEY)) == 32
     for bad in ("A" * 51, "A" * 53, "a" * 52, "A" * 51 + "1", "A" * 51 + "=", 5, None):
         assert tor_auth_raw(bad) is None
 
@@ -197,18 +205,20 @@ async def test_away_off_or_never_takes_it_away(away) -> None:
     assert away.docker.calls == ["start", "stop", "start", "stop"]
 
 
-async def test_with_friends_too_the_phones_change_restarts_once(away) -> None:
+async def test_with_friends_too_the_phones_change_is_a_reload(away) -> None:
+    """AWAY-RESTART-STALL: the away onion comes and goes by reload, so the
+    friends' onion keeps its intro points and descriptor."""
     away.enable()
     away.friends.append(_friend(1))
     await svc.reconcile()
     away.phones.append(_phone(1))
     await svc.reconcile()
-    assert away.docker.calls == ["start", "restart"]
+    assert away.docker.calls == ["start", "reload"]
     torrc = (_tor(away) / "torrc").read_text()
     assert "hs-main" in torrc and "hs-away" in torrc
     away.away["on"] = False
     await svc.reconcile()
-    assert away.docker.calls == ["start", "restart", "restart"]
+    assert away.docker.calls == ["start", "reload", "reload"]
     assert "hs-away" not in (_tor(away) / "torrc").read_text()
 
 
@@ -406,7 +416,7 @@ async def test_the_last_phone_leaving_stops_tor_when_nothing_else_runs(away) -> 
     assert svc.away_status("android-1") is None and svc._AWAY["authorized"] == frozenset()
 
 
-async def test_the_last_phone_leaving_restarts_tor_without_hs_away(away) -> None:
+async def test_the_last_phone_leaving_reloads_tor_without_hs_away(away) -> None:
     away.enable()
     away.friends.append(_friend(1))
     away.phones.append(_phone(1))
@@ -414,7 +424,7 @@ async def test_the_last_phone_leaving_restarts_tor_without_hs_away(away) -> None
     assert "hs-away" in (_tor(away) / "torrc").read_text()
     away.phones.clear()
     await svc.reconcile()
-    assert away.docker.calls == ["start", "restart"]                 # never a reload
+    assert away.docker.calls == ["start", "reload"]                  # the torrc went first
     assert "hs-away" not in (_tor(away) / "torrc").read_text()
     assert tc.TorFolder(_tor(away).parent).phones_authorized() == set()
     phones = _plain(json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text()))
@@ -580,3 +590,98 @@ async def test_replacing_the_only_phone_writes_the_new_key_before_removing_the_o
     await svc.reconcile()
     assert svc._STATE["status"] == "error"
     assert folder.phones_authorized() == {_phone(2).file_id}
+
+
+
+# ─── AWAY-RESTART-STALL (Security's conditions, 2026-12-16) ──────────────
+
+
+async def test_coming_the_phones_key_is_on_disk_before_the_torrc_names_hs_away(away, monkeypatch) -> None:
+    """Condition 1: phone keys, then the torrc, then the reload."""
+    away.enable()
+    away.friends.append(_friend(1))
+    await svc.reconcile()
+    seen: list[bool] = []
+    real = tc.TorFolder.write_torrc
+
+    def watch(self, w):
+        if w.away_onion:
+            seen.append(bool(self.phones_authorized()))
+        return real(self, w)
+
+    monkeypatch.setattr(tc.TorFolder, "write_torrc", watch)
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    assert seen and all(seen)
+    assert away.docker.calls == ["start", "reload"]
+
+
+async def test_coming_a_failure_between_the_key_and_the_torrc_names_nothing_and_reloads_nothing(
+        away, monkeypatch) -> None:
+    away.enable()
+    away.friends.append(_friend(1))
+    await svc.reconcile()
+    monkeypatch.setattr(svc, "_retry_reconcile_later", lambda: None)
+
+    def full_disk(self, w):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(tc.TorFolder, "write_torrc", full_disk)
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    assert "hs-away" not in (_tor(away) / "torrc").read_text()
+    assert away.docker.calls == ["start"]
+
+
+async def test_going_with_the_reload_put_off_the_torrc_and_keys_are_already_right(away, monkeypatch) -> None:
+    """Condition 2, and the put-off reload: the torrc without hs-away and the
+    keys out at once; the listener's phones.json says nobody at once; the
+    reload follows when the spacing allows."""
+    import time as _time
+
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    later: list[float] = []
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
+    monkeypatch.setattr(svc, "_reload_later", lambda wait: later.append(wait))
+    svc._STATE["last_reload"] = _time.monotonic()
+    away.phones.clear()
+    await svc.reconcile()
+    assert "hs-away" not in (_tor(away) / "torrc").read_text()
+    assert tc.TorFolder(_tor(away).parent).phones_authorized() == set()
+    phones = _plain(json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text()))
+    assert phones == {"on": True, "phones": {}}
+    assert later and away.docker.calls == ["start"]          # the reload is owed, not lost
+    assert svc._STATE["reload_owed"] is True
+
+
+@pytest.mark.parametrize("raw", [
+    bytes(32),                                                                       # zero
+    bytes([1]) + bytes(31),                                                          # one
+    bytes.fromhex("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),  # order 8
+])
+def test_a_small_order_tor_key_is_not_usable(raw) -> None:
+    from domovoi.away.store import tor_auth_usable
+
+    assert not tor_auth_usable(raw)
+
+
+def test_a_real_tor_key_is_usable_and_a_wrong_length_is_not() -> None:
+    from domovoi.away.store import tor_auth_usable
+
+    assert tor_auth_usable(tor_auth_raw(TOR_KEY))
+    assert not tor_auth_usable(None) and not tor_auth_usable(b"\x09" * 31)
+
+
+async def test_a_phone_with_an_unusable_tor_key_is_never_given_to_tor(away) -> None:
+    """Security's Info (2026-12-16): a key stored before enrolment checked it
+    is skipped; alone, it leaves no away onion at all (never an open one)."""
+    away.phones.append(Phone("android-zero", "A" * 52, bytes([9]) * 32))
+    await svc.reconcile()
+    assert away.docker.calls == []
+    assert not (_tor(away) / "torrc").exists() or "hs-away" not in (_tor(away) / "torrc").read_text()
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    assert tc.TorFolder(_tor(away).parent).phones_authorized() == {_phone(1).file_id}

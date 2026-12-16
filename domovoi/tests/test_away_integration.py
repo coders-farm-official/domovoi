@@ -243,7 +243,7 @@ async def test_the_last_phone_leaving_takes_hs_away_away(house, tmp_path, monkey
     after_friends = tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0,
                               away_on=on, away_phones=len(phones))
     assert not after_alone.run and tc.plan_change(alone, after_alone) == "stop"
-    assert not after_friends.away_onion and tc.plan_change(with_friends, after_friends) == "restart"
+    assert not after_friends.away_onion and tc.plan_change(with_friends, after_friends) == "reload"
     assert "hs-away" not in tc.render_torrc(after_friends)
     # The reconcile that applies it comes a moment later, and once.
     assert kicked == [] and kicked.waiting()
