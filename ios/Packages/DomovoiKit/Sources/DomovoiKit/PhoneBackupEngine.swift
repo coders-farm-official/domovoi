@@ -665,7 +665,8 @@ public actor PhoneBackupEngine {
             summary.uploaded += 1
         }
         if ledger.entry(source.key, item.id)?.sent == true {
-            if ledger.needsWork(source.key, ledger.entry(source.key, item.id)?.copy, nowMs: hooks.nowMs()) {
+            if ledger.needsWork(source.key, ledger.entry(source.key, item.id)?.copy, nowMs: hooks.nowMs()),
+               !(try await stillThere(source, folderID: folderID, item, copy: true)) {
                 if export == nil {
                     export = try? await source.export(item)
                 }
@@ -702,6 +703,29 @@ public actor PhoneBackupEngine {
         return (export, PhoneBackupFile(path: path, size: hashed.size, mtimeMs: item.mtimeMs, sha256: hashed.hex))
     }
 
+    /// R8M-PHONES-5: a sent copy or edit whose confirmation is a week old is
+    /// first asked about by the path and bytes the ledger holds, with no export
+    /// and no conversion. True: the house has it (the word is refreshed), so
+    /// nothing more is done. False: ask the long way (or it was never sent).
+    func stillThere(_ source: any PhoneBackupSource, folderID: Int, _ item: PhoneBackupItem, copy: Bool) async throws -> Bool {
+        guard let entry = ledger.entry(source.key, item.id),
+              let part = copy ? entry.copy : entry.edit,
+              part.sent, let path = part.path, let sha = part.sha256, let size = part.size else { return false }
+        let house = self.house
+        let file = PhoneBackupFile(path: path, size: size, mtimeMs: entry.mtimeMs, sha256: sha)
+        checkedFiles += 1
+        let answer = try await ask { try await house.check(folderID: folderID, files: [file]) }
+        let line = answer.files.first { $0.path == path } ?? answer.files.first
+        switch line?.status {
+        case "have", "linked":
+            ledger.confirm(source.key, path: path, sha256: sha, nowMs: hooks.nowMs())
+            changed()
+            return true
+        default:
+            return false
+        }
+    }
+
     // MARK: - the JPEG copy
 
     func copy(_ source: any PhoneBackupSource, folderID: Int, _ item: PhoneBackupItem, from export: PhoneBackupExport) async throws {
@@ -731,15 +755,16 @@ public actor PhoneBackupEngine {
             let sent = try await sendDerived(folderID: folderID, path: path, file: dest, mtimeMs: entry.mtimeMs, replaces: nil)
             ledger.update(source.key, item.id) { e in
                 switch sent {
-                case .sent(let sha):
+                case .sent(let sha, let size):
                     e.copy?.state = "sent"
                     e.copy?.sha256 = sha
+                    e.copy?.size = size
                 case .refused(let code):
                     e.copy?.state = "failed:\(code)"
                     e.copy?.tries = PhoneBackupLedger.maxTries
                 }
             }
-            if case .sent(let sha) = sent {
+            if case .sent(let sha, _) = sent {
                 summary.copies += 1
                 ledger.confirm(source.key, path: path, sha256: sha, nowMs: hooks.nowMs())
             }
@@ -766,7 +791,7 @@ public actor PhoneBackupEngine {
         return true
     }
 
-    enum Derived: Equatable { case sent(String), refused(String) }
+    enum Derived: Equatable { case sent(String, Int64), refused(String) }
 
     /// Hash, `/check` and upload a file the phone made (a copy or an edit).
     func sendDerived(folderID: Int, path: String, file: URL, mtimeMs: Int64?, replaces: String?) async throws -> Derived {
@@ -780,7 +805,7 @@ public actor PhoneBackupEngine {
         let line = answer.files.first
         switch line?.status {
         case "have", "linked":
-            return .sent(hashed.hex)
+            return .sent(hashed.hex, hashed.size)
         case "upload":
             break
         default:
@@ -796,7 +821,7 @@ public actor PhoneBackupEngine {
         if let refused = try await upload(folderID: folderID, file: outgoing, from: file) {
             return .refused(refused)
         }
-        return .sent(hashed.hex)
+        return .sent(hashed.hex, hashed.size)
     }
 
     // MARK: - edits (160-0025)
@@ -815,6 +840,10 @@ public actor PhoneBackupEngine {
             // The same edit (a favourite, an album change): nothing to send.
             return
         }
+        // R8M-PHONES-5: a sent edit whose confirmation aged out is asked about
+        // by its stored path and bytes first; nothing is exported for that.
+        if entry.edit?.fingerprint == fingerprint,
+           try await stillThere(source, folderID: folderID, item, copy: false) { return }
         let export: PhoneBackupExport
         do { export = try await source.exportEdit(item) } catch { return }
         defer { export.release() }
@@ -857,8 +886,8 @@ public actor PhoneBackupEngine {
             }
             ledger.update(source.key, item.id) { e in
                 switch sent {
-                case .sent(let sha):
-                    e.edit = PhoneBackupLedger.Part(path: path, sha256: sha, state: "sent", tries: 0, fingerprint: fingerprint)
+                case .sent(let sha, let size):
+                    e.edit = PhoneBackupLedger.Part(path: path, sha256: sha, state: "sent", tries: 0, fingerprint: fingerprint, size: size)
                 case .refused(let code):
                     if var kept = e.edit, kept.sent {
                         // The house keeps the earlier edit: remember it (a
@@ -871,7 +900,7 @@ public actor PhoneBackupEngine {
                     }
                 }
             }
-            if case .sent(let sha) = sent {
+            if case .sent(let sha, _) = sent {
                 summary.edits += 1
                 ledger.confirm(source.key, path: path, sha256: sha, nowMs: hooks.nowMs())
             }
