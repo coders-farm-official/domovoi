@@ -425,6 +425,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     }
     LaunchedEffect(entries.size) { if (entries.isNotEmpty()) listState.animateScrollToItem(entries.lastIndex) }
 
+    // The house's retry_after hold (read by the outbox before each try).
+    val holdUntil = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+
     /**
      * One try of [entry]'s send, for the outbox. Returns [AwayAttempt.Unreachable]
      * when the house couldn't be reached (the message may not have got there:
@@ -489,7 +492,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                             entry.retryable = awayRetryable(l.code)
                             // A message too long can't go as it is: back in the box to shorten.
                             if (l.code == "too_long" && draft.isEmpty()) draft = text
-                            l.retryAfter?.takeIf { it > 0 }?.let { waitUntil = System.currentTimeMillis() + it * 1000 }
+                            l.retryAfter?.takeIf { it > 0 }?.let {
+                                waitUntil = System.currentTimeMillis() + it * 1000
+                                holdUntil.set(waitUntil)
+                            }
                         }
                     }
                 }
@@ -531,6 +537,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         AwayOutbox<AwayEntry>(
             scope,
             attempt = { attemptNow.value(it) },
+            holdUntilMs = { holdUntil.get() },
             gaveUp = { e ->
                 e.sending = false
                 e.failed = AwayText.forBye(null)
@@ -540,6 +547,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     }
     val reconnecting by outbox.waiting.collectAsState()
     DisposableEffect(outbox) { onDispose { outbox.close() } }
+    // Nothing waits any more (sent, given up, deleted): the next unreachable
+    // try asks for a status check at home again.
+    LaunchedEffect(reconnecting) { if (reconnecting == 0) session.endUnreachableStretch() }
     // Away chat turned off, or this phone no longer set up: waiting messages stop.
     val awayTick by app.prefs.awayChanged.collectAsState()
     val serverNow by app.prefs.serverUrl.collectAsState()

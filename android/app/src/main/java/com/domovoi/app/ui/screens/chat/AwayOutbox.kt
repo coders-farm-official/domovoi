@@ -70,6 +70,9 @@ class AwayOutbox<T : Any>(
     private val now: () -> Long = System::currentTimeMillis,
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val jitter: () -> Double = { Random.nextDouble() },
+    /** When the house's `retry_after` hold ends ([now]'s clock; 0: none). A
+     *  try, a queued one too, doesn't start before it. */
+    private val holdUntilMs: () -> Long = { 0L },
 ) {
     private class Slot<T>(val item: T, val deadline: Long)
 
@@ -154,6 +157,8 @@ class AwayOutbox<T : Any>(
     private suspend fun run(slot: Slot<T>) {
         var retry = 0
         while (true) {
+            val hold = holdUntilMs() - now()
+            if (hold > 0) pause(hold)
             when (attempt(slot.item)) {
                 AwayAttempt.Reached, AwayAttempt.Refused -> return
                 AwayAttempt.Unreachable -> {
