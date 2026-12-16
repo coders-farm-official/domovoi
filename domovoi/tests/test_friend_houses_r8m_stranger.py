@@ -55,6 +55,65 @@ def test_stranger_1_a_friend_and_a_removed_house_naming_one_onion_get_one_key_fi
     assert _key_files(folder) == ["f1.auth_private", "f2.auth_private"]
 
 
+def test_a_named_address_never_outranks_a_removed_houses_notice_for_one_onion(tmp_path) -> None:
+    """Security, round 8f: a claim (an address a friend only named) sorts
+    after every other peer, a removed house's waiting notice included,
+    whatever the order the peers are built in."""
+    onion = bytes([77]) * 32
+    claim = svc._Peer("adr" + "ab" * 12, bytes([5]) * 32, bytes([65]) * 32, onion, bytes([25]) * 32,
+                      bytes([45]) * 32, False, outbound_only=True, claim=True)
+    for order in ([claim, _peer("byeaaaa", 1, onion)], [_peer("byeaaaa", 1, onion), claim]):
+        folder = tc.TorFolder(tmp_path / str(len(list(tmp_path.iterdir()))))
+        folder.ensure()
+        svc._sync_key_files(folder, order)
+        assert _key_files(folder) == ["byeaaaa.auth_private"]
+
+
+async def test_a_named_address_is_tried_apart_from_the_call(monkeypatch) -> None:
+    """Security, round 8f: the try at a named address never sits in front
+    of this house's own call to the kept address, and one runs per friend."""
+    from domovoi.friend_houses import messages
+    from domovoi.friend_houses import presence
+
+    hk = b"h" * 32
+    gate = asyncio.Event()
+    tries: list[bytes] = []
+    flushed: list[bytes] = []
+
+    async def slow_try(f, keys, hello):
+        tries.append(bytes(f.house_key))
+        await gate.wait()
+        return True
+
+    async def flush_now(key):
+        flushed.append(key)
+
+    monkeypatch.setattr(presence, "pending_for", lambda key: object())
+    monkeypatch.setattr(presence, "verify_pending", slow_try)
+    monkeypatch.setattr(messages, "_flush_now", flush_now)
+    f = type("F", (), {"house_key": hk})()
+    presence.verify_pending_apart(f, None, None)      # returns at once: nothing awaited
+    presence.verify_pending_apart(f, None, None)      # one at a time per friend
+    await asyncio.sleep(0)
+    assert tries == [hk] and flushed == []
+    gate.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert flushed == [hk] and hk not in presence._VERIFYING
+
+
+def test_the_dial_and_the_flush_do_not_await_the_try() -> None:
+    import inspect
+
+    from domovoi.friend_houses import messages
+    from domovoi.friend_houses import presence
+
+    assert "await verify_pending(" not in inspect.getsource(presence._dial)
+    assert "verify_pending_apart(" in inspect.getsource(presence._dial)
+    assert "await _presence.verify_pending(" not in inspect.getsource(messages._flush_once)
+    assert "verify_pending_apart(" in inspect.getsource(messages._flush_once)
+
+
 def test_stranger_1_a_friend_arriving_on_a_waiting_notices_onion_takes_the_file_without_a_second(tmp_path) -> None:
     folder = tc.TorFolder(tmp_path)
     folder.ensure()
