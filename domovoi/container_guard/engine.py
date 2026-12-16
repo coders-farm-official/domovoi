@@ -68,7 +68,7 @@ from domovoi.container_guard.expected import (
     compose_is_ours,
     failing_resolvers,
     mpd_expectations,
-    tor_expectation,
+    tor_expectations,
     listener_expectation,
     direct_expectation,
     photos_decoder_expectations,
@@ -970,7 +970,7 @@ async def gather_expected(guard: ContainerGuard, cfg: GuardConfig, *, with_db: b
         hold=holds.held(fh_service.GUARD_HOLD),
     ))
     exp.add([
-        tor_expectation(
+        *tor_expectations(
             running=fh_service.tor_wanted(),
             image_id=(tor_baseline or {}).get("value") or None,
             hold=holds.held(fh_service.GUARD_HOLD),

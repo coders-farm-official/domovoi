@@ -501,8 +501,11 @@ def test_fh12_the_listener_gets_no_database_address_or_tokens(monkeypatch) -> No
 
 
 def test_fh12_the_socks_port_reaches_onions_only() -> None:
-    torrc = tc.render_torrc(tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0))
-    assert "OnionTrafficOnly" in next(line for line in torrc.splitlines() if line.startswith("SocksPort"))
+    # The SOCKS port is the client Tor's (R8M-STRANGER-2); the serving one has none.
+    w = tc.wanted(enabled=True, internet_policy="always", friends=1, open_invites=0)
+    client = tc.render_client_torrc(w)
+    assert "OnionTrafficOnly" in next(line for line in client.splitlines() if line.startswith("SocksPort"))
+    assert [line for line in tc.render_torrc(w).splitlines() if line.startswith("SocksPort")] == ["SocksPort 0"]
 
 
 async def test_fh13_the_rebuild_runs_apt_again(monkeypatch) -> None:

@@ -773,7 +773,9 @@ async def _reconcile() -> None:
             await rt.start(data=folder.data, run=folder.run)
         elif action == "restart":
             log.info("Friend Houses: restarting its private connection (%s)", _restart_why(before, w, new_address))
-            await rt.restart()
+            # An onion coming or going restarts only the serving Tor: the
+            # client's circuits and friends' descriptors stay (R8M-STRANGER-2).
+            await rt.restart(tc.restart_roles(before, w))
         elif action == "reload":
             await rt.reload()
             _STATE["last_reload"] = time.monotonic()
@@ -2143,7 +2145,7 @@ async def _tor_watch() -> None:
     log.warning("Friend Houses: every call to a friend house timed out for 10 minutes; restarting its "
                 "private connection")
     try:
-        await rt.restart()
+        await rt.restart((rt.CLIENT,))  # the calls go out through the client Tor
     except Exception as e:  # noqa: BLE001 — the next reconcile or watch tries again
         log.warning("Friend Houses: restarting the private connection failed (%s)", type(e).__name__)
 

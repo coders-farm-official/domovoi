@@ -184,10 +184,11 @@ def test_mount_sources_compare_across_docker_desktop_forms() -> None:
 class _FakeTorDocker:
     """tor_runtime._docker: an existing container on the current image."""
 
-    def __init__(self, exists: bool = True, policy: str = "no") -> None:
+    def __init__(self, exists: bool = True, policy: str = "no", layout: str = "2") -> None:
         self.calls: list[tuple[str, ...]] = []
         self.exists = exists
         self.policy = policy
+        self.layout = layout   # tor_runtime.LAYOUT_LABEL's value ("<no value>": before the split)
 
     async def __call__(self, *args: str, timeout: float = 60.0, stdin: bytes | None = None):
         self.calls.append(args)
@@ -196,6 +197,10 @@ class _FakeTorDocker:
                 return 1, "", "No such object"
             if "RestartPolicy" in args[2]:
                 return 0, self.policy + "\n", ""
+            if "fh-tor-layout" in args[2]:
+                return 0, self.layout + "\n", ""
+            if "json .Config.Labels" in args[2]:
+                return 0, "{}\n", ""
             return 0, "sha256:img\n", ""
         return 0, "", ""
 
@@ -218,10 +223,31 @@ async def test_an_upgraded_house_starts_its_adopted_tor_without_renaming_or_recr
     monkeypatch.setattr(rt, "ensure_image", _no_image)
     monkeypatch.setattr(rt, "ensure_network", _no_network)
     await rt.start(data=tmp_path / "d", run=tmp_path / "r")
-    assert docker.calls == [("inspect", "-f", "{{.Image}}", "domovoi-tor"),
-                            ("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", "domovoi-tor"),
-                            ("start", "domovoi-tor")]
+    # Both Tors (R8M-STRANGER-2) under their adopted names, neither made again.
+    assert [c for c in docker.calls if c[0] == "start"] == [("start", "domovoi-tor"),
+                                                             ("start", "domovoi-fh-torclient")]
     assert not any(c[0] in ("rm", "run", "rename", "create") for c in docker.calls)
+
+
+async def test_a_tor_from_before_the_split_is_made_again_with_the_new_mounts(monkeypatch, tmp_path) -> None:
+    """A 1.5.1 (or earlier 1.6.0) house's one Tor mounted the whole run
+    folder, SOCKS included: on upgrade it is made again under the same name,
+    serving only, with the listener's folder alone (R8M-STRANGER-2)."""
+    from domovoi.friend_houses import tor_runtime as rt
+
+    dn.set_for_tests(HOUSE_A, FH_ADOPTED)
+    docker = _FakeTorDocker(exists=True, layout="<no value>")
+    monkeypatch.setattr(rt, "_docker", docker)
+    monkeypatch.setattr(rt, "ensure_image", _no_image)
+    monkeypatch.setattr(rt, "ensure_network", _no_network)
+    assert await rt.image_current() is False
+    docker.calls.clear()
+    await rt.start(data=tmp_path / "d", run=tmp_path / "r")
+    assert ("rm", "-f", "domovoi-tor") in docker.calls
+    serve = [c for c in docker.calls if c[0] == "run" and "domovoi-tor" in c][0]
+    assert f"{tmp_path / 'r' / 'listen'}:/run/fh/listen" in serve
+    assert f"{tmp_path / 'r'}:/run/fh" not in serve
+    assert "org.domovoi.fh-tor-layout=2" in serve
 
 
 async def test_a_fresh_house_makes_a_suffixed_labelled_tor(monkeypatch, tmp_path) -> None:

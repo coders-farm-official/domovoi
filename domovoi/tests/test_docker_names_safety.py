@@ -137,7 +137,7 @@ async def test_only_a_stop_goes_on_while_a_copy_question_is_open(monkeypatch, op
         await getattr(rt, op)()
     assert docker.calls == []
     await rt.stop()
-    assert docker.calls == [("stop", "-t", "10", "domovoi-tor")]
+    assert docker.calls == [("stop", "-t", "10", "domovoi-tor"), ("stop", "-t", "10", "domovoi-fh-torclient")]
 
 
 async def test_a_stop_under_the_suffixed_name_while_friend_houses_copy_doubt_is_open(monkeypatch) -> None:
@@ -150,7 +150,8 @@ async def test_a_stop_under_the_suffixed_name_while_friend_houses_copy_doubt_is_
     monkeypatch.setattr(rt, "_docker", docker)
     monkeypatch.setattr(dn, "adopt_core_legacy", _unknown)  # never asked
     await rt.stop()
-    assert docker.calls == [("stop", "-t", "10", f"domovoi-tor-{SFX_A}")]
+    assert docker.calls == [("stop", "-t", "10", f"domovoi-tor-{SFX_A}"),
+                            ("stop", "-t", "10", f"domovoi-fh-torclient-{SFX_A}")]
 
 
 def test_health_says_friend_houses_is_stopped_while_the_copy_question_is_open() -> None:
@@ -211,7 +212,7 @@ async def _going_dark_for_a_copy(monkeypatch, tmp_path, *, enabled: bool):
 async def test_friend_houses_goes_dark_while_a_copy_question_is_open(monkeypatch, tmp_path) -> None:
     svc, docker, retried, folder, stopped_listener = await _going_dark_for_a_copy(
         monkeypatch, tmp_path, enabled=True)
-    assert docker.calls == [("stop", "-t", "10", "domovoi-tor")]
+    assert docker.calls == [("stop", "-t", "10", "domovoi-tor"), ("stop", "-t", "10", "domovoi-fh-torclient")]
     assert stopped_listener == [True] and folder.applied == [None]
     assert svc._STATE["status"] == "stopped" and svc._STATE["onion"] is None
     assert svc._STATE["detail"] == svc.COPY_QUESTION_STOPPED
@@ -222,7 +223,7 @@ async def test_friend_houses_goes_dark_while_a_copy_question_is_open(monkeypatch
 
 async def test_a_left_running_tor_is_stopped_even_with_friend_houses_off(monkeypatch, tmp_path) -> None:
     svc, docker, retried, _, _ = await _going_dark_for_a_copy(monkeypatch, tmp_path, enabled=False)
-    assert docker.calls == [("stop", "-t", "10", "domovoi-tor")]
+    assert docker.calls == [("stop", "-t", "10", "domovoi-tor"), ("stop", "-t", "10", "domovoi-fh-torclient")]
     assert svc._STATE["status"] == "off" and svc._STATE["detail"] is None
 
 
@@ -241,7 +242,7 @@ async def test_an_adopted_tor_is_stopped_under_its_bare_name(monkeypatch) -> Non
     docker = _TorDocker()
     monkeypatch.setattr(rt, "_docker", docker)
     await rt.stop()
-    assert docker.calls == [("stop", "-t", "10", "domovoi-tor")]
+    assert docker.calls == [("stop", "-t", "10", "domovoi-tor"), ("stop", "-t", "10", "domovoi-fh-torclient")]
 
 
 # ─── R2: a mount source that can't be read never declines ─────────────────

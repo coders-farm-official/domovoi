@@ -6,9 +6,10 @@ is none, so no stem, which is LGPL): it writes a config file and key files
 into a folder the daemon shares, then reloads or restarts the daemon. This
 module owns that folder and decides what the daemon should be doing.
 
-The folder (``<config dir>/friend-houses/tor``), as the daemon sees it::
+The folder (``<config dir>/friend-houses/tor``), as the SERVING daemon
+(``domovoi-tor``) sees it (it mounts ``data`` and ``run/listen`` only)::
 
-    /var/lib/fh/torrc                       written here
+    /var/lib/fh/torrc                       written here (no SOCKS port)
     /var/lib/fh/tor/                        tor's DataDirectory
     /var/lib/fh/hs-main/                    the house's onion (friends only), shard 0
     /var/lib/fh/hs-main/authorized_clients/ one <friend>.auth per friend on it
@@ -17,10 +18,16 @@ The folder (``<config dir>/friend-houses/tor``), as the daemon sees it::
     /var/lib/fh/hs-pairing/                 the pairing onion (friend files)
     /var/lib/fh/hs-away/                    the away onion (phones: away chat)
     /var/lib/fh/hs-away/authorized_clients/ one <phone>.auth per enrolled phone
-    /var/lib/fh/clientauth/                 one <friend>.auth_private per friend
-    /run/fh/socks                           SOCKS, a unix socket
     /run/fh/listen/{main,pairing,away}.sock the listener's unix sockets
     /run/fh/listen/main-N.sock              shard N's socket (answers with shard N's hello)
+
+and as the CLIENT daemon (``domovoi-fh-torclient``) sees it (it mounts
+``data/client``, ``data/clientauth`` read-only and ``run/client``)::
+
+    /var/lib/fh/torrc                       written here (data/client/torrc)
+    /var/lib/fh/tor/                        its own DataDirectory
+    /var/lib/fh/clientauth/                 one <friend>.auth_private per friend
+    /run/fh/socks                           SOCKS, a unix socket (run/client/socks)
 
 Rules learned in spike S1 (spike-s1/RESULTS.md, kept outside the repo):
 
@@ -83,6 +90,15 @@ AWAY_SOCKET = "away.sock"
 # folder: the listener's container mounts only that one, never the folder
 # with Tor's SOCKS socket (audit R6 FH-12).
 LISTEN_DIR = "listen"
+# 1.6.0 (R8M-STRANGER-2, owner: "B in 1.6.0"): two Tor daemons. The
+# SERVING one runs this house's onions and has no SOCKS port; it mounts the
+# listener's socket folder and nothing else of the run folder. The CLIENT
+# one dials friends: SOCKS and the keys this house holds for friends' onions,
+# no onion of its own, and it never mounts the listener's folder. So nothing
+# the listener can place in the folder it writes (a link, say) can lead the
+# serving Tor to a SOCKS socket: there is none in its view. The client's
+# files live under ``data/client`` and ``run/client``.
+CLIENT_DIR = "client"
 
 _FRIEND_ID = re.compile(r"^[a-z0-9]{1,32}\Z")
 _SHARD_DIR = re.compile(r"^hs-main-([1-9][0-9]{0,2})\Z")
@@ -152,7 +168,11 @@ def wanted(*, enabled: bool, internet_policy: str, friends: int, open_invites: i
                   chosen if main else ())
 
 
-def render_torrc(w: Wanted) -> str:
+def render_client_torrc(w: Wanted) -> str:
+    """The CLIENT Tor's config: SOCKS (onions only) and the keys this house
+    holds for its friends' onions; no onion of its own. Its container mounts
+    ``data/client`` as :data:`DATA_MOUNT`, ``data/clientauth`` read-only
+    under it, and ``run/client`` as :data:`RUN_MOUNT`."""
     lines = [
         "# Written by Domovoi (Friend Houses). Changes here are overwritten.",
         f"DataDirectory {DATA_MOUNT}/tor",
@@ -160,6 +180,20 @@ def render_torrc(w: Wanted) -> str:
         # (audit R6 FH-12).
         f"SocksPort unix:{RUN_MOUNT}/{SOCKS_NAME} OnionTrafficOnly",
         f"ClientOnionAuthDir {DATA_MOUNT}/clientauth",
+        "AvoidDiskWrites 1",
+        "Log notice stdout",
+    ]
+    lines += list(w.disguise)
+    return "\n".join(lines) + "\n"
+
+
+def render_torrc(w: Wanted) -> str:
+    """The SERVING Tor's config: this house's onions, and no SOCKS port at
+    all (R8M-STRANGER-2: the listener's folder is in its view)."""
+    lines = [
+        "# Written by Domovoi (Friend Houses). Changes here are overwritten.",
+        f"DataDirectory {DATA_MOUNT}/tor",
+        "SocksPort 0",
         "AvoidDiskWrites 1",
         "Log notice stdout",
     ]
@@ -201,13 +235,55 @@ def plan_change(before: Wanted | None, after: Wanted) -> str:
     # unreachable for a while after).
     if before.main_onion != after.main_onion or before.away_onion != after.away_onion:
         return "restart"
-    # A shard coming or going is the same rule as the main onion (an onion
-    # with no authorized clients is open, S1).
+    # A shard coming is the same rule as the main onion (an onion with no
+    # authorized clients is open, S1). A shard GOING is a reload: an onion
+    # taken out of the config can't be left open, and a restart costs every
+    # friend on the other addresses a fresh descriptor (Testing, retest 4:
+    # up to two minutes). The test-only switch makes an addition a reload
+    # too, for the real-Tor check that a new onion whose keys are written
+    # before the reload is never open.
     if before.shards != after.shards:
+        if set(after.shards) <= set(before.shards) or shard_add_by_reload():
+            return "reload"
         return "restart"
     if before.disguise != after.disguise:
         return "restart"
     return "reload"
+
+
+SHARD_ADD_BY_RELOAD_ENV = "DOMOVOI_FH_SHARD_ADD_BY_RELOAD_FOR_TESTS"
+
+
+def shard_add_by_reload() -> bool:
+    """For throwaway test houses only (Testing's retest 5, step 3b): a new
+    shard's onion comes in by reload instead of a restart. Only "1" turns
+    it on."""
+    return os.environ.get(SHARD_ADD_BY_RELOAD_ENV, "").strip() == "1"
+
+
+def warn_if_test_reload() -> bool:
+    """A WARNING when the test-only switch is set. True when it warned."""
+    if not shard_add_by_reload():
+        return False
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "Friend Houses: %s is set: a new hidden address comes in by reload, not a restart. It is only "
+        "for test houses. Unset it on a house that is in use.", SHARD_ADD_BY_RELOAD_ENV)
+    return True
+
+
+def restart_roles(before: Wanted | None, after: Wanted) -> tuple[str, ...]:
+    """Which of the two daemons a ``restart`` is for: the serving one for an
+    onion coming or going (the client's circuits and its friends'
+    descriptors stay), both when the bridges changed (both reach the Tor
+    network through them) or nothing ran before."""
+    if before is None or not before.run or before.disguise != after.disguise:
+        return ("serve", "client")
+    return ("serve",)
+
+
+warn_if_test_reload()
 
 
 # ─── key files ────────────────────────────────────────────────────────────
@@ -255,15 +331,29 @@ class TorFolder:
         for d in (self.root, self.data, self.data / "tor", self.data / "clientauth",
                   self.data / "hs-main", self.data / "hs-main" / "authorized_clients",
                   self.data / "hs-pairing", self.data / "hs-away",
-                  self.data / "hs-away" / "authorized_clients", self.run, self.listen):
+                  self.data / "hs-away" / "authorized_clients", self.run, self.listen,
+                  # The client Tor's own (R8M-STRANGER-2): its config and data,
+                  # the mount point of the friends' keys, and its SOCKS folder.
+                  self.client_data, self.client_data / "tor", self.client_data / "clientauth",
+                  self.client_run):
             d.mkdir(parents=True, exist_ok=True)
             _chmod(d, 0o700)
         for n in self.shards_on_disk() - {0}:  # shards made before: still 0700
             self.ensure_shard(n)
 
     @property
+    def client_data(self) -> Path:
+        """The client Tor's own folder: its torrc and its DataDirectory."""
+        return self.data / CLIENT_DIR
+
+    @property
+    def client_run(self) -> Path:
+        """The client Tor's run folder: its SOCKS socket, and nothing else."""
+        return self.run / CLIENT_DIR
+
+    @property
     def socks_path(self) -> Path:
-        return self.run / SOCKS_NAME
+        return self.client_run / SOCKS_NAME
 
     @property
     def listen(self) -> Path:
@@ -283,6 +373,8 @@ class TorFolder:
         return self.listen / AWAY_SOCKET
 
     def write_torrc(self, w: Wanted) -> None:
+        """Both daemons' configs: the serving one's and the client one's."""
+        _write_private(self.client_data / "torrc", render_client_torrc(w))
         _write_private(self.data / "torrc", render_torrc(w))
 
     def _clients(self, shard: int) -> Path:
@@ -399,7 +491,8 @@ class TorFolder:
 
     def config_digest(self) -> str:
         h = hashlib.sha256()
-        files = [self.data / "torrc", self.data / "hs-away" / "hs_ed25519_secret_key"]
+        files = [self.data / "torrc", self.client_data / "torrc",
+                 self.data / "hs-away" / "hs_ed25519_secret_key"]
         folders = [(self._clients(n), "*.auth") for n in sorted(self.shards_on_disk())]
         for folder, pattern in (*folders,
                                 (self.data / "hs-away" / "authorized_clients", "*.auth"),

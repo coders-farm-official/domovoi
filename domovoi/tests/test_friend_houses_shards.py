@@ -98,8 +98,9 @@ def test_a_shard_coming_or_going_is_a_restart_the_same_shards_a_reload() -> None
         return tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=0, shards=shards)
 
     assert tc.plan_change(w(0), w(0, 1)) == "restart"   # an onion with no clients is open: never by reload
-    assert tc.plan_change(w(0, 1), w(0)) == "restart"
-    assert tc.plan_change(w(0, 1), w(1)) == "restart"
+    assert tc.plan_change(w(0, 1), w(0)) == "reload"    # one going can't be left open (retest 4)
+    assert tc.plan_change(w(0, 1), w(1)) == "reload"
+    assert tc.plan_change(w(0), w(1)) == "restart"     # one comes in
     assert tc.plan_change(w(0, 1), w(0, 1)) == "reload"
     assert w(0, 1).shards == (0, 1) and w(1, 0, 1).shards == (0, 1)
     # No friends: no friends' onion at all.
@@ -733,7 +734,7 @@ async def test_an_empty_shard_is_not_served_open_but_keeps_its_folder_and_key(tw
     (house.tor / "hs-main-1" / "hostname").write_text("old.onion")
     house.friends.remove(next(f for f in house.friends if f.id == "f2"))   # shard 1 loses its last friend
     await svc.reconcile()
-    assert house.docker.calls == ["start", "restart"]                       # a shard going is a restart
+    assert house.docker.calls == ["start", "reload"]    # a shard going is a reload (retest 4): it can't be left open
     assert "hs-main-1" not in (house.tor / "torrc").read_text()            # never named with no clients (open)
     assert (house.tor / "hs-main-1" / "hs_ed25519_secret_key").read_text() == "the shard's key"  # kept, to reuse
     assert not any((house.tor / "hs-main-1" / "authorized_clients").iterdir())
@@ -741,7 +742,8 @@ async def test_an_empty_shard_is_not_served_open_but_keeps_its_folder_and_key(tw
     # A friend arriving on it later gets the same address back.
     house.friends.append(_on(_friend(4), 1))
     await svc.reconcile()
-    assert house.docker.calls == ["start", "restart", "restart"]
+    assert house.docker.calls == ["start", "reload", "restart"]   # one coming is a restart (S1)
+    assert house.docker.restarted[-1] == ("serve",)                # of the serving Tor only
     assert "hs-main-1" in (house.tor / "torrc").read_text()
     assert (house.tor / "hs-main-1" / "hs_ed25519_secret_key").read_text() == "the shard's key"
 
