@@ -495,10 +495,7 @@ public final class ShellModel {
             // to `store.serverURL`): the only key the house's signed
             // enrolment and status are checked with (R7-TOR-1).
             AwayEnrolApi.identityKey(store.pin(forServer: store.serverURL))
-        }, call: { method, path, body, headers throws(DomovoiError) in
-            try await client.raw(method: method, path: path, body: body, trackPairing: false, timeout: 20,
-                                 headers: headers, onlyTo: store.serverURL)
-        }, scoped: { method, path, headers, server, timeout throws(DomovoiError) in
+        }, call: AwayEnrolApi.over(client, server: { store.serverURL }), scoped: { method, path, headers, server, timeout throws(DomovoiError) in
             // The parting DELETE: to the server captured when it was asked.
             try await client.raw(method: method, path: path, trackPairing: false, timeout: timeout,
                                  headers: headers, onlyTo: server)
