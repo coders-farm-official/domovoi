@@ -749,6 +749,27 @@ async def test_an_empty_shard_is_not_served_open_but_keeps_its_folder_and_key(tw
 
 
 @linux_only
+async def test_a_friend_on_a_new_shard_restarts_the_serving_tor_and_reloads_the_client(two_shards) -> None:
+    """Retest 5 (d60c79a04): a friend landing on a new shard restarts the
+    serving Tor alone (an onion comes, S1), but the same change gives the
+    client Tor that friend's key for its onion. It is reloaded too, or it
+    never reads the key: "Fail to decrypt descriptor ... client
+    authorization" for that friend until a manual SIGHUP."""
+    house = two_shards
+    house.enable()
+    house.friends.append(_on(_friend(1), 0))
+    await svc.reconcile()
+    new = dataclasses.replace(_on(_friend(2), 1), onion_key=bytes([92]) * 32)  # its own onion
+    house.friends.append(new)
+    await svc.reconcile()
+    assert house.docker.calls == ["start", "restart", "reload"]
+    assert house.docker.restarted == [("serve",)]                 # this house's onions: the new shard
+    assert house.docker.reloaded == [("client",)]                 # and the key for the friend's onion
+    assert "HiddenServiceDir /var/lib/fh/hs-main-1\n" in (house.tor / "torrc").read_text()
+    assert (house.tor / "clientauth" / "f2.auth_private").exists()
+
+
+@linux_only
 async def test_a_first_friend_arriving_on_shard_zero_after_it_emptied_is_served_again(two_shards) -> None:
     house = two_shards
     house.enable()
