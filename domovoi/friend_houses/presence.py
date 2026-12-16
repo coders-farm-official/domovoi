@@ -146,6 +146,45 @@ async def verify_pending(f: Any, keys: Any, hello: Any) -> bool:
     return pending_for(f.house_key) is None
 
 
+#: The tries of a named address running now, one per friend.
+_VERIFYING: dict[bytes, asyncio.Task] = {}
+
+
+def verify_pending_apart(f: Any, keys: Any, hello: Any) -> None:
+    """Start :func:`verify_pending` on its own, never in front of a call.
+
+    How long a try at a named address takes depends on whether this house
+    can open that onion, which it can only when the house there is its
+    friend; awaited in front of this house's own call to the kept address,
+    the friend would see that time in when it hears back (Security, round
+    8f). So the caller dials the kept address at once, and an address that
+    is taken here is used from the next call; a send waiting for this
+    friend is flushed again at once when it is taken."""
+    key = bytes(f.house_key)
+    if pending_for(key) is None:
+        return
+    running = _VERIFYING.get(key)
+    if running is not None and not running.done():
+        return
+
+    async def _run() -> None:
+        if await verify_pending(f, keys, hello):
+            from domovoi.friend_houses import messages
+
+            await messages._flush_now(key)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _VERIFYING[key] = task
+
+    def _done(t: asyncio.Task, k: bytes = key) -> None:
+        if _VERIFYING.get(k) is t:
+            _VERIFYING.pop(k, None)
+        if not t.cancelled() and t.exception() is not None:
+            log.warning("friend houses: trying a named address failed: %r", t.exception())
+
+    task.add_done_callback(_done)
+
+
 def note_socket(house_key: bytes, shard: int) -> None:
     if len(INBOUND_SOCKET) < 4096:
         INBOUND_SOCKET[house_key] = int(shard)
@@ -357,9 +396,9 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
     from domovoi.friend_houses import connect as fc
     from domovoi.friend_houses import session as fs
 
-    if await verify_pending(f, keys, hello):
-        async with _db() as s:  # it moved: call it at the address it has now
-            f = await store.friend_by_house(s, f.house_key) or f
+    # An address it named is tried on its own (never in front of this call);
+    # once taken, the next dial goes there.
+    verify_pending_apart(f, keys, hello)
     try:
         sess = await fc.open_session(_service().socks_path(), onion=fid.onion_address(f.onion_key),
                                      keys=keys, me=hello, friend=fs.Friend(f.house_key, f.session_key))

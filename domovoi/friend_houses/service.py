@@ -468,6 +468,9 @@ class _Peer:
     moving_from: int | None = None
     # ...and whether Tor has loaded its key on ``shard`` (V123 move_ready_at).
     move_ready: bool = False
+    # An address a friend named and this house hasn't reached it at yet
+    # (R8M-FRIEND-6): it never outranks any other peer for an onion.
+    claim: bool = False
 
     @property
     def address_shard(self) -> int:
@@ -503,7 +506,7 @@ async def _inputs() -> tuple[list[_Peer], dict[str, float]]:
         if named is not None and f.reach_private is not None and named.onion_key != bytes(f.onion_key):
             peers.append(_Peer("adr" + bytes(f.house_key).hex()[:24], f.reach_public, f.reach_private,
                                named.onion_key, named.session_key, f.house_key, False,
-                               outbound_only=True, shard=f.shard))
+                               outbound_only=True, shard=f.shard, claim=True))
 
     current = {p.house_key for p in peers}
     for g in await goodbye.pending_houses():
@@ -1053,10 +1056,12 @@ def _sync_key_files(folder: tc.TorFolder, peers: list[_Peer], *, remove: bool = 
     held_ids: set[str] = set()
     skipped_ids: set[str] = set()
     seen_onions: set[bytes] = set()
-    # A removed house's peer (outbound_only or leaving) sorts last by what
-    # it is, never by its id's spelling (a friend's random id may begin "bye").
+    # A removed house's peer (outbound_only or leaving) sorts after the
+    # friends, and an address a friend only named (a claim) after everything
+    # (Security, round 8f): by what it is, never by its id's spelling (a
+    # friend's random id may begin "bye" or "adr").
     for p in sorted((p for p in peers if p.reach_private is not None and p.onion_key is not None),
-                    key=lambda p: bool(p.outbound_only or p.leaving)):
+                    key=lambda p: (p.claim, bool(p.outbound_only or p.leaving))):
         assert p.onion_key is not None
         if bytes(p.onion_key) in seen_onions:
             skipped_ids.add(p.id)
