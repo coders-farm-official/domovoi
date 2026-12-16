@@ -4205,7 +4205,7 @@ case_signed_head_verifies_as_root_before_anything_runs() {
   check "and who" eq "$(sig_field signer)" '"owner@example.invalid"'
   check "and that it is enforced" eq "$(sig_field enforced)" true
   check "root verified HEAD itself" called "git -c advice.graftFileDeprecated=false -c safe.directory=$REPO -c gpg.ssh.allowedSignersFile=$CASE/keys/allowed_signers"
-  check "with the programs pinned" called "-c gpg.ssh.program=ssh-keygen -c gpg.program=gpg"
+  check "with the programs pinned" called "-c gpg.ssh.program=ssh-keygen -c gpg.program=false"
   check "and verify-commit on the exact HEAD" called "verify-commit $sha_b"
   check "not through runuser" not_called "runuser -u tester -- git -c safe.directory"
   check "the signers file was judged" called "stat -c %u %a $CASE/keys/allowed_signers"

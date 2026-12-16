@@ -872,8 +872,8 @@ check_git() {
 # Prints the signer and returns 0, or prints why not and returns 1.
 verify_head_as_root() {
   local -a cfg=(-c "gpg.ssh.allowedSignersFile=$1"
-                -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg
-                -c gpg.openpgp.program=gpg -c gpg.x509.program=gpgsm)
+                -c gpg.ssh.program=ssh-keygen -c gpg.program=false
+                -c gpg.openpgp.program=false -c gpg.x509.program=false)
   local out signer mark
   if out=$(check_git "${cfg[@]}" verify-commit "$HEAD_SHA" 2>&1); then
     signer=$(check_git "${cfg[@]}" log -1 --format=%GS "$HEAD_SHA" 2>/dev/null) || signer=""

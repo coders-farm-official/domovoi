@@ -2493,7 +2493,7 @@ vx_signers_problem() {
 vx_verify() {
   local problem err mark info
   local -a cfg=(-c "gpg.ssh.allowedSignersFile=$VX_SIGNERS" -c gpg.ssh.program=ssh-keygen
-                -c gpg.program=gpg -c gpg.openpgp.program=gpg -c gpg.x509.program=gpgsm)
+                -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false)
   VX_SIG_STATUS="" VX_SIG_SIGNER="" VX_SIG_KEY="" VX_SIG_DETAIL="" VX_SIG_ENFORCED=0
   if [ ! -e "$VX_SIGNERS" ] && [ ! -L "$VX_SIGNERS" ]; then return 0; fi
   VX_SIG_ENFORCED=1

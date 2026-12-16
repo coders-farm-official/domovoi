@@ -1188,7 +1188,7 @@ case_signing_enforced_and_head_verifies() {
   # in its checkout, with the programs pinned; root's git never opens the
   # checkout (security review round 7, R7-OPS-1).
   check "checked against that file, with the programs pinned, as the service user" \
-    called "sudo -n -u tester -- git -C $REPO -c gpg.ssh.allowedSignersFile=$SIGNERS_FILE -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg"
+    called "sudo -n -u tester -- git -C $REPO -c gpg.ssh.allowedSignersFile=$SIGNERS_FILE -c gpg.ssh.program=ssh-keygen -c gpg.program=false"
   check "verify-commit on HEAD's commit" called "verify-commit $SHA_B"
   check "root's git never opens the checkout" not_called "safe.directory=$REPO"
   check "the file judged root-only first" before "stat -c %u %a $SIGNERS_FILE" "verify-commit $SHA_B"

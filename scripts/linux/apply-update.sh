@@ -1364,8 +1364,8 @@ images_changed() {
 # git as root, for the signature verdict alone. Nothing here writes.
 git_root() {
   local -a cfg=(-c "safe.directory=$GIT_ROOT_DIR" -c "gpg.ssh.allowedSignersFile=$ALLOWED_SIGNERS"
-                -c gpg.ssh.program=ssh-keygen -c gpg.program=gpg
-                -c gpg.openpgp.program=gpg -c gpg.x509.program=gpgsm)
+                -c gpg.ssh.program=ssh-keygen -c gpg.program=false
+                -c gpg.openpgp.program=false -c gpg.x509.program=false)
   if [ -n "$REVOKED_SIGNERS" ]; then cfg+=(-c "gpg.ssh.revocationFile=$REVOKED_SIGNERS"); fi
   # In the verifier's mirror (GIT_ROOT_DIR) when this run is the verified
   # copy: root's own repository, not the service user's. Never through a
