@@ -104,6 +104,9 @@ foreach ($candidate in @('python', 'py', 'python3')) {
 if (-not $dac2Py) { Die 'no Python to run the DAC2 floor check (scripts/release/check_dac2_floor.py)' }
 & $dac2Py (Join-Path $repo 'scripts\release\check_dac2_floor.py')
 if ($LASTEXITCODE -ne 0) { Die 'the DAC2 floor check refuses this tree (scripts/release/check_dac2_floor.py)' }
+# R8M-CALLSNATIVE-1: the app pins the calls library the sources are (none staged).
+& $dac2Py (Join-Path $repo 'scripts\release\check_calls_pin.py')
+if ($LASTEXITCODE -ne 0) { Die 'the calls library pin check refuses this tree (scripts/release/check_calls_pin.py)' }
 
 # --- tools ---------------------------------------------------------------
 $jdkBin = $null
