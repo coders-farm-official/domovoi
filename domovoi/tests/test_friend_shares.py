@@ -928,7 +928,7 @@ async def test_r8f_the_sender_doesnt_serve_a_photo_taken_out_of_the_album(fh, mo
         return SimpleNamespace(id="fthem", name="The Smiths")
 
     async def usage(_f):
-        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+        return {"house_out": 0, "house_in": 0, "friend_in": 0, "friend_out": 0}
 
     with monkeypatch.context() as m:
         m.setattr(ds, "friend", friend)
@@ -1067,7 +1067,7 @@ async def test_r8_a_share_cancelled_after_connect_makes_no_long_helper_call(fh, 
         return SimpleNamespace(id="fthem", name="The Smiths")
 
     async def usage(_f):
-        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+        return {"house_out": 0, "house_in": 0, "friend_in": 0, "friend_out": 0}
 
     monkeypatch.setattr(ds, "friend", friend)
     monkeypatch.setattr(ds, "usage_today", usage)
@@ -1913,7 +1913,7 @@ async def test_r19_bytes_sent_before_a_stop_still_count_at_the_sender(fh, monkey
         return dr.Settings()
 
     async def usage(_f):
-        return {"house_out": 0, "house_in": 0, "friend_in": 0}
+        return {"house_out": 0, "house_in": 0, "friend_in": 0, "friend_out": 0}
 
     monkeypatch.setattr(ds, "friend", friend)
     monkeypatch.setattr(ds, "load_settings", settings)
