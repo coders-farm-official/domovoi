@@ -356,6 +356,24 @@ async def test_a_standing_that_cant_be_read_three_times_ends_the_call(db_session
 
 
 @requires_db
+async def test_a_room_made_a_kids_room_while_the_call_connects_is_never_reached(
+        db_session, monkeypatch, sent, helper):
+    """R8M-ROOMS-2: the room is read again at the last look before it can
+    be reached, not only at call.start."""
+    ids, app = await _away_house(db_session, monkeypatch)
+    room = _room(app, "office")
+    call_id = await _start(app, sent)
+
+    async def now_kids(room_id):
+        return room_id == "office"
+    monkeypatch.setattr(calls_away_media, "_kids_room", now_kids)
+    await asyncio.wait_for(calls_away.handle(7, 3, "dad-phone", _req(_media_doc(call_id, [_c("8.8.8.8")])),
+                                             ring_only=False, hybrid=False), 5)
+    assert _events(sent, 7, 3)[-1] == {"type": "ended", "reason": "kids_room"}
+    assert room.dropin_peer is None
+
+
+@requires_db
 async def test_a_call_that_cant_connect_never_disturbs_the_room(db_session, monkeypatch, sent, helper):
     ids, app = await _away_house(db_session, monkeypatch)
     room = _room(app, "office")

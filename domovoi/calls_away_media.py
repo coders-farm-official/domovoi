@@ -404,6 +404,14 @@ async def _standing(device_id: str) -> str | None:
     return None
 
 
+async def _kids_room(room_id: str) -> bool:
+    """Whether ``room_id`` is a kids' room now (raises when it can't tell:
+    the caller judges)."""
+    from domovoi import kids_room
+
+    return bool(await kids_room.is_kids_room(room_id))
+
+
 def recheck_now(conn: int) -> None:
     """The away connection ``conn`` closed: its live calls re-read the
     phone's standing at their next look, not at the next interval (a phone
@@ -578,11 +586,19 @@ async def _run_leg(app: Any, m: Media, h: Any, aid: str, *, started: Any, rung: 
     # phone's standing (it may have been revoked while the call connected).
     _check(m)
     why = await _standing(m.device_id)
+    leg_id = calls.phone_leg_id(m.device_id)
+    if why is None and started is not None and await _kids_room(started.room_id):
+        # The room became a kids' room while the call connected (R8M-ROOMS-2):
+        # only a listen-in reaches it.
+        why = "kids_room"
+    if why is None and leg_id in getattr(app.state, "active_dropins", {}):
+        # This phone is already in a call under its id: a second leg would
+        # take its place (R8M-ROOMS-3).
+        why = "busy"
     if why is not None:
         m.cancelled = why
         raise _Stopped(why)
     m.link = HelperLink(app, h, aid, on_text)
-    leg_id = calls.phone_leg_id(m.device_id)
     if rung is not None:
         leg = AwayCallAudio(m.link, phone_id=leg_id, call=rung)
     else:
@@ -608,6 +624,8 @@ async def _run_leg(app: Any, m: Media, h: Any, aid: str, *, started: Any, rung: 
                 m.recheck, next_look = False, loop.time() + STANDING_EVERY_SEC
                 try:
                     why = await _standing(m.device_id)
+                    if why is None and started is not None and await _kids_room(started.room_id):
+                        why = "kids_room"  # the room became a kids' room (R8M-ROOMS-2)
                     failures = 0
                 except Exception as e:  # noqa: BLE001 — a database blip: judged below
                     failures += 1
