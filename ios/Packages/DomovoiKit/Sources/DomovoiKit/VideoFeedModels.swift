@@ -102,6 +102,15 @@ public enum FeedPlayback: Sendable, Equatable {
 /// when a video is dropped, and what the screen timeout does.
 public enum FeedRules {
 
+    /// Whether the player may hand its item to an AirPlay receiver.
+    ///
+    /// **Never**, while the item's URL carries the household token
+    /// (``VideoStream``): the receiver fetches the URL itself, token
+    /// included, from an address this phone cannot vouch for (R8M-PHONES-1).
+    /// The feed's engine sets `allowsExternalPlayback` from this, and the app
+    /// has no route picker on this surface.
+    public static let allowsExternalPlayback = false
+
     /// How close to the end of the loaded videos the feed asks the list for
     /// more. `VideoFeed.kt:123`.
     public static let prefetch = 3

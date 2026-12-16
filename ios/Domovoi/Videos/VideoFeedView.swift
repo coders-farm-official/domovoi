@@ -53,6 +53,10 @@ struct VideoFeedView: View {
     /// Whether the pager has been put on the page the feed opened on.
     @State private var jumped = false
 
+    /// Set when a re-proof reloads a video the viewer had paused, so it comes
+    /// back paused.
+    @State private var reloadPaused = false
+
     @Environment(\.scenePhase) private var scenePhase
 
     /// Seeds ``pageKey`` with the video the feed was opened on.
@@ -113,6 +117,9 @@ struct VideoFeedView: View {
         .task {
             if feed == nil { feed = build() }
             engine.begin()
+            // The network moved or the phone was pointed at another server:
+            // the item's URL carries the token and its proof is gone.
+            feed?.watchProof(in: model.container) { reprove(playing: engine.wantsToPlay) }
             // Normally already the right key, from `init`. Still written for
             // a queue the model trimmed on the way in, where `showing` is not
             // the row `open.start` pointed at.
@@ -122,6 +129,7 @@ struct VideoFeedView: View {
         .onDisappear {
             // The last save, then the player let go. Before `end()`, because
             // `end()` empties the player and the position would read zero.
+            feed?.stopWatchingProof()
             feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
             engine.end()
         }
@@ -195,7 +203,9 @@ struct VideoFeedView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
-                if away.onReturn() { engine.play() }
+                // Never replay the old item: it was minted under a proof
+                // that may be gone (R8M-PHONES-1). Drop it and ask again.
+                reprove(playing: away.onReturn())
             case .background, .inactive:
                 if away.onLeave(playing: engine.wantsToPlay) { engine.pause() }
                 feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
@@ -355,6 +365,15 @@ struct VideoFeedView: View {
     /// The URL is built here, per activation, and **not** when the feed
     /// opened: it carries the household token and may only be minted while
     /// the server has proved itself (``VideoStream``).
+    private func reprove(playing: Bool) {
+        guard let feed, feed.loaded != nil else { return }
+        let at = engine.positionMs
+        engine.dropItem()
+        feed.proofGone(atMs: at)
+        reloadPaused = !playing
+        Task { await activate(page: feed.current) }
+    }
+
     private func activate(page: Int) async {
         guard let feed else { return }
         let action = feed.settled(
@@ -369,11 +388,15 @@ struct VideoFeedView: View {
             engine.play()
         case .load(let video, let startMs):
             do throws(DomovoiError) {
+                let epoch = feed.proofEpoch
                 let url = try await VideoStream.url(for: video.streamPath, in: model.container)
-                // The page may have moved on while the proof was taken.
-                guard feed.loaded?.key == video.key else { return }
+                // The page may have moved on while the proof was taken, and
+                // the proof itself may have gone again.
+                guard feed.loaded?.key == video.key, feed.proofIsCurrent(epoch) else { return }
                 engine.onLoop = { [weak feed] duration in feed?.looped(durationSec: duration) }
-                engine.load(url, startMs: startMs)
+                let hold = reloadPaused
+                reloadPaused = false
+                engine.load(url, startMs: startMs, autoplay: !hold)
             } catch let trouble {
                 feed.refused(trouble)
             }
