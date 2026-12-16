@@ -888,3 +888,54 @@ async def test_r8_a_cancel_after_connect_means_the_responder_makes_no_long_call(
     await ds._respond(f, offer)
     assert "test-transfer" not in house.helper.ops() and "receive-share" not in house.helper.ops()
     assert ds._LIVE == {}
+
+
+# ─── R8M-DIRECT-4: consent taken back while an attempt is being set up ────
+
+
+def _withdraw_during_probe(monkeypatch, **change) -> None:
+    real = ds.probe
+
+    async def probe(*a, **kw):
+        out = await real(*a, **kw)
+        await ds.set_friend("fthem", by="admin", **change)      # lands in the gap before the frame goes
+        return out
+
+    monkeypatch.setattr(ds, "probe", probe)
+
+
+@pytest.mark.parametrize("change", [{"consent": False}, {"enabled": False}])
+async def test_r8m_withdrawing_while_the_offer_is_prepared_sends_no_offer(house, monkeypatch, change) -> None:
+    await _turn_on()
+    FakeSignal.on_send = _answering()
+    _withdraw_during_probe(monkeypatch, **change)
+    f = await ds.friend(friend_id="fthem")
+    out = await ds.run_initiator(f, dw.Purpose.PHOTOS, 10, lambda h, live: None)
+    assert out["ok"] is False
+    assert not _sent(dw.Type.OFFER) and not _sent(dw.Type.GO)
+    assert ds._LIVE == {}
+
+
+@pytest.mark.parametrize("change", [{"consent": False}, {"enabled": False}])
+async def test_r8m_withdrawing_while_the_answer_is_prepared_sends_no_answer(house, monkeypatch, change) -> None:
+    await _turn_on()
+    f = await ds.friend(friend_id="fthem")
+    _withdraw_during_probe(monkeypatch, **change)
+    await ds._respond(f, _offer())
+    assert not _sent(dw.Type.ANSWER)             # no frame with this house's addresses left
+    assert ds._LIVE == {}
+
+
+async def test_r8m_a_helper_stopped_on_purpose_ends_the_calls_from_away(house, monkeypatch) -> None:
+    from domovoi import calls_away_media
+
+    gone = []
+    monkeypatch.setattr(calls_away_media, "helper_gone", lambda: gone.append(1))
+
+    class Stoppable:
+        async def stop(self):
+            pass
+
+    ds._STATE["helper"] = Stoppable()
+    await ds.shutdown()
+    assert gone == [1]

@@ -498,6 +498,17 @@ RESTART_RESET_SEC = 600.0
 _RESTARTS: dict[str, Any] = {"n": 0, "task": None}
 
 
+def _calls_helper_gone() -> None:
+    """A helper stopped on purpose (a switch, the port) ends the calls from
+    away it carried, as one that died does (R8M-DIRECT-7)."""
+    try:
+        from domovoi import calls_away_media
+
+        calls_away_media.helper_gone()
+    except Exception:  # noqa: BLE001 — never stops the stop
+        log.exception("fast transfer: ending calls from away failed")
+
+
 def helper_died() -> None:
     """The running helper exited by itself: forget it, end what used it,
     and reconcile again after a backoff, so a dead helper is started again
@@ -656,6 +667,7 @@ async def reconcile() -> None:
     if h is not None and (not want or not h.running or h.port != house.port):
         for live in list(_LIVE.values()):
             live.cancel(dw.Reason.HELPER_DOWN if want else dw.Reason.OFF_HERE)
+        _calls_helper_gone()
         await h.stop()
         _STATE["helper"] = None
         _STATE["map_users"] = 0
@@ -715,6 +727,7 @@ async def shutdown() -> None:
     h = _STATE["helper"]
     _STATE["helper"] = None
     if h is not None:
+        _calls_helper_gone()
         await h.stop()
     # What the helper reported sending since the last 2 MiB write, written
     # now, while the database is still there (Testing r18/r20: a core
@@ -1373,6 +1386,7 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
         live.signal = _Signal(f)
         await live.signal.open()
         steps = (dw.STEPS_PUNCH if house.punch else 0) | dw.STEPS_DIAL
+        await _still_allowed(live)
         await live.signal.send(dw.answer(a.attempt_id, dw.Answer(
             True, None, 0, bytes.fromhex(prep["public_key"]), bytes.fromhex(prep["token"]), steps, tuple(mine),
             live.pq_half_responder)))
@@ -1428,6 +1442,8 @@ async def _respond(f: FriendInfo, frame: dw.Frame, *, over_dfh2: bool = False) -
             else:
                 a.move("step_failed")
                 a.steps.append((step, str(out.get("reason") or "no_packets")))
+    except _Stop:
+        pass  # consent or the friend switch changed while this was set up (R8M-DIRECT-4)
     except (HelperDown, KeyError, ValueError):
         a.fail(dw.Reason.HELPER_DOWN)
     except asyncio.TimeoutError:
@@ -1597,6 +1613,7 @@ async def _connect_out(f: FriendInfo, house: dr.Settings, a: dr.Attempt, live: _
     steps = (dw.STEPS_PUNCH if house.punch else 0) | dw.STEPS_DIAL
     live.pq_half_initiator = secrets.token_bytes(dw.PQ_HALF_SIZE)  # PQ-HYBRID 4
     live.pq_offer_dfh2 = bool(getattr(live.signal.sess, "hybrid", False))
+    await _still_allowed(live)
     await live.signal.send(dw.offer(a.attempt_id, dw.Offer(
         purpose, max(0, int(size)), bytes.fromhex(prep["public_key"]), bytes.fromhex(prep["token"]),
         steps, tuple(mine), live.pq_half_initiator)))
@@ -1749,6 +1766,21 @@ def _stop_if_cancelled(live: _Live) -> None:
         if not live.attempt.done:
             live.attempt.fail(live.cancelled)
         raise _Stop()
+
+
+async def _still_allowed(live: _Live) -> None:
+    """Checked right before a frame that carries this house's addresses (an
+    OFFER or an accepting ANSWER) leaves: consent or the friend's switch
+    taken back while the attempt was being set up (the probe, the router, a
+    Tor session can take a minute and a half) stops it here, and so does
+    the friend being gone or the house's own gate having changed
+    (R8M-DIRECT-4). Raises :class:`_Stop` with the attempt failed."""
+    _stop_if_cancelled(live)
+    f = await friend(friend_id=live.friend.id)
+    reason = dw.Reason.OFF_FOR_FRIEND if f is None else await _local_gate(f, await load_settings())
+    if reason is not None:
+        live.cancel(reason)
+    _stop_if_cancelled(live)
 
 
 async def run_initiator(f: FriendInfo, purpose: dw.Purpose, size: int, work) -> dict[str, Any]:

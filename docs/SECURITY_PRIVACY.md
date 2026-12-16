@@ -4670,8 +4670,11 @@ library pages). What protects each side:
   be fully checked", and "Old Office file: can't be checked" for `.doc
   .xls .ppt`. Flags inform; they don't block.
 * **Receiving:** a share bigger than this house's limits, or one that
-  would take the disk under its floor (5% or 10 GB), is refused before
-  anyone sees it, and the sender is told why. Otherwise a card waits for a
+  would take the disk under its floor (5% or 10 GB) once the shares
+  already accepted and not yet arrived are counted too, is refused before
+  anyone sees it, and the sender is told why. The floor also holds while
+  bytes arrive: the disk is looked at again as data comes in, and a share
+  that would go under it pauses (its progress is kept) until there is room. Otherwise a card waits for a
   person: each item with its flags, where it lands, the free space after,
   and "Domovoi checks the size and the type, not what's inside". An admin
   can let a friend's files in without asking up to N GB a share (off by
@@ -4796,6 +4799,10 @@ capped at the chunk's declared size. Daily limits (defaults: 20 GB a day
 from each friend, 50 GB a day into the house, 50 GB a day out; an admin
 changes them) and at most one attempt per friend, four per house and 30 an
 hour per friend bound what a friend can make this house do.
+A sending house never has more than one chunk read and unsent per link,
+whatever order a friend's requests arrive in; requests that pile up on a
+link are held back by the transport's own window, and a friend that keeps
+sending past a fixed backlog has its link ended.
 
 **The helper's box.** `domovoi-fh-direct` is the only Domovoi container
 with **host networking** (UPnP discovery is LAN multicast, and a Docker

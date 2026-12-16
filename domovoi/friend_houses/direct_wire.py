@@ -254,7 +254,8 @@ def usable(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     ranges are fine (two houses on one network connect over the LAN)."""
     if ip.is_loopback or ip.is_multicast or ip.is_unspecified or ip.is_link_local or ip.is_reserved:
         return False
-    if isinstance(ip, ipaddress.IPv4Address) and ip == ipaddress.IPv4Address("255.255.255.255"):
+    if isinstance(ip, ipaddress.IPv4Address) and (ip == ipaddress.IPv4Address("255.255.255.255")
+                                                  or ip.packed[0] == 0):    # all of 0.0.0.0/8, as the helper (R8M-DIRECT-5)
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         return False

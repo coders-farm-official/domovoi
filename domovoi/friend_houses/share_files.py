@@ -706,7 +706,11 @@ async def on_offer(s: Any, friend: Any, env: Any, o: sw.Offer) -> bool:
     if dr.share_reason(size=o.total, items=len(o.items), largest=largest, house=house) is not None:
         await shares._record_refusal(s, friend, o, "too_big", dw.Reason.TOO_BIG)
         return False
+    from domovoi.friend_houses import share_transfer
+
     left, floor = await asyncio.to_thread(_free_after, o.total)
+    # Shares accepted earlier that haven't arrived yet need the room too (R8M-DIRECT-3).
+    left -= await share_transfer.committed_bytes(s)
     if left < floor:
         await shares._record_refusal(s, friend, o, "disk_full", dw.Reason.DISK_FULL)
         return False

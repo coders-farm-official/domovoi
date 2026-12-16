@@ -160,6 +160,24 @@ function parse (line, opts = {}) {
   return out
 }
 
+// The id of an order that was refused, when it can still be read, so the core
+// is answered instead of waiting out its timeout (R8M-DIRECT-5).
+function idOf (line) {
+  if (typeof line !== 'string') return null
+  let id = null
+  if (line.length <= LINE_MAX) {
+    try {
+      const o = JSON.parse(line)
+      id = o && typeof o === 'object' ? o.id : null
+    } catch {}
+  } else {
+    // Too long to read whole (it was cut): core writes the id first.
+    const m = /^\{\s*"id"\s*:\s*(\d{1,10})\s*,/.exec(line.slice(0, 64))
+    id = m ? Number(m[1]) : null
+  }
+  return Number.isSafeInteger(id) && id >= 0 && id <= 2 ** 31 ? id : null
+}
+
 const IPV4 = /\b(?:\d{1,3}\.){3}\d{1,3}\b/g
 const IPV6 = /\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b/gi
 const LONGHEX = /\b[0-9a-f]{32,}\b/gi
@@ -176,4 +194,4 @@ function redact (text) {
     .replace(IPV4, '[address]').replace(IPV6, '[address]')
 }
 
-module.exports = { parse, candidates, stunList, redact, BadOrder, LINE_MAX, STAGED, PCM_BYTES }
+module.exports = { parse, idOf, candidates, stunList, redact, BadOrder, LINE_MAX, STAGED, PCM_BYTES }
