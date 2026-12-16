@@ -213,6 +213,9 @@ struct DocumentsWebEditorView: View {
             host?.egress?.proofGone()
             host?.reproveEgress()
         }
+        // The gate follows the identity gate and the scene by itself
+        // (``EditorEgressGate/listen(to:)``); it stops with the editor.
+        .onDisappear { host?.egress?.stopListening() }
         // Download → Word / Markdown, which the page hands back as bytes
         // (``DocumentsWebEditorModel/hand(name:mime:base64:)``). **One
         // `.sheet` on this view and no other**: several on one view do not
@@ -1075,10 +1078,10 @@ final class EditorRequestBlocker {
     /// which case the page must not be loaded.
     func install(on controller: WKUserContentController) async -> Bool {
         self.controller = controller
-        let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
+        let rules = EditorRequestRules.blockEverything
         let compiled: WKContentRuleList? = await withCheckedContinuation { continuation in
             WKContentRuleListStore.default().compileContentRuleList(
-                forIdentifier: "domovoi-editor-egress", encodedContentRuleList: rules
+                forIdentifier: EditorRequestRules.identifier, encodedContentRuleList: rules
             ) { list, _ in continuation.resume(returning: list) }
         }
         guard let compiled else { return false }

@@ -80,7 +80,10 @@ public enum VideoStream {
             throw DomovoiError.notPermitted("that is not a server address")
         }
         // The proof, before the synchronous question. See the type's note.
-        await client.prepareIdentity(forAddress: base, wsUpgrade: false)
+        // A **new** proof, not the cached one: the address's ten minutes are
+        // counted from this proof (``ProofLease``), so it must not be one
+        // that has already used most of its own.
+        _ = await client.renewIdentity(forAddress: base)
         guard let token = try client.tokenForDownload(bare) else {
             throw DomovoiError.notPermitted(VideoStrings.pairToPlay)
         }
