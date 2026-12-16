@@ -18,7 +18,7 @@ export DC_HOST_OUT=$out
 # one test program defines it: slow, scripted name lookups; never in a phone
 # build), without dc-peer.
 user_flags=${DC_HOST_CFLAGS:-}
-DC_HOST_CFLAGS="$user_flags -Dgetaddrinfo=dc_test_getaddrinfo" DC_HOST_NO_PEER=1 bash "$here/build-host.sh"
+DC_HOST_CFLAGS="$user_flags -Dgetaddrinfo=dc_test_getaddrinfo -DIDLE_MS=300 -DDC_UNIT_TEST" DC_HOST_NO_PEER=1 bash "$here/build-host.sh"
 libs="-lm -lpthread"
 [ "$(uname -s)" = Linux ] && libs="$libs -ldl -lrt"
 # shellcheck disable=SC2086

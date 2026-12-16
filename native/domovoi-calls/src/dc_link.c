@@ -26,7 +26,9 @@
 #define CHOOSE_AFTER_MS 250
 #define STREAM_DEADLINE_MS 10000
 #define KEEPALIVE_MS 15000 /* secret-stream's keepAlive: an empty ordered message */
-#define IDLE_MS 120000     /* secret-stream's setTimeout: nothing on the ordered stream */
+#ifndef IDLE_MS /* only tests/unit.sh sets it (short); the phone builds never do */
+#define IDLE_MS 120000 /* secret-stream's setTimeout: nothing on the ordered stream */
+#endif
 #define MAX_HANDSHAKE_FRAME 4096
 #define MAX_FRAME (1 << 20)
 #define MAX_REFLEXIVE 64
@@ -162,6 +164,9 @@ struct dc_link {
   bool send_ready;
   uint32_t call_seq;
   bool call_timers_on;
+#ifdef DC_UNIT_TEST
+  int test_idle_op; /* under mu: 1 connected + arm, 2 touch (tests/unit_test.c) */
+#endif
 };
 
 static void loop_wake(dc_link *l) {
@@ -795,6 +800,13 @@ static void on_idle(uv_timer_t *t) {
   fail(t->data, DC_REASON_LOST);
 }
 
+/* (Re)start the idle timer. t_idle has no repeat, so uv_timer_again would do
+ * nothing (libuv restarts only a repeating timer): starting a running timer
+ * is what restarts it. */
+static void idle_restart(dc_link *l) {
+  uv_timer_start(&l->t_idle, on_idle, IDLE_MS, 0);
+}
+
 /* pq.js mix + secret-stream's _setupSecretStream / _setupSecretSend. */
 static void secure(dc_link *l) {
   uint8_t ns_i[32], ns_r[32], ns_s[32];
@@ -842,7 +854,7 @@ static void secure(dc_link *l) {
   dc_stream_auth(l->token_key, true, l->hash, l->hash_len, auth);
   ss_write(l, auth, 32);
   uv_timer_start(&l->t_keepalive, on_keepalive, KEEPALIVE_MS, KEEPALIVE_MS);
-  uv_timer_start(&l->t_idle, on_idle, IDLE_MS, 0);
+  idle_restart(l);
   l->phase = PH_SS_SETUP;
 }
 
@@ -952,7 +964,7 @@ static void on_stream_read(udx_stream_t *s, ssize_t n, const uv_buf_t *buf) {
     return;
   }
   if (n == 0 || l->shutting) return;
-  if (l->phase >= PH_SS_SETUP) uv_timer_again(&l->t_idle);
+  if (l->phase >= PH_SS_SETUP) idle_restart(l);
   if (l->rx_len + (size_t) n > l->rx_cap) {
     size_t cap = l->rx_cap ? l->rx_cap : 4096;
     while (cap < l->rx_len + (size_t) n) cap *= 2;
@@ -1262,12 +1274,20 @@ static void on_async(uv_async_t *a) {
   l->out_head = l->out_tail = NULL;
   l->out_count = 0;
   bool timers = l->call_timers_wanted;
+#ifdef DC_UNIT_TEST
+  int test_op = l->test_idle_op;
+  l->test_idle_op = 0;
+#endif
   if (connect) {
     sodium_memzero(&l->pending, sizeof(l->pending));
     sodium_memzero(l->pending_psk, sizeof(l->pending_psk));
   }
   uv_mutex_unlock(&l->mu);
 
+#ifdef DC_UNIT_TEST
+  if (test_op == 1) set_state(l, DC_LINK_CONNECTED, 0);
+  if (test_op && !close_now) idle_restart(l);
+#endif
   if (connect && !close_now) begin_connect(l, &p, cands, count);
   sodium_memzero(&p, sizeof(p));
   sodium_memzero(psk, sizeof(psk));
@@ -1293,6 +1313,17 @@ static void on_async(uv_async_t *a) {
   }
   if (close_now) shutdown_loop(l);
 }
+
+#ifdef DC_UNIT_TEST
+/* Test only: the idle timer as the secure step arms it (op 1, the link
+ * connected) and as each ordered frame refreshes it (op 2), on the loop. */
+void dc_test_idle_op(dc_link *l, int op) {
+  uv_mutex_lock(&l->mu);
+  l->test_idle_op = op;
+  loop_wake(l);
+  uv_mutex_unlock(&l->mu);
+}
+#endif
 
 static void run(void *arg) {
   dc_link *l = arg;
