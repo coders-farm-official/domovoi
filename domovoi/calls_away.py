@@ -576,6 +576,10 @@ def connection_closed(conn: int) -> None:
     from domovoi import calls_away_media
 
     calls_away_media.cancel_connecting(conn, "link_lost")
+    # A live call goes on over its direct link, but the phone's standing is
+    # read again now: a connection cut because the phone was revoked ends
+    # its call too (R8M-ROOMS-1).
+    calls_away_media.recheck_now(conn)
     for cid, c in list(away.calls.items()):
         # A call whose audio is up goes on over the direct link (it ends
         # with link_lost if that goes too); one still connecting goes.

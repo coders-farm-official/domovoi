@@ -258,6 +258,8 @@ class Media:
     #: Set while the call is still connecting when it must not go on: the
     #: phone hung up, its away connection closed, a switch went off.
     cancelled: str | None = None
+    #: Re-read the phone's standing at the next look (recheck_now).
+    recheck: bool = False
 
 
 class _Stopped(Exception):
@@ -373,6 +375,42 @@ async def _reply(conn: int, req: int, kind: str, body: dict[str, Any], *, end: b
     from domovoi.away import bridge
 
     await bridge._send(conn, req, kind, body, end=end)
+
+
+#: A live call re-reads the phone's standing this often, the same bound as
+#: a call at home (admin_auth.LIVE_MIC_RECHECK_SEC), and at once when the
+#: phone's away connection closes; after STANDING_MAX_FAILURES reads the
+#: database couldn't answer, the call ends (R8M-ROOMS-1).
+STANDING_EVERY_SEC = 30.0
+STANDING_MAX_FAILURES = 3
+
+
+async def _standing(device_id: str) -> str | None:
+    """None while the phone may still call from away; else why not: it is
+    no longer a household member's own (claimed, not a shared screen), its
+    away enrolment no longer counts (a new household token, a changed
+    device key, its keys dropped), or away chat is off for the house."""
+    from domovoi.away import store as away_store
+    from domovoi.calls_away import _member
+    from domovoi.db.session import session_scope
+
+    if await _member(device_id) is None:
+        return "revoked"
+    async with session_scope() as s:
+        if not await away_store.is_enrolled(s, device_id):
+            return "revoked"
+        if await away_store.house_state(s) != "on":
+            return "away_off"
+    return None
+
+
+def recheck_now(conn: int) -> None:
+    """The away connection ``conn`` closed: its live calls re-read the
+    phone's standing at their next look, not at the next interval (a phone
+    revoked has its connection cut within seconds)."""
+    for m in list(_LIVE.values()):
+        if m.conn == conn:
+            m.recheck = True
 
 
 def _switches_off() -> str | None:
@@ -536,8 +574,13 @@ async def _run_leg(app: Any, m: Media, h: Any, aid: str, *, started: Any, rung: 
         elif t == "error":
             m.link.reason = m.link.reason or _end_reason(msg.get("code"))
 
-    # The last look before the room can be reached.
+    # The last look before the room can be reached: the switches, and the
+    # phone's standing (it may have been revoked while the call connected).
     _check(m)
+    why = await _standing(m.device_id)
+    if why is not None:
+        m.cancelled = why
+        raise _Stopped(why)
     m.link = HelperLink(app, h, aid, on_text)
     leg_id = calls.phone_leg_id(m.device_id)
     if rung is not None:
@@ -550,11 +593,30 @@ async def _run_leg(app: Any, m: Media, h: Any, aid: str, *, started: Any, rung: 
     m.leg = leg
     task = asyncio.ensure_future(leg.run())
     m.task = task
+    loop = asyncio.get_running_loop()
+    next_look, failures = loop.time() + STANDING_EVERY_SEC, 0
     try:
         while not task.done():
             off = _switches_off()
             if off is not None:
                 m.link.gone(off)
+            elif m.recheck or loop.time() >= next_look:
+                # Nothing else reads a live away call's standing: a phone
+                # revoked (a new household token, its keys dropped, no
+                # longer a member) ends its call within the same bound as
+                # a call at home (R8M-ROOMS-1).
+                m.recheck, next_look = False, loop.time() + STANDING_EVERY_SEC
+                try:
+                    why = await _standing(m.device_id)
+                    failures = 0
+                except Exception as e:  # noqa: BLE001 — a database blip: judged below
+                    failures += 1
+                    log.warning("calls from away: the phone's standing couldn't be read (%d/%d): %s",
+                                failures, STANDING_MAX_FAILURES, type(e).__name__)
+                    why = "unchecked" if failures >= STANDING_MAX_FAILURES else None
+                if why is not None:
+                    log.info("calls from away: a live call ended (%s)", why)
+                    m.link.gone(why)
             await asyncio.wait({task}, timeout=WATCH_SEC)
     finally:
         if not task.done():
