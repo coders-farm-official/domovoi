@@ -1240,6 +1240,10 @@ async def _accept_in(sid: bytes, actor: Actor, *, album_name: str | None, privat
         if free - committed - int(total) < floor:
             await _end(s, sid, "declined", reason="disk_full", by="this house")
             await _queue_state(s, sid, bytes(house_key), "declined", int(dw.Reason.DISK_FULL))
+            # Kept before the refusal is raised: raising inside the block
+            # rolled the decline back, so the share stayed "offered" and the
+            # friend was never told (found folding R8M-DIRECT-3).
+            await s.commit()
             _flush_soon(bytes(house_key))
             raise ShareError(f"This house doesn't have room for these {'files' if files else 'photos'}.",
                              409, "disk_full")

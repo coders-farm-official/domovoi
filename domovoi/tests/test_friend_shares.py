@@ -2020,6 +2020,11 @@ async def test_r8m_accepted_shares_still_to_arrive_count_against_the_floor(fh, m
     with pytest.raises(shares.ShareError) as e:
         await shares.accept(fh.admin, o2.share_id.hex())
     assert e.value.reason == "disk_full"
+    # The decline is kept (and queued for the friend), not rolled back with the refusal.
+    async with session_scope() as s:
+        state = (await s.execute(text("SELECT state, reason FROM friend_shares WHERE id = :i"),
+                                 {"i": o2.share_id})).one()
+    assert tuple(state) == ("declined", "disk_full")
 
 
 async def test_r8m_bytes_arriving_stop_at_the_floor_and_the_share_pauses(fh, monkeypatch) -> None:
