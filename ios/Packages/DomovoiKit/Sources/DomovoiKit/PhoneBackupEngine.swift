@@ -457,11 +457,12 @@ public actor PhoneBackupEngine {
            ledger.isConfirmed(source.key, path: e.path, sha256: e.sha256, nowMs: hooks.nowMs()) {
             original = false
         }
-        let copy = PhoneBackupLedger.needsWork(entry?.copy)
+        let now = hooks.nowMs()
+        let copy = ledger.needsWork(source.key, entry?.copy, nowMs: now)
         var edit = EditTodo.none
         if source.fromPhotoLibrary, !item.isVideo, let edited = item.edited {
             if edited {
-                if entry?.edit == nil || item.changed || PhoneBackupLedger.needsWork(entry?.edit) { edit = .look }
+                if entry?.edit == nil || item.changed || ledger.needsWork(source.key, entry?.edit, nowMs: now) { edit = .look }
             } else if entry?.edit?.sent == true {
                 edit = .remove
             } else if entry?.edit != nil {
@@ -539,7 +540,14 @@ public actor PhoneBackupEngine {
                         jobs.append(Job(work: p.work, prepared: p, upload: false))
                     case "upload":
                         ledger.unconfirm(source.key, path: p.file.path)
-                        jobs.append(Job(work: p.work, prepared: p, upload: true))
+                        // R8M-PHONES-5: the house wants the original again, so
+                        // its copy and edit are asked about and sent too.
+                        ledger.reopenDerived(source.key, p.work.item.id)
+                        let item = p.work.item
+                        let editable = source.fromPhotoLibrary && !item.isVideo && item.edited == true
+                        let w = Work(item: item, original: p.work.original, copy: true,
+                                     edit: editable ? .look : p.work.edit)
+                        jobs.append(Job(work: w, prepared: Prepared(work: w, file: p.file, export: p.export), upload: true))
                     default:
                         let code = line?.code ?? "refused"
                         if code == "limit_reached" {
@@ -657,7 +665,7 @@ public actor PhoneBackupEngine {
             summary.uploaded += 1
         }
         if ledger.entry(source.key, item.id)?.sent == true {
-            if PhoneBackupLedger.needsWork(ledger.entry(source.key, item.id)?.copy) {
+            if ledger.needsWork(source.key, ledger.entry(source.key, item.id)?.copy, nowMs: hooks.nowMs()) {
                 if export == nil {
                     export = try? await source.export(item)
                 }
@@ -802,7 +810,8 @@ public actor PhoneBackupEngine {
             if entry.edit?.sent == true { try await removeEdit(source, folderID: folderID, item) }
             return
         }
-        if let old = entry.edit, old.fingerprint == fingerprint, old.sent || !PhoneBackupLedger.needsWork(old) {
+        if let old = entry.edit, old.fingerprint == fingerprint,
+           !ledger.needsWork(source.key, old, nowMs: hooks.nowMs()) {
             // The same edit (a favourite, an album change): nothing to send.
             return
         }
