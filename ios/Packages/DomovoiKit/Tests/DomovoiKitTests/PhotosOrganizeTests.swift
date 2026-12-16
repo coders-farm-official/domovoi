@@ -252,11 +252,7 @@ final class PhotosOrganizeTests: XCTestCase {
 
     private func settle(_ what: String, file: StaticString = #filePath, line: UInt = #line,
                         _ done: @MainActor () -> Bool) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private static let hits = #"{"items":[{"id":7,"library_id":"core:pictures","path":"a.jpg","kind":"image","taken_at":"2024-07-04T12:00:00Z"}],"has_more":false,"next_cursor":null}"#
