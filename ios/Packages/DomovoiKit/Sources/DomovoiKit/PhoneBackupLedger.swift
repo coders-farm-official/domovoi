@@ -221,7 +221,21 @@ public struct PhoneBackupLedger: Codable, Equatable, Sendable {
     /// Hold the confirmations to one house: a different identity than the
     /// one that gave them (or none recorded) starts with none.
     public mutating func bind(houseTag tag: String?) {
-        if houseTag != tag { confirmed = [:] }
+        if houseTag != tag {
+            confirmed = [:]
+            // R8M-PHONES-3: what an earlier house took is no word from this
+            // one: "sent" marks (originals, copies, edits) go back to pending.
+            for (source, files) in folders {
+                var changed = files
+                for (id, var e) in files {
+                    if e.state == "sent" { e.state = "pending" }
+                    if e.copy?.state == "sent" { e.copy?.state = "pending" }
+                    if e.edit?.state == "sent" { e.edit?.state = "pending" }
+                    changed[id] = e
+                }
+                folders[source] = changed
+            }
+        }
         houseTag = tag
     }
 

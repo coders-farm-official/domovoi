@@ -448,7 +448,15 @@ public actor PhoneBackupEngine {
             ledger.folders[source.key]?[item.id] = nil
             entry = nil
         }
-        let original = !(entry?.sent ?? false)
+        // R8M-PHONES-3: a "sent" mark alone never skips a file. It is left
+        // out of the plan only while the house's own word about these bytes
+        // at this path is under a week old, from the identity proved now
+        // (the ledger drops confirmations of any other identity).
+        var original = true
+        if let e = entry, e.sent,
+           ledger.isConfirmed(source.key, path: e.path, sha256: e.sha256, nowMs: hooks.nowMs()) {
+            original = false
+        }
         let copy = PhoneBackupLedger.needsWork(entry?.copy)
         var edit = EditTodo.none
         if source.fromPhotoLibrary, !item.isVideo, let edited = item.edited {
