@@ -864,8 +864,7 @@ async def test_a_friend_back_drops_a_try_begun_before_and_dials_again_at_once(mo
     onion = fid.onion_address(bytes([0xBE]) * 32)
     fm._ONION[house] = onion
     before = fc.isolation_for(onion)
-    clock = [100.0]
-    monkeypatch.setattr(fm.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(fm, "REDIAL_OLDER_THAN_SEC", 3600.0)
     rounds: list[str] = []
     started = asyncio.Event()
 
@@ -883,13 +882,49 @@ async def test_a_friend_back_drops_a_try_begun_before_and_dials_again_at_once(mo
     fm.friend_back(house)                       # too young: left alone
     await asyncio.sleep(0)
     assert rounds == ["try"] and not flushing.done()
-    clock[0] += fm.REDIAL_OLDER_THAN_SEC + 1
+    monkeypatch.setattr(fm, "REDIAL_OLDER_THAN_SEC", 0.0)  # now old enough
     fm.friend_back(house)
     assert await asyncio.wait_for(flushing, 5) == 1
     assert rounds == ["try", "try"]               # dialled again, no failure counted
     assert fc.isolation_for(onion) != before      # on a new circuit
     assert house not in fm._ROUND and house not in fm._REDIAL
     fm.friend_back(house)                       # nothing running: nothing to do
+
+
+async def test_a_flush_cancelled_while_a_redialled_round_closes_still_stops(monkeypatch) -> None:
+    """R8F-REDIAL-1: a caller's deadline (or a shutdown) cancelling the flush
+    while a round cancelled for a redial still closes its session is not
+    read as the redial."""
+    house = b"\x0d" * 32
+    monkeypatch.setattr(fm, "REDIAL_OLDER_THAN_SEC", 0.0)
+    started, closing = asyncio.Event(), asyncio.Event()
+    rounds: list[str] = []
+
+    async def once(house_key):
+        rounds.append("try")
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            closing.set()
+            await asyncio.sleep(0.2)  # the session's close (BYE, wait_closed)
+        return 0
+
+    monkeypatch.setattr(fm, "_flush_once", once)
+    flushing = asyncio.ensure_future(fm.flush(house))
+    await started.wait()
+    fm.friend_back(house)
+    await closing.wait()
+    flushing.cancel()                     # the caller's deadline, mid-close
+    done, _ = await asyncio.wait({flushing}, timeout=5)
+    if not done:                          # a second round started: fail, don't hang
+        flushing.cancel()
+        await asyncio.gather(flushing, return_exceptions=True)
+        pytest.fail("the flush went round again after it was cancelled")
+    with pytest.raises(asyncio.CancelledError):
+        await flushing
+    assert rounds == ["try"]              # no second round
+    assert not fm._FLUSHING[house].locked() and house not in fm._ROUND and house not in fm._REDIAL
 
 
 async def test_a_cancelled_flush_still_stops(monkeypatch) -> None:
