@@ -44,6 +44,7 @@ import logging
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -740,6 +741,11 @@ async def on_offer(s: Any, friend: Any, env: Any, o: sw.Offer) -> bool:
 # ─── a file lands (in) ────────────────────────────────────────────────────
 
 
+#: A file being moved into place is written under this hidden name (the
+#: prefix Files hides and the catalogue's walk skips) and renamed whole.
+HIDDEN_PREFIX = ".domovoi-upload-"
+
+
 def clean_name(raw: str) -> str:
     """A received file's name, cleaned like a folder name from a friend
     (no paths, no device names, no control or bidi characters, no leading
@@ -769,16 +775,44 @@ def reserve(folder: Path, name: str) -> Path:
 def _move_in(part: Path, dest: Path) -> None:
     """The finished file into its place, never executable. Sync. The helper
     wrote the part as its own user, so it is copied (the copy is the
-    core's) unless the core owns it; it is moved only then."""
+    core's) unless the core owns it; it is moved only then. It is written
+    under a hidden name beside ``dest`` and renamed into place whole, so
+    ``dest`` never holds half a file (R8M-FRIEND-1) and the walkers, which
+    skip hidden names, never see the bytes before the rename."""
+    tmp = dest.with_name(f"{HIDDEN_PREFIX}{secrets.token_hex(8)}.part")
     ours = not hasattr(os, "getuid") or part.stat().st_uid == os.getuid()
     try:
-        if not ours:
-            raise PermissionError("the helper's file")
-        os.replace(part, dest)
-    except OSError:
-        shutil.copyfile(part, dest)
-        part.unlink(missing_ok=True)
-    os.chmod(dest, 0o644)
+        try:
+            if not ours:
+                raise PermissionError("the helper's file")
+            os.replace(part, tmp)
+        except OSError:
+            shutil.copyfile(part, tmp)
+            part.unlink(missing_ok=True)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+async def _undo_landing(dest: Path | None, rel: str, marked: bool) -> None:
+    """A landing that failed: the file goes, then its mark (a mark with no
+    file is harmless; a file with no mark is not, so the mark stays if the
+    file can't be removed)."""
+    if dest is not None:
+        try:
+            dest.unlink(missing_ok=True)
+        except OSError:
+            log.error("Friend Houses: a refused received file couldn't be removed")
+            return
+    if marked and rel:
+        from web.backend.api.files_security import DOCUMENTS_LIBRARY_ID
+
+        try:
+            async with _db() as s:
+                await rf.drop(s, DOCUMENTS_LIBRARY_ID, rel)
+        except Exception:  # noqa: BLE001 — a stray mark with no file is harmless
+            log.info("Friend Houses: a stray received mark couldn't be dropped")
 
 
 async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
@@ -792,6 +826,8 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
     shares = _shares()
     part = shares._inbox() / f"{sid.hex()}-{idx}.part"
     dest: Path | None = None
+    rel = ""
+    marked = False
     keep = False
     try:
         size, digest = ctx["index"][idx]
@@ -813,19 +849,22 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
         folder.mkdir(parents=True, exist_ok=True)
         dest = reserve(folder, name)
         rel = dest.relative_to(root).as_posix()
-        # The mark first, then the move, in one transaction: if marking fails
-        # nothing moves, and if anything fails after the move (the commit
-        # included) the file goes again (the except below). A friend's bytes
-        # are never left in Files without their mark.
+        # The mark first, committed on its own (R8M-FRIEND-1): the house's
+        # other readers ask about it in their own sessions, so it has to be
+        # visible before any of the friend's bytes are at a path in Files.
+        # Then the move (hidden name, renamed into place), then the item.
+        # If anything fails after the mark, the file and the mark both go
+        # (the except below).
         async with _db() as s:
             await rf.record(s, DOCUMENTS_LIBRARY_ID, rel, friend_id=ctx["friend_id"], house_key=ctx["house_key"],
                             friend_name=ctx["friend_name"], share_id=sid, flag=flag, rebuilt=False)
+        marked = True
+        await asyncio.to_thread(_move_in, part, dest)
+        async with _db() as s:
             await s.execute(text(
                 "UPDATE friend_share_items SET state = 'done', library_id = :l, rel_path = :r, sha256 = :h, "
                 "flag = :fl WHERE share_id = :s AND idx = :x"),
                 {"l": DOCUMENTS_LIBRARY_ID, "r": rel, "h": sha, "fl": flag, "s": sid, "x": idx})
-            await asyncio.to_thread(_move_in, part, dest)
-            await s.flush()
         dest = None  # committed: it stays
         try:
             from web.backend.api import listing_cache
@@ -836,19 +875,11 @@ async def land(sid: bytes, idx: int, ctx: dict[str, Any]) -> bool:
         return True
     except Exception as e:  # noqa: BLE001 — that file is refused; the share goes on
         if share_transfer.is_transient(e):
-            if dest is not None:
-                try:
-                    dest.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            await _undo_landing(dest, rel, marked)
             keep = True  # tried again later (the database's connection limit, ...)
             raise share_transfer.Transient(type(e).__name__) from e
         log.info("Friend Houses: a received file was refused (%s)", type(e).__name__)
-        if dest is not None:
-            try:
-                dest.unlink(missing_ok=True)   # reserved or moved in, never marked: it goes
-            except OSError:
-                log.error("Friend Houses: a refused received file couldn't be removed")
+        await _undo_landing(dest, rel, marked)   # reserved or moved in, not finished: it goes
         async with _db() as s:
             await s.execute(text("UPDATE friend_share_items SET state = 'refused' WHERE share_id = :i AND idx = :x "
                                  "AND state = 'pending'"), {"i": sid, "x": idx})

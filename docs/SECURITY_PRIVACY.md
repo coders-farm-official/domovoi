@@ -4727,8 +4727,12 @@ library pages). What protects each side:
 * **The received mark** (`friend_received_files`) follows the file through
   Files' moves; a zip, an import or an extract made from a marked file is
   marked too; a Files write whose mark can't be written is undone (a move
-  put back, a zip, import or extract removed), and an arriving file is
-  marked before it is moved into place. Paths are compared in NFC and lower
+  put back, a zip, import or extract removed), and an arriving file's
+  mark is committed on its own before any of its bytes are at a path in a
+  library (the file is written under a hidden name beside its place and
+  renamed in whole; if anything fails the file and the mark both go), so
+  no other part of the house can see the bytes before it can see the mark
+  (R8M-FRIEND-1). Paths are compared in NFC and lower
   case, so a volume that ignores case or folds Unicode (a Mac's APFS, FAT,
   exFAT and NTFS drives) can't reach a marked file by another spelling. While a file is marked and its bytes are the friend's, the
   house's own readers stay away **wherever it is**: no thumbnail or video
