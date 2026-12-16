@@ -102,6 +102,7 @@ async def test_the_watch_reports_when_tor_gives_no_answer(monkeypatch):
     monkeypatch.setattr(bl, "dial_failed", lambda k, began, why: seen.append((k, why)))
     bl.note_back(KEY)
     watch = bl.DialWatch(KEY, time.monotonic())
+    watch.arm()
     await asyncio.sleep(0.15)
     watch.close()
     assert seen == [(KEY, bl.NO_ANSWER)]
@@ -115,9 +116,12 @@ async def test_an_answer_in_time_or_no_im_back_reports_nothing(monkeypatch):
     monkeypatch.setattr(bl, "dial_failed", lambda k, began, why: seen.append((k, why)))
     bl.note_back(KEY)
     answered = bl.DialWatch(KEY, time.monotonic())
+    answered.arm()
     answered.answered()                                     # Tor answered in time
     nobody = bl.DialWatch(OTHER, time.monotonic())          # OTHER never said "I'm back"
     before = bl.DialWatch(KEY, bl._BACK[KEY] - 1)           # a dial begun before it
+    nobody.arm()
+    before.arm()
     await asyncio.sleep(0.15)
     for w in (answered, nobody, before):
         w.close()
@@ -131,6 +135,9 @@ async def test_open_session_watches_the_socks_step_and_always_closes_the_watch(m
     class Watch:
         def __init__(self, key, began):
             events.append("watch")
+
+        def arm(self):
+            events.append("arm")
 
         def answered(self):
             events.append("answered")

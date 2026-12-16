@@ -35,6 +35,8 @@ async def test_an_answer_at_44_s_or_a_dial_ending_at_30_s_reports_nothing(report
     bl.note_back(KEY)
     late_answer = bl.DialWatch(KEY, time.monotonic())
     ended = bl.DialWatch(KEY, time.monotonic())
+    late_answer.arm()
+    ended.arm()
     await asyncio.sleep(0.2)
     ended.close()
     await asyncio.sleep(0.2)
@@ -151,3 +153,62 @@ async def test_the_early_report_is_not_a_stuck_tor_count(house, monkeypatch):  #
     _warm(monkeypatch)
     await _no_answer()
     assert fc._TOR == {"since": None, "failures": 0}
+
+
+async def test_the_clock_starts_at_the_socks_request_not_the_dial(reports, monkeypatch):
+    """Security's read of 87aafd5a8: dial() reads the database before any
+    SOCKS request. A slow read is not Tor failing to answer; only time
+    after the request is sent counts."""
+    monkeypatch.setattr(bl, "BACK_SOCKS_WAIT_SEC", 0.3)
+    bl.note_back(KEY)
+
+    class Writer:
+        def close(self):
+            pass
+
+    async def connected(path):
+        return object(), Writer()
+
+    async def socks_ok(reader, writer, onion, port=80, *, isolation=None):
+        return None
+
+    async def slow_db_then_connect(connect, **kw):
+        await asyncio.sleep(0.5)        # longer than the wait, before any request
+        await connect()                 # Tor answers at once
+        raise fc.Unreachable("the friend house refused it")
+
+    monkeypatch.setattr(fc.asyncio, "open_unix_connection", connected, raising=False)
+    monkeypatch.setattr(fc, "socks_connect", socks_ok)
+    monkeypatch.setattr(fc, "dial", slow_db_then_connect)
+    with pytest.raises(fc.Unreachable):
+        await fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None,
+                              friend=SimpleNamespace(house_key=KEY))
+    await asyncio.sleep(0.4)
+    assert [why for _k, why in reports if why == bl.NO_ANSWER] == []
+
+
+async def test_a_hanging_socks_request_is_reported_once_armed(reports, monkeypatch):
+    monkeypatch.setattr(bl, "BACK_SOCKS_WAIT_SEC", 0.1)
+    bl.note_back(KEY)
+
+    class Writer:
+        def close(self):
+            pass
+
+    async def connected(path):
+        return object(), Writer()
+
+    async def socks_hangs(reader, writer, onion, port=80, *, isolation=None):
+        await asyncio.sleep(0.4)
+        raise fc.Unreachable("timed out")
+
+    async def dial_now(connect, **kw):
+        await connect()
+
+    monkeypatch.setattr(fc.asyncio, "open_unix_connection", connected, raising=False)
+    monkeypatch.setattr(fc, "socks_connect", socks_hangs)
+    monkeypatch.setattr(fc, "dial", dial_now)
+    with pytest.raises(fc.Unreachable):
+        await fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None,
+                              friend=SimpleNamespace(house_key=KEY))
+    assert [why for _k, why in reports].count(bl.NO_ANSWER) == 1

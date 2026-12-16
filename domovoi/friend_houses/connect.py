@@ -275,6 +275,7 @@ async def open_session(
             reader, writer = await asyncio.open_unix_connection(str(socks_path))
         except OSError as exc:
             raise Unreachable("the Tor daemon isn't running") from exc
+        watch.arm()   # the clock starts with the request itself
         try:
             await socks_connect(reader, writer, onion, isolation=isolation_for(onion))
         except BaseException:

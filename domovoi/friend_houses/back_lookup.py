@@ -232,30 +232,45 @@ def _cap_line(which: str, now: float, msg: str, *args: object) -> None:
 
 
 class DialWatch:
-    """Watches one dial's SOCKS answer (connect.open_session): if Tor hasn't
-    answered within :data:`BACK_SOCKS_WAIT_SEC`, it is reported as
-    :data:`NO_ANSWER`. Nothing is watched for a friend that hasn't said
-    "I'm back" lately; ``answered`` and ``close`` are safe to call always."""
+    """Watches one dial's first SOCKS request (connect.open_session): if Tor
+    hasn't answered within :data:`BACK_SOCKS_WAIT_SEC` of the request being
+    sent, it is reported as :data:`NO_ANSWER`. The clock starts at
+    :meth:`arm`, just before the request, not when the dial began (its
+    database reads come first: Security, read of 87aafd5a8). Nothing is
+    watched for a friend that hasn't said "I'm back" lately, and a dial's
+    second SOCKS request (the DFH1 fallback) is never armed. ``answered``
+    and ``close`` are safe to call always."""
 
     def __init__(self, house_key: object, began: float) -> None:
         self._handle: asyncio.TimerHandle | None = None
+        self._done = False
+        self._key: bytes | None = None
+        self._began = began
         key = _key(house_key)
         if key is None:
             return
         back = _BACK.get(key)
         if back is None or began < back or time.monotonic() - back > BACK_WINDOW_SEC:
             return
+        self._key = key
+
+    def arm(self) -> None:
+        """The SOCKS request is about to go: start the clock (once)."""
+        if self._done or self._handle is not None or self._key is None:
+            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._handle = loop.call_later(BACK_SOCKS_WAIT_SEC, dial_failed, key, began, NO_ANSWER)
+        self._handle = loop.call_later(BACK_SOCKS_WAIT_SEC, dial_failed, self._key, self._began, NO_ANSWER)
 
     def answered(self) -> None:
-        """Tor answered the SOCKS request (either way): nothing is early."""
+        """Tor answered the SOCKS request (either way): nothing is early, and
+        no later request of this dial is watched."""
         self.close()
 
     def close(self) -> None:
+        self._done = True
         if self._handle is not None:
             self._handle.cancel()
             self._handle = None
