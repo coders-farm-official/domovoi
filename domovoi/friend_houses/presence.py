@@ -59,6 +59,93 @@ def _service():
 INBOUND_SOCKET: dict[bytes, int] = {}
 
 
+#: An address a friend names is only a claim until this house has reached the
+#: friend there (R8M-FRIEND-2, -5, -6): a statement naming another onion is
+#: held here (house key -> the statement and when it came), this house calls
+#: that onion itself (:func:`verify_pending`), and only an authenticated
+#: session there makes it the friend's address. Until then the old address
+#: stays in use whatever the other friends are, so what a friend can observe
+#: does not depend on them, and a friend cannot hold another house's address.
+PENDING: dict[bytes, tuple[fid.AddressStatement, float]] = {}
+PENDING_MAX = 1024
+PENDING_TTL_SEC = 24 * 3600.0
+#: One new address a friend names is looked at once in this time: each costs
+#: a Tor key file and a reload (R8M-FRIEND-5); a block's move needs one.
+NEW_ADDRESS_EVERY_SEC = 3600.0
+_HELD_AT: dict[bytes, float] = {}
+#: ... and this house calls a held address at most this often.
+PENDING_TRY_EVERY_SEC = 60.0
+_TRIED_AT: dict[bytes, float] = {}
+
+
+def pending_for(house_key: bytes) -> fid.AddressStatement | None:
+    """The address a friend named that this house has not reached it at yet
+    (none once it is old)."""
+    got = PENDING.get(house_key)
+    if got is None:
+        return None
+    if time.monotonic() - got[1] > PENDING_TTL_SEC:
+        PENDING.pop(house_key, None)
+        return None
+    return got[0]
+
+
+def _hold(house_key: bytes, parsed: fid.AddressStatement) -> bool:
+    """Keep a friend's statement naming a new onion until it is reached
+    there. True when this is a new onion to try (the Tor key file for it is
+    then needed). A second new onion inside :data:`NEW_ADDRESS_EVERY_SEC`
+    is not looked at."""
+    if not fid.valid_onion_key(parsed.onion_key):
+        log.warning("Friend Houses: a friend house named an address that is no onion key; ignored")
+        return False
+    now = time.monotonic()
+    held = pending_for(house_key)
+    if held is not None and held.onion_key == parsed.onion_key:
+        if parsed.issued_at > held.issued_at:
+            PENDING[house_key] = (parsed, PENDING[house_key][1])
+        return False
+    if now - _HELD_AT.get(house_key, -1e9) < NEW_ADDRESS_EVERY_SEC:
+        log.warning("Friend Houses: a friend house named another new address too soon; ignored")
+        return False
+    if house_key not in PENDING and len(PENDING) >= PENDING_MAX:
+        return False
+    PENDING[house_key] = (parsed, now)
+    _HELD_AT[house_key] = now
+    if len(_HELD_AT) > 4 * PENDING_MAX:
+        _HELD_AT.clear()
+    return True
+
+
+async def verify_pending(f: Any, keys: Any, hello: Any) -> bool:
+    """Call the address ``f`` named but has not been reached at: a session
+    that proves it is the friend (Noise, the friend's session key) and that
+    carries a statement naming the onion called makes it the address
+    (:func:`saw`). True when it was taken. Never raises."""
+    from domovoi.friend_houses import connect as fc
+    from domovoi.friend_houses import session as fs
+
+    held = pending_for(f.house_key)
+    if held is None or held.onion_key == bytes(f.onion_key):
+        PENDING.pop(f.house_key, None)
+        return False
+    now = time.monotonic()
+    if now - _TRIED_AT.get(f.house_key, -1e9) < PENDING_TRY_EVERY_SEC:
+        return False
+    _TRIED_AT[f.house_key] = now
+    if len(_TRIED_AT) > 4 * PENDING_MAX:
+        _TRIED_AT.clear()
+    try:
+        sess = await fc.open_session(_service().socks_path(), onion=fid.onion_address(held.onion_key),
+                                     keys=keys, me=hello, friend=fs.Friend(f.house_key, held.session_key))
+    except Exception:  # noqa: BLE001 — not reached there (yet): the old address stays
+        return False
+    try:
+        await saw(f.house_key, sess.peer.statement, dialled=getattr(sess, "dialled_onion", None))
+    finally:
+        await sess.close()
+    return pending_for(f.house_key) is None
+
+
 def note_socket(house_key: bytes, shard: int) -> None:
     if len(INBOUND_SOCKET) < 4096:
         INBOUND_SOCKET[house_key] = int(shard)
@@ -74,6 +161,7 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
     parsed = statement if isinstance(statement, fid.AddressStatement) else (
         fid.AddressStatement.parse(statement) if statement else None)
     moved = False
+    held_new = False
 
     def newer(kept_at: Any, kept_onion: Any) -> bool:
         # A house signs one statement per hidden address in one go, so the
@@ -94,6 +182,7 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             "SELECT id, statement_at, onion_key, session_key FROM friend_houses_friends "
             "WHERE house_key = :h AND state = 'active'"), {"h": house_key})).first()
         if row is None:
+            PENDING.pop(house_key, None)
             return
         await s.execute(text(
             "UPDATE friend_houses_friends SET last_seen_at = now() WHERE id = :i"), {"i": row[0]})
@@ -101,15 +190,28 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
             from domovoi.friend_houses import shard_move
 
             finished = await shard_move.finish(s, house_key, socket_shard)
+        take = False
+        if parsed is not None and parsed.house_key == house_key:
+            if parsed.onion_key == bytes(row[2]):
+                take = newer(row[1], row[2])
+            elif dialled is not None and parsed.onion_key == dialled and (
+                    (pending_for(house_key) or parsed).onion_key == dialled and house_key in PENDING):
+                # This house called that onion and the friend answered there:
+                # it is the friend's (as new as the one kept, or newer).
+                take = parsed.issued_at >= int(row[1])
+            elif newer(row[1], row[2]) and _hold(house_key, parsed):
+                # Only a claim so far: held, and tried by this house itself.
+                held_new = True
         if parsed is not None and parsed.house_key == house_key and parsed.issued_at >= int(row[1]):
             # 1.6.0 (PQ-HYBRID 3, H2): the version only goes up, and the
             # ML-DSA commitment is sticky from first sight. That does not
-            # wait for the address to be "newer": a house signs its v1 and
-            # v2 statements with one issue time, so the v2 one arriving
-            # after the v1 one has the same time and must still pin the
-            # version and the commitment (R8M-HANDSHAKES-4). Only an
-            # older statement is left alone; the address below needs
-            # ``newer``.
+            # wait for the address to be taken: a house signs its v1 and v2
+            # statements with one issue time, so the v2 one arriving after
+            # the v1 one has the same time and must still pin the version
+            # and the commitment (R8M-HANDSHAKES-4). Only an older
+            # statement is left alone. Where the address goes is decided
+            # above (R8M-FRIEND-2, -6: a new one only once this house has
+            # reached the friend there).
             from domovoi.friend_houses import hybrid
 
             f = await hybrid.friend_pq(s, house_key)
@@ -118,15 +220,21 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
                 await hybrid.key_changed(s, f)
             if rule != "take":
                 log.warning("Friend Houses: a friend house's newer statement was refused (%s)", rule)
-                parsed = None
+                take, held_new = False, False
+                PENDING.pop(house_key, None)
             elif f is not None:
                 await hybrid.took_statement(s, f, parsed)
-        if (parsed is not None and parsed.house_key == house_key and newer(row[1], row[2])
+        if not take:
+            parsed = None
+        if (parsed is not None
                 and await store.address_clash(s, house_key, parsed.onion_key, parsed.session_key)):
             log.warning("Friend Houses: a friend house named an address another friend uses; ignored")
+            PENDING.pop(house_key, None)
             parsed = None
-        if parsed is not None and parsed.house_key == house_key and newer(row[1], row[2]):
+        if parsed is not None:
             moved = bytes(row[2]) != parsed.onion_key
+            if moved:
+                PENDING.pop(house_key, None)
             if bytes(row[3]) != parsed.session_key:
                 log.warning("Friend Houses: a friend house changed its connection key (signed by its house key)")
             await s.execute(text(
@@ -139,6 +247,9 @@ async def saw(house_key: bytes, statement: bytes | fid.AddressStatement | None =
     if moved:
         log.info("Friend Houses: a friend house moved to a new address; following it")
         _service().schedule_reconcile()  # Tor's key file names the onion
+    elif held_new:
+        log.info("Friend Houses: a friend house named a new address; trying it")
+        _service().schedule_reconcile()  # Tor needs a key file to call it
 
 
 CAPS_CARRY_EVERY_SEC = 3600
@@ -246,6 +357,9 @@ async def _dial(f, keys, hello, stale: bool) -> bool:
     from domovoi.friend_houses import connect as fc
     from domovoi.friend_houses import session as fs
 
+    if await verify_pending(f, keys, hello):
+        async with _db() as s:  # it moved: call it at the address it has now
+            f = await store.friend_by_house(s, f.house_key) or f
     try:
         sess = await fc.open_session(_service().socks_path(), onion=fid.onion_address(f.onion_key),
                                      keys=keys, me=hello, friend=fs.Friend(f.house_key, f.session_key))

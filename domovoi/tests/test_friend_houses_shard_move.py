@@ -51,6 +51,9 @@ def mover(dbhouse, monkeypatch):
     monkeypatch.setattr(shard_move, "_service", lambda: fake)
     monkeypatch.setattr(presence, "_service", lambda: fake)
     presence.NUDGED.clear()
+    monkeypatch.setattr(fid, "valid_onion_key", lambda k: True)   # the fixtures' onions are made up
+    for held in (presence.PENDING, presence._HELD_AT, presence._TRIED_AT):
+        held.clear()
     dbhouse.reconciles = calls
     dbhouse.friends = {}
     return dbhouse
@@ -1269,6 +1272,9 @@ async def test_9d_a_statement_of_the_same_time_naming_another_address_is_taken(m
     assert await kept() == old_onion
     # The answer to this house's call on the old address: taken.
     await presence.saw(keys.house_key, keys.address_statement(new_onion, 100), dialled=old_onion)
+    assert await kept() == old_onion                # only a claim: held (R8M-FRIEND-2, -6)
+    # ... until this house has called that address and been answered there.
+    await presence.saw(keys.house_key, keys.address_statement(new_onion, 100), dialled=new_onion)
     assert await kept() == new_onion
     # Then the friend's own call still naming the old address (the flap): ignored.
     await presence.saw(keys.house_key, keys.address_statement(old_onion, 100))

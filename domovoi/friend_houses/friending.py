@@ -770,8 +770,10 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
             return True
         name = row["local_name"] or row["their_name"] or "A friend house"
         if await store.address_clash(s, statement.house_key, statement.onion_key, statement.session_key):
-            log.warning("Friend Houses: an accept naming another friend's address was dropped")
-            return True
+            # Not "stored": the accepting house keeps trying, and its page
+            # shows the friendship isn't made yet (R8M-FRIEND-6).
+            log.warning("Friend Houses: an accept naming another friend's address was not taken")
+            return False
         # The key given to that house sits on the request's shard, and the
         # request's statement named that shard's onion: the friend stays there.
         shard = await store.assign_shard(s, preferred=row["shard"], except_request=row["id"])

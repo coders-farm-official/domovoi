@@ -317,6 +317,11 @@ async def _flush_once(house_key: bytes) -> int:
         _unreached(house_key)
         return 0
     sent = 0
+    from domovoi.friend_houses import presence as _presence
+
+    if await _presence.verify_pending(friend, keys, hello):  # an address it named, now reached
+        async with _db() as s:
+            friend = await store.friend_by_house(s, house_key) or friend
     onion = fid.onion_address(friend.onion_key)
     _ONION[house_key] = onion
     try:
