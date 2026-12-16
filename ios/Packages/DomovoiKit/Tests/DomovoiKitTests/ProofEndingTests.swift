@@ -473,6 +473,26 @@ final class VideoProofEndingTests: XCTestCase {
         XCTAssertFalse(gate.isBackgrounded)
     }
 
+    /// Red without the fix: a feed built off screen came back paused, though
+    /// it was opened to play.
+    func testAFeedBuiltOffScreenReturnsWithPlayIntent() {
+        func make(offScreen: Bool) -> VideoFeedModel {
+            VideoFeedModel(
+                videos: [FeedVideo(key: "aa:v0.mp4", title: "v0", streamPath: "/p0", sizeBytes: 1, location: "v0")],
+                startIndex: 0,
+                offScreen: offScreen
+            )
+        }
+        let off = make(offScreen: true)
+        XCTAssertFalse(off.activationAllowed())
+        XCTAssertTrue(off.returnedToForeground())
+        XCTAssertTrue(off.playOnReturn(wasPlaying: false), "opened to play: it plays on return")
+        off.proofTaken()
+        XCTAssertFalse(off.playOnReturn(wasPlaying: false), "once loaded, a pause is the person's")
+        XCTAssertFalse(make(offScreen: false).playOnReturn(wasPlaying: false), "a feed that was on screen and paused stays paused")
+        XCTAssertTrue(make(offScreen: false).playOnReturn(wasPlaying: true))
+    }
+
     private struct NoPinsForFeed: IdentityGate.PinStore {
         func pinFor(_ key: String) -> ServerIdentity.Pin? { nil }
         func pin(_ key: String, _ pin: ServerIdentity.Pin) {}
