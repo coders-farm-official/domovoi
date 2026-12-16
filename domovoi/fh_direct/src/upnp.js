@@ -119,6 +119,17 @@ class Router {
     return { ok: r.ok }
   }
 
+  // A mapping an earlier helper made and never removed (it died, or core
+  // did): removed by port, whichever tool made it. Only this one UDP port;
+  // the answer is ok when either tool removed it or none was there.
+  async unmapStale (port) {
+    checkPort(port)
+    this.mapped = null
+    const a = await this.run('upnpc', ['-d', String(port), 'UDP'])
+    const b = await this.run('natpmpc', ['-a', String(port), '0', 'udp', '0'])
+    return { ok: a.ok || b.ok }
+  }
+
   report () {
     return { router: this.kind, external: this.external }
   }

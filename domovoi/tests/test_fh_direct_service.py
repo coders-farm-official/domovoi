@@ -939,3 +939,63 @@ async def test_r8m_a_helper_stopped_on_purpose_ends_the_calls_from_away(house, m
     ds._STATE["helper"] = Stoppable()
     await ds.shutdown()
     assert gone == [1]
+
+
+# ─── R8M-DIRECT-7: a mapping an earlier helper left ───────────────────────
+
+
+async def _mapping_row():
+    return await _rows(f"SELECT value FROM household_settings WHERE key = '{ds.MAPPING_KEY}'")
+
+
+@pytest.fixture
+async def _no_mapping_row(house):
+    await ds._mapping_record(None)
+    yield
+    await ds._mapping_record(None)
+
+
+async def test_r8m_a_mapping_made_is_recorded_and_forgotten_once_removed(house, _no_mapping_row) -> None:
+    await _turn_on()
+    h = await ds.load_settings()
+    report = await ds.probe(h, map_router=True)
+    assert report["_mapped"] and (await _mapping_row())[0][0] == {"port": h.port}
+    await ds.release_mapping()
+    assert await _mapping_row() == []
+    # a removal the helper says failed keeps the record
+    house.helper.script["upnp-unmap"] = {"ev": "unmapped", "ok": False}
+    await ds.probe(h, map_router=True)
+    await ds.release_mapping()
+    assert (await _mapping_row())[0][0] == {"port": h.port}
+
+
+async def test_r8m_a_fresh_helper_removes_the_mapping_an_earlier_one_left(house, _no_mapping_row) -> None:
+    await ds._mapping_record(6372)                      # the earlier helper died with it up
+    await ds._remove_stale_mapping(house.helper)
+    assert ("upnp-unmap", {"stale_port": 6372}) in house.helper.calls
+    assert await _mapping_row() == []
+    # nothing recorded: nothing asked
+    house.helper.calls.clear()
+    await ds._remove_stale_mapping(house.helper)
+    assert house.helper.calls == []
+
+
+async def test_r8m_a_stale_removal_that_fails_is_tried_again_next_start(house, _no_mapping_row) -> None:
+    await ds._mapping_record(6372)
+    house.helper.script["upnp-unmap"] = {"ev": "unmapped", "ok": False}
+    await ds._remove_stale_mapping(house.helper)
+    assert (await _mapping_row())[0][0] == {"port": 6372}
+
+
+async def test_r8m_a_helper_that_died_leaves_the_record_and_a_clean_stop_clears_it(house, monkeypatch,
+                                                                                    _no_mapping_row) -> None:
+    await ds._mapping_record(6372)
+
+    class Stoppable:
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(ds, "_calls_helper_gone", lambda: None)
+    ds._STATE["helper"] = Stoppable()
+    await ds.shutdown()
+    assert await _mapping_row() == []

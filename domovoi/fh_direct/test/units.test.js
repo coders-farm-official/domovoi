@@ -236,3 +236,21 @@ test('a refused order with a readable id can be answered (R8M-DIRECT-5)', () => 
 test('0.0.0.0/8 is refused by the helper as it is by core (R8M-DIRECT-5)', () => {
   assert.ok(!nat.usable('0.1.2.3'))
 })
+
+test('upnp-unmap: an optional stale port, no other fields (R8M-DIRECT-7)', () => {
+  assert.deepEqual(control.parse(JSON.stringify({ id: 1, op: 'upnp-unmap' })), { id: 1, op: 'upnp-unmap' })
+  assert.equal(control.parse(JSON.stringify({ id: 1, op: 'upnp-unmap', stale_port: 6372 })).stalePort, 6372)
+  for (const extra of [{ stale_port: 80 }, { stale_port: 70000 }, { stale_port: '6372' }, { stale_port: 6372.5 }, { port: 6372 }, { map: true }]) {
+    assert.throws(() => control.parse(JSON.stringify({ id: 1, op: 'upnp-unmap', ...extra })), control.BadOrder)
+  }
+})
+
+test('the router removes a stale mapping by port, with either tool', async () => {
+  const calls = []
+  const r = new upnp.Router({ run: async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { ok: cmd === 'natpmpc', out: '' } } })
+  assert.deepEqual(await r.unmapStale(6372), { ok: true })
+  assert.deepEqual(calls, ['upnpc -d 6372 UDP', 'natpmpc -a 6372 0 udp 0'])
+  await assert.rejects(r.unmapStale(80), /port/)
+  const none = new upnp.Router({ run: async () => ({ ok: false, out: '' }) })
+  assert.deepEqual(await none.unmapStale(6372), { ok: false })
+})

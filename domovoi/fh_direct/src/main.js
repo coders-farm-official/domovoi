@@ -183,7 +183,13 @@ class Helper {
     return report
   }
 
-  async _upnp_unmap () {
+  async _upnp_unmap (o = {}) {
+    // A mapping an earlier helper left (R8M-DIRECT-7): removed by its port.
+    if (o.stalePort !== undefined) {
+      const s = await this.router.unmapStale(o.stalePort)
+      this.log(s.ok ? 'an old router mapping was removed' : 'an old router mapping could not be removed')
+      return { ev: 'unmapped', ok: s.ok }
+    }
     const r = await this.router.unmap()
     this.log(r.ok ? 'router mapping removed' : 'the router mapping could not be removed')
     return { ev: 'unmapped', ok: r.ok }
