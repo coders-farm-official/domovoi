@@ -199,10 +199,20 @@ struct DocumentsWebEditorView: View {
         // an `.unproven` probe too, which
         // ``DocumentsWebEditorRules/sessionEnd(activeServerURL:pageServerURL:identityChanged:trouble:)``
         // deliberately does nothing about.
-        .onChange(of: model.inputs) { _, now in host?.recheck(now) }
+        .onChange(of: model.inputs) { _, now in
+            host?.recheck(now)
+            host?.reproveEgress()
+        }
         // And on a network change, because the gate's proof is per network
         // and `inputs` can be identical across one.
-        .onChange(of: model.networkGeneration) { _, _ in host?.recheck(model.inputs) }
+        // **The page keeps the token**, so a network change shuts its
+        // requests at once and they reopen only under a fresh proof
+        // (R8M-PHONES-2, ``EditorEgressGate``).
+        .onChange(of: model.networkGeneration) { _, _ in
+            host?.recheck(model.inputs)
+            host?.egress?.proofGone()
+            host?.reproveEgress()
+        }
         // Download → Word / Markdown, which the page hands back as bytes
         // (``DocumentsWebEditorModel/hand(name:mime:base64:)``). **One
         // `.sheet` on this view and no other**: several on one view do not
@@ -354,6 +364,20 @@ final class DocumentsWebEditorModel {
 
     private(set) var state: State = .preparing
 
+    /// Refuses every request the page makes while the proof the token was
+    /// handed over under is gone (``EditorEgressGate``). Built when the page
+    /// is ready.
+    private(set) var egress: EditorEgressGate?
+
+    /// The block the gate installs and lifts on the live web view.
+    let blocker = EditorRequestBlocker()
+
+    /// Ask for a fresh proof and open or shut the page's requests by it.
+    func reproveEgress() {
+        guard let egress else { return }
+        Task { await egress.reprove() }
+    }
+
     /// A file the page has handed back, on its way to the share sheet.
     /// Cleared by the sheet's own dismissal.
     var handing: DocumentsWebEditorFile?
@@ -445,6 +469,12 @@ final class DocumentsWebEditorModel {
             state = .refused(DocumentsStrings.editorNotPaired)
             return
         }
+        egress = EditorEgressGate.make(
+            container: model.container,
+            address: address,
+            page: page,
+            apply: { [blocker] in blocker.set($0) }
+        )
         state = .ready(DocumentsWebEditorHandoff(
             base: base,
             page: page,
@@ -820,6 +850,7 @@ struct DocumentsWebEditorHost: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         host.webView = webView
+        host.blocker.attach(to: configuration.userContentController)
 
         // The token on the app's **own** request, in the header every other
         // request of this app carries it in — never in the address
@@ -996,6 +1027,54 @@ final class DocumentsWebEditorCoordinator: NSObject, WKNavigationDelegate, WKScr
             )
         default:
             return
+        }
+    }
+}
+
+
+/// Installs and lifts a block-everything content rule on the editor's web
+/// view, for ``EditorEgressGate``.
+///
+/// `WKWebView` has no per-request hook, but a compiled `WKContentRuleList`
+/// that blocks every load can be added to and removed from the content
+/// controller synchronously, and a blocked `fetch` never leaves the phone,
+/// so the token the page holds is not sent. Until the list has compiled
+/// (a few milliseconds after the page opens) a shut standing is remembered
+/// and applied the moment it is ready.
+@MainActor
+final class EditorRequestBlocker {
+
+    private var list: WKContentRuleList?
+    private weak var controller: WKUserContentController?
+    private var shut = false
+    private var installed = false
+
+    func attach(to controller: WKUserContentController) {
+        self.controller = controller
+        let rules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "domovoi-editor-egress", encodedContentRuleList: rules
+        ) { [weak self] compiled, _ in
+            MainActor.assumeIsolated {
+                self?.list = compiled
+                self?.sync()
+            }
+        }
+    }
+
+    func set(_ standing: EditorEgressGate.Standing) {
+        shut = standing == .shut
+        sync()
+    }
+
+    private func sync() {
+        guard let controller, let list else { return }
+        if shut, !installed {
+            controller.add(list)
+            installed = true
+        } else if !shut, installed {
+            controller.remove(list)
+            installed = false
         }
     }
 }
