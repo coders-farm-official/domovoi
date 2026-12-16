@@ -50,6 +50,25 @@ internal fun awayRetryDelayMs(retry: Int, jitter: Double, remainingMs: Long): Lo
     return spread.coerceIn(0L, remainingMs.coerceAtLeast(0L))
 }
 
+/** What "Don't send" does to a waiting message. */
+internal enum class AwayTakeBack {
+    /** No try wrote the request: it is removed, as if never said. */
+    Remove,
+
+    /** A try wrote it, or may have: tries stop, the message stays, marked
+     *  "May have been sent" (a retry reuses its client id, so the house dedups). */
+    KeepMayHaveBeenSent,
+}
+
+internal fun awayTakeBack(written: Boolean): AwayTakeBack = if (written) AwayTakeBack.KeepMayHaveBeenSent else AwayTakeBack.Remove
+
+/** Takes the placeholder reply right after [item] out of [list] (an empty
+ *  assistant bubble a cancelled try leaves behind). */
+internal fun <T> awayRemovePlaceholderAfter(list: MutableList<T>, item: T, isPlaceholder: (T) -> Boolean) {
+    val i = list.indexOf(item)
+    if (i >= 0 && i + 1 < list.size && isPlaceholder(list[i + 1])) list.removeAt(i + 1)
+}
+
 /** The line shown at the top of the chat while [waiting] messages can't reach
  *  the house yet; null when none is waiting. */
 internal fun awayReconnectingLine(waiting: Int): String? = if (waiting > 0) AwayText.RECONNECTING else null
