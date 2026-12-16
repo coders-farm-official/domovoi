@@ -9,6 +9,12 @@ called back). The binaries' bytes are held by SHA256SUMS; this holds the
 SOURCE to them, so the repository never shows one C file while the apps run
 another. Changing any file here means building and publishing a new
 `domovoi-calls-<version>`, moving both apps' pins, and updating this table.
+
+A version may be STAGED first (R8M-CALLSNATIVE-1, 1.0.2: the idle timer):
+its sources are in the tree, written down here by blob, while both apps still
+pin the published version, whose sources are kept in the table above it.
+Every file is then one of two known sets, never a third. When the staged
+version is published and the pins move, it becomes VERSION and STAGED goes.
 """
 
 from __future__ import annotations
@@ -34,6 +40,16 @@ SOURCES_1_0_1 = {
     "src/dc_opus.c": "7a7dfe78f01b3dedf2edbb02c50ed868fdb590c6",
 }
 
+#: A version whose sources are in the tree ahead of its publishing (or None).
+STAGED = "1.0.2"
+#: The git blob ids of domovoi-calls-1.0.2: 1.0.1 with the idle-timer fix
+#: (dc_link.c, dc_internal.h).
+SOURCES_STAGED = {
+    **SOURCES_1_0_1,
+    "src/dc_internal.h": "df6cf966a849d2ab670051637da972c773f0780d",
+    "src/dc_link.c": "f3b91c2c89c5a0e2e0301b5243f81904f052ebaf",
+}
+
 
 def _blob(path: Path) -> str:
     """git's blob id of the file as committed (LF: the repo stores it so)."""
@@ -43,13 +59,15 @@ def _blob(path: Path) -> str:
 
 def test_the_sources_are_the_ones_the_pinned_binaries_were_built_from() -> None:
     sources = re.search(r"^DC_VERSION=(\S+)$", (FOLDER / "sources.sh").read_text(encoding="utf-8"), re.M)
-    assert sources and sources.group(1) == VERSION, "a new DC_VERSION: update this table with its sources"
+    assert sources and sources.group(1) in {VERSION, STAGED}, \
+        "a new DC_VERSION: update this table with its sources"
+    table = SOURCES_STAGED if sources.group(1) == STAGED else SOURCES_1_0_1
     on_disk = {p.relative_to(FOLDER).as_posix() for d in ("src", "include") for p in (FOLDER / d).rglob("*")
                if p.is_file()}
-    assert on_disk == set(SOURCES_1_0_1), "a source file was added or removed: build a new version"
-    changed = {rel: _blob(FOLDER / rel) for rel, want in SOURCES_1_0_1.items() if _blob(FOLDER / rel) != want}
+    assert on_disk == set(table), "a source file was added or removed: build a new version"
+    changed = {rel: _blob(FOLDER / rel) for rel, want in table.items() if _blob(FOLDER / rel) != want}
     assert changed == {}, (
-        "these differ from what domovoi-calls-1.0.1 was built from: build and publish a new version, "
+        f"these differ from what domovoi-calls-{sources.group(1)} is: build and publish a new version, "
         f"move both apps' pins, and update this table: {sorted(changed)}")
 
 
