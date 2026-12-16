@@ -140,19 +140,31 @@ public final class EditorEgressGate {
     /// Follow `identity`: shut whenever it ends a proof, whatever the cause
     /// (``IdentityGate/Event``), and reopen only under a fresh one.
     public func listen(to identity: IdentityGate) {
-        stopListening()
+        unhook()
         let token = identity.onEvent { [weak self] event in
-            Task { @MainActor in self?.heard(event) }
+            // On the main thread (the shell's scene handler, which is where
+            // the departure is marked) it is heard **right here**, so the
+            // block is installed before that call returns; a hop would leave
+            // the page open for one more turn of the main actor.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.heard(event) }
+            } else {
+                Task { @MainActor in self?.heard(event) }
+            }
         }
         listening = (identity, token)
     }
 
+    /// Stop following the identity gate, and **shut**: a gate nobody is
+    /// minding must not leave the page open.
     public func stopListening() {
+        unhook()
+        proofGone()
+    }
+
+    private func unhook() {
         if let listening { listening.identity.removeEventSink(listening.token) }
         listening = nil
-        lease?.stop()
-        retryTask?.cancel()
-        retryTask = nil
     }
 
     /// One of the identity gate's endings.
