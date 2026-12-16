@@ -2,6 +2,7 @@ package com.domovoi.app.net
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import android.os.SystemClock
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -99,7 +100,10 @@ class IdentityGate(
      *  ([NetworkWatch.fingerprint]): a verdict holds only on the one it was
      *  taken on. */
     private val network: () -> String = { NetworkWatch.NONE },
-    private val clock: () -> Long = System::currentTimeMillis,
+    /** Milliseconds on the monotonic, elapsed-time clock. A proof's age is
+     *  measured on this and never on the wall clock, which a user (or a
+     *  rogue time source) can set back to stretch a proof's ten minutes. */
+    private val monotonicMs: () -> Long = { Clocks.elapsedMs() },
     private val retryAfterMs: Long = RETRY_AFTER_MS,
     private val ttlMs: Long = VERDICT_TTL_MS,
     private val log: (String) -> Unit = {},
@@ -156,7 +160,7 @@ class IdentityGate(
 
     /** The app left the screen (MainActivity.onStop, not for a rotation). */
     fun appBackgrounded() {
-        backgroundedAt = clock()
+        backgroundedAt = monotonicMs()
     }
 
     /** The app is back on screen. After a spell in the background — any
@@ -167,7 +171,7 @@ class IdentityGate(
         val since = backgroundedAt ?: return
         backgroundedAt = null
         epoch++
-        log("back in the foreground after ${(clock() - since) / 1000} s; the server will have to prove its identity again")
+        log("back in the foreground after ${(monotonicMs() - since) / 1000} s; the server will have to prove its identity again")
     }
 
     override fun requireAdmitted(base: HttpUrl) {
@@ -202,7 +206,7 @@ class IdentityGate(
             repeat(PROOF_ATTEMPTS) {
                 val gen = epoch
                 val net = network()
-                val now = clock()
+                val now = monotonicMs()
                 cached(key)?.let { entry -> if (holds(entry, gen, net, now)) return entry.verdict }
                 val verdict = ask(base, key)
                 if (epoch != gen || network() != net) {
@@ -221,7 +225,7 @@ class IdentityGate(
     /** The verdict already reached for [base] on this network, if any —
      *  no probe (for callers on the main thread). */
     fun cachedVerdict(base: HttpUrl): IdentityVerdict? =
-        cached(pinKey(base))?.takeIf { holds(it, epoch, network(), clock()) }?.verdict
+        cached(pinKey(base))?.takeIf { holds(it, epoch, network(), monotonicMs()) }?.verdict
 
     /**
      * Whether a `401`/`403` from [base] may send the phone to the pairing
@@ -321,4 +325,12 @@ class IdentityGate(
             }
         }
     }
+}
+
+/** The two clocks, in one place so a test can drive them. [elapsedMs] times
+ *  anything that must not be stretched by changing the date; [wallMs] is for
+ *  what people read. */
+internal object Clocks {
+    @Volatile var elapsedMs: () -> Long = { SystemClock.elapsedRealtime() }
+    @Volatile var wallMs: () -> Long = { System.currentTimeMillis() }
 }
