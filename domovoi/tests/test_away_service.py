@@ -370,7 +370,8 @@ async def test_a_restart_republishes_every_phone(away, clock) -> None:
     away.enable()
     away.friends.append(_friend(1))                                  # the house onion appears
     await svc.reconcile()
-    assert away.docker.calls == ["start", "restart"]
+    # ...and the client Tor reloads for the friend's key (retest 5).
+    assert away.docker.calls == ["start", "restart", "reload"]
     assert svc.away_status("android-1") == "publishing"
 
 
