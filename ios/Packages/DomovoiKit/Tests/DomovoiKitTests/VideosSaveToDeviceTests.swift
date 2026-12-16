@@ -96,11 +96,7 @@ final class VideosSaveToDeviceTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never happened", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     // MARK: - what the house is asked for

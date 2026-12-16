@@ -134,9 +134,7 @@ final class ChatDraftPrintTests: XCTestCase {
         )
         XCTAssertEqual(model.title, "Print \"Boiler service v3\"", "the draft's name until the preview names it")
         model.start()
-        for _ in 0..<settleYieldLimit where model.preview == nil && model.previewError == nil {
-            await Task.yield()
-        }
+        await settleOnWall({ model.preview != nil || model.previewError != nil }, "the preview")
         XCTAssertNil(model.previewError)
         XCTAssertEqual(model.preview?.title, "Boiler service")
 
@@ -149,9 +147,7 @@ final class ChatDraftPrintTests: XCTestCase {
         XCTAssertNil(sent["library_id"])
 
         model.submit()
-        for _ in 0..<settleYieldLimit where model.endMessage == nil {
-            await Task.yield()
-        }
+        await settleOnWall({ model.endMessage != nil }, "the end of the print")
         XCTAssertNotNil(model.endMessage)
         XCTAssertTrue(asked.current.contains("POST /api/chat/drafts/12/print/jobs"))
         XCTAssertFalse(asked.current.contains { $0.hasPrefix("POST /api/print/") },

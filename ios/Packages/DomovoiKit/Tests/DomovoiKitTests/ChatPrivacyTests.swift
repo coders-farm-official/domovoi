@@ -103,11 +103,7 @@ final class ChatPrivacyTests: XCTestCase {
     }
 
     private func settleUntil(_ done: @MainActor () -> Bool, _ what: String, file: StaticString = #filePath, line: UInt = #line) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private static func thread(_ id: Int64, _ fields: String) -> String {
