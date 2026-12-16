@@ -624,6 +624,10 @@ async def test_two_media_for_one_call_dont_collide(db_session, monkeypatch, sent
     assert await _wait(lambda: len(errs()) == 1)
     assert errs()[0][3]["code"] == "busy"
     assert helper.ops().count("prepare") == 1
+    # The one running has answered (its RESP is out) and waits at the gate:
+    # cancelled before then, it would end with its own ERR, which is right
+    # but not what this test is about (a race the busy ERR alone didn't close).
+    assert await _wait(lambda: "attempt" in helper.ops())
     calls_away_media.cancel(call_id, "ended")
     await asyncio.wait_for(asyncio.gather(first, second), 3)
     assert len(errs()) == 1
