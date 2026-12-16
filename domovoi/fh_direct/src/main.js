@@ -104,6 +104,8 @@ class Helper {
       order = control.parse(line, { loopbackOk: this.loopbackOk })
     } catch (err) {
       this.log(`an order was refused: ${err.message}`)
+      const id = control.idOf(line)
+      if (id !== null) this.write({ id, ev: 'failed', reason: 'bad_order' })
       return
     }
     try {
@@ -337,6 +339,9 @@ class Helper {
   // frames back to core as call-pcm events. call-closed says why it ended.
   async _call_open (o) {
     const live = this._linked(o)
+    // Call audio rides on keys that are public unless core's psk is mixed in
+    // (src/pq.js): never open a call on a link without it (R8M-DIRECT-6).
+    if (!live.attempt.pq) throw Object.assign(new Error('no psk'), { code: 'no_psk' })
     const cid = o.call.toString('hex')
     if (!this.callsAvailable) throw Object.assign(new Error('no codec'), { code: 'codec_missing' })
     if (this.calls.has(cid)) throw Object.assign(new Error('open'), { code: 'busy' })

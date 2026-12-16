@@ -1996,3 +1996,65 @@ def test_the_web_sheets_show_the_servers_hold_lines() -> None:
     src = (Path(__file__).resolve().parents[2] / "web" / "static" / "friend_shares.jsx").read_text(encoding="utf-8")
     assert "pre.unchecked_line" in src and "pre.checking_line" in src and "pre.children_line" in src
     assert "an adult to check" not in src
+
+
+# ─── R8M-DIRECT-3: the free-disk floor holds while bytes arrive ──────────
+
+
+def _fake_disk(free: int):
+    total = 100 * 1024 ** 3
+    return lambda _p: SimpleNamespace(total=total, used=total - free, free=free)
+
+
+async def test_r8m_accepted_shares_still_to_arrive_count_against_the_floor(fh, monkeypatch) -> None:
+    floor = 10 * 1024 ** 3
+    e1, o1 = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+    e2, o2 = _offer_env(fh, [(secrets.token_bytes(16), _jpeg(color=(1, 2, 3), size=(640, 480)))])
+    assert await _deliver(fh, e1) and await _deliver(fh, e2)
+    # room for either share alone, not for both
+    monkeypatch.setattr(shares.shutil, "disk_usage", _fake_disk(floor + o1.total + o2.total // 2))
+    got = await shares.accept(fh.admin, o1.share_id.hex(), allow_sender=True)
+    assert got["state"] == "waiting"
+    async with session_scope() as s:
+        assert await st.committed_bytes(s) == o1.total
+    with pytest.raises(shares.ShareError) as e:
+        await shares.accept(fh.admin, o2.share_id.hex())
+    assert e.value.reason == "disk_full"
+
+
+async def test_r8m_bytes_arriving_stop_at_the_floor_and_the_share_pauses(fh, monkeypatch) -> None:
+    sid = secrets.token_bytes(16).hex()
+    big = 4 * pp.CHUNK
+    monkeypatch.setattr(st, "DISK_CHECK_EVERY", 2 * pp.CHUNK)
+    cancelled = []
+    monkeypatch.setattr(st, "_cancel_attempt", lambda fid: cancelled.append(fid))
+    low = [False]
+    monkeypatch.setattr(st, "below_floor", lambda: low[0])
+    st._IN[sid] = {"friend_id": "fthem", "hashlist": b"", "count": 1, "have": {}, "index": [(big, b"")],
+                   "sizes": {0: big}, "dirty": set(), "flushed": 1e18, "bytes": 0, "room": 10 * big}
+    try:
+        st.on_helper_event({"ev": "share-chunk", "share": sid, "item": 0, "chunk": 0})
+        st.on_helper_event({"ev": "share-chunk", "share": sid, "item": 0, "chunk": 1})   # disk is fine
+        assert not st._IN[sid].get("paused") and not cancelled
+        low[0] = True
+        st.on_helper_event({"ev": "share-chunk", "share": sid, "item": 0, "chunk": 2})
+        st.on_helper_event({"ev": "share-chunk", "share": sid, "item": 0, "chunk": 3})   # now under the floor
+        assert st._IN[sid]["paused"] == "disk_full" and st._IN[sid]["stopped"]
+        assert cancelled == ["fthem"]
+    finally:
+        st._IN.pop(sid, None)
+
+
+async def test_r8m_no_attempt_is_answered_while_the_disk_is_at_its_floor(fh, monkeypatch) -> None:
+    env, offer = _offer_env(fh, [(secrets.token_bytes(16), _jpeg())])
+    assert await _deliver(fh, env)
+    monkeypatch.setattr(shares.shutil, "disk_usage", _fake_disk(10 * 1024 ** 3 + 10 * offer.total))
+    await shares.accept(fh.admin, offer.share_id.hex(), allow_sender=True)
+    monkeypatch.setattr(st, "disk_room", lambda: (50 * 1024 ** 3, 10 * 1024 ** 3))
+    assert await st.expects("fthem") is None
+    monkeypatch.setattr(st, "disk_room", lambda: (1024, 10 * 1024 ** 3))
+    assert await st.expects("fthem") is dw.Reason.BUSY            # the friend's house tries again later
+    assert (await _q("SELECT state, reason FROM friend_shares WHERE id = :i", i=offer.share_id))[0] == \
+        ("paused", "disk_full")
+    card = (await shares.listing(fh.admin, direction="in"))["shares"][0]
+    assert card["text"].startswith("Paused: this house is running low on room")

@@ -36,6 +36,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,10 @@ log = logging.getLogger("domovoi.friend_houses.shares")
 
 SEND_TIMEOUT_SEC = 6 * 3600.0
 HAVE_FLUSH_SEC = 2.0
+#: While bytes arrive, the disk is looked at again every this many bytes
+#: (R8M-DIRECT-3): the free-space floor holds while data comes in, not only
+#: when a share is accepted.
+DISK_CHECK_EVERY = 8 * 1024 * 1024
 RECEIVE_SHARES_MAX = 8
 #: The helper's own cap on one item (control.js ITEM_BYTES_MAX).
 FILE_ITEM_MAX = 50 * 1024 ** 3
@@ -345,6 +350,29 @@ async def _in_shares(friend_id: str, purpose: str = "photos") -> list[dict[str, 
         return out
 
 
+def disk_room() -> tuple[int, int]:
+    """Free bytes on the disk that incoming parts are written to, and the
+    floor this house keeps free there."""
+    from domovoi.friend_houses import share_files
+
+    p = _shares()._inbox_parent()
+    return shutil.disk_usage(p).free, share_files._floor(p)
+
+
+def below_floor() -> bool:
+    """True when one more chunk would take the disk under its floor."""
+    free, floor = disk_room()
+    return free < floor + pp.CHUNK
+
+
+async def committed_bytes(s: Any) -> int:
+    """What accepted incoming shares still have to receive, all friends
+    together: the disk has to hold it on top of any new share (R8M-DIRECT-3)."""
+    return int((await s.execute(text(
+        "SELECT coalesce(sum(greatest(0, total_bytes - bytes_done)), 0) FROM friend_shares "
+        "WHERE direction = 'in' AND state IN ('waiting', 'moving', 'paused')"))).scalar() or 0)
+
+
 async def expects(friend_id: str, purpose: str = "photos") -> dw.Reason | None:
     """Whether this house takes a photos (or files) attempt from this
     friend now: a share of that kind from them is accepted here, and
@@ -364,6 +392,14 @@ async def expects(friend_id: str, purpose: str = "photos") -> dw.Reason | None:
                 await s.execute(text("UPDATE friend_shares SET state = 'paused', reason = 'daily_limit', "
                                      "updated_at = now() WHERE id = :i"), {"i": w["id"]})
         return dw.Reason.DAILY_LIMIT
+    if await asyncio.to_thread(below_floor):
+        # The disk is at its floor: nothing more is taken until room is made.
+        # The friend's house tries again later ("busy"), it isn't failed.
+        async with _db() as s:
+            for w in waiting:
+                await s.execute(text("UPDATE friend_shares SET state = 'paused', reason = 'disk_full', "
+                                     "updated_at = now() WHERE id = :i"), {"i": w["id"]})
+        return dw.Reason.BUSY
     return None
 
 
@@ -433,12 +469,12 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
                          "have": {str(i): __import__("base64").b64encode(b).decode("ascii") for i, b in w["have"].items()}}
                         for w in waiting])
     finally:
-        paused: set[bytes] = set()
+        paused: dict[bytes, str] = {}
         for w in waiting:
             ctx = _IN.pop(w["id"].hex(), None)
             if ctx is not None:
                 if ctx.get("paused"):
-                    paused.add(w["id"])
+                    paused[w["id"]] = ctx["paused"] if isinstance(ctx["paused"], str) else "daily_limit"
                 await _flush_have(w["id"], ctx)
         if _LANDING:
             await asyncio.gather(*list(_LANDING), return_exceptions=True)
@@ -466,10 +502,10 @@ async def receive(h: Any, live: Any) -> dict[str, Any]:
                                 {"i": w["id"]})
                 await _shares()._queue_state(s, w["id"], f.house_key, "accepted", 0, tuple(held))
             elif st == "moving":
-                pause = w["id"] in paused
+                pause = paused.get(w["id"])
                 await s.execute(text("UPDATE friend_shares SET state = :st, reason = :r, updated_at = now() "
                                      "WHERE id = :i"),
-                                {"st": "paused" if pause else "waiting", "r": "daily_limit" if pause else None,
+                                {"st": "paused" if pause else "waiting", "r": pause or None,
                                  "i": w["id"]})
     if out.get("ev") != "received":
         why = dw.reason_from_code(str(out.get("reason"))) or dw.Reason.NO_PACKETS
@@ -520,9 +556,18 @@ def on_helper_event(msg: dict[str, Any]) -> None:
         ctx["new_bytes"] = ctx.get("new_bytes", 0) + real
         if ctx["bytes"] > ctx["room"]:
             # Today's limit is used up: pause, continue tomorrow (3.3).
-            ctx["paused"] = True
+            ctx["paused"] = "daily_limit"
             ctx["stopped"] = True
             _cancel_attempt(ctx["friend_id"])
+        ctx["since_disk"] = ctx.get("since_disk", 0) + real
+        if not ctx.get("stopped") and ctx["since_disk"] >= DISK_CHECK_EVERY:
+            ctx["since_disk"] = 0
+            if below_floor():
+                # The disk is at its floor: stop cleanly, keep what arrived,
+                # continue when there is room (R8M-DIRECT-3).
+                ctx["paused"] = "disk_full"
+                ctx["stopped"] = True
+                _cancel_attempt(ctx["friend_id"])
         if time.monotonic() - ctx["flushed"] > HAVE_FLUSH_SEC:
             ctx["flushed"] = time.monotonic()
             _spawn(_flush_have(bytes.fromhex(sid), ctx))

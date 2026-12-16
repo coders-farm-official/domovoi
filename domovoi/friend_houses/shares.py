@@ -1231,7 +1231,13 @@ async def _accept_in(sid: bytes, actor: Actor, *, album_name: str | None, privat
                             {"n": sname, "f": friend_id, "h": bytes(handle)})
         free = shutil.disk_usage(_inbox_parent()).free
         floor = max(int(0.05 * shutil.disk_usage(_inbox_parent()).total), 10 * 1024 ** 3)
-        if free - int(total) < floor:
+        # What shares accepted earlier still have to receive counts too, or
+        # several that each fit could together take the disk under its floor
+        # (R8M-DIRECT-3).
+        from domovoi.friend_houses import share_transfer
+
+        committed = await share_transfer.committed_bytes(s)
+        if free - committed - int(total) < floor:
             await _end(s, sid, "declined", reason="disk_full", by="this house")
             await _queue_state(s, sid, bytes(house_key), "declined", int(dw.Reason.DISK_FULL))
             _flush_soon(bytes(house_key))
@@ -1544,6 +1550,8 @@ def sentence(r: dict[str, Any]) -> str:
     if state == "moving":
         return f"{'Sending' if out else 'Arriving'}: {done} of {pp.count(n, things[:-1], things)}."
     if state == "paused":
+        if reason == "disk_full" and not out:
+            return "Paused: this house is running low on room. It continues when there is space again."
         if out:
             return (f"Paused: today's limit for {friend} is used up. It will continue tomorrow. "
                     f"An admin at {friend} can change it.")

@@ -336,3 +336,11 @@ def test_the_direct_budget_bounds_the_house() -> None:
     b = fb.DirectBudgets(lambda: t[0])
     let = sum(b.spend(bytes([i]) * 32) for i in range(10) for _ in range(fb.DIRECT_FRIEND_BURST))
     assert let == fb.DIRECT_HOUSE_BURST
+
+
+def test_r8m_all_of_0_0_0_0_slash_8_is_unusable_like_the_helper_says() -> None:
+    import ipaddress
+
+    for text in ("0.0.0.0", "0.1.2.3", "0.255.0.1"):
+        assert not dw.usable(ipaddress.ip_address(text)), text
+    assert dw.usable(ipaddress.ip_address("192.168.1.20")) and dw.usable(ipaddress.ip_address("1.2.3.4"))

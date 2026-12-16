@@ -224,3 +224,15 @@ test('send-share takes an optional speed cap within bounds', () => {
     assert.throws(() => ctl.parse(JSON.stringify({ ...base, mbit })), ctl.BadOrder)
   }
 })
+
+test('a refused order with a readable id can be answered (R8M-DIRECT-5)', () => {
+  assert.equal(control.idOf(JSON.stringify({ id: 7, op: 'nonsense' })), 7)
+  assert.equal(control.idOf('{"id": 12, "op": "receive-share", "shares": [' + '0,'.repeat(control.LINE_MAX) + '0]}'), 12)
+  for (const bad of ['', 'not json', '[1]', JSON.stringify({ id: -1 }), JSON.stringify({ id: 'x' }), JSON.stringify({ op: 'x' }), null]) {
+    assert.equal(control.idOf(bad), null)
+  }
+})
+
+test('0.0.0.0/8 is refused by the helper as it is by core (R8M-DIRECT-5)', () => {
+  assert.ok(!nat.usable('0.1.2.3'))
+})
