@@ -1719,8 +1719,10 @@ the **next healthy restart or update the update unit runs**
 **Restart Domovoi** after you change the answer in Settings → Privacy → Internet.
 Saving the answer alone doesn't change them: the core runs as the service
 user, which can't change systemd units. Without the update unit, run it
-yourself: `sudo bash /opt/domovoi/scripts/linux/os-jobs.sh --internet
-never` (or `always`, `sometimes`); `--check` and `--dry-run` change
+yourself, from the verified copy (`COPY` as in
+[Uninstalling](#uninstalling-and-reinstalling-without-losing-your-rooms)):
+`sudo bash "$COPY/scripts/linux/os-jobs.sh" --internet never` (or
+`always`, `sometimes`); `--check` and `--dry-run` change
 nothing. To manage those timers yourself, put
 `DOMOVOI_MANAGE_OS_JOBS=0` in `/etc/default/domovoi-update`: the update
 unit and `provision.sh` both leave them alone then.
@@ -3164,11 +3166,22 @@ Keep the identity and they reconnect by themselves.
 **Uninstall** (1.5.0):
 
 ```bash
-sudo bash /opt/domovoi/scripts/linux/uninstall.sh                     # asks; keep data is the default
-sudo bash /opt/domovoi/scripts/linux/uninstall.sh --keep-data --yes   # unattended
-sudo bash /opt/domovoi/scripts/linux/uninstall.sh --remove-everything # asks you to type "remove everything"
-sudo bash /opt/domovoi/scripts/linux/uninstall.sh --dry-run           # says what it would do
+V=/usr/local/lib/domovoi-update/verify-update.sh
+sudo test -f "$V" || V=/opt/domovoi/scripts/linux/update-verifier.sh   # a box with no update unit
+COPY=$(sudo DOMOVOI_REPO_DIR=/opt/domovoi bash "$V" export /run/domovoi-update-install)
+sudo bash "$COPY/scripts/linux/uninstall.sh"                     # asks; keep data is the default
+sudo bash "$COPY/scripts/linux/uninstall.sh" --keep-data --yes   # unattended
+sudo bash "$COPY/scripts/linux/uninstall.sh" --remove-everything # asks you to type "remove everything"
+sudo bash "$COPY/scripts/linux/uninstall.sh" --dry-run           # says what it would do
 ```
+
+Root runs the verified copy of the script, not the file in
+`/opt/domovoi` (the service user owns that folder, and so does everything
+running as it: [Updates from the dashboard](#updates-from-the-dashboard),
+"What it bounds"). On a box that never had the update unit, the `V=` line
+falls back to the checkout's own verifier, as every other command on this
+page does; there the plain `sudo bash /opt/domovoi/scripts/linux/uninstall.sh`
+is the same trust as the install.
 
 - **Keep my data** (the default): Domovoi's services and timers are stopped
   and disabled, their unit files, sudo grants (`domovoi-restart`,
