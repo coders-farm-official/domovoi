@@ -77,6 +77,28 @@ class AwaySessionTest {
         }
     }
 
+    @Test fun aWaitingMessageAsksForTheStatusCheckOncePerStretch() = runBlocking {
+        val silences = AtomicInteger()
+        FakeHouse(allowed = setOf("nobody")) { }.use { house ->
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, onSilence = { _, _ -> silences.incrementAndGet() })
+            s.acquire()
+            repeat(3) {
+                try {
+                    s.connection(); fail("connected")
+                } catch (e: AwayDropped) {
+                }
+            }
+            assertEquals("three unreachable tries, one status check", 1, silences.get())
+            // The stretch ends (the window ran out, or nothing waits): a first one again.
+            s.endUnreachableStretch()
+            try {
+                s.connection(); fail("connected")
+            } catch (e: AwayDropped) {
+            }
+            assertEquals(2, silences.get())
+        }
+    }
+
     @Test fun silenceIsUnreachableAndAsksForAStatusCheckAtHome() = runBlocking {
         val silences = LinkedBlockingQueue<String>()
         FakeHouse(allowed = setOf("nobody")) { }.use { house ->

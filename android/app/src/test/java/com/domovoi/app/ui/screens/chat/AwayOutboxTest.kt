@@ -172,6 +172,35 @@ class AwayOutboxTest {
         assertEquals(0, h.outbox.waiting.value)
     }
 
+    @Test fun aRetryAfterHoldKeepsTheMessagesBehindItFromSendingEarly() = runBlocking {
+        var clock = 0L
+        var holdUntil = 0L
+        val triesAt = mutableListOf<Pair<String, Long>>()
+        val stored = mutableListOf<String>()
+        val outbox = AwayOutbox<Msg>(
+            this,
+            attempt = { m ->
+                triesAt.add(m.name to clock)
+                if (m.name == "a") {
+                    holdUntil = clock + 20_000
+                    AwayAttempt.Refused
+                } else {
+                    stored.add(m.name)
+                    AwayAttempt.Reached
+                }
+            },
+            gaveUp = {},
+            now = { clock },
+            pause = { clock += it; yield() },
+            jitter = { 0.5 },
+            holdUntilMs = { holdUntil },
+        )
+        outbox.enqueue(Msg("a", "id-a"))
+        outbox.enqueue(Msg("b", "id-b"))
+        settle { stored.isNotEmpty() }
+        assertEquals(listOf("a" to 0L, "b" to 20_000L), triesAt)
+    }
+
     @Test fun theRetryDelaysAndTheLine() {
         assertEquals(300L, AWAY_RETRY_WINDOW_SECONDS)
         assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L, 30_000L), (0..5).map { awayRetryDelayMs(it, 0.5, 300_000) })
