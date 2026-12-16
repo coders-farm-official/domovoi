@@ -872,3 +872,52 @@ async def test_a_file_moved_aside_for_a_case_twin_stays_counted(_db, db_session,
         by = {r[0]: r[1] for r in rows}
         assert "a.jpg" in by and (pics / by["a.jpg"]).read_bytes() == first
         assert (pics / by["A.jpg"]).read_bytes() == second
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_part_replaced_between_chunks_is_read_not_trusted(_db, db_session, house) -> None:
+    """R8M-ARCHIVES-2: the running hash goes on only while every chunk went
+    into the same file. A part replaced before the LAST chunk (that chunk is
+    written into the new file, so its stamp is the one noted) is read at
+    finish, and other bytes are refused."""
+    pics, _ = house
+    good = b"the real photo, two chunks"
+    half = len(good) // 2
+    async with web_client() as c:
+        base, _ = await _claimed(c)
+        phone = await _phone(c, base)
+        folder = await _folder(c, phone)
+        r = await c.post("/api/phone-backup/uploads", json={
+            "folder_id": folder, "path": "a.jpg", "size": len(good), "sha256": sha(good)}, headers=phone["h"])
+        uid = r.json()["upload_id"]
+        await c.put(f"/api/phone-backup/uploads/{uid}", params={"offset": 0}, content=good[:half],
+                    headers=phone["h"])
+        part = pics / "Phone backups" / pb.STAGING_DIR / f"{uid}.part"
+        part.unlink()
+        part.write_bytes(b"x" * half)                  # another file at the part's name
+        r = await c.put(f"/api/phone-backup/uploads/{uid}", params={"offset": half}, content=good[half:],
+                        headers=phone["h"])
+        assert r.status_code == 200
+        r = await c.post(f"/api/phone-backup/uploads/{uid}/finish", headers=phone["h"])
+        assert r.status_code == 422 and r.json()["code"] == "hash_mismatch"
+        assert not (pics / "Phone backups/Sam/Pixel 8/Camera/a.jpg").exists()
+
+
+def test_the_file_moved_into_place_is_the_one_checked(tmp_path) -> None:
+    """R8M-ARCHIVES-2 (3): a part swapped between finish's check and the
+    move is not placed, and nothing is left at its place."""
+    part = tmp_path / "x.part"
+    part.write_bytes(b"checked")
+    checked = pb.stamp_of(part)
+    part.unlink()
+    part.write_bytes(b"swapped")
+    dest = tmp_path / "a.jpg"
+    with pytest.raises(pb._PartChanged):
+        pb._move_checked(part, dest, checked)
+    assert not dest.exists()
+    part.unlink()
+    part.write_bytes(b"checked")
+    good = pb.stamp_of(part)
+    pb._move_checked(part, dest, good)
+    assert dest.read_bytes() == b"checked"
