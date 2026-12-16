@@ -30,6 +30,7 @@ actor FakeHouse: PhoneBackupHouse {
     var maxOpen = 0
     var putDelayNs: UInt64 = 0
     var nextID = 0
+    var finishes = 0
 
     var refuseStatus: PhoneBackupRefusal?
     var refuseChecks: [PhoneBackupRefusal] = []
@@ -49,6 +50,8 @@ actor FakeHouse: PhoneBackupHouse {
     /// A runaway guard so a test of a loop can't hang: past this many puts
     /// the house fails the run.
     var putCap = 60
+    /// A finish that always sends the phone back (a bad house's).
+    var finishAlwaysSays: PhoneBackupRefusal?
     /// Why this house hasn't proved its pinned key (nil: it has).
     var unproved: String?
 
@@ -90,6 +93,7 @@ actor FakeHouse: PhoneBackupHouse {
     func begin(folderID: Int, file: PhoneBackupFile) async throws -> PhoneBackupUploadAnswer {
         log.append("begin \(file.path)")
         begins.append(file)
+        if begins.count > putCap { throw PhoneBackupRefusal(status: 500, code: "test_runaway") }
         if let r = refuseBegin?(file) { throw r }
         if let (id, u) = uploads.first(where: { $0.value.file.path == file.path && $0.value.file.sha256 == file.sha256 }) {
             uploads[id]?.file = file
@@ -129,6 +133,9 @@ actor FakeHouse: PhoneBackupHouse {
     }
 
     func finish(uploadID: String) async throws -> PhoneBackupFinishAnswer {
+        finishes += 1
+        if finishes > putCap { throw PhoneBackupRefusal(status: 500, code: "test_runaway") }
+        if let r = finishAlwaysSays { throw r }
         guard let u = uploads[uploadID] else { throw PhoneBackupRefusal(status: 404, code: "no_upload") }
         if let r = refuseFinish.removeValue(forKey: u.file.path), u.file.replacesSha256 != nil || r.code != "not_replaceable" {
             throw r
@@ -720,6 +727,41 @@ final class PhoneBackupEngineTests: XCTestCase {
         XCTAssertNotNil(edits[1].replacesSha256)
         XCTAssertNil(edits[2].replacesSha256, "re-sent without replaces_sha256")
         XCTAssertEqual(PhoneBackupLedger.decoded(ledger.load()).entry("ios-photos", "a")?.edit?.state, "sent")
+    }
+
+    // R8M-PHONES-4: a house that keeps answering not_replaceable does not loop the phone.
+
+    func testAHouseThatAlwaysSaysNotReplaceableAtFinishSkipsTheEditAfterOnePlainTry() async throws {
+        let house = FakeHouse()
+        let src = try FakeSource()
+        try src.add("a", path: "IMG_1.JPG", bytes: Self.bytes("original"))
+        src.setEdit("a", fingerprint: "r1", bytes: Data([0xFF, 0xD8, 0xFF]) + Self.bytes("one"))
+        _ = await engine(house).run(sources: [src])
+        let before = await house.finishes
+        await house.configure {
+            $0.finishAlwaysSays = PhoneBackupRefusal(status: 409, code: "not_replaceable", detail: "Changed.")
+        }
+        src.setEdit("a", fingerprint: "r2", bytes: Data([0xFF, 0xD8, 0xFF]) + Self.bytes("two"))
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let finishes = await house.finishes - before
+        XCTAssertLessThanOrEqual(finishes, 2, "one replace try, one plain try, then the file is skipped")
+        XCTAssertTrue(s.skipped.contains { $0.code == "not_replaceable" }, "\(s.skipped)")
+        XCTAssertEqual(s.edits, 0)
+    }
+
+    func testAHouseThatAlwaysSaysNotReplaceableAtBeginSkipsTheFile() async throws {
+        let house = FakeHouse()
+        await house.configure {
+            $0.refuseBegin = { _ in PhoneBackupRefusal(status: 409, code: "not_replaceable", detail: "Changed.") }
+        }
+        let src = try FakeSource()
+        try src.add("a", path: "IMG_1.JPG", bytes: Self.bytes("original"))
+        let outcome = await engine(house).run(sources: [src])
+        guard case .finished(let s) = outcome else { return XCTFail("\(outcome)") }
+        let begins = await house.begins.count
+        XCTAssertLessThanOrEqual(begins, 2, "the plain try is the last")
+        XCTAssertEqual(s.skipped.first?.code, "not_replaceable")
     }
 
     func testNotReplaceableAtCheckIsSentThePlainWay() async throws {

@@ -116,7 +116,7 @@ final class PhoneBackupR8Tests: XCTestCase {
         guard let s else { return XCTFail("\(outcome)") }
         XCTAssertEqual(s.skipped.first?.code, "bad_offset")
         let puts = await house.puts.count
-        XCTAssertEqual(puts, PhoneBackupEngine.stallLimit)
+        XCTAssertEqual(puts, PhoneBackupEngine.irregularLimit)
     }
 
     func testAHouseThatKeepsGoingBackwardStopsTheFileToo() async throws {
@@ -129,7 +129,51 @@ final class PhoneBackupR8Tests: XCTestCase {
         guard let s else { return XCTFail("\(outcome)") }
         XCTAssertEqual(s.skipped.first?.code, "bad_offset")
         let puts = await house.puts.count
-        XCTAssertEqual(puts, PhoneBackupEngine.stallLimit)
+        XCTAssertEqual(puts, PhoneBackupEngine.irregularLimit)
+    }
+
+    func testAHouseThatAlternatesEarlierAndOneByteTooFarStopsTheFile() async throws {
+        let house = FakeHouse()
+        // chunk 4: an earlier offset, then sent + 4 + 1, again and again.
+        await house.configure { $0.putQueue = [0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5] }
+        let (s, outcome) = try await stallRun(house, size: 10)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.skipped.first?.code, "bad_offset")
+        let puts = await house.puts.count
+        XCTAssertLessThanOrEqual(puts, PhoneBackupEngine.irregularLimit)
+    }
+
+    func testAHouseThatCreepsForwardOneBytePerChunkStopsTheFile() async throws {
+        let house = FakeHouse()
+        await house.configure { $0.putQueue = Array(1...40).map { Int64($0) } }
+        let (s, outcome) = try await stallRun(house, size: 40)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.skipped.first?.code, "bad_offset")
+        let puts = await house.puts.count
+        XCTAssertEqual(puts, PhoneBackupEngine.irregularLimit)
+    }
+
+    func testAFinishThatKeepsSayingNotCompleteResumeEarlierStopsTheFile() async throws {
+        let house = FakeHouse()
+        // The chunks are all answered honestly, but the finish always
+        // sends the phone back to 0 (the house "loses" the bytes).
+        await house.configure { $0.finishAlwaysSays = PhoneBackupRefusal(status: 409, code: "not_complete", received: 0) }
+        let (s, outcome) = try await stallRun(house, size: 10)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.skipped.first?.code, "bad_offset")
+        let puts = await house.puts.count
+        XCTAssertLessThan(puts, 60, "the cap was not what stopped it")
+    }
+
+    func testOneRealResumeFollowedByHonestAnswersFinishesTheFile() async throws {
+        let house = FakeHouse()
+        // 10 bytes in chunks of 4: the first put says 0 (a real resume),
+        // then every answer is honest.
+        await house.configure { $0.putQueue = [0] }
+        let (s, outcome) = try await stallRun(house, size: 10)
+        guard let s else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(s.uploaded, 1)
+        XCTAssertTrue(s.skipped.isEmpty)
     }
 
     func testAHouseThatAdvancesNormallyFinishesTheFile() async throws {
