@@ -530,7 +530,7 @@ async def test_a_failed_reload_never_lets_the_same_config_skip_the_next(away, mo
     assert good is not None
     real_reload = rt.reload
 
-    async def broken():
+    async def broken(roles=rt.ROLES):
         away.docker.calls.append("reload-failed")
         raise RuntimeError("docker: no answer")
 

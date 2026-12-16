@@ -509,6 +509,36 @@ class TorFolder:
             h.update(b"\x00" if body is None else b"\x01" + len(body).to_bytes(8, "big") + body)
         return h.hexdigest()
 
+    def role_digests(self) -> dict[str, str]:
+        """What each of the two Tors reads, digested apart: ``serve`` (its
+        torrc, its onions' clients, the away onion's key) and ``client``
+        (its torrc, the keys this house holds for friends' onions). A
+        reload goes only to the one whose files changed: a friend's new
+        address reloads the client and leaves this house's onions alone,
+        a friend added or removed reloads the serving one and leaves the
+        calls in flight alone (item 10, R8M-STRANGER-2)."""
+        serve = [self.data / "torrc", self.data / "hs-away" / "hs_ed25519_secret_key"]
+        for folder, pattern in (*[(self._clients(n), "*.auth") for n in sorted(self.shards_on_disk())],
+                                (self.data / "hs-away" / "authorized_clients", "*.auth")):
+            if folder.is_dir():
+                serve += sorted(folder.glob(pattern))
+        client = [self.client_data / "torrc"]
+        if (self.data / "clientauth").is_dir():
+            client += sorted((self.data / "clientauth").glob("*.auth_private"))
+        return {"serve": self._digest_of(serve), "client": self._digest_of(client)}
+
+    def _digest_of(self, files: list[Path]) -> str:
+        h = hashlib.sha256()
+        for path in files:
+            try:
+                body = path.read_bytes()
+            except OSError:
+                body = None
+            name = path.relative_to(self.data).as_posix().encode("utf-8")
+            h.update(len(name).to_bytes(4, "big") + name)
+            h.update(b"\x00" if body is None else b"\x01" + len(body).to_bytes(8, "big") + body)
+        return h.hexdigest()
+
     def shard_digests(self) -> dict[int, str]:
         """One digest per shard of the client keys it holds. Tor reloads
         for the whole process, but this says which shards a reload is for:
