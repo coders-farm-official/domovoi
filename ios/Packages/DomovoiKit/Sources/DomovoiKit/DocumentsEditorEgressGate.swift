@@ -24,6 +24,21 @@ import Foundation
 /// fail-closed move comes first: ``proofGone()`` is synchronous and shuts
 /// at once, and only then does anything ask the house.
 ///
+/// ### When the gate is shut (R8M-PHONES-2, second round)
+///
+/// Whenever the identity gate would refuse the token, **whatever ended the
+/// proof**, because the page's timers go on sending it:
+///
+///  - the identity gate's own epoch (a network change, a replaced pin, a
+///    return from the background): ``listen(to:)`` shuts at once, then
+///    re-proves;
+///  - the app leaving the foreground, at the point the identity gate marks it
+///    (``IdentityGate/Event/leftForeground``): shut **before** the app can be
+///    suspended, and reopened only under a fresh proof on return, so a timer
+///    that fires on resume finds the block already installed;
+///  - the proof's ten minutes (``ProofLease``): renewed at nine without a
+///    shut; shut, then re-proved, only when the renewal fails.
+///
 /// `.unproven` and a server's wait are still not reasons to **end the
 /// session** (``DocumentsWebEditorRules/sessionEnd(activeServerURL:pageServerURL:identityChanged:trouble:)``
 /// says why: the page and its unsaved text stay). They are reasons to shut
@@ -44,44 +59,167 @@ public final class EditorEgressGate {
     /// page is not loaded, and the block is not lifted, before then.
     public private(set) var standing: Standing = .shut
 
+    /// The app is off the screen (or about to be suspended): shut, and not
+    /// reopened until it is back.
+    public private(set) var suspended = false
+
     private let admits: @MainActor () -> Bool
     private let prove: @MainActor () async -> Void
     private let apply: @MainActor (Standing) -> Void
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let retryAfter: Duration
     private var epoch = 0
+    private var lease: ProofLease?
+    private var retryTask: Task<Void, Never>?
+    private var listening: (identity: IdentityGate, token: Int)?
+    private let renewal: (@MainActor () async -> Bool)?
+    private let leaseTimes: (renew: Duration, lapse: Duration)
 
     /// - Parameters:
     ///   - admits: the synchronous question Android asks per request —
     ///     whether the proof is fresh for the **current** server and the
     ///     token may go.
-    ///   - prove: takes a new proof (`prepareIdentity`), which `admits`
-    ///     cannot take itself.
+    ///   - prove: takes a **new** proof, which `admits` cannot take itself.
     ///   - apply: acts on the standing (installs or lifts the block).
+    ///   - renew: a new proof taken while the gate is open, true when it
+    ///     worked. Defaults to `prove` and then `admits`.
+    ///   - sleep: how time passes, for the ten-minute lease and the retry.
     public init(
         admits: @escaping @MainActor () -> Bool,
         prove: @escaping @MainActor () async -> Void,
-        apply: @escaping @MainActor (Standing) -> Void
+        apply: @escaping @MainActor (Standing) -> Void,
+        renew: (@MainActor () async -> Bool)? = nil,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        renewAfter: Duration = ProofLease.renewAfter,
+        lapseAfter: Duration = ProofLease.lapseAfter,
+        retryAfter: Duration = .seconds(30)
     ) {
         self.admits = admits
         self.prove = prove
         self.apply = apply
+        self.renewal = renew
+        self.sleep = sleep
+        self.retryAfter = retryAfter
+        self.leaseTimes = (renewAfter, lapseAfter)
     }
 
     /// The proof the page was handed its token under is gone: the network
     /// changed, or the server moved. Shut now, ask afterwards.
     public func proofGone() {
         epoch += 1
+        lease?.stop()
+        retryTask?.cancel()
+        retryTask = nil
         set(.shut)
     }
 
     /// Take a fresh proof and re-ask. Open only when it is fresh for the
     /// current server; shut otherwise. A newer ``proofGone()`` while this was
-    /// waiting on the house wins over it.
+    /// waiting on the house wins over it. While the app is off the screen it
+    /// does nothing: the gate stays shut until ``returned()``.
     public func reprove() async {
+        guard !suspended else { return }
         epoch += 1
         let mine = epoch
+        retryTask?.cancel()
+        retryTask = nil
         await prove()
-        guard mine == epoch else { return }
-        set(admits() ? .open : .shut)
+        guard mine == epoch, !suspended else { return }
+        if admits() {
+            set(.open)
+            startLease()
+        } else {
+            lease?.stop()
+            set(.shut)
+            scheduleRetry()
+        }
+    }
+
+    // ---- the identity gate's own endings ------------------------------------
+
+    /// Follow `identity`: shut whenever it ends a proof, whatever the cause
+    /// (``IdentityGate/Event``), and reopen only under a fresh one.
+    public func listen(to identity: IdentityGate) {
+        stopListening()
+        let token = identity.onEvent { [weak self] event in
+            Task { @MainActor in self?.heard(event) }
+        }
+        listening = (identity, token)
+    }
+
+    public func stopListening() {
+        if let listening { listening.identity.removeEventSink(listening.token) }
+        listening = nil
+        lease?.stop()
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
+    /// One of the identity gate's endings.
+    public func heard(_ event: IdentityGate.Event) {
+        switch event {
+        case .epochChanged:
+            proofGone()
+            if !suspended { Task { await reprove() } }
+        case .leftForeground:
+            leftForeground()
+        case .returnedToForeground:
+            returned()
+        }
+    }
+
+    /// The app is leaving the screen, and may be suspended: shut now, so the
+    /// block is installed before the page's timers can run again.
+    public func leftForeground() {
+        suspended = true
+        proofGone()
+    }
+
+    /// The app is back. Reopen only under a fresh proof.
+    public func returned() {
+        guard suspended else { return }
+        suspended = false
+        Task { await reprove() }
+    }
+
+    // ---- the proof's ten minutes --------------------------------------------
+
+    private func startLease() {
+        if lease == nil {
+            lease = ProofLease(
+                renewAfter: leaseTimes.renew,
+                lapseAfter: leaseTimes.lapse,
+                sleep: sleep,
+                renew: { [weak self] in
+                    guard let self else { return false }
+                    if let renewal = self.renewal { return await renewal() }
+                    await self.prove()
+                    return self.admits()
+                },
+                lapsed: { [weak self] in self?.lapsed() }
+            )
+        }
+        lease?.begin()
+    }
+
+    /// The renewal failed (or never finished) and the proof is gone: shut,
+    /// then try to prove again.
+    private func lapsed() {
+        proofGone()
+        if !suspended { Task { await reprove() } }
+    }
+
+    /// A refused proof is tried again, so a page left shut by a house that
+    /// was not answering comes back without the person closing it.
+    private func scheduleRetry() {
+        guard !suspended else { return }
+        let sleep = self.sleep
+        let after = retryAfter
+        retryTask = Task { [weak self] in
+            do { try await sleep(after) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            await self.reprove()
+        }
     }
 
     private func set(_ next: Standing) {
@@ -92,23 +230,39 @@ public final class EditorEgressGate {
 
     /// The gate for a real client: fresh means the active server is still
     /// `address` and ``DomovoiClient/tokenForDownload(_:)`` hands a token for
-    /// `page`.
+    /// `page`. Every proof it takes is a **new** one, so its ten minutes
+    /// count from here.
     public static func make(
         container: AppContainer,
         address: String,
         page: URL,
         apply: @escaping @MainActor (Standing) -> Void
     ) -> EditorEgressGate {
-        EditorEgressGate(
-            admits: {
-                guard container.store.serverURL == address else { return false }
-                let token = try? container.client.tokenForDownload(page)
-                return !(token ?? "").isEmpty
-            },
-            prove: {
-                await container.client.prepareIdentity(forAddress: address, wsUpgrade: false)
-            },
-            apply: apply
+        // Opened only by a proof taken **just now**: a failed renewal must not
+        // be answered by the old verdict, which may still have a minute left,
+        // or the page would be given a fresh ten minutes on a proof that is
+        // already running out.
+        let took = ProofTaken()
+        let admits: @MainActor () -> Bool = {
+            guard took.fresh, container.store.serverURL == address else { return false }
+            let token = try? container.client.tokenForDownload(page)
+            return !(token ?? "").isEmpty
+        }
+        let gate = EditorEgressGate(
+            admits: admits,
+            prove: { took.fresh = await container.client.renewIdentity(forAddress: address) },
+            apply: apply,
+            renew: {
+                took.fresh = await container.client.renewIdentity(forAddress: address)
+                return admits()
+            }
         )
+        gate.listen(to: container.identity)
+        return gate
     }
+}
+
+@MainActor
+private final class ProofTaken {
+    var fresh = false
 }
