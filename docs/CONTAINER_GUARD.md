@@ -261,8 +261,12 @@ started, warmed or retired is held (below).
 
 ### Friend Houses' Tor daemon
 
-`domovoi-tor` runs C tor for Friend Houses ("serverless messaging and
-friend system between households"; `domovoi/friend_houses/`). The core
+`domovoi-tor` (the serving Tor: this house's onions, no SOCKS port) and
+`domovoi-fh-torclient` (the client Tor: SOCKS and the keys for friends'
+onions, no onion of its own; 1.6.0) run C tor for Friend Houses
+("serverless messaging and friend system between households";
+`domovoi/friend_houses/`). Both run the one image and are expected
+together. The core
 builds its image itself from `domovoi/Dockerfile.tor` (a digest-pinned
 Debian base and Debian's `tor` package) and runs it by image ID, so the
 guard pins it to **the exact image ID the core built**, recorded in

@@ -99,7 +99,7 @@ IDENTITY_FILE_NAME = "docker-names.txt"
 
 #: The core's Friend Houses containers: one group (one decision).
 FH_GROUP = "friend-houses"
-FH_BASES = ("domovoi-tor", "domovoi-fh-listener", "domovoi-fh-direct")
+FH_BASES = ("domovoi-tor", "domovoi-fh-torclient", "domovoi-fh-listener", "domovoi-fh-direct")
 # Where those containers mount the house's friend-houses folder (exactly
 # these, with a path boundary: /var/lib/fhem is not one).
 FH_MOUNT_PREFIX = "/var/lib/fh"

@@ -151,6 +151,13 @@ lands.
   keeps working on the old address until it has used the new one, or for
   seven days after it was told. A friend that was never reached in seven days
   is put back on its old address and tried again later.
+* **Friend Houses' Tor is two containers:** `domovoi-tor` now runs only
+  this house's onions (no SOCKS port) and a new `domovoi-fh-torclient`
+  dials friends (SOCKS and the friends' keys, never the listener's folder).
+  An existing house's `domovoi-tor` is made again with the new mounts on
+  its first start; `docker ps` shows both, and the container guard expects
+  both. A friend leaving the last place on one of this house's addresses
+  no longer restarts Tor.
 * **Friends on Domovoi 1.5:** a 1.6.0 house's friend files use the new
   pairing, which a house on 1.5 refuses ("from a newer Domovoi"). The
   1.5 house makes the friend file instead; the page says so.

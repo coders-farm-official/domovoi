@@ -7,9 +7,20 @@ pulled from a third-party tor image: the image is ``domovoi/Dockerfile.tor``
 on a digest-pinned Debian base, and the container guard trusts exactly the
 image ID the core built (:func:`domovoi.container_guard.engine.note_tor_image`).
 
-The container:
+Two containers from the one image (1.6.0, R8M-STRANGER-2; the owner's
+"B in 1.6.0"): the SERVING Tor (``domovoi-tor``) runs this house's onions
+and has no SOCKS port; it mounts the data folder and only the listener's
+socket folder of the run folder. The CLIENT Tor (``domovoi-fh-torclient``)
+dials friends: SOCKS (onions only) and the keys this house holds for
+friends' onions, from ``data/client`` and ``data/clientauth`` (read-only),
+and its SOCKS socket in ``run/client``; it never mounts the listener's
+folder. So nothing the listener can place in the one folder it writes can
+lead a Tor to a SOCKS socket. A container made by an older Domovoi (one
+Tor, the whole run folder mounted) is made again (:data:`LAYOUT_LABEL`).
 
-* is named ``domovoi-tor`` (reserved: no plugin may declare it);
+Each container:
+
+* is named as above (reserved: no plugin may declare either);
 * runs as the core's own user, so both sides can use the unix sockets and
   key files in the folder they share (``<config dir>/friend-houses/tor``);
 * has a read-only root, no capabilities, no new privileges, and caps on
@@ -50,7 +61,18 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 CONTAINER = "domovoi-tor"
+CLIENT_CONTAINER = "domovoi-fh-torclient"
 IMAGE_TAG = "domovoi-tor:latest"
+#: The two roles (tor_config.restart_roles names them too).
+SERVE = "serve"
+CLIENT = "client"
+ROLES = (SERVE, CLIENT)
+_BASES = {SERVE: CONTAINER, CLIENT: CLIENT_CONTAINER}
+_ROLE_LABELS = {SERVE: "friend-houses-tor", CLIENT: "friend-houses-tor-client"}
+#: The mounts' layout: a container without this value (one Tor with the
+#: whole run folder, from before 1.6.0's split) is made again on start.
+LAYOUT_LABEL = "org.domovoi.fh-tor-layout"
+LAYOUT = "2"
 NETWORK = "domovoi-fh"
 # A fixed, unusual subnet so the installers' firewall rules can name it.
 NETWORK_SUBNET = "172.31.254.0/24"
@@ -67,13 +89,13 @@ class DockerFailed(RuntimeError):
     """A docker command failed; the message is safe to show an admin."""
 
 
-def container() -> str:
-    """This house's name for the container (domovoi/docker_names.py): the
-    bare ``domovoi-tor`` when the house adopted it from an older core, else
-    ``domovoi-tor-<suffix>``."""
+def container(role: str = SERVE) -> str:
+    """This house's name for a container (domovoi/docker_names.py): the
+    bare base when the house adopted it from an older core, else
+    ``<base>-<suffix>``."""
     from domovoi import docker_names
 
-    return docker_names.docker_name(CONTAINER)
+    return docker_names.docker_name(_BASES[role])
 
 
 def _house_labels() -> list[str]:
@@ -357,34 +379,70 @@ async def ensure_network() -> None:
                            f"fences ({why}); remove it or rename it, then try again")
 
 
-def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int) -> list[str]:
-    """The ``docker run`` arguments. A pure function so tests pin them."""
+def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int, role: str = SERVE) -> list[str]:
+    """The ``docker run`` arguments for one of the two Tors. A pure
+    function so tests pin them, mounts above all (R8M-STRANGER-2)."""
+    from domovoi.friend_houses import tor_config as tc
+
+    if role == SERVE:
+        # The data folder (its config, its onions' keys and clients) and,
+        # of the run folder, only the listener's sockets.
+        mounts = ["-v", f"{data}:{tc.DATA_MOUNT}",
+                  "-v", f"{run / tc.LISTEN_DIR}:{tc.RUN_MOUNT}/{tc.LISTEN_DIR}"]
+    elif role == CLIENT:
+        # Its own config and data, the friends' keys read-only, and its
+        # own SOCKS folder: never the listener's.
+        mounts = ["-v", f"{data / tc.CLIENT_DIR}:{tc.DATA_MOUNT}",
+                  "-v", f"{data / 'clientauth'}:{tc.DATA_MOUNT}/clientauth:ro",
+                  "-v", f"{run / tc.CLIENT_DIR}:{tc.RUN_MOUNT}"]
+    else:
+        raise ValueError(f"no Tor role {role!r}")
     return [
-        "run", "-d", "--name", container(),
+        "run", "-d", "--name", container(role),
         "--network", NETWORK,
         "--user", f"{uid}:{gid}",
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", "256m", "--pids-limit", "128", "--cpus", "0.5",
         # No --restart: only the core starts Tor (see the module doc).
-        "--label", "org.domovoi.owner=core", "--label", "org.domovoi.role=friend-houses-tor",
+        "--label", "org.domovoi.owner=core", "--label", f"org.domovoi.role={_ROLE_LABELS[role]}",
+        "--label", f"{LAYOUT_LABEL}={LAYOUT}",
         *_house_labels(),
-        "-v", f"{data}:/var/lib/fh", "-v", f"{run}:/run/fh",
+        *mounts,
         image_id,
     ]
 
 
-async def state() -> str:
-    """``running``, ``stopped`` (exists, not running) or ``absent``. Raises
-    DockerFailed while the house doesn't know which name its Tor has (never
-    "absent" for a container it didn't look at)."""
-    await _names_ready()
-    rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", container(), timeout=15.0)
+async def _state_of(role: str) -> str:
+    rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", container(role), timeout=15.0)
     if rc != 0:
         return "absent"
     return "running" if out.strip() == "true" else "stopped"
 
 
-async def _made_for_old_folder() -> bool:
+async def state() -> str:
+    """Both Tors together: ``running`` (both run), ``absent`` (neither
+    exists) or ``stopped`` (anything else: one stopped or missing, which a
+    start puts right). Raises DockerFailed while the house doesn't know
+    which names its Tors have (never "absent" for a container it didn't
+    look at)."""
+    await _names_ready()
+    states = {await _state_of(role) for role in ROLES}
+    if states == {"running"}:
+        return "running"
+    if states == {"absent"}:
+        return "absent"
+    return "stopped"
+
+
+async def _old_layout(role: str) -> bool:
+    """The container was made before the split (no :data:`LAYOUT_LABEL` of
+    today's value): its mounts are the old ones, so it is made again."""
+    rc, out, _ = await _docker("inspect", "-f", "{{index .Config.Labels \"" + LAYOUT_LABEL + "\"}}",
+                               container(role), timeout=15.0)
+    return rc == 0 and out.strip() != LAYOUT
+
+
+async def _made_for_old_folder(role: str = SERVE) -> bool:
     """The container was made for a data folder this house moved away from:
     its home stamp is this house's older one (docker_names.player_refusal:
     this install's salt over that folder, or this very folder), not today's.
@@ -397,7 +455,7 @@ async def _made_for_old_folder() -> bool:
     now = docker_names.labels().get(docker_names.HOME_LABEL)
     if not now:
         return False
-    rc, out, _ = await _docker("inspect", "-f", "{{json .Config.Labels}}", container(), timeout=15.0)
+    rc, out, _ = await _docker("inspect", "-f", "{{json .Config.Labels}}", container(role), timeout=15.0)
     if rc != 0:
         return False
     try:
@@ -410,72 +468,98 @@ async def _made_for_old_folder() -> bool:
     return bool(stamp) and stamp != now and docker_names.player_refusal(found) is None
 
 
+async def _made_again(role: str, image_id: str) -> bool:
+    """Whether the container exists and must be made again: another image,
+    another data folder, an old restart policy or the layout from before
+    the split. False when it is absent or as it should be."""
+    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(role), timeout=15.0)
+    if rc != 0:
+        return False
+    return (out.strip() != image_id or await _made_for_old_folder(role) or await _has_restart_policy(role)
+            or await _old_layout(role))
+
+
 async def image_current() -> bool:
-    """Whether the container exists, was made from the image :func:`start`
-    would run now (building it first when needed, as start does) and for
-    this house's data folder as it is now. False means a start would
-    recreate it, so it reads its config afresh."""
+    """Whether both containers exist, were made from the image :func:`start`
+    would run now (building it first when needed, as start does), for this
+    house's data folder as it is now and in today's layout. False means a
+    start would recreate one, so it reads its config afresh."""
     image_id = await ensure_image()
-    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
-    return (rc == 0 and out.strip() == image_id and not await _made_for_old_folder()
-            and not await _has_restart_policy())
+    for role in ROLES:
+        rc, _, _ = await _docker("inspect", "-f", "{{.Image}}", container(role), timeout=15.0)
+        if rc != 0 or await _made_again(role, image_id):
+            return False
+    return True
 
 
-async def _has_restart_policy() -> bool:
+async def _has_restart_policy(role: str = SERVE) -> bool:
     """The container has a restart policy (an older Domovoi made it with
     ``on-failure``): Docker could start it by itself, so it is made again."""
-    rc, out, _ = await _docker("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", container(),
+    rc, out, _ = await _docker("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", container(role),
                                timeout=15.0)
     return rc == 0 and out.strip() not in ("", "no")
 
 
 async def start(*, data: Path, run: Path) -> None:
-    """Start the daemon on the current image, recreating the container when
-    it was made from another one."""
+    """Start both daemons on the current image, recreating a container made
+    from another one (or in the layout from before the split). The serving
+    Tor first: this house's onions come up, then its way out."""
     await _names_ready()
     image_id = await ensure_image()
     await ensure_network()
-    rc, out, _ = await _docker("inspect", "-f", "{{.Image}}", container(), timeout=15.0)
-    if rc == 0 and (out.strip() != image_id or await _made_for_old_folder() or await _has_restart_policy()):
-        await remove()
-        rc = 1
-    if rc == 0:
-        rc, _, err = await _docker("start", container(), timeout=60.0)
-    else:
-        uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (10001, 10001)
-        rc, _, err = await _docker(*run_args(image_id=image_id, data=data, run=run, uid=uid, gid=gid),
-                                   timeout=60.0)
-    if rc != 0:
-        raise DockerFailed("starting the Friend Houses connection failed: " + err.strip()[:200])
+    uid, gid = (os.getuid(), os.getgid()) if hasattr(os, "getuid") else (10001, 10001)
+    for role in ROLES:
+        if await _made_again(role, image_id):
+            await _remove(role)
+            rc = 1  # made below, afresh
+        else:
+            rc, _, _ = await _docker("inspect", "-f", "{{.Image}}", container(role), timeout=15.0)
+        if rc == 0:
+            rc, _, err = await _docker("start", container(role), timeout=60.0)
+        else:
+            rc, _, err = await _docker(*run_args(image_id=image_id, data=data, run=run, uid=uid, gid=gid,
+                                                 role=role), timeout=60.0)
+        if rc != 0:
+            raise DockerFailed("starting the Friend Houses connection failed: " + err.strip()[:200])
 
 
 async def stop() -> None:
-    """Stop Tor. While the house doesn't know its Tor's name (Docker slow at
-    boot, an older container it can't place) this raises, so the caller
-    retries: a stop is never reported done for a container it didn't stop
-    (going dark depends on it). An open copy question doesn't hold it
+    """Stop both Tors. While the house doesn't know its Tors' names (Docker
+    slow at boot, an older container it can't place) this raises, so the
+    caller retries: a stop is never reported done for a container it didn't
+    stop (going dark depends on it). An open copy question doesn't hold it
     back (docker_names.fh_stop_ready)."""
     await _names_ready(stopping=True)
-    rc, _, err = await _docker("stop", "-t", "10", container(), timeout=40.0)
-    if rc != 0 and "No such container" not in err:
-        raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])
+    for role in ROLES:
+        rc, _, err = await _docker("stop", "-t", "10", container(role), timeout=40.0)
+        if rc != 0 and "No such container" not in err:
+            raise DockerFailed("stopping the Friend Houses connection failed: " + err.strip()[:200])
 
 
-async def restart() -> None:
+async def restart(roles: tuple[str, ...] = ROLES) -> None:
+    """Restart the named Tors (tor_config.restart_roles: an onion coming or
+    going restarts only the serving one)."""
     await _names_ready()
-    rc, _, err = await _docker("restart", "-t", "10", container(), timeout=60.0)
-    if rc != 0:
-        raise DockerFailed("restarting the Friend Houses connection failed: " + err.strip()[:200])
+    for role in roles:
+        rc, _, err = await _docker("restart", "-t", "10", container(role), timeout=60.0)
+        if rc != 0:
+            raise DockerFailed("restarting the Friend Houses connection failed: " + err.strip()[:200])
 
 
-async def reload() -> None:
+async def reload(roles: tuple[str, ...] = ROLES) -> None:
     """SIGHUP: tor re-reads its config and key files (no control port)."""
     await _names_ready()
-    rc, _, err = await _docker("kill", "-s", "HUP", container(), timeout=15.0)
-    if rc != 0:
-        raise DockerFailed("reloading the Friend Houses connection failed: " + err.strip()[:200])
+    for role in roles:
+        rc, _, err = await _docker("kill", "-s", "HUP", container(role), timeout=15.0)
+        if rc != 0:
+            raise DockerFailed("reloading the Friend Houses connection failed: " + err.strip()[:200])
+
+
+async def _remove(role: str) -> None:
+    await _docker("rm", "-f", container(role), timeout=40.0)
 
 
 async def remove() -> None:
     await _names_ready()
-    await _docker("rm", "-f", container(), timeout=40.0)
+    for role in ROLES:
+        await _remove(role)

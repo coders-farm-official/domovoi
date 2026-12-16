@@ -29,6 +29,7 @@ linux_only = pytest.mark.skipif(sys.platform == "win32", reason="Friend Houses r
 class _Docker:
     def __init__(self, state: str = "absent") -> None:
         self.calls: list[str] = []
+        self.restarted: list[tuple[str, ...]] = []   # which Tors each restart was for
         self.container = state
 
     async def state(self) -> str:
@@ -43,10 +44,11 @@ class _Docker:
         self.calls.append("stop")
         self.container = "stopped"
 
-    async def restart(self) -> None:
+    async def restart(self, roles=("serve", "client")) -> None:
         self.calls.append("restart")
+        self.restarted.append(tuple(roles))
 
-    async def reload(self) -> None:
+    async def reload(self, roles=("serve", "client")) -> None:
         self.calls.append("reload")
 
     async def image_current(self) -> bool:

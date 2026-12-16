@@ -220,10 +220,19 @@ def compose_expectations(
 # ─── Friend Houses' Tor daemon ────────────────────────────────────────────
 
 TOR_CONTAINER = "domovoi-tor"
+TOR_CLIENT_CONTAINER = "domovoi-fh-torclient"
 TOR_IMAGE_TAG = "domovoi-tor:latest"
 
 
-def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = None) -> Expected:
+def tor_expectations(*, running: bool, image_id: str | None, hold: str | None = None) -> list[Expected]:
+    """Both of Friend Houses' Tors (1.6.0, R8M-STRANGER-2): the serving one
+    and the client one, from the one image, wanted together."""
+    return [tor_expectation(running=running, image_id=image_id, hold=hold),
+            tor_expectation(running=running, image_id=image_id, hold=hold, client=True)]
+
+
+def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = None,
+                    client: bool = False) -> Expected:
     """The Tor daemon Friend Houses runs (domovoi/friend_houses/tor_runtime.py).
 
     RUNNING while Friend Houses wants it (an admin turned it on, the
@@ -233,10 +242,10 @@ def tor_expectation(*, running: bool, image_id: str | None, hold: str | None = N
     the core built (:func:`domovoi.container_guard.engine.note_tor_image`),
     like the music player's: nothing about it comes from a registry."""
     return Expected(
-        name=docker_names.docker_name(TOR_CONTAINER),
+        name=docker_names.docker_name(TOR_CLIENT_CONTAINER if client else TOR_CONTAINER),
         owner="core",
-        role="tor",
-        label="the Friend Houses connection",
+        role="tor-client" if client else "tor",
+        label="the Friend Houses connection (outgoing)" if client else "the Friend Houses connection",
         state=RUNNING if running else STOPPED,
         required=running,
         image_ref=TOR_IMAGE_TAG,

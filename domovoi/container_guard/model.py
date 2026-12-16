@@ -146,7 +146,7 @@ RESERVED_CONTAINER_NAMES = frozenset({
     # Friend Houses' Tor daemon (domovoi/friend_houses/tor_runtime.py) and
     # its inbound listener (domovoi/friend_houses/listener_runtime.py), and
     # the fast-transfer helper (domovoi/friend_houses/direct_runtime.py).
-    "domovoi-tor", "domovoi-fh-listener", "domovoi-fh-direct",
+    "domovoi-tor", "domovoi-fh-torclient", "domovoi-fh-listener", "domovoi-fh-direct",
 })
 # Friend photos' decode-only containers (domovoi/friend_houses/photo_decoder.py,
 # 1.6.0): one photo per container, at most PHOTOS_DECODER_SLOTS at once,
@@ -162,7 +162,8 @@ DECODER_SLOTS = 4
 # The Friend Houses containers carry the house's suffix since 1.6.0
 # (domovoi/docker_names.py): every <name>-<suffix> is reserved too.
 RESERVED_CONTAINER_PREFIXES = ("domovoi-mpd-", DECODER_CONTAINER_PREFIX,
-                               "domovoi-tor-", "domovoi-fh-listener-", "domovoi-fh-direct-",
+                               "domovoi-tor-", "domovoi-fh-torclient-", "domovoi-fh-listener-",
+                               "domovoi-fh-direct-",
                                PHOTOS_DECODER_PREFIX)
 # A Docker container name.
 CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\Z")

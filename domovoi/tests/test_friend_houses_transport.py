@@ -43,9 +43,12 @@ def test_no_friends_means_no_main_onion_in_the_config() -> None:
                                      friends=2, open_invites=1))
     assert "hs-main" in both and "unix:/run/fh/listen/main.sock" in both
     for text in (only_invites, both):
-        assert "SocksPort unix:/run/fh/socks" in text
+        assert "SocksPort 0" in text     # the serving Tor has none (R8M-STRANGER-2)
         assert "ControlPort" not in text  # no control port, ever
         assert "SocksPort 9050" not in text
+    client = tc.render_client_torrc(tc.wanted(enabled=True, internet_policy="always", friends=2, open_invites=1))
+    assert "SocksPort unix:/run/fh/socks OnionTrafficOnly" in client and "HiddenService" not in client
+    assert "ControlPort" not in client
 
 
 def test_an_onion_appearing_is_a_restart_never_a_reload() -> None:
@@ -110,7 +113,7 @@ def test_key_files_are_written_through_a_fresh_temp_name(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(tc.os, "open", spy)
     folder.write_torrc(tc.Wanted(True, False, True))
-    (path, flags), = opened
+    (_client_path, _client_flags), (path, flags) = opened   # the client Tor's torrc first
     assert path != str(fixed) and flags & os.O_EXCL
     assert flags & getattr(os, "O_NOFOLLOW", 0) == getattr(os, "O_NOFOLLOW", 0)
     assert fixed.read_text() == "planted" and victim.read_text() == "keep"
@@ -376,8 +379,9 @@ async def test_a_stretch_of_nothing_but_tor_timeouts_restarts_tor_and_an_offline
 
     restarts: list[int] = []
 
-    async def restart():
+    async def restart(roles=("serve", "client")):
         restarts.append(1)
+        assert tuple(roles) == (rt.CLIENT,)   # the calls go out through the client Tor
 
     monkeypatch.setattr(rt, "restart", restart)
     monkeypatch.setattr(service, "_TOR_RESTARTED", {"at": -1e9})

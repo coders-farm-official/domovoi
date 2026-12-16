@@ -4137,8 +4137,12 @@ company server in between
 (Settings, `friend_houses_enabled`). While it's off, nothing runs and
 nothing connects: no keys are made, no image is built, no daemon starts.
 
-**How houses reach each other.** Each house runs C tor in a container the
-core builds itself (`domovoi-tor`; docs/CONTAINER_GUARD.md). A house is
+**How houses reach each other.** Each house runs C tor in two containers
+the core builds itself, from one image (docs/CONTAINER_GUARD.md): the
+**serving** Tor (`domovoi-tor`) runs this house's onions and has no SOCKS
+port at all, and the **client** Tor (`domovoi-fh-torclient`) dials friends
+through its SOCKS socket with the keys this house holds for their onions,
+and runs no onion of its own (1.6.0, R8M-STRANGER-2). A house is
 an onion service with client authorization: only its friends hold a key
 that lets them find it at all. The Tor network carries the connection, so
 neither house learns the other's IP address and no Coders Farm server is
@@ -4176,7 +4180,11 @@ read-only root, no capabilities, no new privileges, no variables from the
 core's environment and no logs kept by Docker. It sees three things: a
 reduced key file and the listener's files (the friend list, this house's
 hello, the open friend files), both read-only, and the folder its two sockets
-live in, which holds nothing else (Tor's SOCKS socket is elsewhere). So a
+live in, which holds nothing else. The serving Tor resolves those sockets
+in its own view, and that view holds no SOCKS socket and no control port;
+the client Tor, which has the SOCKS socket and the friends' keys, never
+mounts the listener's folder. So nothing the listener can place there, a
+link included, leads a Tor to a way out (R8M-STRANGER-2). So a
 defect in the listener can't read the database, the settings or the
 house's files, can't change who is a friend, and can't reach the network:
 the most it can do is say something false to the core over its pipe, and

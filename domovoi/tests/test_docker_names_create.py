@@ -206,6 +206,8 @@ class _TorDocker:
                 return 0, json.dumps(self.labels), ""
             if "RestartPolicy" in args[2]:
                 return 0, "no\n", ""
+            if "fh-tor-layout" in args[2]:
+                return 0, "2\n", ""
             return 0, self.image + "\n", ""
         return 0, "", ""
 
@@ -235,7 +237,7 @@ async def test_an_unresolved_copy_s_friend_houses_only_stops(monkeypatch, tmp_pa
         await rt.start(data=tmp_path / "d", run=tmp_path / "r")
     assert docker.calls == []
     await rt.stop()
-    assert [c[0] for c in docker.calls] == ["stop"]
+    assert [c[0] for c in docker.calls] == ["stop", "stop"]   # both Tors
 
 
 def _adopt_declined() -> None:
