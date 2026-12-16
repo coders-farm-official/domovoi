@@ -24,6 +24,9 @@ class ApiAwayHttp(private val api: ApiClient, private val server: String, privat
     override suspend fun post(path: String, body: JsonObject): JsonElement =
         call { api.post(path, body, headers, onlyTo = server) }
 
+    override suspend fun postWithin(path: String, body: JsonObject, timeoutMs: Long): JsonElement =
+        call { api.post(path, body, headers, onlyTo = server, callTimeoutMs = timeoutMs, readTimeoutMs = timeoutMs) }
+
     override suspend fun get(path: String): JsonElement = try {
         api.raw("GET", path, trackPairing = false, headers = headers, onlyTo = server).let {
             if (it.isBlank()) kotlinx.serialization.json.JsonNull else com.domovoi.app.net.DomovoiJson.parseToJsonElement(it)
