@@ -2492,6 +2492,8 @@ vx_signers_problem() {
 # status 0 only for a signature by a listed key.
 vx_verify() {
   local problem err mark info
+  # Only an SSH signature by a key in the signers file can pass: the OpenPGP and
+  # X.509 programs are "false", so root's own GnuPG keyring is never consulted (R8M-ROOT-4).
   local -a cfg=(-c "gpg.ssh.allowedSignersFile=$VX_SIGNERS" -c gpg.ssh.program=ssh-keygen
                 -c gpg.program=false -c gpg.openpgp.program=false -c gpg.x509.program=false)
   VX_SIG_STATUS="" VX_SIG_SIGNER="" VX_SIG_KEY="" VX_SIG_DETAIL="" VX_SIG_ENFORCED=0
