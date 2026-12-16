@@ -309,3 +309,115 @@ test('the sender reports what it sent, chunk by chunk (the house limit pauses on
   assert.equal(r.status, 'fulfilled')
   assert.equal(sent.reduce((x, y) => x + y, 0), 2 * SMALL + 7 + 10)
 })
+
+// ─── R8M-DIRECT-1 / -2: one chunk in flight, bounded backlog ──────────────
+
+// A transport whose link is always "full": send() says so and drain() takes a
+// moment. Counts the chunks sent and not yet drained, and concurrent reads.
+function slowLink () {
+  const st = { sent: [], unsent: 0, maxUnsent: 0, reads: 0, maxReads: 0 }
+  st.t = {
+    send (buf) {
+      if (buf[0] === tr.T.CHUNK) { st.unsent++; st.maxUnsent = Math.max(st.maxUnsent, st.unsent) }
+      st.sent.push(buf[0])
+      return buf[0] === tr.T.CHUNK ? false : true
+    },
+    drain: () => new Promise(resolve => setTimeout(() => { st.unsent = 0; resolve() }, 2))
+  }
+  st.watch = src => ({
+    total: src.total,
+    read: async (o, l) => {
+      st.reads++; st.maxReads = Math.max(st.maxReads, st.reads)
+      try { await new Promise(r => setImmediate(r)); return await src.read(o, l) } finally { st.reads-- }
+    }
+  })
+  return st
+}
+
+function want (shareId, index) {
+  const b = Buffer.alloc(17 + 2 + 4)
+  b[0] = tr.T.WANT
+  shareId.copy(b, 1)
+  b.writeUInt16BE(1, 17)
+  b.writeUInt32BE(index, 19)
+  return b
+}
+
+test('64 WANTs held for an item, then its OPEN: never more than one chunk in flight', async () => {
+  const files = tmpFiles([4 * SMALL])
+  const st = slowLink()
+  const mux = new tr.Mux(st.t)
+  const sid = crypto.randomBytes(16)
+  const items = files.map(p => ({ source: st.watch(tr.fileSource(p, fs.statSync(p).size)) }))
+  const ss = new tr.ShareSender(mux, st.t, sid, items, { chunkSize: SMALL })
+  mux.shares.set(sid.toString('hex'), ss)
+  const id0 = tr.itemId(sid, 0)
+  for (let i = 0; i < 64; i++) await mux.onMessage(want(id0, i % 4))
+  assert.equal(mux.held.length, 64)
+  const open = Buffer.alloc(17 + 4)
+  open[0] = tr.S.OPEN
+  sid.copy(open, 1)
+  await mux.onMessage(open)
+  // a live message right behind the held ones waits for them
+  await mux.onMessage(want(id0, 0))
+  while (mux.draining) await mux.draining
+  assert.equal(st.maxUnsent, 1)
+  assert.equal(st.maxReads, 1)
+  assert.equal(st.sent.filter(x => x === tr.T.CHUNK).length, 65)
+})
+
+test('a sender holds a few requests and refuses the rest, one chunk at a time', async () => {
+  const st = slowLink()
+  const id = crypto.randomBytes(16)
+  const sender = new tr.Sender(st.t, id, st.watch(tr.bufferSource(crypto.randomBytes(4 * SMALL))), { chunkSize: SMALL })
+  const body = want(id, 0).subarray(17)
+  const calls = []
+  for (let i = 0; i < 40; i++) calls.push(sender.onMessage(tr.T.WANT, body).then(() => 'ok', e => e.message))
+  const res = await Promise.all(calls)
+  assert.equal(res.filter(x => x === 'ok').length, tr.SERVE_QUEUE_MAX)
+  assert.equal(res.filter(x => x !== 'ok').length, 40 - tr.SERVE_QUEUE_MAX)
+  assert.equal(st.maxUnsent, 1)
+  assert.equal(st.maxReads, 1)
+})
+
+test('many callers of a file source open the file once', async () => {
+  const files = tmpFiles([2 * SMALL])
+  const src = tr.fileSource(files[0], 2 * SMALL)
+  const parts = await Promise.all([0, 1, 2, 3, 4].map(() => src.read(0, SMALL)))
+  assert.equal(parts.length, 5)
+  await src.close()
+  const again = await src.read(0, 10)
+  assert.equal(again.length, 10)
+  await src.close()
+})
+
+test('the inbound backlog pauses the stream, then ends the link past the hard limit', async () => {
+  let release
+  const gate = new Promise(r => { release = r })
+  const ev = []
+  const handled = []
+  const q = new tr.InboundQueue(async b => { handled.push(b.length); await gate }, {
+    pauseMessages: 4, maxMessages: 10,
+    onEnd: () => ev.push('end'), pause: () => ev.push('pause'), resume: () => ev.push('resume')
+  })
+  for (let i = 0; i < 4; i++) q.push(Buffer.alloc(5))
+  assert.deepEqual(ev, ['pause'])
+  for (let i = 0; i < 10; i++) q.push(Buffer.alloc(5))
+  assert.ok(ev.includes('end'))
+  release()
+  await new Promise(r => setTimeout(r, 10))
+  // after the link ended nothing queued is handled
+  assert.ok(handled.length <= 1)
+})
+
+test('the inbound queue resumes the stream once it has drained, in order', async () => {
+  const ev = []
+  const seen = []
+  const q = new tr.InboundQueue(async b => { seen.push(b[0]) }, {
+    pauseMessages: 4, pause: () => ev.push('pause'), resume: () => ev.push('resume')
+  })
+  for (let i = 0; i < 6; i++) q.push(Buffer.from([i]))
+  await new Promise(r => setTimeout(r, 10))
+  assert.deepEqual(seen, [0, 1, 2, 3, 4, 5])
+  assert.deepEqual(ev, ['pause', 'resume'])
+})

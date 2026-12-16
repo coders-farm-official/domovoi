@@ -241,10 +241,13 @@ class Helper {
     }
     live.mux = new transfer.Mux(streamTransport(live.stream))
     // One message at a time, in order; a damaged link ends the attempt.
-    let queue = Promise.resolve()
-    live.stream.on('data', m => {
-      queue = queue.then(() => live.mux.onMessage(Buffer.from(m))).catch(() => this._end(k))
+    // The backlog is bounded and goes with the link (R8M-DIRECT-2).
+    live.inbound = new transfer.InboundQueue(buf => live.mux.onMessage(buf), {
+      onEnd: () => this._end(k),
+      pause: () => live.stream.pause(),
+      resume: () => live.stream.resume()
     })
+    live.stream.on('data', m => live.inbound.push(Buffer.from(m)))
     live.stream.on('close', () => this._end(k))
     live.stream.resume()
     this.log(`connected (${o.step}, ${res.pair.kind}${live.attempt.pq ? ', psk mixed in' : ''})`)
@@ -389,10 +392,12 @@ class Helper {
       this.live.delete(k)
       // A call on this link ends with it, telling the far end first.
       for (const c of [...this.calls.values()]) if (c.attempt === k) c.session.end('ended')
+      if (live.inbound) live.inbound.stop()
       live.attempt.cancel()
       // A share on this link stops with it (its order answers "cancelled";
       // the have-list keeps what arrived).
       if (live.mux) {
+        live.mux.close()
         for (const ep of live.mux.shares.values()) ep.fail(new transfer.TransferError('cancelled', 'the link ended'))
       }
     }
