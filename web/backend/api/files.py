@@ -124,6 +124,7 @@ from web.backend.api.files_security import (
     other_view,
     core_library,
     has_sensitive_segment,
+    name_is_alias,
     is_sensitive_name,
     os_error_detail,
     private_path_check,
@@ -1036,7 +1037,7 @@ def _zip_members(target: Path, root: Path) -> list[tuple[Path, str]]:
         # Every segment below the zipped folder, as walked and as resolved:
         # ``.ssh/config`` is inside a withheld folder although ``config``
         # is an ordinary name (R7-MEDIA-2, as browse and download ask).
-        if has_sensitive_segment(child.relative_to(target).as_posix(), real, root):
+        if has_sensitive_segment(child.relative_to(target).as_posix(), real, root, verify_names=False):
             continue
         if not child.is_file():
             continue
@@ -1490,6 +1491,11 @@ async def upload_stream(
     final = dest_dir / name
     if not _within(final, root):
         raise HTTPException(status_code=400, detail="path escapes library root")
+    # A name the folder does not hold but a file answers to (a short name,
+    # R8M-ARCHIVES-1) is never a place to write: ``on_conflict=replace``
+    # would overwrite a file the deny list protects.
+    if name_is_alias(dest_dir, name):
+        raise HTTPException(status_code=404, detail="not found")
 
     def rel_of(p: Path) -> str:
         return p.resolve(strict=False).relative_to(root).as_posix()

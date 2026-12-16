@@ -202,7 +202,7 @@ def _walk_folder(target: Path, root: Path, marked: set[str], base_rel: str) -> t
                 if private(real) or not real.is_relative_to(root):
                     continue
                 arc = p.relative_to(target).as_posix()
-                if has_sensitive_segment(arc, real, root):
+                if has_sensitive_segment(arc, real, root, verify_names=False):
                     secrets_n += 1
                     continue
                 if e.is_dir(follow_symlinks=False):
