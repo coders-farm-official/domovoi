@@ -23,6 +23,10 @@ import java.util.Base64
  *  OkHttp in the loopback test. A refusal throws [AwayHttpError]. */
 interface AwayHttp {
     suspend fun post(path: String, body: JsonObject): JsonElement
+
+    /** [post] with this one call limited to [timeoutMs] (read and whole call).
+     *  The default ignores the limit, for fakes that don't care. */
+    suspend fun postWithin(path: String, body: JsonObject, timeoutMs: Long): JsonElement = post(path, body)
     suspend fun get(path: String): JsonElement
     suspend fun delete(path: String): JsonElement
 }
@@ -184,6 +188,11 @@ object AwayEnroll {
     const val ENROLL = "/api/away/enroll"
     const val STATUS = "/api/away/status"
 
+    /** The first enrolment can wait up to 45 s while the house finishes its
+     *  PQ check (R8M-HANDSHAKES-5): this request alone gets 60 s, and it is
+     *  sent once (nothing retries it on a shorter limit). */
+    const val ENROLL_TIMEOUT_MS = 60_000L
+
     /** [HomeCheck.NotChecked]'s code for "the house's version isn't known yet". */
     const val VERSION_PENDING = "version_pending"
 
@@ -304,7 +313,7 @@ object AwayEnroll {
             put("challenge", challenge)
         }
         val answer = try {
-            http.post(ENROLL, body) as? JsonObject
+            http.postWithin(ENROLL, body, ENROLL_TIMEOUT_MS) as? JsonObject
         } catch (e: AwayHttpError) {
             val code = codeOf(e.body)
             return EnrollResult.Refused(e.status, code, refusalLine(e.status, code))

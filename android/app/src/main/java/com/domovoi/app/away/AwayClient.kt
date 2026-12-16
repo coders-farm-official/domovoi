@@ -56,6 +56,9 @@ enum class AwayPqState {
 
 object AwayText {
     const val CONNECTING = "Connecting to your house…"
+    /** Shown on the away chat card while the first enrolment is in flight
+     *  (the house may take up to 45 s to finish its PQ check). */
+    const val ENROLLING = "Setting up a secure link to your house…"
     const val UNREACHABLE = "Can't reach your house."
     const val AWAY_OFF = "Chat from away is turned off on your house."
     const val INTERNET_OFF = "Your house's internet setting doesn't allow chat from away."
