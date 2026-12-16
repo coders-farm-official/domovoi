@@ -115,7 +115,13 @@ async def test_a_same_time_statement_naming_another_onion_pins_but_never_moves_t
         row = (await s.execute(text("SELECT onion_key FROM friend_houses_friends WHERE id = 'fthem'"))).first()
     assert bytes(row[0]) == ONION
     assert (await _f(them.house_key)).statement_version == 2
-    await fpres.saw(them.house_key, them.address_statement_v2(other, 100), dialled=ONION)  # the answer: taken
+    # The answer to a call on the old address: held (R8M-FRIEND-2, -6), and
+    # taken once this house reaches the friend at the new one.
+    await fpres.saw(them.house_key, them.address_statement_v2(other, 100), dialled=ONION)
+    async with hybrid._db() as s:
+        row = (await s.execute(text("SELECT onion_key FROM friend_houses_friends WHERE id = 'fthem'"))).first()
+    assert bytes(row[0]) == ONION and fpres.pending_for(them.house_key).onion_key == other
+    await fpres.saw(them.house_key, them.address_statement_v2(other, 100), dialled=other)
     async with hybrid._db() as s:
         row = (await s.execute(text("SELECT onion_key FROM friend_houses_friends WHERE id = 'fthem'"))).first()
     assert bytes(row[0]) == other
