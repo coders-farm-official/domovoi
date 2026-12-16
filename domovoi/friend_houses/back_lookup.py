@@ -78,10 +78,26 @@ KEY_BYTES = 32
 LOOKUP_FAILURES = frozenset({"onion descriptor not found", "the Tor daemon closed the connection",
                              "timed out", "onion introduction timed out"})
 
+#: Tor's own "timed out" comes only after its SocksTimeout (120 s): retest 7
+#: saw the restart 2 min 12 s after the house came up. The owner asked for
+#: about a minute ("Cut to ~1 min in 1.6.0"), so a dial after a friend's
+#: "I'm back" that has no SOCKS answer from Tor within this long is
+#: reported early, as :data:`NO_ANSWER` (design-notes 1.6.0/RESTART-STALL.md,
+#: "Delta 2026-12-16"). The dial itself goes on.
+BACK_SOCKS_WAIT_SEC = 45.0
+NO_ANSWER = "no answer from Tor"
+#: ... but only from a warm client Tor (its last start, restart or reload
+#: this long before the dial began) ...
+CLIENT_WARM_SEC = 180.0
+#: ... that got a dial through to ANOTHER friend this recently, after it last
+#: changed: the trouble is this onion's, not a slow network's.
+OTHER_OK_WITHIN_SEC = 600.0
+
 _BACK: dict[bytes, float] = {}    # friend -> when it said "I'm back" (monotonic)
 _SPENT: dict[bytes, float] = {}   # friend -> a restart was made for it and hasn't helped yet
 _FRIEND_RESTARTS: dict[bytes, list[float]] = {}   # friend -> restarts it caused (dial_ok keeps these)
 _HOUSE_RESTARTS: list[float] = []                 # every automatic client-Tor restart
+_OK_AT: dict[bytes, float] = {}                   # friend -> its last dial that got through
 _WATCH_RESTARTS: list[float] = []                 # ... of which the stuck-Tor watch's
 _CAP_LOGGED: dict[str, float] = {}                # which cap line was last written, when
 _TASK: dict[str, asyncio.Task | None] = {"task": None}
@@ -110,7 +126,9 @@ def _prune(now: float) -> None:
             del _FRIEND_RESTARTS[k]
     _HOUSE_RESTARTS[:] = [t for t in _HOUSE_RESTARTS if now - t < DAY_SEC]
     _WATCH_RESTARTS[:] = [t for t in _WATCH_RESTARTS if now - t < DAY_SEC]
-    for table in (_BACK, _SPENT):
+    for k in [k for k, t in _OK_AT.items() if now - t > OTHER_OK_WITHIN_SEC]:
+        del _OK_AT[k]
+    for table in (_BACK, _SPENT, _OK_AT):
         while len(table) > MAX_MARKS:
             del table[min(table, key=table.__getitem__)]
     while len(_FRIEND_RESTARTS) > MAX_MARKS:
@@ -145,12 +163,30 @@ def dial_ok(house_key: object) -> None:
     if key is not None:
         _SPENT.pop(key, None)
         _BACK.pop(key, None)
+        now = time.monotonic()
+        _OK_AT[key] = now
+        _prune(now)
+
+
+def _tor_working_elsewhere(key: bytes, began: float) -> bool:
+    """A warm client Tor that got a dial through to another friend lately:
+    the guards that keep a slow network or a Tor still starting from
+    looking like one onion's lockout."""
+    from domovoi.friend_houses import tor_runtime as rt
+
+    changed = rt.client_changed_at()
+    if began - changed < CLIENT_WARM_SEC:
+        return False
+    now = time.monotonic()
+    return any(k != key and t > changed and now - t <= OTHER_OK_WITHIN_SEC for k, t in _OK_AT.items())
 
 
 def _counts(key: bytes, began: float, why: str, now: float) -> bool:
     from domovoi.friend_houses import tor_runtime as rt
 
-    if why not in LOOKUP_FAILURES:
+    if why not in LOOKUP_FAILURES and why != NO_ANSWER:
+        return False
+    if why == NO_ANSWER and not _tor_working_elsewhere(key, began):
         return False
     back = _BACK.get(key)
     if back is None or now - back > BACK_WINDOW_SEC or began < back:
@@ -193,6 +229,36 @@ def _cap_line(which: str, now: float, msg: str, *args: object) -> None:
         _CAP_LOGGED.clear()
     _CAP_LOGGED[which] = now
     log.info(msg, *args)
+
+
+class DialWatch:
+    """Watches one dial's SOCKS answer (connect.open_session): if Tor hasn't
+    answered within :data:`BACK_SOCKS_WAIT_SEC`, it is reported as
+    :data:`NO_ANSWER`. Nothing is watched for a friend that hasn't said
+    "I'm back" lately; ``answered`` and ``close`` are safe to call always."""
+
+    def __init__(self, house_key: object, began: float) -> None:
+        self._handle: asyncio.TimerHandle | None = None
+        key = _key(house_key)
+        if key is None:
+            return
+        back = _BACK.get(key)
+        if back is None or began < back or time.monotonic() - back > BACK_WINDOW_SEC:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._handle = loop.call_later(BACK_SOCKS_WAIT_SEC, dial_failed, key, began, NO_ANSWER)
+
+    def answered(self) -> None:
+        """Tor answered the SOCKS request (either way): nothing is early."""
+        self.close()
+
+    def close(self) -> None:
+        if self._handle is not None:
+            self._handle.cancel()
+            self._handle = None
 
 
 async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -> bool:
@@ -277,5 +343,6 @@ def _reset_for_tests() -> None:
     _FRIEND_RESTARTS.clear()
     _HOUSE_RESTARTS.clear()
     _WATCH_RESTARTS.clear()
+    _OK_AT.clear()
     _CAP_LOGGED.clear()
     _TASK["task"] = None
