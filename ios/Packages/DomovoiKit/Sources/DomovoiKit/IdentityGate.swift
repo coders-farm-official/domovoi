@@ -238,6 +238,11 @@ public final class IdentityGate: TokenGate {
     /// **not** for a rotation, which on iOS is not a scene-phase change
     /// anyway (`.inactive`/`.background` is the line to watch, so the Kotlin's
     /// "not for a rotation" caveat is simply not a hazard here).
+    /// Whether the app is in the background right now, by this gate's own
+    /// mark: set by ``appBackgrounded()``, cleared by ``appForegrounded()``.
+    /// A holder built while the app is off screen starts off screen from it.
+    public var isBackgrounded: Bool { state.withLock { $0.backgroundedAt != nil } }
+
     public func appBackgrounded() {
         state.withLock { $0.backgroundedAt = clock() }
         fire(.leftForeground)

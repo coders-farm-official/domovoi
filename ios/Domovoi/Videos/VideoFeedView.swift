@@ -1,5 +1,6 @@
 import AVFoundation
 import DomovoiKit
+import os
 import SwiftUI
 
 /// The full-screen vertical swipe feed.
@@ -59,6 +60,8 @@ struct VideoFeedView: View {
 
     @Environment(\.scenePhase) private var scenePhase
 
+    private static let log = Logger(subsystem: "com.domovoi.app", category: "videofeed")
+
     /// Seeds ``pageKey`` with the video the feed was opened on.
     ///
     /// ### The bug this exists to fix
@@ -116,6 +119,9 @@ struct VideoFeedView: View {
         .preferredColorScheme(.dark)
         .task {
             if feed == nil { feed = build() }
+            // A phase that was already `.background` when the view appeared
+            // never fires `onChange`: the feed left the screen before it began.
+            if scenePhase == .background { _ = feed?.leftForeground(atMs: 0) }
             engine.begin()
             // The network moved or the phone was pointed at another server:
             // the item's URL carries the token and its proof is gone.
@@ -208,6 +214,7 @@ struct VideoFeedView: View {
                 // (below) or dropped here, then asked for again.
                 let resume = away.onReturn()
                 if feed?.returnedToForeground() == true {
+                    Self.log.notice("videofeed: returned, loading again under a fresh proof")
                     reloadPaused = !resume
                     if let feed { Task { await activate(page: feed.current) } }
                 } else {
@@ -224,7 +231,12 @@ struct VideoFeedView: View {
                 // **before** the drop.
                 if away.onLeave(playing: engine.wantsToPlay) { engine.pause() }
                 feed?.tick(positionSec: engine.positionSec, durationSec: engine.durationSec)
-                if feed?.leftForeground(atMs: engine.positionMs) == true { engine.dropItem() }
+                if feed?.leftForeground(atMs: engine.positionMs) == true {
+                    engine.dropItem()
+                    Self.log.notice("videofeed: left foreground, item dropped")
+                } else {
+                    Self.log.notice("videofeed: left foreground, nothing loaded to drop")
+                }
             @unknown default:
                 break
             }
@@ -372,7 +384,8 @@ struct VideoFeedView: View {
             startIndex: open.start,
             resumeSec: open.resumeSec,
             persist: save,
-            loadMore: more
+            loadMore: more,
+            offScreen: model.container.identity.isBackgrounded
         )
     }
 
