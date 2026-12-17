@@ -441,6 +441,19 @@ def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int, role: 
     ]
 
 
+async def client_age() -> float | None:
+    """Seconds since the client Tor's container last started, from Docker
+    itself (``State.StartedAt``), so a restart the core didn't make (a
+    crash Docker restarted) is seen too; None when Docker can't say."""
+    rc, out, _ = await _docker("inspect", "-f", "{{.State.StartedAt}}", container(CLIENT), timeout=15.0)
+    if rc != 0:
+        return None
+    started = _parse_created(out)
+    if started is None:
+        return None
+    return max(0.0, (datetime.now(timezone.utc) - started).total_seconds())
+
+
 async def _state_of(role: str) -> str:
     rc, out, _ = await _docker("inspect", "-f", "{{.State.Running}}", container(role), timeout=15.0)
     if rc != 0:

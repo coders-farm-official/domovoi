@@ -227,7 +227,7 @@ def dial_failed(house_key: object, began: float, why: str) -> None:
         if running is not None and not running.done():
             return
         _TASK["task"] = asyncio.get_running_loop().create_task(
-            restart_for(key), name="friend-houses-back-lookup")
+            restart_for(key, early=(why == NO_ANSWER)), name="friend-houses-back-lookup")
     except Exception:  # noqa: BLE001 - a dial's failure path must not fail
         log.exception("Friend Houses: the lookup check failed")
 
@@ -352,11 +352,35 @@ async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -
     return True
 
 
-async def restart_for(house_key: bytes) -> bool:
-    """The back-lookup restart for ``house_key``, then its flush at once."""
+async def _warm_by_docker(house_key: bytes) -> bool:
+    """For an early report: the client Tor is warm by Docker's own clock too,
+    and another friend was reached since it last started. The core's record
+    (tor_runtime.client_changed_at) knows only the changes the core made; a
+    crash Docker restarted would look warm (Security). Unknown counts as
+    not warm: Tor's own answer then decides, as before the early path."""
+    from domovoi.friend_houses import tor_runtime as rt
+
+    try:
+        age = await rt.client_age()
+    except Exception:  # noqa: BLE001 - treated as unknown
+        age = None
+    if age is None or age < CLIENT_WARM_SEC:
+        log.info("Friend Houses: the private connection started %s ago; not restarting it early",
+                 "an unknown time" if age is None else f"{age:.0f} s")
+        return False
+    started = time.monotonic() - age
+    return any(k != house_key and t > started for k, t in _OK_AT.items())
+
+
+async def restart_for(house_key: bytes, *, early: bool = False) -> bool:
+    """The back-lookup restart for ``house_key``, then its flush at once.
+    ``early``: reported by the 45 s watch, so the client Tor must also be
+    warm by Docker's clock (:func:`_warm_by_docker`)."""
     from domovoi.friend_houses import messages
     from domovoi.friend_houses import service
 
+    if early and not await _warm_by_docker(house_key):
+        return False
     done = await restart_client(
         gap=RESTART_GAP_SEC, friend=house_key,
         why=f"house {house_key.hex()[:12]} is back but this house's Tor won't reach it")

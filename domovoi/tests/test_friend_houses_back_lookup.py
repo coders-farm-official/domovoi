@@ -44,6 +44,11 @@ def house(monkeypatch):
         raise AssertionError("only restart may be used")
 
     monkeypatch.setattr(rt, "restart", restart)
+
+    async def client_age():
+        return 3600.0          # Docker says the client Tor started an hour ago
+
+    monkeypatch.setattr(rt, "client_age", client_age)
     for name in ("stop", "start", "remove", "reload"):
         monkeypatch.setattr(rt, name, forbidden)
     states = {KEY: "active", OTHER: "active"}
