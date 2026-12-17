@@ -709,6 +709,14 @@ def _read_invite_tries(path: Path) -> dict[bytes, int]:
     return out
 
 
+def _progress_words(progress: dict, opened: float) -> str:
+    """How far a connection got: its stage (the handshake, or which kind of
+    house), the frames read, the last one's kind, and how long it was open.
+    No content."""
+    return (f"{progress['stage']}, {progress['frames']} frame(s) read, last {progress['last']}, "
+            f"{time.monotonic() - opened:.1f} s open")
+
+
 def emit(event: str, **fields: str) -> None:
     """One event for core, on stdout. Hex strings, digits and one cleaned
     name only."""
@@ -730,6 +738,10 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
     state._handshaking.append(writer)
     caller: bytes | None = None
     pings = 0
+    # Where a closed connection was, for its log line (retest 11: a first
+    # accept ended as "stream ended" with nothing to say how far it got).
+    opened = time.monotonic()
+    progress = {"stage": "handshake", "frames": 0, "last": "none"}
     try:
         hello = state.hello(shard)
         if hello is None:
@@ -777,6 +789,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
             raise
         _done_waiting(state._handshaking, writer)
         assert peer is not None
+        progress["stage"] = "a pending house" if peer.pending else "a friend"
         caller = sess.peer.statement.session_key
         state._per_friend[caller] = state._per_friend.get(caller, 0) + 1
         house = sess.peer_house_key.hex()
@@ -808,10 +821,14 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
         idle = 0
         while True:
             kind, body = await sess.recv()
+            progress["frames"] += 1
+            progress["last"] = kind.name
             # The friend list is checked on every frame, not just at the
             # handshake: a friend removed (or blocked) mid-session is cut
             # off at its next frame (R6 FH-10).
             if state.peers().get(caller) != peer:
+                log.info("connection closed: the house's entry changed during the connection (%s)",
+                         _progress_words(progress, opened))
                 break
             if kind is fs.Kind.ACCEPT and not peer.leaving:  # a removed house: CAPS and PING only (R8M-STRANGER-7)
                 # ACCEPT_OK only once core says it stored the accept (Testing
@@ -823,9 +840,13 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                     accept_id = accept_event_id(house_key, body)
                     emit("accepted", house=house, statement=sess.peer.statement.to_bytes().hex(),
                          reach_private=body.hex(), id=accept_id.hex())
-                    if (await state.answer_for(accept_id)).stored:
+                    stored = (await state.answer_for(accept_id)).stored
+                    log.info("an accept from %s: %s (%s)", house[:8],
+                             "core stored it" if stored else "core didn't confirm it; the house tries again",
+                             _progress_words(progress, opened))
+                    if stored:
                         await sess.send(fs.Kind.ACCEPT_OK)
-                break  # one accept per connection (R6 FH-3)
+                break  # one accept per connection (R6 FH-3); over the event limit it's logged once an hour
             elif kind is fs.Kind.BYE:
                 break
             elif peer.pending:
@@ -925,7 +946,7 @@ async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, sta
                 if idle > IDLE_FRAMES_PER_CONNECTION:
                     break
     except (fs.SessionRefused, fe.BadEnvelope, pw.BadCaps, dw.DirectBad, asyncio.TimeoutError) as e:
-        log.info("connection closed: %s", e)
+        log.info("connection closed: %s (%s)", e, _progress_words(progress, opened))
     except Exception:  # noqa: BLE001 — one bad connection never stops the listener
         log.exception("connection failed")
     finally:

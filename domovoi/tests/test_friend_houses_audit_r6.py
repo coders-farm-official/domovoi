@@ -546,3 +546,40 @@ def test_r27_g2_the_event_limit_is_logged_once_per_house_until_it_frees(monkeypa
         assert state.event_allowed(a) and state.event_allowed(a)
         assert not state.event_allowed(a)
     assert sum("event limit reached" in r.getMessage() for r in caplog.records) == 1
+
+
+# ─── Retest 11: how far an accept's connection got is in the log ─────────
+
+
+async def test_an_accepts_connection_says_what_core_answered(tmp_path, capsys, monkeypatch, caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.listener")
+    await _accept_once(tmp_path, capsys, answer="stored", monkeypatch=monkeypatch)
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("an accept from"))
+    assert "core stored it" in line and "a pending house, 1 frame(s) read, last ACCEPT" in line
+    caplog.clear()
+    (tmp_path / "again").mkdir()
+    await _accept_once(tmp_path / "again", capsys, answer=None, monkeypatch=monkeypatch)
+    assert any("core didn't confirm it" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_connection_that_ends_says_how_far_it_got(tmp_path, capsys, monkeypatch, caplog) -> None:
+    """The retest 11 case: an accepting house's stream ended on this side
+    with nothing to say whether its accept ever arrived."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.listener")
+    us, our_hello = _house(tmp_path, "us")
+    asked, asked_hello = _house(tmp_path, "asked")
+    main, pairing, folder, state = await _listener(tmp_path, us, our_hello)
+    _write_friends(folder, _entry(asked, pending=True))
+    async with main, pairing:
+        sess = await _call(_port(main), asked, asked_hello, fs.Friend(us.house_key, us.session_key))
+        sess._writer.close()                              # connected, then gone: no frame, no BYE
+        for _ in range(50):
+            if any("connection closed" in r.getMessage() for r in caplog.records):
+                break
+            await asyncio.sleep(0.02)
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("connection closed"))
+    assert "a pending house, 0 frame(s) read, last none" in line and " s open" in line

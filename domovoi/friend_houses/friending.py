@@ -355,7 +355,7 @@ async def deliver_request(row: dict[str, Any]) -> bool:
         async with _db() as s:
             await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
                                        last_error=limits.OTHER_HOUSE_FULL_WORDS)
-        _unreached(row["id"])
+        _unreached(row["id"], "the other house is full", what="a friend request")
         return False
     except (fc.Unreachable, fp.PairingRefused) as e:
         stop = isinstance(e, fp.PairingRefused) and e.after_nonces
@@ -373,7 +373,7 @@ async def deliver_request(row: dict[str, Any]) -> bool:
             log.warning("Friend Houses: a friend request was broken off partway; not retrying it")
             _reached(row["id"])
         else:
-            _unreached(row["id"])
+            _unreached(row["id"], str(e), what="a friend request")
         return False
     _reached(row["id"])
     async with _db() as s:
@@ -692,11 +692,15 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
     if keys is None or hello is None or row["reach_gift"] is None:
         return False
     friend = fs.Friend(statement.house_key, statement.session_key)
+    began = time.monotonic()
+    stage = "connecting"   # for the log line of a failed try (retest 11: one went unexplained)
     try:
         sess = await fc.open_session(_service().socks_path(), onion=statement.onion, keys=keys,
                                      me=hello, friend=friend)
         try:
+            stage = f"connected after {time.monotonic() - began:.1f} s, sending the accept"
             await sess.send(fs.Kind.ACCEPT, row["reach_gift"])
+            stage = f"accept sent after {time.monotonic() - began:.1f} s, waiting for its answer"
             kind, _ = await sess.recv(timeout=60)
             if kind is not fs.Kind.ACCEPT_OK:
                 raise fs.SessionRefused("no confirmation")
@@ -706,7 +710,7 @@ async def deliver_accept(row: dict[str, Any]) -> bool:
         async with _db() as s:
             await store.update_request(s, row["id"], attempts=row["attempts"] + 1,
                                        last_error=str(e)[:200])
-        _unreached(row["id"])
+        _unreached(row["id"], f"{e}; {stage}; {time.monotonic() - began:.1f} s in all", what="an accept")
         return False
     _reached(row["id"])
     async with _db() as s:
@@ -1133,18 +1137,37 @@ def _reached(row_id: str) -> None:
         task.cancel()
 
 
-def _unreached(row_id: str) -> None:
+_WHY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:'()-")
+
+
+def _why_words(why: str) -> str:
+    """A failure's reason for the log. Every reason that reaches it is this
+    house's own wording (the Unreachable, SessionRefused and PairingRefused
+    texts in connect, session and pairing are fixed strings, a local SOCKS
+    code number or a local frame kind's name; none carries what the other
+    house sent). As a backstop it is cut to plain ASCII letters, digits and
+    a few marks, 160 of them: no newline or control character gets through."""
+    return "".join(c for c in why if c in _WHY_CHARS)[:160] or "no reason given"
+
+
+def _unreached(row_id: str, why: str = "", *, what: str = "a request or accept") -> None:
     """One more failed try for this request or accept: the next pass at
-    the next quick-retry time, while there is one."""
+    the next quick-retry time, while there is one. The log says why
+    (retest 11: a first accept failed with no reason anywhere once its row
+    was gone)."""
     n = _QUICK_FAILS.get(row_id, 0)
     _QUICK_FAILS[row_id] = n + 1
     if n >= len(QUICK_RETRY_SEC):
+        log.info("Friend Houses: %s didn't get through (%s); the regular pass tries it again",
+                 what, _why_words(why))
         return
     old = _QUICK.get(row_id)
     if old is not None and not old.done():
+        log.info("Friend Houses: %s didn't get through (%s); a try is already due", what, _why_words(why))
         return
 
-    log.info("Friend Houses: a request or accept will be tried again in %d s", int(QUICK_RETRY_SEC[n]))
+    log.info("Friend Houses: %s didn't get through (%s); it will be tried again in %d s",
+             what, _why_words(why), int(QUICK_RETRY_SEC[n]))
 
     async def later() -> None:
         await asyncio.sleep(QUICK_RETRY_SEC[n])

@@ -942,3 +942,58 @@ def test_a_cut_short_try_is_not_tor_looking_stuck(monkeypatch) -> None:
     assert 'raise _timed_out(onion, False, "timed out reaching the friend house")' in inspect.getsource(fc.open_session)
     assert "own_cut=True" in inspect.getsource(fr.deliver_request)
     assert "own_cut" not in inspect.getsource(fr.deliver_accept)
+
+
+# ─── Retest 11: a failed try says why and how far it got ─────────────────
+
+
+async def test_a_failed_accept_says_why_and_how_far_it_got(house, monkeypatch, caplog) -> None:
+    import asyncio
+    import logging
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.friending")
+    made = await fr.make_invite()
+    await fr.on_request(_request_event(made["id"], _other(house.tmp, "b")))
+    await fr.accept((await fr.list_requests())[0]["id"], local_name="Patels")
+    monkeypatch.setattr(fr._service(), "spawn", lambda coro, name: coro.close())
+    monkeypatch.setattr(fr, "QUICK_RETRY_SEC", (30.0, 60.0))
+    fr._QUICK_FAILS.clear()
+    fr._QUICK.clear()
+
+    async def unreachable(socks, *, onion, keys, me, friend, **kw):
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    monkeypatch.setattr(fc, "open_session", unreachable)
+    await fr.deliver_pending()
+    line = next(r.getMessage() for r in caplog.records if "didn't get through" in r.getMessage())
+    assert line.startswith("Friend Houses: an accept didn't get through (timed out reaching the friend house; "
+                           "connecting; ")
+    assert "tried again in 30 s" in line
+    caplog.clear()
+
+    class _Silent:                                             # the retest 11 case: connected, no answer
+        async def send(self, kind, body=b""):
+            pass
+
+        async def recv(self, timeout=60):
+            raise fs.SessionRefused("stream ended")
+
+        async def close(self):
+            pass
+
+    async def connects(socks, *, onion, keys, me, friend, **kw):
+        await asyncio.sleep(0)
+        return _Silent()
+
+    monkeypatch.setattr(fc, "open_session", connects)
+    fr._QUICK.clear()
+    await fr.deliver_pending()
+    line = next(r.getMessage() for r in caplog.records if "didn't get through" in r.getMessage())
+    assert "(stream ended; accept sent after " in line and "waiting for its answer" in line
+
+
+def test_the_reason_in_the_log_is_plain_words_only() -> None:
+    assert fr._why_words("timed out reaching the friend house") == "timed out reaching the friend house"
+    assert fr._why_words("bad\n\x1b[31mtext{}") == "bad31mtext"
+    assert fr._why_words("") == "no reason given" and len(fr._why_words("a" * 500)) == 160
+    assert fr._why_words("caf\u00e9 \u202eevil\r\nline") == "caf evilline"     # ASCII only, no controls
