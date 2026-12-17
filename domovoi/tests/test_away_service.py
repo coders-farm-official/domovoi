@@ -254,7 +254,79 @@ async def test_the_listener_files_say_nobody_when_the_database_fails(away, monke
 # ─── the core's two routes for the web ───────────────────────────────────
 
 
-async def test_the_web_asking_twice_queues_one_reconcile(monkeypatch) -> None:
+@pytest.fixture
+def quiet_listener(monkeypatch):
+    """The listener's immediate word (routes._listener_now), recorded."""
+    told: list[str] = []
+
+    async def write(*a, **kw):
+        told.append("files")
+
+    async def tell(line):
+        told.append(line)
+        return True
+
+    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "send_listener_line", tell)
+    return told
+
+
+async def test_the_listener_hears_at_once_even_while_a_reconcile_is_busy(monkeypatch, quiet_listener) -> None:
+    """Retest 9, item 3a: for 26 s the phone stayed admitted and heard no BYE,
+    because only a reconcile rewrote the listener's list. Now every word
+    rewrites it and tells the listener before any reconcile runs."""
+    import asyncio
+
+    from domovoi.away import routes
+
+    busy = asyncio.Event()
+
+    async def reconcile():
+        await busy.wait()                          # a reconcile stuck on something
+
+    monkeypatch.setattr(svc, "reconcile", reconcile)
+    monkeypatch.setitem(routes._KICK, "task", None)
+    monkeypatch.setitem(routes._KICK, "again", False)
+    await routes.away_reconcile()                  # the first, now busy
+    for _ in range(5):
+        await asyncio.sleep(0)
+    quiet_listener.clear()
+    await routes.away_reconcile()                  # the admin turns away chat off
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert quiet_listener == ["files", "away-check"]   # at once, not after the busy one
+    busy.set()
+    await routes._KICK["task"]
+
+
+async def test_a_failing_listener_word_never_stops_the_reconcile(monkeypatch) -> None:
+    import asyncio
+
+    from domovoi.away import routes
+
+    async def broken(*a, **kw):
+        raise OSError("disk")
+
+    ran: list[int] = []
+
+    async def reconcile():
+        ran.append(1)
+
+    monkeypatch.setattr(svc, "write_listener_files", broken)
+    monkeypatch.setattr(svc, "reconcile", reconcile)
+    monkeypatch.setitem(routes._KICK, "task", None)
+    monkeypatch.setitem(routes._KICK, "again", False)
+    await routes.away_reconcile()
+    await routes._KICK["task"]
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert ran == [1]
+
+
+async def test_words_during_a_reconcile_share_one_more_run_and_none_is_dropped(monkeypatch, quiet_listener) -> None:
+    """Retest 9, item 3a: a word that came while a reconcile ran was dropped,
+    and away chat turned off waited 26 s for the 30 s away watch. Now the
+    running one goes once more; several words meanwhile share that run."""
     import asyncio
 
     from domovoi.away import routes
@@ -267,15 +339,44 @@ async def test_the_web_asking_twice_queues_one_reconcile(monkeypatch) -> None:
 
     monkeypatch.setattr(svc, "reconcile", reconcile)
     monkeypatch.setitem(routes._KICK, "task", None)
+    monkeypatch.setitem(routes._KICK, "again", False)
     assert await routes.away_reconcile() == {"ok": True}
-    await routes.away_reconcile()
     await asyncio.sleep(0)
+    await routes.away_reconcile()                 # two words while the first runs
+    await routes.away_reconcile()
     assert calls == [1]
     gate.set()
     await routes._KICK["task"]
+    assert calls == [1, 1]                        # one more run, not two, not none
     await routes.away_reconcile()
     await routes._KICK["task"]
-    assert calls == [1, 1]
+    assert calls == [1, 1, 1]
+
+
+async def test_a_setting_changed_during_a_reconcile_is_applied_right_after(monkeypatch, quiet_listener) -> None:
+    import asyncio
+
+    from domovoi.away import routes
+
+    setting = {"on": True}
+    seen: list[bool] = []
+    first = asyncio.Event()
+
+    async def reconcile():
+        seen.append(setting["on"])                # what this run read
+        if len(seen) == 1:
+            await first.wait()
+
+    monkeypatch.setattr(svc, "reconcile", reconcile)
+    monkeypatch.setitem(routes._KICK, "task", None)
+    monkeypatch.setitem(routes._KICK, "again", False)
+    await routes.away_reconcile()
+    await asyncio.sleep(0)
+    setting["on"] = False                         # the admin turns it off meanwhile
+    await routes.away_reconcile()
+    first.set()
+    await routes._KICK["task"]
+    assert seen == [True, False]                  # applied at once, not by the 30 s watch
 
 
 async def test_the_state_route_says_what_the_core_knows(monkeypatch) -> None:
