@@ -1779,3 +1779,63 @@ def test_pq_ready_again_sends_pending_deliveries_after_the_hellos(monkeypatch) -
     order.clear()
     asyncio.run(go(False))                                          # readiness went off: no deliveries
     assert order == ["hellos"]
+
+
+
+def _friend_pq_of(house, *, pinned: bool, v2: bool = True, allowance: bool = False) -> hybrid.FriendPQ:
+    from datetime import datetime, timedelta, timezone
+
+    from domovoi.friend_houses import identity as fid
+
+    now = datetime.now(timezone.utc)
+    return hybrid.FriendPQ(
+        id="f1", house_key=house.keys.house_key, session_key=house.keys.session_key,
+        pq_since=now if pinned else None, pq_commit=b"\x07" * 32 if v2 else None,
+        statement_version=fid.STATEMENT_V2 if v2 else 1, pq_problem=None, dfh1_at=None, classical_from=None,
+        classical_until=(now + timedelta(days=1)) if allowance else None, classical_by=None,
+        peer_proto=None, statement_at=1)
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["v2-seen", "pinned"])
+async def test_a_not_ready_house_never_opens_a_classical_call_to_a_v2_friend(tmp_path, monkeypatch, seams,
+                                                                              pinned) -> None:
+    """Security on 874178eda: the state retest 12 hit is a house NOT ready
+    (its listener restarted and hasn't reported), whose real plan
+    (hybrid.plan_for(ready=False)) is classical: no connect all the same,
+    so no refusal of our own and no "went back" mark at a friend that
+    pinned us."""
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    plan = hybrid.plan_for(_friend_pq_of(us, pinned=pinned), ready=False)
+    assert not plan.hybrid_first                                   # the classical plan of a not-ready house
+    _plan(monkeypatch, plan, None)
+    connect, calls = _connector(1)
+    with pytest.raises(fs.SessionRefused, match="isn't ready for DFH2 yet"):
+        await fc.dial(connect, keys=them.keys, me=them.h1, friend=plan.friend)
+    assert calls == []
+
+
+async def test_a_not_ready_house_still_calls_a_friend_that_never_showed_v2(tmp_path, monkeypatch, seams) -> None:
+    """As 1.5.0 did: a friend on v1 statements only is called classically."""
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    plan = hybrid.plan_for(_friend_pq_of(us, pinned=False, v2=False), ready=False)
+    _plan(monkeypatch, plan, None)
+    cutter = await _cutter()
+    port = _port(cutter)
+    connect, calls = _connector(port)
+    async with cutter:
+        with pytest.raises(fs.SessionRefused):
+            await fc.dial(connect, keys=them.keys, me=them.h1, friend=plan.friend)
+    assert calls == [port]                                         # it connected: the classical call was made
+
+
+async def test_a_not_ready_house_may_call_a_v2_friend_it_has_an_allowance_for(tmp_path, monkeypatch, seams) -> None:
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    plan = hybrid.plan_for(_friend_pq_of(us, pinned=True, allowance=True), ready=False)
+    _plan(monkeypatch, plan, None)
+    cutter = await _cutter()
+    port = _port(cutter)
+    connect, calls = _connector(port)
+    async with cutter:
+        with pytest.raises(fs.SessionRefused):
+            await fc.dial(connect, keys=them.keys, me=them.h1, friend=plan.friend)
+    assert calls == [port]

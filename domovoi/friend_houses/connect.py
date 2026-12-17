@@ -385,14 +385,17 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
         # restart). A pinned friend is never called classically and ungated:
         # this is a failed call, tried again later.
         raise fs.SessionRefused("this house isn't ready for DFH2 yet; not calling a pinned friend classically")
-    if plan is not None and plan.hybrid_first and me_v2 is None and _v2_only(friend):
-        # Retest 12: just after this house's listener (re)started (a first
-        # friend adds this house's own address), its DFH2 hello isn't written
-        # until the new listener has reported its check. A DFH1 call to a
-        # friend that showed a v2 statement can only end in this house's own
-        # "an older statement from a friend that showed a newer one" after a
-        # whole connect: a failed call now instead, and the deliveries go
-        # again as soon as the hello is written (service._pq_changed).
+    if _v2_only(friend):
+        # Never a classical connection to a friend that showed a v2 statement
+        # (no admin allowance), whatever the plan and this house's readiness
+        # (Security on 874178eda): its answer can only end in _check_peer's
+        # "an older statement from a friend that showed a newer one", and a
+        # friend that pinned this house would mark it "went back". Retest 12:
+        # just after this house's listener (re)started (a first friend adds
+        # this house's own address) it isn't ready until the new listener
+        # reports its check, and the plan is a classical one. A failed call
+        # now, with no connect; the deliveries go again as soon as this house
+        # speaks DFH2 (service._pq_changed).
         raise fs.SessionRefused("this house isn't ready for DFH2 yet; not calling a friend on DFH1 "
                                 "that would be refused")
     reader, writer = await connect()
