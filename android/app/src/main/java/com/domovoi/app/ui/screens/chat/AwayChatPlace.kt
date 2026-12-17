@@ -572,7 +572,16 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     val outbox = remember {
         AwayOutbox<AwayEntry>(
             scope,
-            attempt = { attemptNow.value(it) },
+            attempt = awayGuardedAttempt(
+                house, { session.activeHouse() },
+                park = { e ->
+                    // The active house is not this conversation's: nothing goes;
+                    // the message waits, "Not sent", for its own house's chat.
+                    awayPark(e)
+                    awayUnsentShelf.park(house, chatId, listOf(e))
+                    entries.remove(e)
+                },
+            ) { attemptNow.value(it) },
             holdUntilMs = { holdUntil.get() },
             gaveUp = { e ->
                 e.sending = false
