@@ -44,6 +44,7 @@ class AwayReplyLockTest {
         noisePrivate = Base64.getEncoder().encodeToString(phone),
         onion = "b".repeat(56) + ".onion", port = 80,
         houseNoisePub = AwayKeys.b64url(house.housePublic), proto = 1, state = state,
+        stateAt = if (AwayText.starting(state)) System.currentTimeMillis() else null,
     )
 
     /** A house that stores the send and then writes nothing more until told. */

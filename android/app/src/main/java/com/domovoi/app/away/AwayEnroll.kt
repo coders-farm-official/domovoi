@@ -169,7 +169,8 @@ interface AwayRecheckBook {
 
 /** What a status read at home may change about the enrolment's state and note. */
 interface AwayStateBook {
-    fun setAwayState(server: String, state: String?)
+    /** [at]: when the house was heard (kept only for a coming-up [state]). */
+    fun setAwayState(server: String, state: String?, at: Long? = null)
     fun setAwayNote(server: String, line: String?)
     fun awayNoteFor(server: String): String?
 }
@@ -292,6 +293,7 @@ object AwayEnroll {
             torPrivate = enc.encodeToString(keys.torPrivate),
             noisePrivate = enc.encodeToString(keys.noisePrivate),
             onion = onion, port = doc.port, houseNoisePub = doc.houseNoisePub, proto = doc.proto, state = s("state"),
+            stateAt = if (AwayText.starting(s("state"))) System.currentTimeMillis() else null,
         ).let { EnrolCheck(it, null, pinFor(doc)) }
     }
 
@@ -414,7 +416,7 @@ object AwayEnroll {
      * state and countdown are kept, and a house still coming up (re)starts
      * the "getting ready" window ([AwaySession.noteHouseState]).
      */
-    fun noteHomeStatus(book: AwayStateBook, session: AwaySession, server: String, st: AwayHouseStatus?) {
+    fun noteHomeStatus(book: AwayStateBook, session: AwaySession, server: String, st: AwayHouseStatus?, nowMs: Long = System.currentTimeMillis()) {
         st ?: return
         if (st.house == "away_off") {
             book.setAwayNote(server, AwayText.AWAY_OFF)
@@ -424,7 +426,7 @@ object AwayEnroll {
             return
         }
         if (book.awayNoteFor(server) == AwayText.AWAY_OFF) book.setAwayNote(server, null)
-        if (st.enrolled && st.state != null) book.setAwayState(server, st.state)
+        if (st.enrolled && st.state != null) book.setAwayState(server, st.state, nowMs.takeIf { AwayText.starting(st.state) })
         session.noteSecondsLeft(st.secondsLeft.takeIf { st.enrolled && AwayText.starting(st.state) })
         if (st.enrolled) session.noteHouseState(st.state)
     }

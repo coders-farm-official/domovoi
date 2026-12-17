@@ -155,29 +155,14 @@ class AwaySession(
         _readyAt.value = secondsLeft?.let { nowMs + it.coerceAtLeast(0) * 1000 }
     }
 
-    /** When the phone last heard, at home, that the house's away link was
-     *  coming up (`starting` / `publishing`): the house had just started or
-     *  restarted then. In memory only. */
-    @Volatile private var heardStartingAt: Long? = null
-
-    /** The first unreachable try while the enrolment says the house is still
-     *  coming up, when nothing was heard at home this run. Cleared by a
-     *  connection that works. */
-    @Volatile private var firstFailureAt: Long? = null
-
     /** An at-home answer's state (`GET /api/away/status` or the enrolment's
      *  own): a house still coming up starts the "getting ready" window from
      *  now; anything else ends it, and the stale "isn't answering" line with
      *  it (the house has just answered). */
     fun noteHouseState(state: String?, nowMs: Long = clock()) {
-        if (AwayText.starting(state)) {
-            heardStartingAt = nowMs
-            firstFailureAt = null
-        } else {
-            heardStartingAt = null
-            firstFailureAt = null
-            clearStaleFailure()
-        }
+        // A house still coming up has its time kept with the enrolment
+        // ([AwayEnrolment.stateAt]); anything else ends the stale failure.
+        if (!AwayText.starting(state)) clearStaleFailure()
     }
 
     /** A failure line from an earlier try, with nothing connecting now: gone. */
@@ -188,21 +173,24 @@ class AwaySession(
     }
 
     /** Whether a house that last said it was coming up could still be
-     *  publishing: [WINDOW_MS] from when the phone heard so at home, else
-     *  from its first failed try (the first try always counts), and never
-     *  before the house's own countdown ([readyAt]) has run out. */
-    private fun startingWindowOpen(): Boolean {
-        val now = clock()
-        val anchor = heardStartingAt ?: firstFailureAt ?: return true
-        return now < anchor + WINDOW_MS || (_readyAt.value?.let { now < it } ?: false)
-    }
+     *  publishing: [WINDOW_MS] from the time kept with the enrolment
+     *  ([AwayEnrolment.stateAt], so it survives a restart of the app; a time
+     *  ahead of the clock counts as now), and never before the house's own
+     *  countdown ([readyAt]) has run out. No time kept (an older build's
+     *  state): expired. */
+    private var futureSeen: Pair<Long, Long>? = null
 
-    /** A try just failed on an enrolment that says [stateStarting]: the
-     *  window's start is kept if there was none, and whether it is still open. */
-    private fun failedStillStarting(stateStarting: Boolean): Boolean {
-        if (!stateStarting) return false
-        if (heardStartingAt == null && firstFailureAt == null) firstFailureAt = clock()
-        return startingWindowOpen()
+    private fun startingWindowOpen(e: AwayEnrolment): Boolean {
+        val now = clock()
+        val at = e.stateAt?.let { kept ->
+            if (kept <= now) kept
+            else synchronized(this) {
+                // Ahead of the clock: counts as the moment it was first seen, once.
+                if (futureSeen?.first != kept) futureSeen = kept to now
+                futureSeen!!.second
+            }
+        }
+        return (at != null && now < at + WINDOW_MS) || (_readyAt.value?.let { now < it } ?: false)
     }
 
     init {
@@ -336,7 +324,7 @@ class AwaySession(
         val stateStarting = AwayText.starting(e.state)
         // "Getting ready" only while a house that said it was coming up
         // could still be publishing; after that it is just not answering.
-        val starting = stateStarting && startingWindowOpen()
+        val starting = stateStarting && startingWindowOpen(e)
         _link.value = AwayLink.Connecting(starting)
         stopping?.join()
         // R7-TOR-4: the chat may have closed while an earlier stop ran, and
@@ -372,14 +360,14 @@ class AwaySession(
             }
             // Still coming up (its onion may not be out yet): not a house
             // that refused this phone, so no re-check; keep saying so.
-            val coming = failedStillStarting(stateStarting)
+            val coming = (stateStarting && startingWindowOpen(e))
             if (!coming && held(server)) reportSilenceOnce(server)
             _link.value = AwayLink.Failed(unreachable(stateStarting, coming))
             throw AwayDropped(null)
         } catch (x: OnionRefused) {
             // F4/F5: the descriptor needs a client-auth key this phone
             // doesn't hold (any more). Like silence: re-check at home.
-            val coming = failedStillStarting(stateStarting)
+            val coming = (stateStarting && startingWindowOpen(e))
             if (!coming && held(server) && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) reportSilenceOnce(server)
             _link.value = AwayLink.Failed(unreachable(stateStarting, coming))
             throw AwayDropped(null)
@@ -392,7 +380,7 @@ class AwaySession(
                 _link.value = AwayLink.Idle
                 throw AwayDropped(null)
             }
-            _link.value = AwayLink.Failed(unreachable(stateStarting, failedStillStarting(stateStarting)))
+            _link.value = AwayLink.Failed(unreachable(stateStarting, (stateStarting && startingWindowOpen(e))))
             throw AwayDropped(null)
         } catch (x: kotlinx.coroutines.CancellationException) {
             if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
@@ -400,7 +388,7 @@ class AwaySession(
         } catch (x: Throwable) {
             // Anything else from the transport (a native library that won't
             // load, say) is a house that can't be reached, never a crash.
-            _link.value = AwayLink.Failed(unreachable(stateStarting, failedStillStarting(stateStarting)))
+            _link.value = AwayLink.Failed(unreachable(stateStarting, (stateStarting && startingWindowOpen(e))))
             throw AwayDropped(null)
         }
         // Again once Tor is up, and kept only in the same breath as the
@@ -425,8 +413,6 @@ class AwaySession(
             if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
             throw AwayDropped(null)
         }
-        heardStartingAt = null
-        firstFailureAt = null
         if (stateStarting) {
             _readyAt.value = null
             runCatching { onReady(server) }
