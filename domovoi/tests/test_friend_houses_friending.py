@@ -997,3 +997,28 @@ def test_the_reason_in_the_log_is_plain_words_only() -> None:
     assert fr._why_words("bad\n\x1b[31mtext{}") == "bad31mtext"
     assert fr._why_words("") == "no reason given" and len(fr._why_words("a" * 500)) == 160
     assert fr._why_words("caf\u00e9 \u202eevil\r\nline") == "caf evilline"     # ASCII only, no controls
+
+
+
+@pytest.mark.parametrize(("why", "says"), [
+    ("this house isn't ready for DFH2 yet; not calling a friend on DFH1 that would be refused",
+     "as soon as this house speaks DFH2, at the latest in 30 s"),
+    ("timed out reaching the friend house", "tried again in 30 s"),
+    ("this house can't speak DFH2 (its check failed or its key is missing); not calling a friend on DFH1 "
+     "that would be refused", "tried again in 30 s"),
+], ids=["not-ready", "timeout", "cant"])
+def test_the_retry_line_says_when_it_really_goes(monkeypatch, caplog, why, says) -> None:
+    """Retest 13: a not-ready failure goes again when DFH2 is back, not at
+    the 30 s timer; the line said only "in 30 s"."""
+    import logging
+
+    from domovoi.friend_houses import connect as fc_
+
+    caplog.set_level(logging.INFO, logger="domovoi.friend_houses.friending")
+    monkeypatch.setattr(fr, "QUICK_RETRY_SEC", (30.0,))
+    monkeypatch.setattr(fr, "_QUICK_FAILS", {})
+    monkeypatch.setattr(fr, "_QUICK", {})
+    fr._unreached("row1", why, what="an accept")
+    line = next(r.getMessage() for r in caplog.records if "didn't get through" in r.getMessage())
+    assert line.endswith(says)
+    assert fc_._why_not_dfh1().startswith((fr.NOT_READY_FOR_DFH2, "this house can't speak DFH2"))
