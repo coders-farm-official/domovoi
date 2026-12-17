@@ -13,6 +13,7 @@ final class AwayReadyWindowTests: XCTestCase {
         async -> (AwayModel, FakeAwayTransport, AwayKeyStore, AwayCalls) {
         let house = FakeAwayHouse()
         let keys = AwayKeyStore()
+        keys.wallClock = { clock.now }
         keys.keep(await fakeEnrolment(house: house, server: home))
         keys.noteState("publishing", server: home)
         let calls = AwayCalls()
@@ -99,5 +100,80 @@ final class AwayReadyWindowTests: XCTestCase {
         let notReady = await awayEventually { c.phase != .gettingReady }
         XCTAssertTrue(notReady)
         XCTAssertNotEqual(c.phase, .gettingReady)
+    }
+
+    // MARK: the window is the house's word, not the session
+
+    func testReopeningAfterTheWindowSaysNotAnsweringAtOnce() async {
+        let clock = HandClock()
+        let (m, transport, _, _) = await setUpAway(clock)
+        transport.failOpens = 1_000
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        _ = await awayEventually { transport.opens >= 2 }
+        XCTAssertEqual(c.phase, .gettingReady, "inside the window")
+        clock.advance(601)
+        c.chatClosed()
+        let stopped = await awayEventually { !c.running }
+        XCTAssertTrue(stopped)
+        let before = transport.opens
+        c.chatOpened()
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said, "reopened: phase \(c.phase)")
+        XCTAssertGreaterThan(transport.opens, before)
+    }
+
+    func testAFreshStartingHeardAtHomeGivesTheFullWindow() async {
+        let clock = HandClock()
+        let (m, transport, keys, calls) = await setUpAway(clock)
+        clock.advance(601)
+        let c = m.controller
+        // Home: the house says it is starting now.
+        calls.answer("GET /api/away/status", #"{"house":"on","enrolled":true,"state":"starting"}"#)
+        await m.checkAtHome(force: true)
+        XCTAssertTrue(keys.gettingReady(home))
+        clock.advance(599)
+        transport.failOpens = 1_000
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        _ = await awayEventually { transport.opens >= 3 }
+        XCTAssertEqual(c.phase, .gettingReady)
+        clock.advance(2)
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said, "phase \(c.phase)")
+    }
+
+    func testALegacyUntimedFlagCountsAsExpired() async {
+        let clock = HandClock()
+        let (m, transport, keys, _) = await setUpAway(clock)
+        var f = keys.readFlags()
+        f.gettingReadyAt = nil
+        keys.setFlags(f)
+        XCTAssertTrue(keys.gettingReady(home))
+        transport.failOpens = 1_000
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said, "phase \(c.phase)")
+    }
+
+    func testAFutureDatedTimeCountsAsNow() async {
+        let clock = HandClock()
+        let (m, transport, keys, _) = await setUpAway(clock)
+        var f = keys.readFlags()
+        f.gettingReadyAt = clock.now + 1_000_000
+        keys.setFlags(f)
+        XCTAssertEqual(keys.gettingReadySince(home), clock.now)
+        transport.failOpens = 1_000
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        _ = await awayEventually { transport.opens >= 2 }
+        XCTAssertEqual(c.phase, .gettingReady)
+        clock.advance(601)
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said, "phase \(c.phase)")
     }
 }
