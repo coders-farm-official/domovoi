@@ -1546,7 +1546,10 @@ extension ChatModel {
                     // or the house refused it: this try left nothing behind.
                     if AwayRetry.unreachable(error) {
                         if !writtenBefore { self.awayWritten.remove(draft.clientID) }
-                    } else if error is AwayErr {
+                    } else if error is AwayErr, !writtenBefore {
+                        // The house's refusal speaks for this try only: an
+                        // earlier try may still have written it (the house
+                        // sends some refusals before it looks up the id).
                         self.awayWritten.remove(draft.clientID)
                     }
                     // The house's silence is reported once per waiting
@@ -1600,8 +1603,9 @@ extension ChatModel {
                     // An earlier try (before this send's) may have written it.
                     let maybe = writtenBefore && self.awayWritten.contains(draft.clientID)
                     if suspended {
-                        self.failWaitingItem(ordinal, draft, why, retryable: retryable)
-                    } else if let failed = self.transcript.failSend(maybe ? "" : why, retryable: retryable || maybe,
+                        self.failWaitingItem(ordinal, draft, why, retryable: retryable,
+                                             markedLine: error is AwayErr ? why : "")
+                    } else if let failed = self.transcript.failSend(maybe ? (error is AwayErr ? why : "") : why, retryable: retryable || maybe,
                                                                     mayHaveBeenSent: maybe), retryable || maybe {
                         self.unsentAway[failed] = draft
                     }
@@ -1675,9 +1679,10 @@ extension ChatModel {
     /// A waiting message that ran out of time or was cut off: "Not sent",
     /// unless a try may have written it, which is said as it is
     /// (``AwayStrings/mayHaveBeenSent``). Either way it can be sent again.
-    private func failWaitingItem(_ ordinal: Int, _ draft: AwayUnsent, _ line: String, retryable: Bool) {
+    private func failWaitingItem(_ ordinal: Int, _ draft: AwayUnsent, _ line: String, retryable: Bool,
+                                 markedLine: String = "") {
         if awayWritten.contains(draft.clientID) {
-            transcript.failWaiting(ordinal, "", retryable: true, mayHaveBeenSent: true)
+            transcript.failWaiting(ordinal, markedLine, retryable: true, mayHaveBeenSent: true)
             unsentAway[ordinal] = draft
         } else {
             transcript.failWaiting(ordinal, line, retryable: retryable)
