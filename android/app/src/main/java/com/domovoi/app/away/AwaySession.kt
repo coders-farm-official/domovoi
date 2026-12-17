@@ -75,6 +75,10 @@ class AwaySession(
     private val currentServer: () -> String = { "" },
     /** Wall-clock ms; the tests move it. */
     private val clock: () -> Long = System::currentTimeMillis,
+    /** The failure line the app kept for [server] (its saved note: "turned
+     *  off", "not set up", ...), which the chat list shows while this session
+     *  is idle. A dial treats it as the line shown. */
+    private val savedLine: (server: String) -> String? = { null },
 ) {
     private val _hybrid = MutableStateFlow(false)
 
@@ -390,7 +394,15 @@ class AwaySession(
         // wake-ups, the re-check's read, a stream catch-up): "Connecting…" over
         // it and back is a flicker, and it would soften "turned off". It goes
         // when the house answers (Connected) or is replaced by the worse line.
-        synchronized(this) { if (_link.value !is AwayLink.Failed) _link.value = AwayLink.Connecting(starting) }
+        // A session that was reset (the chat was closed for a while) holds no
+        // line, but the app still shows the saved note ("turned off", ...): that
+        // note is the line shown, so it is taken up here and treated alike.
+        synchronized(this) {
+            if (_link.value !is AwayLink.Failed) {
+                val saved = runCatching { savedLine(server) }.getOrNull()?.takeIf { it.isNotBlank() }
+                _link.value = if (saved != null) AwayLink.Failed(saved) else AwayLink.Connecting(starting)
+            }
+        }
         stopping?.join()
         // R7-TOR-4: the chat may have closed while an earlier stop ran, and
         // its own grace stop, queued behind that one, found nothing to stop;
