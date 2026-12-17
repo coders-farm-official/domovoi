@@ -71,6 +71,8 @@ class AwaySession(
      *  notes) goes to that server, whatever is active when a Tor handshake
      *  of up to 90 s ends. */
     private val currentServer: () -> String = { "" },
+    /** Wall-clock ms; the tests move it. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val _hybrid = MutableStateFlow(false)
 
@@ -151,6 +153,56 @@ class AwaySession(
      *  none, which clears the countdown). */
     fun noteSecondsLeft(secondsLeft: Long?, nowMs: Long = System.currentTimeMillis()) {
         _readyAt.value = secondsLeft?.let { nowMs + it.coerceAtLeast(0) * 1000 }
+    }
+
+    /** When the phone last heard, at home, that the house's away link was
+     *  coming up (`starting` / `publishing`): the house had just started or
+     *  restarted then. In memory only. */
+    @Volatile private var heardStartingAt: Long? = null
+
+    /** The first unreachable try while the enrolment says the house is still
+     *  coming up, when nothing was heard at home this run. Cleared by a
+     *  connection that works. */
+    @Volatile private var firstFailureAt: Long? = null
+
+    /** An at-home answer's state (`GET /api/away/status` or the enrolment's
+     *  own): a house still coming up starts the "getting ready" window from
+     *  now; anything else ends it, and the stale "isn't answering" line with
+     *  it (the house has just answered). */
+    fun noteHouseState(state: String?, nowMs: Long = clock()) {
+        if (AwayText.starting(state)) {
+            heardStartingAt = nowMs
+            firstFailureAt = null
+        } else {
+            heardStartingAt = null
+            firstFailureAt = null
+            clearStaleFailure()
+        }
+    }
+
+    /** A failure line from an earlier try, with nothing connecting now: gone. */
+    fun clearStaleFailure() {
+        synchronized(this) {
+            if (_link.value is AwayLink.Failed && current == null) _link.value = AwayLink.Idle
+        }
+    }
+
+    /** Whether a house that last said it was coming up could still be
+     *  publishing: [WINDOW_MS] from when the phone heard so at home, else
+     *  from its first failed try (the first try always counts), and never
+     *  before the house's own countdown ([readyAt]) has run out. */
+    private fun startingWindowOpen(): Boolean {
+        val now = clock()
+        val anchor = heardStartingAt ?: firstFailureAt ?: return true
+        return now < anchor + WINDOW_MS || (_readyAt.value?.let { now < it } ?: false)
+    }
+
+    /** A try just failed on an enrolment that says [stateStarting]: the
+     *  window's start is kept if there was none, and whether it is still open. */
+    private fun failedStillStarting(stateStarting: Boolean): Boolean {
+        if (!stateStarting) return false
+        if (heardStartingAt == null && firstFailureAt == null) firstFailureAt = clock()
+        return startingWindowOpen()
     }
 
     init {
@@ -281,7 +333,10 @@ class AwaySession(
             _link.value = AwayLink.Failed(AwayText.NOT_SET_UP)
             throw AwayDropped("revoked")
         }
-        val starting = AwayText.starting(e.state)
+        val stateStarting = AwayText.starting(e.state)
+        // "Getting ready" only while a house that said it was coming up
+        // could still be publishing; after that it is just not answering.
+        val starting = stateStarting && startingWindowOpen()
         _link.value = AwayLink.Connecting(starting)
         stopping?.join()
         // R7-TOR-4: the chat may have closed while an earlier stop ran, and
@@ -317,14 +372,16 @@ class AwaySession(
             }
             // Still coming up (its onion may not be out yet): not a house
             // that refused this phone, so no re-check; keep saying so.
-            if (!starting && held(server)) reportSilenceOnce(server)
-            _link.value = AwayLink.Failed(unreachable(starting))
+            val coming = failedStillStarting(stateStarting)
+            if (!coming && held(server)) reportSilenceOnce(server)
+            _link.value = AwayLink.Failed(unreachable(stateStarting, coming))
             throw AwayDropped(null)
         } catch (x: OnionRefused) {
             // F4/F5: the descriptor needs a client-auth key this phone
             // doesn't hold (any more). Like silence: re-check at home.
-            if (!starting && held(server) && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) reportSilenceOnce(server)
-            _link.value = AwayLink.Failed(unreachable(starting))
+            val coming = failedStillStarting(stateStarting)
+            if (!coming && held(server) && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) reportSilenceOnce(server)
+            _link.value = AwayLink.Failed(unreachable(stateStarting, coming))
             throw AwayDropped(null)
         } catch (x: TorStopped) {
             // Our own stop (or a newer start) won: quiet, no "can't reach".
@@ -335,7 +392,7 @@ class AwaySession(
                 _link.value = AwayLink.Idle
                 throw AwayDropped(null)
             }
-            _link.value = AwayLink.Failed(unreachable(starting))
+            _link.value = AwayLink.Failed(unreachable(stateStarting, failedStillStarting(stateStarting)))
             throw AwayDropped(null)
         } catch (x: kotlinx.coroutines.CancellationException) {
             if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
@@ -343,7 +400,7 @@ class AwaySession(
         } catch (x: Throwable) {
             // Anything else from the transport (a native library that won't
             // load, say) is a house that can't be reached, never a crash.
-            _link.value = AwayLink.Failed(unreachable(starting))
+            _link.value = AwayLink.Failed(unreachable(stateStarting, failedStillStarting(stateStarting)))
             throw AwayDropped(null)
         }
         // Again once Tor is up, and kept only in the same breath as the
@@ -368,7 +425,9 @@ class AwaySession(
             if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
             throw AwayDropped(null)
         }
-        if (starting) {
+        heardStartingAt = null
+        firstFailureAt = null
+        if (stateStarting) {
             _readyAt.value = null
             runCatching { onReady(server) }
         }
@@ -420,11 +479,21 @@ class AwaySession(
      *  during a dial takes the enrolment, and the dial then writes nothing). */
     private fun held(server: String) = enrolment(server) != null
 
-    private fun unreachable(starting: Boolean) = if (starting) AwayText.STARTING else AwayText.UNREACHABLE
+    /** [coming]: still inside the "getting ready" window. A house that said it
+     *  was coming up, past the window, says [AwayText.NOT_ANSWERING]. */
+    private fun unreachable(stateStarting: Boolean, coming: Boolean) = when {
+        coming -> AwayText.STARTING
+        stateStarting -> AwayText.NOT_ANSWERING
+        else -> AwayText.UNREACHABLE
+    }
 
     companion object {
         /** "Shortly after the chat closes" (core-0070). */
         const val STOP_AFTER_MS = 20_000L
+
+        /** How long after a house was last known to be starting (or the
+         *  phone's first failed try) "getting ready" may still be said. */
+        const val WINDOW_MS = 10 * 60_000L
         private const val HELD_PICTURES = 24
     }
 }
