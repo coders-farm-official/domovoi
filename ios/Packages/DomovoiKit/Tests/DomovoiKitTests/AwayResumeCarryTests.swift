@@ -19,9 +19,12 @@ final class AwayResumeCarryTests: XCTestCase {
         func advance(seconds: Double) { lock.lock(); value += Int64(seconds * 1000); lock.unlock() }
     }
 
+    private var store: InMemoryShellStore?
+
     private func model(_ waits: AwayRetryTests.ManualWaits, _ clock: TestClock,
                        first link: AwayRetryTests.HouseLink) -> ChatModel {
         let store = InMemoryShellStore(serverURL: "http://192.168.1.20:6369", token: "household-abc")
+        self.store = store
         let container = AppContainer(store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(),
                                      clock: { 0 }, configuration: StubURLProtocol.session(timeout: 1))
         let m = ChatModel(in: container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()),
@@ -100,5 +103,84 @@ final class AwayResumeCarryTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(b.attempts.isEmpty, "past its window it is Not sent, not sent again by itself")
         XCTAssertFalse(m.awayReconnecting)
+    }
+
+    // MARK: past its window while the session changes
+
+    /// A message whose window ended while the app was away stays on screen,
+    /// marked, and nothing but the person's tap sends it, under its own id.
+    func testAMessagePastItsWindowStaysShownAsNotSentAndOnlyATapSendsIt() async {
+        let a = AwayRetryTests.HouseLink()
+        let b = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let clock = TestClock()
+        let m = model(waits, clock, first: a)
+        XCTAssertTrue(m.send("lights"))
+        _ = await awayEventually { waits.pending == 1 }
+        clock.advance(seconds: AwayRetry.window + 1)
+        m.useAway(b)
+        b.up = true
+        try? await Task.sleep(for: .milliseconds(150))
+        guard let shown = mine(m, "lights") else { return XCTFail("the message vanished") }
+        XCTAssertNotNil(shown.notSent, "marked Not sent")
+        XCTAssertEqual(shown.notSentRetryable, true)
+        for t in [AwayRecheck.Trigger.pathReturn, .activation, .appeared] {
+            clock.advance(seconds: 31)
+            m.awayTrigger(t, headerFailed: true)
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(b.attempts.isEmpty, "no trigger and no new session sent it")
+        guard let again = mine(m, "lights") else { return XCTFail("gone after triggers") }
+        XCTAssertTrue(m.retryUnsent(again), "the tap works")
+        let sent = await awayEventually { b.delivered == ["lights"] }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(b.attempts.map(\.id), a.attempts.map(\.id).prefix(1).map { $0 }, "the same client id")
+    }
+
+    func testAMessageThatMayHaveBeenWrittenStaysShownAsSuch() async {
+        let a = AwayRetryTests.HouseLink()
+        let b = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let clock = TestClock()
+        let m = model(waits, clock, first: a)
+        XCTAssertTrue(m.send("lights"))
+        _ = await awayEventually { waits.pending == 1 }
+        a.stall = true
+        waits.releaseAllOnce()
+        _ = await awayEventually { a.attempts.count == 2 }
+        clock.advance(seconds: AwayRetry.window + 1)
+        m.useAway(b)
+        b.up = true
+        a.stall = false
+        try? await Task.sleep(for: .milliseconds(150))
+        guard let shown = mine(m, "lights") else { return XCTFail("the message vanished") }
+        XCTAssertEqual(shown.mayHaveBeenSent, true)
+        XCTAssertTrue(b.attempts.isEmpty)
+        XCTAssertTrue(m.retryUnsent(shown))
+        let sent = await awayEventually { b.delivered == ["lights"] }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(Set((a.attempts + b.attempts).map(\.id)).count, 1, "one client id across every try")
+    }
+
+    /// A different house never shows it.
+    func testAnotherHousesSessionDoesNotShowIt() async {
+        let a = AwayRetryTests.HouseLink()
+        let b = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let clock = TestClock()
+        let m = model(waits, clock, first: a)
+        XCTAssertTrue(m.send("lights"))
+        _ = await awayEventually { waits.pending == 1 }
+        clock.advance(seconds: AwayRetry.window + 1)
+        store?.trustServer("http://192.168.1.30:6369")
+        XCTAssertEqual(store?.setServerURL("http://192.168.1.30:6369"), true)
+        m.useAway(b)
+        b.up = true
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(mine(m, "lights"), "not in another house's chat")
+        XCTAssertTrue(b.attempts.isEmpty)
+        m.awayTrigger(.pathReturn, headerFailed: true)
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(b.attempts.isEmpty)
     }
 }
