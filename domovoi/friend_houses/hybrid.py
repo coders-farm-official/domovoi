@@ -96,6 +96,13 @@ def house_ready() -> bool:
     return bool(_HOUSE["core"]) and _HOUSE["listener"] is True and _HOUSE["key_problem"] is None
 
 
+def house_unable() -> bool:
+    """This house has settled as unable to speak DFH2 (a check failed, or its
+    ML-DSA key is missing), as opposed to not having heard yet (a listener
+    that just started). The Friend Houses page says the same (house_state)."""
+    return _HOUSE["core"] is False or _HOUSE["listener"] is False or _HOUSE["key_problem"] is not None
+
+
 def house_state() -> dict[str, Any]:
     """For the Friend Houses page: ``ready``, and the one line to show
     when it isn't (None while the listener hasn't reported yet)."""

@@ -15,6 +15,7 @@ from domovoi import egress
 from domovoi.friend_houses import back_lookup as bl
 from domovoi.friend_houses import connect as fc
 from domovoi.friend_houses import service as svc
+from domovoi.friend_houses import session as fs
 from domovoi.friend_houses import tor_runtime as rt
 from domovoi.tests.test_friend_houses_back_lookup import house  # noqa: F401 - the shared fixture
 
@@ -36,40 +37,69 @@ def _readd(key: bytes = KEY, *, dialled_ago: float | None = 60.0) -> tuple[bytes
 
 
 async def test_open_session_records_the_dial_whatever_it_ends_in(monkeypatch) -> None:
+    """A connect to the friend's house onion is recorded whatever it ends in
+    (through, failed, cancelled); a dial refused before connecting is not
+    (Security's nit on 780fb7163: it could cost one unneeded restart)."""
     bl._reset_for_tests()
     monkeypatch.setattr(fc.sys, "platform", "linux")
     monkeypatch.setattr(bl, "dial_failed", lambda *a: None)
     monkeypatch.setattr(bl, "dial_ok", lambda *a: None)
+    monkeypatch.setattr(fc, "tor_failed", lambda *a, **k: None)
+    monkeypatch.setattr(fc, "tor_ok", lambda: None)
+    monkeypatch.setattr(fc, "fresh_route", lambda onion: None)
     friend = SimpleNamespace(house_key=KEY)
+    writer = SimpleNamespace(close=lambda: None)
 
-    async def fails(connect, **kw):
+    async def tor(path):
+        return SimpleNamespace(), writer
+
+    async def socks(reader, w, onion, isolation=None):
+        return None
+
+    monkeypatch.setattr(fc.asyncio, "open_unix_connection", tor, raising=False)
+    monkeypatch.setattr(fc, "socks_connect", socks)
+
+    async def connects_then_fails(connect, **kw):
+        await connect()
         raise fc.Unreachable("onion descriptor not found")
 
-    monkeypatch.setattr(fc, "dial", fails)
+    monkeypatch.setattr(fc, "dial", connects_then_fails)
     with pytest.raises(fc.Unreachable):
         await fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None, friend=friend)
     first = bl._DIALLED_AT[KEY]
     bl._DIALLED_AT.clear()
 
-    async def works(connect, **kw):
+    async def connects_and_works(connect, **kw):
+        await connect()
         return SimpleNamespace()
 
-    monkeypatch.setattr(fc, "dial", works)
+    monkeypatch.setattr(fc, "dial", connects_and_works)
     monkeypatch.setattr(fc.fid, "parse_onion", lambda o: b"o")
     await fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None, friend=friend)
     assert bl._DIALLED_AT[KEY] >= first
     bl._DIALLED_AT.clear()
 
-    async def hangs(connect, **kw):
+    async def connects_then_hangs(connect, **kw):
+        await connect()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(fc, "dial", hangs)
+    monkeypatch.setattr(fc, "dial", connects_then_hangs)
     task = asyncio.create_task(fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None, friend=friend))
-    await asyncio.sleep(0)
+    for _ in range(5):
+        await asyncio.sleep(0)
     task.cancel()                                        # goodbye's 10 s wait cancels its dial
     with pytest.raises(asyncio.CancelledError):
         await task
     assert KEY in bl._DIALLED_AT                         # a cancelled dial counts too
+    bl._DIALLED_AT.clear()
+
+    async def refused_before_connecting(connect, **kw):
+        raise fs.SessionRefused("this house isn't ready for DFH2 yet")
+
+    monkeypatch.setattr(fc, "dial", refused_before_connecting)
+    with pytest.raises(fs.SessionRefused):
+        await fc.open_session("/nowhere", onion="x" * 56, keys=None, me=None, friend=friend)
+    assert KEY not in bl._DIALLED_AT                     # never connected: nothing to restart for
     bl._reset_for_tests()
 
 
