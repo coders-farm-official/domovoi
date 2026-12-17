@@ -824,7 +824,7 @@ async def test_away_back_on_right_after_off_reloads_at_once_once_per_window(away
     later: list[float] = []
     monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
     monkeypatch.setattr(svc, "_reload_later", lambda wait: later.append(wait))
-    svc._STATE["last_reload"] = 0.0
+    svc._STATE["last_reload"] = float("-inf")             # never (not 0.0: a fresh runner's clock is low)
     away.phones.clear()                                       # off: Tor drops the away address
     await svc.reconcile()
     assert later == [] and svc._STATE["last_action"] == "reload"
@@ -836,7 +836,7 @@ async def test_away_back_on_right_after_off_reloads_at_once_once_per_window(away
     assert svc._STATE["applied"].away_onion
     assert "hs-away" in (_tor(away) / "torrc").read_text()
     assert svc._STATE["away_early_at"] is not None
-    svc._STATE["last_reload"] = 0.0
+    svc._STATE["last_reload"] = float("-inf")             # never (not 0.0: a fresh runner's clock is low)
     away.phones.clear()                                       # a second quick toggle ...
     await svc.reconcile()
     assert later == [] and not svc._STATE["applied"].away_onion

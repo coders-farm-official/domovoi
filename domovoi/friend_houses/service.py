@@ -88,7 +88,7 @@ _STATE: dict[str, Any] = {
     "applied": None,        # the last Wanted put into effect
     "applied_digest": None,  # tc.TorFolder.config_digest() of what Tor was last given
     "applied_roles": None,   # tc.TorFolder.role_digests() of the same, per Tor
-    "last_reload": 0.0,
+    "last_reload": float("-inf"),  # never: time.monotonic() starts near 0 on a host just booted
     "away_early_at": None,  # monotonic time of the last away-on reload let past the spacing
     "status": "off",        # off | starting | on | stopped | unavailable | error
     "detail": None,

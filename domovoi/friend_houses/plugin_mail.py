@@ -1755,7 +1755,7 @@ async def sweep() -> dict[str, int]:
     return {"outbox": int(out or 0), "inbox": int(inb or 0), "stale": len(stale)}
 
 
-_HOUR = {"at": 0.0}
+_HOUR = {"at": float("-inf")}   # never: time.monotonic() starts near 0 on a host just booted
 
 
 async def _sweep_loop() -> None:

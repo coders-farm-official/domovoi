@@ -164,7 +164,7 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "firewall_state", lambda: "in_place")
     monkeypatch.setitem(svc._STATE, "applied", None)
     monkeypatch.setitem(svc._STATE, "applied_digest", None)
-    monkeypatch.setitem(svc._STATE, "last_reload", 0.0)
+    monkeypatch.setitem(svc._STATE, "last_reload", float("-inf"))
     monkeypatch.setitem(svc._STATE, "reload_owed", False)
     monkeypatch.setitem(svc._STATE, "away_early_at", None)
     # "Came online" is read from was_on: a test that ran earlier in this
@@ -652,7 +652,7 @@ async def test_r24_a_reload_inside_the_spacing_is_put_off_not_waited_for(house, 
         assert svc.pairing_onion() is None  # the new file's address isn't handed out yet
         assert svc._STATE["reload_owed"]
         assert svc._STATE.get("reload_handle") is not None
-        svc._STATE["last_reload"] = 0.0  # the spacing is up: the timer's reconcile
+        svc._STATE["last_reload"] = float("-inf")  # the spacing is up: the timer's reconcile
         await svc.reconcile()
         assert house.docker.calls == ["start", "reload"]
         assert svc.pairing_onion() == bytes([1]) * 32
@@ -681,7 +681,7 @@ async def test_r24_a_file_withdrawn_then_a_new_one_still_gets_its_reload(house, 
         house.invites["cd" * 16] = 4_000_000_000.0
         await svc.reconcile()
         assert house.docker.calls == ["start"]
-        svc._STATE["last_reload"] = 0.0
+        svc._STATE["last_reload"] = float("-inf")
         await svc.reconcile()
         assert house.docker.calls == ["start", "reload"]
     finally:
@@ -997,3 +997,19 @@ async def test_an_error_deciding_a_readd_still_reloads_and_the_reconcile_finishe
     await svc.reconcile()
     assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
     assert svc._STATE["status"] != "error" and svc._STATE["last_action"] == "reload"
+
+
+def test_never_reloaded_is_never_and_not_the_clocks_zero() -> None:
+    """CI on 00e3b3162: time.monotonic() counts from the host's boot, so a
+    first value of 0.0 meant "a reload just now" on a host up under a
+    minute (its first serving reload put off) and "an hour ago" elsewhere.
+    The start state says "never"; so does plugin mail's hourly reset."""
+    import inspect
+
+    from domovoi.friend_houses import plugin_mail as pm
+
+    assert '"last_reload": float("-inf"),' in inspect.getsource(svc)
+    assert '_HOUR = {"at": float("-inf")}' in inspect.getsource(pm)
+    boot = 5.0                                             # a host booted 5 s ago
+    assert svc.RELOAD_MIN_INTERVAL_SEC - (boot - float("-inf")) < 0   # its first reload is not put off
+    assert boot - float("-inf") >= 3600                    # and the hourly reset runs at the first sweep
