@@ -1352,10 +1352,15 @@ _LAST_PINS: dict[str, Any] = {"pins": None, "versions": {}}  # None: no good rea
 async def _hybrid_start() -> None:
     """Once per core process, on a house with Friend Houses keys: the core's
     ML-KEM check and this house's ML-DSA key (hybrid.ensure_own_key)."""
-    if _HYBRID_STARTED["done"]:
-        return
     from domovoi.friend_houses import hybrid
 
+    if _HYBRID_STARTED["done"] and hybrid._HOUSE["key_problem"] != "unknown":
+        return
+    # R8-PQ-5: a key state that couldn't be read ("unknown", a database
+    # hiccup) is read again at each reconcile until it is known, instead of
+    # lasting until a restart. Until then the house isn't ready, and makes
+    # no key by itself (ensure_own_key makes none on a failed read).
+    before = pq_ready()
     hybrid.core_check()
     keys = fid.load()
     if keys is None:
@@ -1368,6 +1373,8 @@ async def _hybrid_start() -> None:
         return
     _HYBRID_STARTED["done"] = True
     fs.HOUSE["pq"] = pq_ready()
+    if pq_ready() != before:
+        _pq_changed()   # the hellos again, and what waited for DFH2 goes
 
 
 async def _wait_for_onion(folder: tc.TorFolder, service: str = "hs-main") -> bytes:
@@ -2449,6 +2456,16 @@ async def _word_wait_loop() -> None:
             log.exception("Friend Houses: removal notices' pass failed")
 
 
+def _recheck_unknown_key() -> None:
+    """While this house's key state couldn't be read ("unknown", R8-PQ-5),
+    a reconcile every pass reads it again (_hybrid_start): one failed read
+    at start no longer lasts until a restart."""
+    from domovoi.friend_houses import hybrid
+
+    if hybrid._HOUSE["key_problem"] == "unknown":
+        schedule_reconcile("the key state couldn't be read; reading it again")
+
+
 async def _retry_loop() -> None:
     from domovoi.friend_houses import friending, messages, presence
     from domovoi.handlers import friend_houses as voice
@@ -2458,6 +2475,7 @@ async def _retry_loop() -> None:
     await _after_reconcile(voice.refresh_names)
     while True:
         await asyncio.sleep(RETRY_EVERY_SEC)
+        _recheck_unknown_key()
         await _after_reconcile(friending.deliver_pending)
         await _after_reconcile(messages.flush_all)
         # Removal notices still on their way (goodbye.py), for up to a week.

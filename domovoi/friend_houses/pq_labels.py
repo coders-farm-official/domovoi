@@ -56,6 +56,9 @@ HOUSE_CANT = ("This house can't make future-proof connections right now. Restart
 HOUSE_KEY_MISSING = ("This house's future-proof key is missing, probably because it was restored from an "
                      "older backup. Friends who already saw the old key will need to friend this house again.")
 NEW_KEY_BUTTON = "Make a new key"
+# R8-PQ-5: the key state couldn't be read (a database hiccup at start). No
+# "Make a new key" for this: the key is very likely fine.
+HOUSE_KEY_UNKNOWN = "Can't check this house's future-proof key right now. It's checked again in a few minutes."
 
 # Away chat (the house's Away chat page, per phone).
 PHONE_PROTECTED_LINE = "Chat from away is future-proof on this phone."

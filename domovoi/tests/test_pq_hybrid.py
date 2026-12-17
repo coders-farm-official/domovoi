@@ -1887,3 +1887,86 @@ def test_readiness_left_by_one_test_is_gone_in_the_next_part_1() -> None:
 
 def test_readiness_left_by_one_test_is_gone_in_the_next_part_2() -> None:
     assert hybrid._HOUSE.get("listener") is not False and hybrid._HOUSE.get("key_problem") != "unknown"
+
+
+
+def test_an_unknown_key_state_offers_no_new_key(monkeypatch) -> None:
+    """R8-PQ-5: a database hiccup at start ("unknown") said "key missing" and
+    offered "Make a new key", which replaces a likely good key."""
+    from domovoi.friend_houses import pq_labels as L
+
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": True, "key_problem": "unknown"})
+    st = hybrid.house_state()
+    assert st["problem"] == "key_unknown" and st["action"] is None and st["text"] == L.HOUSE_KEY_UNKNOWN
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": True, "key_problem": "missing"})
+    st = hybrid.house_state()
+    assert st["problem"] == "key_missing" and st["action"] == L.NEW_KEY_BUTTON
+
+
+@pytest.mark.parametrize("problem", ["unknown", None])
+async def test_the_new_key_route_refuses_unless_the_key_is_missing(monkeypatch, problem) -> None:
+    """The route takes "Make a new key" only for a key known to be missing:
+    the same house_state() decision as the page."""
+    from fastapi import HTTPException
+
+    from domovoi import main
+
+    made: list[bool] = []
+
+    async def make() -> bool:
+        made.append(True)
+        return True
+
+    monkeypatch.setattr(hybrid, "make_new_key", make)
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": True, "key_problem": problem})
+    with pytest.raises(HTTPException) as exc:
+        await main.admin_friend_houses_new_pq_key()
+    assert exc.value.status_code == 409 and made == []
+    from domovoi.friend_houses import service as svc
+
+    monkeypatch.setattr(svc, "listener_files_soon", lambda **kw: None)
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": True, "key_problem": "missing"})
+    assert (await main.admin_friend_houses_new_pq_key()) == {"made": True} and made == [True]
+
+
+async def test_an_unknown_key_state_is_read_again_and_clears(monkeypatch) -> None:
+    """R8-PQ-5 (3): one failed read at start no longer lasts until a restart."""
+    from types import SimpleNamespace as NS
+
+    from domovoi.friend_houses import identity as fid
+    from domovoi.friend_houses import service as svc
+
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": True, "key_problem": "unknown"})
+    monkeypatch.setattr(svc, "_HYBRID_STARTED", {"done": True})
+    monkeypatch.setattr(hybrid, "core_check", lambda: True)
+    monkeypatch.setattr(fid, "load", lambda: NS(mldsa_seed=b"s"))
+    reads: list[str] = []
+
+    async def epoch():
+        return b"\x01" * 8
+
+    async def read_ok(keys):
+        reads.append("read")
+        hybrid._HOUSE["key_problem"] = None
+        return keys
+
+    changed: list[bool] = []
+    monkeypatch.setattr(svc, "current_epoch", epoch)
+    monkeypatch.setattr(hybrid, "ensure_own_key", read_ok)
+    monkeypatch.setattr(svc, "_pq_changed", lambda: changed.append(True))
+    await svc._hybrid_start()
+    assert reads == ["read"] and hybrid._HOUSE["key_problem"] is None and changed == [True]
+    await svc._hybrid_start()                                     # known now: not read again
+    assert reads == ["read"]
+
+
+def test_the_retry_pass_asks_for_a_reconcile_only_while_the_key_state_is_unknown(monkeypatch) -> None:
+    from domovoi.friend_houses import service as svc
+
+    asked: list[str] = []
+    monkeypatch.setattr(svc, "schedule_reconcile", lambda why="": asked.append(why))
+    for problem, want in [("unknown", 1), (None, 0), ("missing", 0)]:
+        asked.clear()
+        monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": True, "key_problem": problem})
+        svc._recheck_unknown_key()
+        assert len(asked) == want, problem
