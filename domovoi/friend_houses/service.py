@@ -690,6 +690,9 @@ async def _reconcile() -> None:
         _stop_retries()  # first: nothing below may keep the house on Tor (R6 FH-2)
         _stop_away_watch()
         _stop_tor_watch()
+        # Phones still connected hear BYE away_off, not shutting_down, when
+        # away chat is what went (retest 8, S4).
+        await _away_off_first(before, w)
         try:
             await _stop_listener()
         except Exception:
@@ -882,6 +885,8 @@ async def _reconcile() -> None:
                 # authorization" until a manual SIGHUP).
                 await rt.reload((rt.CLIENT,))
         elif action == "reload":
+            if rt.SERVE in reload_roles:
+                await _away_off_first(before, w)   # hs-away going: phones hear BYE first
             await rt.reload(reload_roles)
             if rt.SERVE in reload_roles:
                 _STATE["last_reload"] = time.monotonic()
@@ -2070,6 +2075,39 @@ async def _store_and_answer(event: dict, *, share: bool = False, unfriend: bool 
 
 #: How long one answer to the listener may take to write (review D4).
 PIPE_WRITE_SEC = 5.0
+#: How long the house lets an away BYE travel to the phone before Tor takes
+#: hs-away down (:func:`_away_off_first`).
+AWAY_BYE_FLUSH_SEC = 2.5
+
+
+async def _away_off_first(before: Any, w: Any) -> bool:
+    """hs-away is going (away chat off, the last phone gone, "never"): the
+    away listener is told to check its phones now, so every open phone hears
+    BYE away_off (or revoked) and says so, and the BYE gets
+    :data:`AWAY_BYE_FLUSH_SEC` to reach it before the reload or the stop
+    takes the onion down. Before, Tor dropped the connection first and the
+    phone kept trying, showing "Connecting to your house" (retest 8, S4).
+    phones.json is written first (the stop path doesn't otherwise). Only the
+    Tor step waits; the listener refuses the phones throughout. Returns
+    whether it waited."""
+    if before is None or not getattr(before, "away_onion", False) or w.away_onion:
+        return False
+    try:
+        await write_listener_files()
+    except Exception as e:  # noqa: BLE001 - the listener's own 2 s check still runs
+        log.warning("away chat: the phone list couldn't be written before taking it down (%s)",
+                    type(e).__name__)
+    # The whole step is bounded: a listener that is dead, hung or slow never
+    # holds the reload or the stop past AWAY_BYE_FLUSH_SEC (Security).
+    started = time.monotonic()
+    try:
+        told = await asyncio.wait_for(send_listener_line("away-check"), AWAY_BYE_FLUSH_SEC)
+    except asyncio.TimeoutError:
+        return True
+    if not told:
+        return False
+    await asyncio.sleep(max(0.0, AWAY_BYE_FLUSH_SEC - (time.monotonic() - started)))
+    return True
 
 
 async def send_listener_line(line: str) -> bool:

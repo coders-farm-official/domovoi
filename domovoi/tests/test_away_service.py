@@ -760,3 +760,130 @@ async def test_r8_delta_2_only_an_unusable_phone_and_no_friends_runs_nothing(awa
     away.phones.append(ZERO_PHONE)
     await svc.reconcile()
     assert away.docker.calls == [] and svc._STATE["status"] != "error"
+
+
+# ─── retest 8, S4: phones hear BYE away_off before Tor takes hs-away down ─
+
+
+def _order(away, monkeypatch, *, listener="answers"):
+    """Record the order of: phones.json written, the listener told, the
+    reload, the stop. ``listener``: "answers", "absent" or "hangs"."""
+    import asyncio
+
+    events: list[str] = []
+    monkeypatch.setattr(svc, "AWAY_BYE_FLUSH_SEC", 0.2)
+    real_write = svc.write_listener_files
+
+    async def write(*a, **kw):
+        await real_write(*a, **kw)
+        doc = json.loads((away.root / "friend-houses" / "listener" / al.PHONES_FILE).read_text())
+        events.append("phones.json on" if doc.get("on") and doc.get("phones") else "phones.json off")
+
+    async def tell(line):
+        if listener == "absent":
+            return False
+        if listener == "hangs":
+            await asyncio.sleep(10)
+        events.append(f"told {line}")
+        return True
+
+    from domovoi.friend_houses import tor_runtime as rt
+
+    real_reload, real_stop = rt.reload, rt.stop
+
+    async def reload(roles=rt.ROLES):
+        events.append("reload")
+        await real_reload(roles)
+
+    async def stop(*a, **kw):
+        events.append("stop")
+        await real_stop(*a, **kw)
+
+    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "send_listener_line", tell)
+    monkeypatch.setattr(rt, "reload", reload)
+    monkeypatch.setattr(rt, "stop", stop)
+    return events
+
+
+async def test_away_off_by_reload_tells_the_listener_after_the_files_and_before_the_hup(away, monkeypatch) -> None:
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    events = _order(away, monkeypatch)
+    away.away["on"] = False
+    await svc.reconcile()
+    told = events.index("told away-check")
+    assert "phones.json off" in events[:told]                 # the file first
+    assert events.index("reload") > told                       # then the HUP, after the listener
+    assert "hs-away" not in (_tor(away) / "torrc").read_text()
+
+
+async def test_away_off_by_stop_tells_the_listener_before_the_stop(away, monkeypatch) -> None:
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    events = _order(away, monkeypatch)
+    away.away["on"] = False
+    await svc.reconcile()
+    assert events.index("told away-check") < events.index("stop")
+    assert "phones.json off" in events[:events.index("told away-check")]
+
+
+async def test_a_hung_listener_holds_the_hup_no_longer_than_the_flush_time(away, monkeypatch) -> None:
+    import time as _time
+
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    events = _order(away, monkeypatch, listener="hangs")
+    away.away["on"] = False
+    t0 = _time.monotonic()
+    await svc.reconcile()
+    assert "reload" in events and _time.monotonic() - t0 < 2.0    # bounded by 0.2 s, not 10 s
+    assert "hs-away" not in (_tor(away) / "torrc").read_text()
+
+
+async def test_no_listener_means_no_wait(away, monkeypatch) -> None:
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    events = _order(away, monkeypatch, listener="absent")
+    away.away["on"] = False
+    await svc.reconcile()
+    assert "reload" in events and not any(e.startswith("told") for e in events)
+
+
+@pytest.mark.parametrize("change", ["second phone leaves", "shard goes"])
+async def test_nothing_waits_unless_hs_away_goes(away, monkeypatch, change) -> None:
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.extend([_phone(1), _phone(2)])
+    await svc.reconcile()
+    events = _order(away, monkeypatch)
+    if change == "second phone leaves":
+        away.phones.pop()
+    else:
+        away.friends.append(_friend(2))
+    await svc.reconcile()
+    assert not any(e.startswith("told") for e in events)
+
+
+async def test_the_listener_runs_its_check_on_away_check_and_ignores_other_lines() -> None:
+    import asyncio
+
+    from domovoi.friend_houses import listener as fl
+
+    checks: list[int] = []
+    away_state = SimpleNamespace(watch_once=lambda: checks.append(1), from_core=lambda b: None)
+    answers: list[str] = []
+    state = SimpleNamespace(answer=answers.append)
+    reader = asyncio.StreamReader()
+    for line in (b"away-check\n", b"away-check now\n", b"AWAY-CHECK\n", b"\n"):
+        reader.feed_data(line)
+    reader.feed_eof()
+    await fl.read_answers(reader, state, away_state)
+    assert checks == [1]                                        # only the exact line
+    assert all("away-check" not in a.lower() or a.strip() != "away-check" for a in answers)
