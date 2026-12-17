@@ -275,3 +275,55 @@ async def test_away_phone_pins_follow_the_noise_key(house) -> None:
         await away_store.enroll(s, "dev1", "h", "A" * 52, b"\x03" * 32)  # set up again at home
         pinned = (await s.execute(text("SELECT pq_since FROM away_phones WHERE device_id = 'dev1'"))).scalar_one()
     assert pinned is None
+
+
+# ─── R8-PQ-5: "Make a new key" sets the old key aside, outside the backup ──
+
+
+async def test_make_new_key_sets_the_old_key_aside_outside_the_backup(house, monkeypatch) -> None:
+    import os
+    import sys as _sys
+
+    from domovoi.house_backup import contents
+
+    keys = await hybrid.ensure_own_key(fid.load())
+    old_seed, old_commit = keys.mldsa_seed, keys.pq_commit
+    async with hybrid._db() as s:                          # friends saw another key: this one isn't it
+        await s.execute(text("UPDATE friend_houses_state SET own_pq_commit = :c"), {"c": b"\x77" * 32})
+    await hybrid.ensure_own_key(fid.load())
+    assert hybrid._HOUSE["key_problem"] == "missing" and hybrid.house_state()["problem"] == "key_missing"
+    assert await hybrid.make_new_key()
+    assert fid.load().pq_commit != old_commit
+    aside = list((house.tmp / "us" / hybrid.OLD_KEYS_DIR).iterdir())
+    assert len(aside) == 1
+    doc = json.loads(aside[0].read_text(encoding="utf-8"))
+    assert doc["mldsa65_seed"] and doc["pq_commit"]
+    import base64
+
+    assert base64.b64decode(doc["mldsa65_seed"]) == old_seed     # the very key, kept
+    if _sys.platform != "win32":
+        assert (aside[0].stat().st_mode & 0o777) == 0o600 and (aside[0].parent.stat().st_mode & 0o777) == 0o700
+    # The backup's walk of ~/.domovoi leaves it out, and keeps the key file.
+    home = house.tmp / "home"
+    (home / "friend-houses" / hybrid.OLD_KEYS_DIR).mkdir(parents=True)
+    (home / "friend-houses" / "house-keys.json").write_text("{}")
+    (home / "friend-houses" / hybrid.OLD_KEYS_DIR / aside[0].name).write_text("{}")
+    rels = [rel for _p, rel, _n in contents.walk_files(home, skip_dirs=[], skip_rel=contents.home_skipped)]
+    assert "friend-houses/house-keys.json" in rels
+    assert not any(hybrid.OLD_KEYS_DIR in r for r in rels)
+    assert os.path.exists(aside[0])
+
+
+async def test_nothing_is_removed_when_the_old_key_cant_be_set_aside(house, monkeypatch) -> None:
+    keys = await hybrid.ensure_own_key(fid.load())
+    async with hybrid._db() as s:
+        await s.execute(text("UPDATE friend_houses_state SET own_pq_commit = :c"), {"c": b"\x77" * 32})
+    await hybrid.ensure_own_key(fid.load())
+
+    def fail(path, doc):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(hybrid, "set_aside", fail)
+    with pytest.raises(OSError):
+        await hybrid.make_new_key()
+    assert fid.load().mldsa_seed == keys.mldsa_seed                # still in the key file

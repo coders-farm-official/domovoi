@@ -54,6 +54,9 @@ HOME_SKIP: tuple[str, ...] = (
     "support-sessions", "offline_kit", "wake_trainer", "image_thumbs",
     "video_posters", "chat_uploads/videos", "plugins/.staging",
     "plugins/.previous", "house_backup", "setup-code.txt",
+    # A future-proof key "Make a new key" replaced (R8-PQ-5): a secret key no
+    # longer in use stays on this machine only.
+    "friend-houses/old-keys",
 )
 
 _BAD_CHARS = re.compile(r"[\x00-\x1f\x7f\\:]")

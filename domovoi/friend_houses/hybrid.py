@@ -108,9 +108,14 @@ def house_unable() -> bool:
 def house_state() -> dict[str, Any]:
     """For the Friend Houses page: ``ready``, and the one line to show
     when it isn't (None while the listener hasn't reported yet)."""
-    if _HOUSE["key_problem"] is not None:
+    if _HOUSE["key_problem"] == "missing":
+        # Only a key known to be missing offers "Make a new key", and the
+        # route takes it only then (R8-PQ-5): it replaces the key friends saw.
         return {"ready": False, "problem": "key_missing", "text": L.HOUSE_KEY_MISSING,
                 "action": L.NEW_KEY_BUTTON}
+    if _HOUSE["key_problem"] is not None:
+        # "unknown": the key state couldn't be read; no action.
+        return {"ready": False, "problem": "key_unknown", "text": L.HOUSE_KEY_UNKNOWN, "action": None}
     if _HOUSE["core"] is False or _HOUSE["listener"] is False:
         return {"ready": False, "problem": "cant", "text": L.HOUSE_CANT, "action": None}
     return {"ready": house_ready(), "problem": None, "text": None, "action": None}
@@ -153,6 +158,44 @@ async def ensure_own_key(keys: fid.HouseKeys) -> fid.HouseKeys:
     return keys
 
 
+#: Where "Make a new key" puts the ML-DSA key it replaces, beside the key file
+#: and outside the house backup (house_backup.contents.HOME_SKIP): a backup
+#: travels, and this is a secret key that is no longer in use.
+OLD_KEYS_DIR = "old-keys"
+
+
+def set_aside(path: Any, doc: dict[str, Any]) -> Any:
+    """Write the ML-DSA part of the key file ``doc`` to its own file in
+    :data:`OLD_KEYS_DIR` (folder 0700, file 0600, never overwritten), and
+    return its path. Raises if it can't be written: then nothing is removed."""
+    import json
+    import os
+    import time as _time
+
+    folder = path.parent / OLD_KEYS_DIR
+    folder.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    stamp = _time.strftime("%Y%m%d-%H%M%S", _time.gmtime())
+    body = {"mldsa65_seed": doc.get("mldsa65_seed"), "pq_commit": doc.get("pq_commit"),
+            "set_aside_at": stamp,
+            "note": "This house's earlier future-proof key, replaced by \"Make a new key\". To put it back, "
+                    "copy these two fields into house-keys.json while Domovoi is stopped."}
+    n = 0
+    while True:
+        target = folder / (f"mldsa-{stamp}.json" if n == 0 else f"mldsa-{stamp}-{n}.json")
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            n += 1
+    try:
+        os.write(fd, (json.dumps(body, indent=2) + "\n").encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return target
+
+
 async def make_new_key() -> bool:
     """The admin's "Make a new key" after a lost key: a fresh ML-DSA key,
     remembered as this house's. Friends that pinned the old one refuse the
@@ -166,9 +209,12 @@ async def make_new_key() -> bool:
         return False
     if keys.mldsa_seed is not None:
         # A different key than the remembered one: move it aside, never
-        # delete it (an admin may still restore the right file).
+        # delete it (an admin may still restore the right file). R8-PQ-5:
+        # it was dropped with no copy; the copy is written first, and the
+        # seed leaves the key file only once the copy is on disk.
         path = keys.path or fid.keys_path()
         doc = json.loads(path.read_text(encoding="utf-8"))
+        set_aside(path, doc)
         doc.pop("mldsa65_seed", None)
         doc.pop("pq_commit", None)
         tmp = path.with_name(path.name + ".tmp-newkey")
