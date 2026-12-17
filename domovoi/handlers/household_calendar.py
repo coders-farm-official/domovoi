@@ -68,7 +68,9 @@ _WHAT_IS = r"(?:what(?:'s| is)|whats)"
 _WHATS_ON_PATTERNS = tuple(re.compile(p) for p in (
     rf"^(?:{_WHAT_IS}|what do (?:i|we) have|what have (?:i|we) got) (?:on|in) {_MY_OPT}{_CAL}"
     rf"(?: like)?(?:,? {_R})?$",
-    rf"^{_WHAT_IS} {_MY_OPT}{_CAL}(?: like)?(?:,? {_R})?$",
+    # "my/the/our" stays required here: a bare "what is calendar" or
+    # "what's schedule" asks what the word means, it isn't a read-out.
+    rf"^{_WHAT_IS} {_MY} {_CAL}(?: like)?(?:,? {_R})?$",
     rf"^(?:read|tell|give|go over|run through|check)(?: me| us)? {_MY_OPT}{_CAL}(?:,? {_R})?$",
     rf"^{_WHAT_IS} on {_R}$",
     rf"^what do (?:i|we) have (?:on |going on |planned |scheduled )?{_R}$",

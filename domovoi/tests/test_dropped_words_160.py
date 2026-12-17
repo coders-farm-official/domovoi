@@ -119,3 +119,20 @@ def test_the_playlist_name_is_kept() -> None:
                  "add this to the workout playlist", "add it to my workout playlist"):
         m = p._ADD_TO_PLAYLIST_RE.match(said)
         assert m and m.group(1) == "workout", said
+
+
+@pytest.mark.parametrize("said", ["what is calendar", "what's schedule", "what is diary",
+                                  "what is agenda", "what's calendar like"])
+def test_what_is_a_word_is_not_a_calendar_read(said: str) -> None:
+    """Security's note on 4880c660a: a bare "what is calendar" asks what
+    the word means; only "my/the/our calendar" reads it out."""
+    from domovoi.handlers.household_calendar import _WHATS_ON_PATTERNS
+
+    assert _plan(said) != "calendar"
+    assert not any(p.match(said) for p in _WHATS_ON_PATTERNS)
+
+
+@pytest.mark.parametrize("said", ["what's my calendar", "what is the schedule today",
+                                  "what's our agenda like", "what's on calendar today"])
+def test_the_calendar_read_outs_still_route(said: str) -> None:
+    assert _plan(said) == "calendar"

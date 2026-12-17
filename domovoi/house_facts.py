@@ -1928,7 +1928,9 @@ async def wake_answer(app: Any, room_id: str | None, scope: Any) -> str:
 
     reported = (getattr(getattr(app, "state", None), "satellite_wake_word", None) or {}).get(room_id) \
         if room_id else None
-    if not room_id or (not reported and str(room_id).startswith("phone")):
+    from domovoi.models import PHONE_ROOM_PREFIX
+
+    if not room_id or (not reported and str(room_id).startswith(PHONE_ROOM_PREFIX)):
         return f"I can't tell which room you're asking from, so I can't say its wake word. {WAKE_WHERE}"
     lists = getattr(getattr(app, "state", None), "satellite_wake_words", None) or {}
     try:
@@ -1962,6 +1964,6 @@ def version_answer() -> str:
         v = (domovoi_version() or "").strip()
     except Exception:  # noqa: BLE001
         v = ""
-    if not v or v == "unknown":
+    if not v or v in ("unknown", "0"):          # contents.domovoi_version() says "0" when neither reader can
         return "I can't read my version number right now. It's on the dashboard: Settings → About & updates."
     return f"This is Domovoi {v}."

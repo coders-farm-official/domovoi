@@ -1136,6 +1136,9 @@ async def test_an_unknown_wake_word_says_so_and_where(monkeypatch) -> None:
     assert hf.WAKE_WHERE in await hf.wake_answer(_App(), None, None)
     _no_db(monkeypatch, row={"state": "assigned", "slug": "hey_jarvis", "slugs": None, "device_max": None})
     assert await hf.wake_answer(_App(), "dining_room", None) == "This room wakes on Hey Jarvis."
+    # a room merely named "Phone ..." is a room: the record answers (only "phone-" ids are phones)
+    assert await hf.wake_answer(_App(), "phone_booth", None) == "This room wakes on Hey Jarvis."
+    assert (await hf.wake_answer(_App(), "phone-abc", None)).startswith("I can't tell which room")
 
 
 def test_name_and_version(monkeypatch) -> None:
@@ -1147,6 +1150,8 @@ def test_name_and_version(monkeypatch) -> None:
     monkeypatch.setattr(contents, "domovoi_version", lambda: "1.6.0")
     assert hf.version_answer() == "This is Domovoi 1.6.0."
     monkeypatch.setattr(contents, "domovoi_version", lambda: "")
+    assert "About & updates" in hf.version_answer()
+    monkeypatch.setattr(contents, "domovoi_version", lambda: "0")    # what it says when neither reader can
     assert "About & updates" in hf.version_answer()
 
 
