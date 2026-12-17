@@ -106,6 +106,10 @@ public final class ChatModel {
     /// A reply was cut off while it was being written, and the rows have not
     /// been read since: a trigger asks the house for it (never sends again).
     @ObservationIgnored private var awayReplyDropped = false
+    /// The house (``server``) the messages held in ``unsentAway`` and
+    /// ``awayStartedMs`` were written for: a session of another house never
+    /// shows or sends them.
+    @ObservationIgnored private var awayOutboxServer: String?
     /// The decision whether a trigger may make a request (spacing).
     @ObservationIgnored private var awayRecheck = AwayRecheck()
     private static let awayLog = Logger(subsystem: "org.codersfarm.domovoi", category: "away")
@@ -1393,6 +1397,7 @@ public final class ChatModel {
         unsentAway = [:]
         awayWritten = []
         awayStartedMs = [:]
+        awayOutboxServer = nil
         awayReplyDropped = false
         awayRecheck = AwayRecheck()
         threadAiOff = nil
@@ -1501,15 +1506,22 @@ extension ChatModel {
         unsharing = false
         threadAiOff = nil
         awayReplyDropped = false
-        if carried == nil {
+        // A new session of the same house keeps what stayed unsent (its
+        // window ended while the app was away): still on screen, still marked
+        // "Not sent" or "May have been sent", still sent only by the person's
+        // tap, under its own `client_id`. Another house's session keeps none.
+        let keepLocal = carried != nil || (link != nil && awayOutboxServer == server
+            && transcript.messages.contains { $0.notSent != nil || $0.waiting })
+        if !keepLocal {
             unsentAway = [:]
             awayWritten = []
             awayStartedMs = [:]
+            awayOutboxServer = nil
         }
         resetAwayCards()
         refreshLists()
         if let openThread {
-            if carried == nil { transcript.clear() }
+            if !keepLocal { transcript.clear() }
             loadMessages(openThread, resume: link != nil)
         }
         if let carried, let link {
@@ -1700,6 +1712,7 @@ extension ChatModel {
         let epoch = houseEpoch
         let chatID = draft.chatID
         let wait = self.wait
+        awayOutboxServer = server
         if awayStartedMs[draft.clientID] == nil {
             awayStartedMs[draft.clientID] = nowMs() - Int64(carriedWait * 1000)
         }
