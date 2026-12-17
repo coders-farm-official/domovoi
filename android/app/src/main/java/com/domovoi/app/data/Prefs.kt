@@ -1442,11 +1442,12 @@ class Prefs(
      *  `starting`, `publishing`, …), kept with its enrolment; nothing else
      *  about it changes (no re-check or note is cleared). */
     @Synchronized
-    override fun setAwayState(server: String, state: String?) {
+    override fun setAwayState(server: String, state: String?, at: Long?) {
         val clean = ServerCredentials.normalize(server)
         val e = awayEnrolmentFor(clean) ?: return
-        if (e.state == state) return
-        val next = ServerCredentials.withToken(awayRecords, clean, com.domovoi.app.away.AwayKeys.encode(e.copy(state = state)))
+        val stamp = at.takeIf { com.domovoi.app.away.AwayText.starting(state) }
+        if (e.state == state && e.stateAt == stamp) return
+        val next = ServerCredentials.withToken(awayRecords, clean, com.domovoi.app.away.AwayKeys.encode(e.copy(state = state, stateAt = stamp)))
         awayRecords = next
         _awayChanged.value += 1
         awayWrites.submit { writeAwayVault() }
