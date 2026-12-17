@@ -61,6 +61,46 @@ class AwayDialServerTest {
         }
     }
 
+    /** core-0320: a request reads its house before it waits for the session
+     *  lock, and the connection picks its house after. A switch during that
+     *  wait sends the request to the new house, whose answer must not be
+     *  noted for the house the request started for. */
+    @Test fun anAnswerCarriedByTheOtherHousesConnectionIsNotNotedForTheFirst() = runBlocking {
+        FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
+            var active = "A"
+            val answered = CopyOnWriteArrayList<String>()
+            val firstEntered = CompletableDeferred<Unit>()
+            val firstGate = CompletableDeferred<Unit>()
+            var calls = 0
+            val s = AwaySession(
+                AwaySessionTest.Loop(house), { server -> enrolment(house).takeIf { server in listOf("A", "B") } }, "1.6.0", scope,
+                onAnswered = { server -> answered += server },
+                opener = { _, _, _ ->
+                    if (++calls == 1) {
+                        // An earlier dial for A holds the lock, then fails.
+                        firstEntered.complete(Unit)
+                        firstGate.await()
+                        throw AwaySilence("nothing")
+                    }
+                    AwayConnection.openHybrid(house.stream(), phone, house.housePublic, "1.6.0", timeoutMs = 5_000)
+                },
+                currentServer = { active },
+            )
+            s.acquire()
+            val first = async { runCatching { s.connection() } }
+            withTimeout(5_000) { firstEntered.await() }
+            val startedFor = s.houseNow()          // the request starts, for A
+            val second = async { s.connection() }  // and waits for the lock
+            active = "B"                           // the person switches houses meanwhile
+            firstGate.complete(Unit)
+            withTimeout(5_000) { first.await() }
+            withTimeout(10_000) { second.await() } // the lock goes to it: B's connection
+            s.noteHouseAnswered(startedFor)        // B's answer lands
+            assertEquals("only B answered, on its own connection: $answered", listOf("B"), answered.toList())
+            s.stopNow().join()
+        }
+    }
+
     @Test fun silenceAfterAServerSwitchIsForTheServerItWasFor() = runBlocking {
         FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
             var active = "A"
