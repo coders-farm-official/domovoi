@@ -395,19 +395,23 @@ def fast_path_winner(transcript: str) -> str | None:
     return None
 
 
+_FH_BASELINE: list = []
+
+
 @pytest.fixture(autouse=True)
-def _isolate_hybrid_readiness():
-    """Friend Houses' DFH2 readiness (hybrid._HOUSE) is process-wide, and
-    code a test runs sets it (a service start against no database leaves
-    key_problem "unknown"). Put back after every test, so the next test on
-    the worker starts from what it set itself (CI on 251426847)."""
-    hybrid = sys.modules.get("domovoi.friend_houses.hybrid")
-    saved = dict(hybrid._HOUSE) if hybrid is not None else None
+def _reset_friend_houses_state():
+    """Every module-level container, lock and stateful object of
+    domovoi.friend_houses goes back to how it stood at import after each
+    test (domovoi/tests/fh_state_reset.py). Test-side only: three CI
+    failures on 2026-12-17 were state one test left for the next (a goodbye
+    row, clashing addresses, hybrid._HOUSE). The guard test
+    test_friend_houses_state_reset.py fails on anything it doesn't cover."""
+    if not _FH_BASELINE:
+        from domovoi.tests.fh_state_reset import Baseline
+
+        _FH_BASELINE.append(Baseline())
     yield
-    hybrid = sys.modules.get("domovoi.friend_houses.hybrid")
-    if hybrid is not None:
-        hybrid._HOUSE.clear()
-        hybrid._HOUSE.update(saved if saved is not None else {"core": None, "listener": None, "key_problem": None})
+    _FH_BASELINE[0].restore()
 
 
 @pytest.fixture(autouse=True)
