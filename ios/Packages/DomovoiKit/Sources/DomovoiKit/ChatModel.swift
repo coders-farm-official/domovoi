@@ -83,10 +83,14 @@ public final class ChatModel {
     @ObservationIgnored private var awayQueue: [(ordinal: Int, draft: AwayUnsent)] = []
     /// The link has been told a stretch of waiting began (``AwayChatLink/retryStretch(_:)``).
     @ObservationIgnored private var awayStretchOn = false
-    /// The head message has a try out: it may already have been written to
-    /// the house. False between tries (a try that failed to reach the house
-    /// wrote nothing).
-    @ObservationIgnored private var awayTryInFlight = false
+    /// `client_id`s of messages a try has started to write, or may have: the
+    /// house may have stored them. Set when a try starts; cleared again only
+    /// by a try that failed before writing (it reached nothing) when no
+    /// earlier try had marked it, by the house's word (a delivery or a
+    /// refusal), or by a reset. It outlives "Tap to retry", which sends the
+    /// same `client_id` again. Such a message is never shown as taken back
+    /// or "Not sent" (``AwayStrings/mayHaveBeenSent``).
+    @ObservationIgnored private var awayWritten: Set<String> = []
     /// Scales each wait before a new try (1 is none); the tests fix it.
     @ObservationIgnored var awayJitter: @Sendable () -> Double = { Double.random(in: 0.8...1.2) }
 
@@ -1335,6 +1339,7 @@ public final class ChatModel {
         // (core-0078: the wrong-key class).
         awayPictures = [:]
         unsentAway = [:]
+        awayWritten = []
         threadAiOff = nil
         awayAiOff = false
         awayHold?.cancel()
@@ -1422,6 +1427,7 @@ extension ChatModel {
         unsharing = false
         threadAiOff = nil
         unsentAway = [:]
+        awayWritten = []
         resetAwayCards()
         refreshLists()
         if let openThread {
@@ -1526,14 +1532,23 @@ extension ChatModel {
             // taken out while it waits).
             var suspended = false
             while true {
+                // This try may write the message: from here on it is not
+                // taken back (until a try that wrote nothing says so).
+                let writtenBefore = self.awayWritten.contains(draft.clientID)
                 do {
-                    self.awayTryInFlight = true
+                    self.awayWritten.insert(draft.clientID)
                     start = try await link.send(chatID: chatID, clientID: draft.clientID, text: draft.content, picture: picture)
-                    if !Task.isCancelled { self.awayTryInFlight = false }
+                    if !Task.isCancelled { self.awayWritten.remove(draft.clientID) }
                     break
                 } catch {
                     guard self.stillHome(epoch), !Task.isCancelled else { return }
-                    self.awayTryInFlight = false
+                    // Failed before writing anything (can't reach the house),
+                    // or the house refused it: this try left nothing behind.
+                    if AwayRetry.unreachable(error) {
+                        if !writtenBefore { self.awayWritten.remove(draft.clientID) }
+                    } else if error is AwayErr {
+                        self.awayWritten.remove(draft.clientID)
+                    }
                     // The house's silence is reported once per waiting
                     // stretch: by the first try, not by every one.
                     if !suspended { self.awayAnswered?(error) }
@@ -1582,10 +1597,12 @@ extension ChatModel {
                     // Stopped as asked (DTOR_ERR_STOPPED): no reason to give,
                     // only the way to send it again.
                     let why = error as? AwayTransportError == .stopped ? "" : awayFailureLine(error, hadPicture: picture != nil)
+                    // An earlier try (before this send's) may have written it.
+                    let maybe = writtenBefore && self.awayWritten.contains(draft.clientID)
                     if suspended {
-                        self.transcript.failWaiting(ordinal, why, retryable: retryable)
-                        if retryable { self.unsentAway[ordinal] = draft }
-                    } else if let failed = self.transcript.failSend(why, retryable: retryable), retryable {
+                        self.failWaitingItem(ordinal, draft, why, retryable: retryable)
+                    } else if let failed = self.transcript.failSend(maybe ? "" : why, retryable: retryable || maybe,
+                                                                    mayHaveBeenSent: maybe), retryable || maybe {
                         self.unsentAway[failed] = draft
                     }
                     // The house's retry_after: the send button waits it out.
@@ -1652,9 +1669,19 @@ extension ChatModel {
     private func failQueuedAway(_ why: String) {
         let queued = awayQueue
         awayQueue = []
-        for item in queued {
-            transcript.failWaiting(item.ordinal, why)
-            unsentAway[item.ordinal] = item.draft
+        for item in queued { failWaitingItem(item.ordinal, item.draft, why, retryable: true) }
+    }
+
+    /// A waiting message that ran out of time or was cut off: "Not sent",
+    /// unless a try may have written it, which is said as it is
+    /// (``AwayStrings/mayHaveBeenSent``). Either way it can be sent again.
+    private func failWaitingItem(_ ordinal: Int, _ draft: AwayUnsent, _ line: String, retryable: Bool) {
+        if awayWritten.contains(draft.clientID) {
+            transcript.failWaiting(ordinal, "", retryable: true, mayHaveBeenSent: true)
+            unsentAway[ordinal] = draft
+        } else {
+            transcript.failWaiting(ordinal, line, retryable: retryable)
+            if retryable { unsentAway[ordinal] = draft }
         }
     }
 
@@ -1675,20 +1702,11 @@ extension ChatModel {
     /// off, or the person moves to another chat.
     private func dropAwayOutbox() {
         let all = (awayHead.map { [$0] } ?? []) + awayQueue
-        let headMaybeSent = awayHead != nil && awayTryInFlight
-        awayTryInFlight = false
         awayHead = nil
         awayQueue = []
         awayReconnecting = false
         endAwayStretch()
-        for (n, item) in all.enumerated() {
-            if n == 0, headMaybeSent {
-                transcript.failWaiting(item.ordinal, "", mayHaveBeenSent: true)
-            } else {
-                transcript.failWaiting(item.ordinal, AwayStrings.unreachable)
-            }
-            unsentAway[item.ordinal] = item.draft
-        }
+        for item in all { failWaitingItem(item.ordinal, item.draft, AwayStrings.unreachable, retryable: true) }
     }
 
     /// The person takes back a message that is still waiting for the house:
@@ -1698,7 +1716,12 @@ extension ChatModel {
     public func deleteWaiting(_ message: ChatLiveMessage) -> Bool {
         let ordinal = message.ordinal
         if let i = awayQueue.firstIndex(where: { $0.ordinal == ordinal }) {
-            awayQueue.remove(at: i)
+            let item = awayQueue.remove(at: i)
+            // A retried message an earlier try may have written stays.
+            if awayWritten.contains(item.draft.clientID) {
+                failWaitingItem(ordinal, item.draft, "", retryable: true)
+                return true
+            }
             return transcript.removeWaiting(ordinal)
         }
         guard let head = awayHead, head.ordinal == ordinal, let link = awayBox.link else { return false }
@@ -1707,13 +1730,11 @@ extension ChatModel {
         sending = false
         awayHead = nil
         awayReconnecting = false
-        if awayTryInFlight {
-            // A try is out: it may have written the message, and the house
-            // may keep it. Never say it was taken back: it stays, marked,
-            // with the way to send it again under the same `client_id`.
-            awayTryInFlight = false
-            transcript.failWaiting(ordinal, "", mayHaveBeenSent: true)
-            unsentAway[ordinal] = head.draft
+        if awayWritten.contains(head.draft.clientID) {
+            // A try is out, or was: it may have written the message, and
+            // the house may keep it. Never say it was taken back: it stays,
+            // marked, with the way to send it again under the same `client_id`.
+            failWaitingItem(ordinal, head.draft, "", retryable: true)
         } else {
             // Nothing was written: it is simply not sent.
             transcript.removeWaiting(ordinal)

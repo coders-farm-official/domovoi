@@ -630,7 +630,7 @@ public struct ChatTranscript: Equatable, Sendable {
     /// pending reply goes, and the person's own message is marked not sent,
     /// with `line` directly under it. Returns that message's ordinal.
     @discardableResult
-    public mutating func failSend(_ line: String, retryable: Bool = true) -> Int? {
+    public mutating func failSend(_ line: String, retryable: Bool = true, mayHaveBeenSent: Bool = false) -> Int? {
         guard let index = liveIndex, messages.indices.contains(index) else { return nil }
         messages.remove(at: index)
         liveIndex = nil
@@ -640,6 +640,7 @@ public struct ChatTranscript: Equatable, Sendable {
         guard messages.indices.contains(mine), messages[mine].role == "user" else { return nil }
         messages[mine].notSent = line
         messages[mine].notSentRetryable = retryable
+        messages[mine].mayHaveBeenSent = mayHaveBeenSent
         return messages[mine].ordinal
     }
 
