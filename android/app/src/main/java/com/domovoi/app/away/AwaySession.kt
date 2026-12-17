@@ -167,14 +167,25 @@ class AwaySession(
         if (!AwayText.starting(state)) clearStaleFailure()
     }
 
-    /** The house answered on the connection this phone has now (a reply, an
-     *  answer, or picking one up): the notes of an earlier off, not-answering
-     *  or getting-ready state are stale. */
-    fun noteHouseAnswered() {
-        val server = currentServer()
-        if (server.isNotBlank()) runCatching { onAnswered(server) }
-        _readyAt.value = null
-        clearStaleFailure()
+    /** The house this phone is set to talk to right now. A request reads it
+     *  once, when it STARTS, and hands it back to [noteHouseAnswered]. */
+    fun houseNow(): String = currentServer()
+
+    /** The house [server] answered (a reply, an answer, or picking one up):
+     *  the notes of an earlier off, not-answering or getting-ready state are
+     *  stale. [server] is the house the request was started for, never read
+     *  when the answer lands: a person who switched houses meanwhile must not
+     *  have the new house marked ready by the old one. The enrolment's note
+     *  and state are written for [server] only; the link's own line and
+     *  countdown belong to the house that is active, so they change only if
+     *  it is still [server]. */
+    fun noteHouseAnswered(server: String) {
+        if (server.isBlank() || enrolment(server) == null) return
+        runCatching { onAnswered(server) }
+        if (currentServer() == server) {
+            _readyAt.value = null
+            clearStaleFailure()
+        }
     }
 
     /** A failure line from an earlier try, with nothing connecting now: gone. */

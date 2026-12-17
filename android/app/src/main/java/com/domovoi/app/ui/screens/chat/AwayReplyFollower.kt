@@ -17,15 +17,17 @@ internal class AwayReplyFollower(
     private val loadHistory: suspend (Long) -> Boolean,
     private val noteAiOff: (Boolean) -> Unit,
     private val setLine: (String?) -> Unit,
-    /** The house answered something (a stored message, text, an end, or "nothing running"). */
-    private val noteAnswered: () -> Unit = {},
+    /** The house answered something (a stored message, text, an end, or
+     *  "nothing running"): the house the request was started for. */
+    private val noteAnswered: (house: String) -> Unit = {},
 ) {
-    /** Follow a reply into [reply]'s bubble. */
-    suspend fun follow(updates: Flow<SendUpdate>, reply: () -> LiveMessage?, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? {
+    /** Follow a reply into [reply]'s bubble. [house]: the house the request
+     *  was started for (read when it started, never when an answer lands). */
+    suspend fun follow(updates: Flow<SendUpdate>, reply: () -> LiveMessage?, house: String, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? {
         var last: SendUpdate? = null
         updates.collect { u ->
             last = u
-            if (u !is SendUpdate.Dropped && u !is SendUpdate.Refused) noteAnswered()
+            if (u !is SendUpdate.Dropped && u !is SendUpdate.Refused) noteAnswered(house)
             when (u) {
                 is SendUpdate.Stored -> onStored(u)
                 is SendUpdate.Delta -> reply()?.appendStreamed(u.text)
@@ -64,9 +66,9 @@ internal class AwayReplyFollower(
     }
 
     /** Pick up this phone's reply still being written in this chat. */
-    suspend fun resume(id: Long, stream: Flow<SendUpdate>): SendUpdate? {
+    suspend fun resume(id: Long, stream: Flow<SendUpdate>, house: String): SendUpdate? {
         var bubble: LiveMessage? = entries.lastOrNull()?.m?.takeIf { it.role != "user" && it.pending }
-        val last = follow(stream, { bubble }) {
+        val last = follow(stream, { bubble }, house) {
             if (bubble == null) {
                 bubble = LiveMessage("assistant", "", pending = true).also { entries.add(AwayEntry(it)) }
             }
@@ -82,8 +84,9 @@ internal class AwayReplyFollower(
             is SendUpdate.NotRunning -> reload(id, bubble)
             // The house said no to picking it up: what it has stays, and why.
             is SendUpdate.Refused -> {
-                // A refusal is still the house answering (busy, not away-off).
-                if (last.code != "away_off" && last.code != "internet_off") noteAnswered()
+                // A refusal from the house is still the house answering (busy,
+                // not away-off); one made on this phone never reached it.
+                if (!last.local && last.code != "away_off" && last.code != "internet_off") noteAnswered(house)
                 reload(id, bubble)
                 if (last.code == "ai_off") noteAiOff(true)
                 if (last.code != "not_found") setLine(awaySendRefusalLine(last.code, last.detail))
