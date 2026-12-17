@@ -23,7 +23,9 @@ from domovoi.models import Context, Intent, Response
 # the create path stays anchored on "timer for" and cannot poach a later
 # band.
 _CREATE_RE = re.compile(
-    rf"^(?:set a |)timer for (?P<duration>{DURATION_PATTERN})"
+    # The small words are optional (1.6.0): STT drops "a" and "for", and
+    # "start/make a timer" are as common as "set" ("set timer 5 minutes").
+    rf"^(?:(?:set|start|make) (?:a |an |the )?)?timer (?:for )?(?P<duration>{DURATION_PATTERN})"
     r"(?: (?:for|called|named) (?P<label>.+))?$"
 )
 # A labelled cancel is scoped to the room it was said in; the suffix makes

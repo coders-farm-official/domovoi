@@ -211,6 +211,16 @@ _TASK_AFTER = (
     rf"(?!{_NOT_A_TASK_START}{_END})(?P<message>.+))?"
 )
 
+# "remind me call mom in 10 minutes": STT dropped the "to" (1.6.0). With
+# no connector the task must start like an action: never an article, a
+# pronoun, an auxiliary, a time or number word, a cancelling or asking
+# word (_NOT_A_TOPIC_WORDS), nor a statement (_NOT_A_TASK_START). So
+# "remind me in 10 minutes", "remind me tomorrow at 9 ...", "remind me
+# later" and "remind me about ..." read exactly as before.
+_BARE_TASK = (
+    rf"(?=(?!{_words(_NOT_A_TOPIC_WORDS)}{_END})(?!{_NOT_A_TASK_START}{_END})[a-z])"
+)
+
 # ─── The create grammars ─────────────────────────────────────────────────
 
 # "remind me to call mom in 10 minutes"
@@ -224,7 +234,7 @@ _TASK_AFTER = (
 # "remind me to check in on grandma in ten minutes" still yields the
 # message "check in on grandma".
 _CREATE_RE = re.compile(
-    rf"^remind me{_POLITE} to (?P<message>.+?) in (?P<duration>{DURATION_PATTERN})$"
+    rf"^remind me{_POLITE} (?:to |{_BARE_TASK})(?P<message>.+?) in (?P<duration>{DURATION_PATTERN})$"
 )
 
 # "remind me about the laundry in 5 minutes" / "remind me that the oven is
@@ -302,7 +312,7 @@ _CREATE_AT_RE = re.compile(rf"^remind me{_POLITE},? {_WHEN}{_POLITE}{_TASK_AFTER
 # tomorrow" / "remind me about the dentist on friday at 9". Not "that":
 # "remind me that the party is at 7" holds its time in the task.
 _CREATE_TASK_AT_RE = re.compile(
-    rf"^remind me{_POLITE} (?P<connector>to|about) (?P<message>.+?),? {_WHEN}{_POLITE}$"
+    rf"^remind me{_POLITE} (?:(?P<connector>to|about) |{_BARE_TASK})(?P<message>.+?),? {_WHEN}{_POLITE}$"
 )
 
 # "remember to call mom in 20 minutes" / "remember to call mom at 5" /
@@ -475,7 +485,7 @@ _TOOL_TOPIC_RE = re.compile(rf"^{_LEAD}{_MODIFIER}{_TOPIC} reminder{_FOR_ME}$")
 # "Reminder to call mom", "remind me to take my pills": the task after.
 _TOOL_TASK_RE = re.compile(
     rf"^(?:{_LEAD}{_MODIFIER}reminder{_FOR_ME}|remind me)"
-    rf" (?P<connector>to|about|for|that) (?P<message>.+)$"
+    rf" (?:(?P<connector>to|about|for|that) |{_BARE_TASK})(?P<message>.+)$"
 )
 # "I set a reminder for 10 minutes" / "I'll set a reminder ..." — a
 # subject in front of a copied command.

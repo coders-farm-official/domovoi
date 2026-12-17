@@ -53,7 +53,8 @@ class HouseFactsHandler(Handler):
     #   band's pattern can take "do you keep what I say".
     priority_band = 107
     display = HandlerDisplay(label="House facts", tone="info")
-    example_phrases = ("are you recording me", "can you order pizza", "is my house ok")
+    example_phrases = ("are you recording me", "can you order pizza", "is my house ok",
+                       "what's your wake word")
     requires_network = "no"
     # "Is my house OK?" offers its details (domovoi/house_check.py).
     confirmation_kinds = (house_check.DETAILS_KIND,)
@@ -67,6 +68,7 @@ class HouseFactsHandler(Handler):
     def __init__(self) -> None:
         self.fast_paths = [
             FastPath(house_facts.QUESTION_RE, HouseFactsHandler._question),
+            FastPath(house_facts.SELF_RE, HouseFactsHandler._self),
             FastPath(house_facts.CAP_RE, HouseFactsHandler._capability),
             # "Is the door locked?" / "are the lights on?": a fixed can't,
             # never the model pretending to sense the house (N17).
@@ -159,6 +161,22 @@ class HouseFactsHandler(Handler):
             return None
         text = await house_facts.household_reply(
             kind, scope=session, guest=house_facts.voice_turn_is_guest(ctx))
+        return Response(text=text, session_id=ctx.session_id, matched_handler=self.name)
+
+    async def _self(
+        self, m: re.Match[str], ctx: Context, session: AsyncSession
+    ) -> Response | None:
+        """Its wake word in this room, its name, its version: from the
+        house's own settings, never the model or the internet."""
+        kind = house_facts.self_question(m.group(0))
+        if kind == "wake":
+            text = await house_facts.wake_answer(ctx.app, ctx.room_id, None)
+        elif kind == "name":
+            text = house_facts.name_answer()
+        elif kind == "version":
+            text = house_facts.version_answer()
+        else:
+            return None
         return Response(text=text, session_id=ctx.session_id, matched_handler=self.name)
 
     async def _plugins(

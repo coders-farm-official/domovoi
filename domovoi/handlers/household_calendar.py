@@ -48,6 +48,8 @@ from domovoi.models import Context, Intent, Response
 
 _CAL = r"(?:calendar|schedule|agenda|diary)"
 _MY = r"(?:my|the|our)"
+# "what's on calendar today": STT drops the "my" (1.6.0).
+_MY_OPT = rf"(?:{_MY} )?"
 _WEEKDAY = "(?:" + "|".join(WEEKDAYS) + ")"
 # A day or a span of days, with the "on"/"for" that can lead it.
 _RANGE = (
@@ -64,10 +66,10 @@ _WHAT_IS = r"(?:what(?:'s| is)|whats)"
 # "what's on today" / "what do i have tomorrow". One pattern per shape:
 # each names its own range group.
 _WHATS_ON_PATTERNS = tuple(re.compile(p) for p in (
-    rf"^(?:{_WHAT_IS}|what do (?:i|we) have|what have (?:i|we) got) (?:on|in) {_MY} {_CAL}"
+    rf"^(?:{_WHAT_IS}|what do (?:i|we) have|what have (?:i|we) got) (?:on|in) {_MY_OPT}{_CAL}"
     rf"(?: like)?(?:,? {_R})?$",
-    rf"^{_WHAT_IS} {_MY} {_CAL}(?: like)?(?:,? {_R})?$",
-    rf"^(?:read|tell|give|go over|run through|check)(?: me| us)? {_MY} {_CAL}(?:,? {_R})?$",
+    rf"^{_WHAT_IS} {_MY_OPT}{_CAL}(?: like)?(?:,? {_R})?$",
+    rf"^(?:read|tell|give|go over|run through|check)(?: me| us)? {_MY_OPT}{_CAL}(?:,? {_R})?$",
     rf"^{_WHAT_IS} on {_R}$",
     rf"^what do (?:i|we) have (?:on |going on |planned |scheduled )?{_R}$",
     rf"^what(?:'s| is| have (?:i|we) got) (?:planned|scheduled|going on) {_R}$",
@@ -76,7 +78,7 @@ _WHATS_ON_PATTERNS = tuple(re.compile(p) for p in (
 # "what's next on my calendar" / "what's coming up on the calendar" /
 # "what's my next appointment" / "when's my next event"
 _NEXT_RE = re.compile(
-    rf"^{_WHAT_IS} (?:next|coming up|up next) (?:on|in) {_MY} {_CAL}$"
+    rf"^{_WHAT_IS} (?:next|coming up|up next) (?:on|in) {_MY_OPT}{_CAL}$"
     rf"|^(?:{_WHAT_IS}|when(?:'s| is)) {_MY} next (?:appointment|event|meeting|calendar event)$"
 )
 
@@ -95,7 +97,7 @@ _FREE_RE = re.compile(rf"^(?:am i|are we) (?P<free>free|busy) {_R}$")
 _WRITE_RE = re.compile(
     r"^(?:add|put|schedule|create|make|book|set up|enter|write|move|reschedule"
     r"|cancel|delete|remove|clear|change)\b.* (?:to|on|in|onto|into|from|off) "
-    rf"{_MY} {_CAL}\b.*$"
+    rf"{_MY_OPT}{_CAL}\b.*$"
 )
 
 # Words that say the utterance is about the calendar: the tool gate.

@@ -1050,3 +1050,106 @@ def test_chat_internet_answer_from_the_row() -> None:
     assert hf.chat_internet_answer({"stats": {"lookup": {"internet_used": True}}}) == hf.D3_CHAT_YES
     assert hf.chat_internet_answer({"stats": {"model_role": "voice"}}) == hf.D3_CHAT_SPOKEN
     assert hf.chat_internet_answer({"stats": {}}) == hf.D3_CHAT_NO
+
+
+# ─── About itself (1.6.0, #1584): "What's your wake word right now?" went
+#     to the Q&A model, which offered the internet ─────────────────────────
+
+@pytest.mark.parametrize(("said", "kind"), [
+    ("What's your wake word right now?", "wake"), ("what is the wake word", "wake"),
+    ("what wake word do you use", "wake"), ("which wake words does this room listen for", "wake"),
+    ("what do I call you", "wake"), ("what's your wakeword", "wake"),
+    ("What's your name?", "name"), ("what are you called", "name"), ("what should I call you", "name"),
+    ("what version are you", "version"), ("What version is this?", "version"),
+    ("what's your version number", "version"), ("what version of domovoi is running", "version"),
+])
+def test_self_questions_land_on_house_facts(said: str, kind: str) -> None:
+    assert hf.self_question(said) == kind
+    assert _plan(said) == "house_facts"
+
+
+@pytest.mark.parametrize(("said", "handler"), [
+    ("how do I change the wake word", "help_desk"), ("how do I wake you up", "help_desk"),
+    ("change the wake word", "help_desk"),
+    ("where am I", "voice_profile"), ("what room is this", "voice_profile"),
+    ("what voice are you using", "voice"), ("what voice is this", "voice"),
+    ("what's the weather", None), ("what's the weather right now", None),
+    ("what's the wake word sensitivity", None),
+    ("what's the name of this song", None),
+])
+def test_self_question_neighbours(said: str, handler: str | None) -> None:
+    assert hf.self_question(said) is None
+    assert _plan(said) == handler
+
+
+class _State:
+    def __init__(self, word=None, words=None):
+        self.satellite_wake_word = {"dining_room": word} if word else {}
+        self.satellite_wake_words = {"dining_room": words} if words else {}
+
+
+class _App:
+    def __init__(self, **kw):
+        self.state = _State(**kw)
+
+
+def _no_db(monkeypatch, row=None):
+    import contextlib
+
+    from domovoi import wake_default
+
+    async def states(s, room_id=None):
+        return {room_id: row} if row else {}
+
+    async def names(s):
+        return {}
+
+    monkeypatch.setattr(wake_default, "room_states", states)
+    monkeypatch.setattr(wake_default, "word_names", names)
+
+    @contextlib.asynccontextmanager
+    async def scope():
+        yield None
+
+    monkeypatch.setattr(hf, "_default_scope", lambda: scope)
+
+
+@pytest.mark.asyncio
+async def test_the_wake_word_is_this_rooms_never_an_internet_offer(monkeypatch) -> None:
+    from domovoi.handlers.house_facts import HouseFactsHandler
+
+    _no_db(monkeypatch)
+    h = HouseFactsHandler()
+    ctx = Context(session_id=None, room_id="dining_room", online=True, app=_App(word="domovoi_v1"))
+    m = hf.SELF_RE.match("what's your wake word right now")
+    r = await h._self(m, ctx, None)
+    assert r.text == "This room wakes on Domovoi." and "internet" not in r.text.lower()
+    ctx = Context(session_id=None, room_id="dining_room", online=True,
+                  app=_App(word="domovoi_v1", words=["domovoi_v1", "hey_jarvis"]))
+    assert (await h._self(m, ctx, None)).text == "This room wakes on Domovoi and Hey Jarvis."
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_wake_word_says_so_and_where(monkeypatch) -> None:
+    _no_db(monkeypatch)
+    assert (await hf.wake_answer(_App(), "dining_room", None)).startswith("I don't know this room's wake word yet")
+    assert hf.WAKE_WHERE in await hf.wake_answer(_App(), None, None)
+    _no_db(monkeypatch, row={"state": "assigned", "slug": "hey_jarvis", "slugs": None, "device_max": None})
+    assert await hf.wake_answer(_App(), "dining_room", None) == "This room wakes on Hey Jarvis."
+
+
+def test_name_and_version(monkeypatch) -> None:
+    from domovoi.config import settings
+    from domovoi.house_backup import contents
+
+    monkeypatch.setattr(settings, "bot_name", "Domovoi")
+    assert hf.name_answer() == "I'm Domovoi."
+    monkeypatch.setattr(contents, "domovoi_version", lambda: "1.6.0")
+    assert hf.version_answer() == "This is Domovoi 1.6.0."
+    monkeypatch.setattr(contents, "domovoi_version", lambda: "")
+    assert "About & updates" in hf.version_answer()
+
+
+@pytest.mark.asyncio
+async def test_typed_chat_answers_without_a_room() -> None:
+    assert await hf.chat_reply("what's your wake word?", get_setting=lambda n: None, scope=None) == hf.CHAT_WAKE

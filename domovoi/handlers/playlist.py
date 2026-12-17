@@ -52,8 +52,8 @@ from domovoi.log_privacy import said
 log = logging.getLogger(__name__)
 
 
-_PLAY_FAVORITES_RE = re.compile(r"^play my favorites$")
-_SHUFFLE_FAVORITES_RE = re.compile(r"^shuffle my favorites$")
+_PLAY_FAVORITES_RE = re.compile(r"^play (?:my )?favorites$")
+_SHUFFLE_FAVORITES_RE = re.compile(r"^shuffle (?:my )?favorites$")
 _PLAY_PLAYLIST_RE = re.compile(
     r"^play (?:my |the )?(.+?) playlist$"
 )
@@ -64,7 +64,7 @@ _MAKE_PLAYLIST_RE = re.compile(
     r"^make (?:a )?(?:new )?playlist (?:called|named) (.+)$"
 )
 _ADD_TO_PLAYLIST_RE = re.compile(
-    r"^add (?:this|that|it|the current (?:song|track)) "
+    r"^add (?:(?:this|that)(?: song| track)?|it|the current (?:song|track)) "
     r"to (?:my |the )?(.+?) playlist$"
 )
 # "add <song description> after this" — insert into the room's QUEUE right

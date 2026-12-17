@@ -233,7 +233,7 @@ _TAIL_LEAD_RE = re.compile(rf"^{_TAIL_LEAD}(?:\s*[:,]\s*|\s+)")
 # often is, only when it starts as a message does ("that …", "need to tell
 # everyone …"): "make an announcement sound better" is no request.
 _MAKE_ANNOUNCEMENT_RE = re.compile(
-    rf"^{_MAKE_LEAD}make an announcement(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?(?: for (?:me|us))?"
+    rf"^{_MAKE_LEAD}make (?:an )?announcement(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?(?: for (?:me|us))?"
     r"(?:(?:,? please)?(?:\s*[?.!,;:]+\s*(?P<message>\S.*))?"
     r"|,? please\s+(?P<after_please>\S.*)"
     rf"|\s+(?P<run_on>(?:that |about |{_TAIL_LEAD}\s)\S.*))\Z"
@@ -254,7 +254,7 @@ _ANNOUNCE_SOMETHING_RE = re.compile(
 _TELL_SOMETHING_RE = re.compile(rf"^{_MAKE_LEAD}tell (?P<room>{_HOUSE_TARGET}) something{_FOR_ME}\Z")
 _HAVE_ANNOUNCEMENT_RE = re.compile(
     r"^(?:(?:i|we)(?: really)? (?:have|got|have got)|(?:i|we)'ve got|(?:i|we)ve got|there's) "
-    rf"an announcement(?: to make)?(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?{_FOR_ME}\Z"
+    rf"(?:an )?announcement(?: to make)?(?: (?:to|for) (?P<room>{_HOUSE_TARGET}))?{_FOR_ME}\Z"
 )
 #: Every request to make one with nothing to say yet (typed_chat reads a
 #: question-shaped one, "can I announce something?", as the request).

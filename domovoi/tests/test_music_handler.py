@@ -348,6 +348,17 @@ async def test_no_to_the_question_shuffles() -> None:
     assert calls.get("random") is True
 
 
+@pytest.mark.asyncio
+async def test_a_late_yes_does_not_shuffle() -> None:
+    handler, calls = _spy_play_handler()
+    ctx = Context(session_id=None, room_id="kitchen", online=True)
+    from domovoi.handlers import music as music_mod
+
+    response = await handler.handle_confirmation(
+        music_mod.GENERIC_OR_TITLE_KIND, {"ref": None, "expires_at": 1.0}, True, ctx, None)
+    assert "random" not in calls and "lost track" in response.text
+
+
 def test_podcast_show_candidate() -> None:
     from domovoi.handlers.music import _podcast_show_candidate
 
