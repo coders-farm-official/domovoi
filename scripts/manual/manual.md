@@ -354,6 +354,12 @@ everyone in the household; making and managing friends is under **Friends and co
 Both houses then show the same 6-digit code: call them and check it
 matches, if you like. Adding a friend needs Domovoi 1.5.0 or later on both
 houses; friends you already have keep working either way.
+A friend request that doesn't get through is tried again by itself, after 30 seconds, 1 minute,
+2 minutes and then every 2 minutes for about 10 minutes, and a new friend's house may need a few
+minutes to come online: a request that hasn't arrived yet hasn't failed.
+A friend whose house has the newer, post-quantum protection shows **Future-proof** on its card:
+messages between your houses stay private, even against computers that don't exist yet. **What does
+this mean?** next to it explains more. Friends without it just don't show the badge.
 Removing a friend tells their house: it shows "<your house> removed you as a friend" and drops you
 too (if their house is off, it's told when it comes back, for up to a week; a house older than 1.6.0
 isn't told). Messages, photos and files that already arrived stay in both houses. Blocking tells
@@ -372,7 +378,9 @@ features are on): Domovoi reads it back and sends it when you say yes. It says "
 their house has it; when their house can't be reached, it says the message is queued and will go when
 it can. Ask "did my message send?" to hear where it is. Messages are read aloud only when you ask, and anyone in the
 room will hear them. After your house restarts, friends' messages may take a minute or two to arrive: their
-houses need a moment to find yours again.
+houses need a moment to find yours again. Right after you accept a new friend, messages to your other friends
+may pause for up to a minute while the house reconnects. A friend's house can send up to 30 messages in any
+5 minutes and 300 an hour; past that, a message waits and goes a little later, never lost.
 
 **Faster direct connections between friend houses** *(admin, off by default)*: under **Friends and
 connections**, an admin can let photos and files go straight between two friend houses over the
@@ -448,7 +456,9 @@ A phone that's away from home can call rooms and be rung by them too. The
 ringing goes over the house's private away link; the sound goes directly
 between the phone and the house, so it needs **fast transfer** on in
 [Settings → Household → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
-port forward. A call that can't connect says why. Turn it off in
+port forward. A call that can't connect says why. When the call's connection also has the
+newer post-quantum protection, the phone shows **Future-proof**. Ringing a
+phone, and being rung, needs the 1.6.0 app or later on that phone. Turn it off in
 [Settings → System → Advanced](#settings/advanced), **show the settings**,
 **Drop-in**, **Calls from away** *(admin)*.
 
@@ -463,6 +473,8 @@ tray icon shows its microphone is live, and the chime still plays. The room's ca
 says which. Nothing is recorded. Every adult in the household can see who listened
 and when; only an admin can clear that list, and clearing it is noted too. It works on
 the home network only, and ordinary drop-ins can't reach a kids' room.
+A Raspberry Pi room keeps its light on while listening only after **Upgrade
+satellite** on its Overview tab.
 
 **If something's wrong**
 
@@ -950,6 +962,24 @@ see [Chat on the phone](#node:phone-chat).
   [Chat from away](docs/FAQ.md#can-i-chat-with-domovoi-when-im-away-from-home).
 
 **If something's wrong**
+
+- **App, from away: "Your house is getting ready"**: the house is starting
+  chat from away, for example after a restart. The app keeps trying; it says
+  this for at most 10 minutes after the house last said it was starting.
+- **App, from away: "Your house is reconnecting. This can take a few minutes
+  after it restarts."**: nothing to do; it goes on by itself.
+- **App, from away: "Your house isn't answering. Away chat may be off — check
+  at home."**: the house hasn't answered for a while. Back on the home
+  network the app checks, and says "Chat from away is turned off on your
+  house." when that's why.
+- **App: "Chat from away is turned off on your house."**: an admin turned it
+  off in [Settings → System → Chat from away](#settings/away-chat); turning it
+  on again there brings it back. Turning it off takes effect within about a
+  second, and a phone connected from away is told.
+- **App, from away: "May have been sent. Tap to retry"**: the connection
+  dropped while the message was going, so the house may already have it.
+  Tapping sends it again as the same message: a house that already has it
+  doesn't add it twice.
 
 - "Pictures need the vision model": an admin can install it in [Settings
   → Chat & AI → Models](#settings/models).
@@ -1825,6 +1855,7 @@ example) while it's installed. Each step happens in a room you pick,
 in every room, or in **the room I'm in**: the room you said it in. Set
 on a schedule, from the dashboard or from a phone, "the room I'm in" is
 the routine's own room.
+A routine has at most 20 steps.
 
 **How to** *(admin)*
 
@@ -3040,6 +3071,8 @@ off](#node:ai-off).
   is dropped when the room was quiet; if it still happens, an admin can set
   `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart.
 - **Chat says pictures need the vision model**: [Models](#node:models).
+- **App, from away: "getting ready", "isn't answering" or "May have been
+  sent"**: see [Chat](#node:chat), under "If something's wrong".
 - **Something is greyed with "needs internet"**, or Chat can't look
   something up: [Internet](#node:internet).
 - **A draft got a detail wrong**: change it with **edit**. See [Write a
