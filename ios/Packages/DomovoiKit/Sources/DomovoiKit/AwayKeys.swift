@@ -652,6 +652,15 @@ public final class AwayKeyStore: @unchecked Sendable {
         setFlags(f)
     }
 
+    /// The house said away chat is off (or the internet is): it isn't
+    /// publishing anything, so no "getting ready" is kept.
+    public func clearGettingReady(server: String) {
+        var f = readFlags()
+        guard f.gettingReady != nil else { return }
+        f.gettingReady = nil
+        setFlags(f)
+    }
+
     /// A connection to `server`'s onion worked: it is ready.
     public func connected(_ server: String) { noteState("ready", server: server) }
 

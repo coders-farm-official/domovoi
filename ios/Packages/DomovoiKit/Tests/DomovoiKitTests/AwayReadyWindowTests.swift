@@ -1,0 +1,103 @@
+import XCTest
+@testable import DomovoiKit
+
+private let home = "http://192.168.1.20:6369"
+
+/// "Getting ready" is only for the window when a house may still be
+/// publishing its onion. After it, with the onion still missing, the chat
+/// says the house isn't answering, never "getting ready" (R8M).
+@MainActor
+final class AwayReadyWindowTests: XCTestCase {
+
+    private func setUpAway(_ clock: HandClock, status: String? = nil)
+        async -> (AwayModel, FakeAwayTransport, AwayKeyStore, AwayCalls) {
+        let house = FakeAwayHouse()
+        let keys = AwayKeyStore()
+        keys.keep(await fakeEnrolment(house: house, server: home))
+        keys.noteState("publishing", server: home)
+        let calls = AwayCalls()
+        let (m, transport) = awayModel(house, keys: keys, calls: calls, clock: clock.clock, readyWindow: 600)
+        return (m, transport, keys, calls)
+    }
+
+    func testTheLinesAreExact() {
+        XCTAssertEqual(AwayStrings.houseNotAnswering, "Your house isn't answering. Away chat may be off \u{2014} check at home.")
+    }
+
+    func testInsideTheWindowItSaysGettingReady() async {
+        let clock = HandClock()
+        let (m, transport, _, _) = await setUpAway(clock)
+        transport.failOpens = 1_000
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        XCTAssertEqual(c.phase, .gettingReady)
+        let tried = await awayEventually { transport.opens >= 3 }
+        XCTAssertTrue(tried)
+        clock.advance(599)
+        let more = transport.opens
+        _ = await awayEventually { transport.opens >= more + 2 }
+        XCTAssertEqual(c.phase, .gettingReady, "599 s after the first failure is still the window")
+    }
+
+    func testPastTheWindowWithTheOnionStillMissingItSaysTheHouseIsNotAnswering() async {
+        let clock = HandClock()
+        let (m, transport, _, _) = await setUpAway(clock)
+        transport.failOpens = 1_000
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        let tried = await awayEventually { transport.opens >= 2 }
+        XCTAssertTrue(tried)
+        clock.advance(601)
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said, "phase \(c.phase)")
+        // It keeps trying quietly, and never goes back to "getting ready".
+        let before = transport.opens
+        let kept = await awayEventually { transport.opens >= before + 2 }
+        XCTAssertTrue(kept)
+        XCTAssertEqual(c.phase, .failed(AwayStrings.houseNotAnswering))
+    }
+
+    func testALaterSuccessfulConnectClearsIt() async {
+        let clock = HandClock()
+        let (m, transport, keys, _) = await setUpAway(clock)
+        transport.failOpens = 1_000
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        _ = await awayEventually { transport.opens >= 2 }
+        clock.advance(601)
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said)
+        transport.failOpens = 0
+        let ready = await awayEventually { c.phase == .ready }
+        XCTAssertTrue(ready, "phase \(c.phase)")
+        XCTAssertFalse(keys.gettingReady(home))
+    }
+
+    func testAtHomeAwayOffShowsOffAndReplacesTheStaleState() async {
+        let clock = HandClock()
+        let (m, transport, keys, calls) = await setUpAway(clock)
+        transport.failOpens = 1_000
+        let c = m.controller
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        _ = await awayEventually { transport.opens >= 2 }
+        clock.advance(601)
+        _ = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        // Home again: the house says away chat is off.
+        c.homeChanged(atHome: true)
+        calls.answer("GET /api/away/status", #"{"house":"away_off","enrolled":false,"state":null}"#)
+        await m.checkAtHome(force: true)
+        XCTAssertEqual(m.line, AwayStrings.awayOff)
+        XCTAssertNotEqual(c.phase, .failed(AwayStrings.houseNotAnswering))
+        XCTAssertFalse(keys.gettingReady(home), "the stale \"getting ready\" is gone")
+        // Away again: not "getting ready" for a house that said it is off.
+        transport.failOpens = 1
+        c.homeChanged(atHome: false)
+        let notReady = await awayEventually { c.phase != .gettingReady }
+        XCTAssertTrue(notReady)
+        XCTAssertNotEqual(c.phase, .gettingReady)
+    }
+}
