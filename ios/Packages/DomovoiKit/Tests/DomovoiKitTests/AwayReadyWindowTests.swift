@@ -85,6 +85,46 @@ final class AwayReadyWindowTests: XCTestCase {
         }
     }
 
+    /// Security condition 5 on the phone: the header's failure line lives in
+    /// the controller's phase only (there is no saved note to seed it). A
+    /// re-check read that fails changes nothing and clears nothing; only the
+    /// house's answer over the link does.
+    func testAFailingRecheckLeavesTheShownFailureAndASuccessClearsIt() async {
+        let clock = HandClock()
+        let (m, transport, _, _) = await setUpAway(clock)
+        transport.failOpens = 1_000
+        let c = m.controller
+        let seen = PhaseLog()
+        transport.onOpen = { await MainActor.run { seen.add(c.phase) } }
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        _ = await awayEventually { transport.opens >= 2 }
+        clock.advance(601)
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said)
+        let link = AwayRecheckTests.CountingLink()
+        link.listError = AwayTransportError.unreachable("down")
+        let store = InMemoryShellStore(serverURL: "http://192.168.1.20:6369", token: "household-abc")
+        let container = AppContainer(store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(),
+                                     clock: { 0 }, configuration: StubURLProtocol.session(timeout: 1))
+        let chat = ChatModel(in: container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()),
+                             nowMs: { Int64(clock.now * 1000) })
+        chat.awayAnswered = { [weak c] error in if error == nil { c?.linkAnswered() } }
+        chat.useAway(link)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(c.phase, .failed(AwayStrings.houseNotAnswering), "the first reads failed: nothing softer")
+        clock.advance(31)
+        chat.awayTrigger(.activation, headerFailed: true)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(c.phase, .failed(AwayStrings.houseNotAnswering), "a failing re-check leaves the line")
+        link.listError = nil
+        transport.failOpens = 0
+        clock.advance(31)
+        chat.awayTrigger(.activation, headerFailed: true)
+        let cleared = await awayEventually { c.phase == .ready }
+        XCTAssertTrue(cleared, "the house answered: it clears")
+    }
+
     final class PhaseLog: @unchecked Sendable {
         private(set) var phases: [AwayChatController.Phase] = []
         var count: Int { phases.count }

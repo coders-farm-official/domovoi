@@ -208,4 +208,38 @@ final class AwayResumeCarryTests: XCTestCase {
         XCTAssertTrue(b.attempts.isEmpty, "another house never gets the message")
         XCTAssertNil(mine(m, "lights"))
     }
+
+    // MARK: the house says away chat is off
+
+    /// The house's goodbye "away_off" / "internet_off" is not a reason to
+    /// throw the message away: it stays, marked, and a tap sends it again
+    /// under the same client id once the house is on.
+    func testAMessageIsKeptAndRetryableWhenTheHouseSaysAwayChatIsOff() async {
+        for reason in ["away_off", "internet_off"] {
+            let a = AwayRetryTests.HouseLink()
+            a.refusal = AwayClosed.bye(reason)
+            let m = model(AwayRetryTests.ManualWaits(), TestClock(), first: a)
+            XCTAssertTrue(m.send("lights"))
+            let failed = await awayEventually { mine(m, "lights")?.notSent != nil }
+            XCTAssertTrue(failed, reason)
+            guard let shown = mine(m, "lights") else { return XCTFail("gone: \(reason)") }
+            XCTAssertEqual(shown.notSentRetryable, true, "\(reason): the way to send it again stays")
+            a.refusal = nil
+            a.up = true
+            XCTAssertTrue(m.retryUnsent(shown), reason)
+            let sent = await awayEventually { a.delivered == ["lights"] }
+            XCTAssertTrue(sent, reason)
+            XCTAssertEqual(Set(a.attempts.map(\.id)).count, 1, "\(reason): the same client id")
+        }
+    }
+
+    func testARevokedGoodbyeStillEndsItWithNoRetry() async {
+        let a = AwayRetryTests.HouseLink()
+        a.refusal = AwayClosed.bye("revoked")
+        let m = model(AwayRetryTests.ManualWaits(), TestClock(), first: a)
+        XCTAssertTrue(m.send("lights"))
+        let failed = await awayEventually { mine(m, "lights")?.notSent != nil }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(mine(m, "lights")?.notSentRetryable, false)
+    }
 }
