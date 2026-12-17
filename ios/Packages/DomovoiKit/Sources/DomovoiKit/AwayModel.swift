@@ -43,6 +43,12 @@ public final class AwayChatController {
     /// How long the controller waits between connects while the house is
     /// getting ready.
     public static let readyRetrySec: Double = 15
+    /// How long a connect that can't find the onion is still called "getting
+    /// ready", counted from the first failure of the session: the time a
+    /// house that has just started or restarted needs to publish it (the
+    /// house's own countdown is a minute or two), with room to spare. After
+    /// it the chat says ``AwayStrings/houseNotAnswering``.
+    public static let readyWindowSec: Double = 600
 
     public private(set) var phase: Phase = .off
     /// The away link for ``ChatModel``, while a session exists.
@@ -77,9 +83,13 @@ public final class AwayChatController {
     private let stopDelay: Double
     private let directories: AwayTorDirectories?
     private let readyRetry: Double
+    private let readyWindow: Double
     private var session: AwaySession?
     private var client: AwayChatClient?
     private var sessionToken = 0
+    /// When this session's connect first failed to find the onion, on
+    /// ``clock``: the window of "getting ready" runs from it.
+    private var firstMissAt: Double?
     private var stopping: Task<Void, Never>?
     /// The last session's stop, still running or done (B3): the next session
     /// opens nothing until it has finished.
@@ -93,9 +103,11 @@ public final class AwayChatController {
         clock: AwayClock = .system,
         stopDelay: Double = AwayChatController.stopDelaySec,
         directories: AwayTorDirectories? = nil,
-        readyRetry: Double = AwayChatController.readyRetrySec
+        readyRetry: Double = AwayChatController.readyRetrySec,
+        readyWindow: Double = AwayChatController.readyWindowSec
     ) {
         self.readyRetry = readyRetry
+        self.readyWindow = readyWindow
         self.keys = keys
         self.transport = transport
         self.version = version
@@ -292,6 +304,7 @@ public final class AwayChatController {
                 guard let self, self.sessionToken == token else { return }
                 keys.connected(server)
                 self.readyBy = nil
+                self.firstMissAt = nil
                 self.phase = .ready
             } catch {
                 guard let self, self.sessionToken == token else { return }
@@ -301,8 +314,14 @@ public final class AwayChatController {
                     return
                 }
                 if keys.gettingReady(server), self.retryable(error) {
-                    self.phase = .gettingReady
+                    // "Getting ready" only while a house just started or
+                    // restarted may still be publishing; after the window the
+                    // onion missing means the house isn't answering.
                     let clock = self.clock
+                    let first = self.firstMissAt ?? clock.now()
+                    self.firstMissAt = first
+                    self.phase = clock.now() - first > self.readyWindow
+                        ? .failed(AwayStrings.houseNotAnswering) : .gettingReady
                     let wait = self.readyRetry
                     try? await clock.sleep(wait)
                     guard self.sessionToken == token, self.wanted, self.session === session else { return }
@@ -387,6 +406,7 @@ public final class AwayChatController {
         if session != nil, transport.available {
             keys.connected(server())
             readyBy = nil
+            firstMissAt = nil
             phase = .ready
         }
     }
@@ -395,6 +415,7 @@ public final class AwayChatController {
         stopping?.cancel()
         stopping = nil
         sessionToken += 1
+        firstMissAt = nil
         let s = session
         session = nil
         client = nil
@@ -496,14 +517,15 @@ public final class AwayModel {
     public init(keys: AwayKeyStore, api: AwayEnrolApi, transport: any AwayTransport, version: String,
                 server: @MainActor @escaping () -> String, clock: AwayClock = .system,
                 stopDelay: Double = AwayChatController.stopDelaySec, directories: AwayTorDirectories? = nil,
-                readyRetry: Double = AwayChatController.readyRetrySec) {
+                readyRetry: Double = AwayChatController.readyRetrySec,
+                readyWindow: Double = AwayChatController.readyWindowSec) {
         self.keys = keys
         self.api = api
         self.server = server
         self.clock = clock
         self.controller = AwayChatController(keys: keys, transport: transport, version: version, server: server,
                                              clock: clock, stopDelay: stopDelay, directories: directories,
-                                             readyRetry: readyRetry)
+                                             readyRetry: readyRetry, readyWindow: readyWindow)
         self.engineAvailable = transport.available
     }
 
@@ -795,6 +817,10 @@ public final class AwayModel {
                 keys.clearMaybeLapsed()
             }
             controller.noteSecondsLeft(s.enrolled && s.gettingReady ? s.secondsLeft : nil)
+            // The house said away chat is off: any "getting ready" kept from
+            // before is stale (nothing is publishing), so the chat away
+            // doesn't claim it again.
+            if s.house != "on" { keys.clearGettingReady(server: at) }
             if !s.enrolled && keys.enrolment(for: at) != nil {
                 // Unsigned: the house signs nothing for an unenrolled phone,
                 // so this answer can't be believed enough to destroy the

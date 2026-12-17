@@ -32,13 +32,15 @@ final class AwayCalls: @unchecked Sendable {
 @MainActor
 func awayModel(_ house: FakeAwayHouse, keys: AwayKeyStore = AwayKeyStore(), calls: AwayCalls = AwayCalls(),
                stopDelay: Double = 0.05, readyRetry: Double = 0.02,
-               directories: AwayTorDirectories? = nil) -> (AwayModel, FakeAwayTransport) {
+               directories: AwayTorDirectories? = nil, clock: AwayClock = .system,
+               readyWindow: Double = AwayChatController.readyWindowSec) -> (AwayModel, FakeAwayTransport) {
     let transport = FakeAwayTransport(house: house)
     let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in
         try calls.call(m, p, b, h)
     }
     let m = AwayModel(keys: keys, api: api, transport: transport, version: "1.5.0", server: { home },
-                      stopDelay: stopDelay, directories: directories, readyRetry: readyRetry)
+                      clock: clock, stopDelay: stopDelay, directories: directories, readyRetry: readyRetry,
+                      readyWindow: readyWindow)
     return (m, transport)
 }
 

@@ -115,6 +115,12 @@ public enum AwayStrings {
     /// Shared with Android (B1, core-0077): the house's onion isn't ready for
     /// this phone yet (`starting`, `publishing` or any state but `ready`).
     public static let gettingReady = "Your house is getting ready. This can take a minute or two."
+    /// The onion still can't be found after the "getting ready" window
+    /// (``AwayChatController/readyWindowSec``): a house that was off or had
+    /// away chat switched off can't be told from one that is slow, and
+    /// nothing answers a phone that isn't connected, so it says only what is
+    /// known and where the truth is (the home check).
+    public static let houseNotAnswering = "Your house isn't answering. Away chat may be off \u{2014} check at home."
     /// Shared with Android (core-0107): ``gettingReady`` once the house said
     /// how long (`seconds_left`) and that time has run out.
     public static let gettingReadyAlmost = "Your house is getting ready. Almost there."
