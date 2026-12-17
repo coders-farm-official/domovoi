@@ -396,6 +396,21 @@ def fast_path_winner(transcript: str) -> str | None:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_hybrid_readiness():
+    """Friend Houses' DFH2 readiness (hybrid._HOUSE) is process-wide, and
+    code a test runs sets it (a service start against no database leaves
+    key_problem "unknown"). Put back after every test, so the next test on
+    the worker starts from what it set itself (CI on 251426847)."""
+    hybrid = sys.modules.get("domovoi.friend_houses.hybrid")
+    saved = dict(hybrid._HOUSE) if hybrid is not None else None
+    yield
+    hybrid = sys.modules.get("domovoi.friend_houses.hybrid")
+    if hybrid is not None:
+        hybrid._HOUSE.clear()
+        hybrid._HOUSE.update(saved if saved is not None else {"core": None, "listener": None, "key_problem": None})
+
+
+@pytest.fixture(autouse=True)
 def _isolate_admin_config_dir(tmp_path, monkeypatch):
     """Point the admin-auth config dir (setup-code.txt home) at a tmp
     dir for EVERY test. The core lifespan's first-run hook writes the

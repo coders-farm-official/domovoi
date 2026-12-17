@@ -1715,6 +1715,7 @@ async def test_dial_never_calls_a_v2_friend_on_dfh1_while_our_hello2_is_missing(
     call with no connect at all."""
     import dataclasses
 
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": True, "key_problem": None})  # ready, hello not yet
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     seen = dataclasses.replace(us.friend, v2_seen=True)            # not pinned: its statement had no DFH2 flag
     _plan(monkeypatch, hybrid.DialPlan(True, True, True, seen), None)
@@ -1804,6 +1805,7 @@ async def test_a_not_ready_house_never_opens_a_classical_call_to_a_v2_friend(tmp
     (hybrid.plan_for(ready=False)) is classical: no connect all the same,
     so no refusal of our own and no "went back" mark at a friend that
     pinned us."""
+    monkeypatch.setattr(hybrid, "_HOUSE", {"core": True, "listener": None, "key_problem": None})  # not heard yet
     us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
     plan = hybrid.plan_for(_friend_pq_of(us, pinned=pinned), ready=False)
     assert not plan.hybrid_first                                   # the classical plan of a not-ready house
@@ -1847,7 +1849,9 @@ async def test_a_not_ready_house_may_call_a_v2_friend_it_has_an_allowance_for(tm
     ({"core": True, "listener": False, "key_problem": None}, "can't speak DFH2"),         # its check failed
     ({"core": False, "listener": True, "key_problem": None}, "can't speak DFH2"),
     ({"core": True, "listener": True, "key_problem": "missing"}, "can't speak DFH2"),     # no ML-DSA key
-], ids=["not-heard-yet", "listener-failed", "core-failed", "key-missing"])
+    ({"core": True, "listener": True, "key_problem": "unknown"}, "isn't ready for DFH2 yet"),  # couldn't read it
+    ({"core": None, "listener": None, "key_problem": None}, "isn't ready for DFH2 yet"),   # nothing checked yet
+], ids=["not-heard-yet", "listener-failed", "core-failed", "key-missing", "key-unknown", "nothing-yet"])
 async def test_the_refusal_says_whether_this_house_is_not_ready_yet_or_cannot(tmp_path, monkeypatch, seams,
                                                                                house, words) -> None:
     """Security's nit on 780fb7163: a house settled as unable to speak DFH2
@@ -1860,3 +1864,26 @@ async def test_the_refusal_says_whether_this_house_is_not_ready_yet_or_cannot(tm
     with pytest.raises(fs.SessionRefused, match=words):
         await fc.dial(connect, keys=them.keys, me=them.h1, friend=plan.friend)
     assert calls == []
+
+
+
+def test_unknown_readiness_is_never_unable(monkeypatch) -> None:
+    """CI on 251426847: "not known yet" must never read as "can't"."""
+    for house, unable in [
+        ({"core": None, "listener": None, "key_problem": None}, False),
+        ({"core": True, "listener": None, "key_problem": None}, False),
+        ({"core": True, "listener": True, "key_problem": "unknown"}, False),
+        ({"core": False, "listener": None, "key_problem": None}, True),
+        ({"core": True, "listener": False, "key_problem": None}, True),
+        ({"core": True, "listener": True, "key_problem": "missing"}, True),
+    ]:
+        monkeypatch.setattr(hybrid, "_HOUSE", dict(house))
+        assert hybrid.house_unable() is unable, house
+
+
+def test_readiness_left_by_one_test_is_gone_in_the_next_part_1() -> None:
+    hybrid._HOUSE.update(key_problem="unknown", listener=False)      # what a service start can leave
+
+
+def test_readiness_left_by_one_test_is_gone_in_the_next_part_2() -> None:
+    assert hybrid._HOUSE.get("listener") is not False and hybrid._HOUSE.get("key_problem") != "unknown"
