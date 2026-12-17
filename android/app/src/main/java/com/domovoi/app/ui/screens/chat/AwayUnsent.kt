@@ -24,13 +24,44 @@ internal class AwayUnsentShelf<T : Any> {
         items.forEach { item -> if (list.none { it === item }) list.add(item) }
     }
 
+    /** [house] is gone for away chat (forgotten, unpaired, turned off, revoked):
+     *  nothing of it is kept. */
+    @Synchronized
+    fun forget(house: String) {
+        shelf.keys.removeAll { it.first == house }
+    }
+
     /** What is parked for [house]'s [chat], now off the shelf. */
     @Synchronized
     fun take(house: String, chat: Long?): List<T> = shelf.remove(house to chat).orEmpty()
 }
 
 /** The one shelf of the app (memory only; a stopped process has nothing to show). */
-internal val awayUnsentShelf = AwayUnsentShelf<AwayEntry>()
+internal val awayUnsentShelf = AwayUnsentShelf<AwayEntry>().also { s ->
+    com.domovoi.app.away.AwayLinks.onHouseGone(s::forget)
+}
+
+/**
+ * One try of [item] for the outbox, only while its conversation's [house]
+ * is still the active one. A house switch tears the conversation down on the
+ * next recomposition, but a timer try or a wake-up can come first; it would
+ * go over the new house's connection with the old house's chat id. Instead
+ * nothing is sent: [park] puts the message away for its own house (shown
+ * there as "Not sent"), and the outbox moves on.
+ */
+internal fun <T : Any> awayGuardedAttempt(
+    house: String,
+    active: () -> String,
+    park: (T) -> Unit,
+    attempt: suspend (T) -> AwayAttempt,
+): suspend (T) -> AwayAttempt = { item ->
+    if (active() != house) {
+        park(item)
+        AwayAttempt.Refused
+    } else {
+        attempt(item)
+    }
+}
 
 /** What of a conversation's [entries] hasn't gone: this phone's own messages
  *  still waiting for the house, or not sent. */
