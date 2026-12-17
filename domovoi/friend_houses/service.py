@@ -2133,8 +2133,12 @@ async def _restart_for_readds(readds: list[tuple[bytes, float, float | None]]) -
     from domovoi.friend_houses import back_lookup
 
     for key, set_at, began in readds:
-        if await back_lookup.restart_for_readd(key, set_at, began):
-            return True
+        try:
+            if await back_lookup.restart_for_readd(key, set_at, began):
+                return True
+        except Exception as e:  # noqa: BLE001 - any error deciding is a "no": the SIGHUP runs (Security)
+            log.warning("Friend Houses: couldn't decide on restarting the private connection for a friend "
+                        "added again (%s); reloading it instead", type(e).__name__)
     return False
 
 

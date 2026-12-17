@@ -268,3 +268,20 @@ async def test_a_failed_restart_falls_back_to_the_sighup(house, monkeypatch) -> 
     monkeypatch.setattr(rt, "restart", broken)
     key, set_at, began = _readd()
     assert not await bl.restart_for_readd(key, set_at, began)   # the caller then SIGHUPs
+
+
+@pytest.mark.parametrize("err", [RuntimeError("db down"), OSError("no socket")])
+async def test_an_error_deciding_is_a_no_and_counts_nothing(house, monkeypatch, err) -> None:  # noqa: F811
+    """Security, push B: a failure while deciding (here the friend read)
+    falls back to the caller's SIGHUP; the reconcile goes on, nothing is
+    counted against any cap."""
+    from domovoi.friend_houses import store
+
+    async def broken(_s, key):
+        raise err
+
+    monkeypatch.setattr(store, "friend_by_house", broken)
+    readd = _readd()
+    assert await svc._restart_for_readds([readd]) is False
+    assert house.calls == []
+    assert bl._HOUSE_RESTARTS == [] and KEY not in bl._FRIEND_RESTARTS and svc._TOR_RESTARTED["at"] < 0
