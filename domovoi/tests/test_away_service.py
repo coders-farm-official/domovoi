@@ -1208,6 +1208,19 @@ async def test_a_web_word_that_reaches_the_core_starts_no_retry(monkeypatch) -> 
     assert await wa.tell_core(None) is True and wa._RETRYING["task"] is None
 
 
+async def test_a_reader_that_fails_is_named_as_the_cause(monkeypatch) -> None:
+    import asyncio
+
+    from domovoi.friend_houses import listener as fl
+
+    async def broken(reader, state, away):
+        raise OSError("pipe read")
+
+    monkeypatch.setattr(fl, "read_answers", broken)
+    why = await asyncio.wait_for(fl.until_stopped(asyncio.StreamReader(), None, None, asyncio.Event()), 2)
+    assert why == "reading core's lines failed (OSError)"
+
+
 @pytest.mark.parametrize("how", ["sigterm", "pipe"])
 async def test_the_listener_stops_on_sigterm_or_its_pipe_closing(how) -> None:
     """Core's ask: the listener (PID 1 in its container) stops promptly on

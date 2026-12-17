@@ -1098,7 +1098,12 @@ async def until_stopped(reader: asyncio.StreamReader, state: State, away: Any,
         for t in (reading, stopping):
             if not t.done():
                 t.cancel()
-    return "SIGTERM" if stopping in done and reading not in done else "core closed the pipe"
+    if stopping in done and reading not in done:
+        return "SIGTERM"
+    if not reading.cancelled() and reading.exception() is not None:
+        # Stopped all the same (closed), but say why (Security, read of ca7ad8d93).
+        return f"reading core's lines failed ({type(reading.exception()).__name__})"
+    return "core closed the pipe"
 
 
 async def serve(main_socket: Path | None, pairing_socket: Path | None, state: State,
