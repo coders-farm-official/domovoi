@@ -425,6 +425,35 @@ def test_the_answer_cap_kills_the_process(tmp_path):
     assert ei.value.code == "source_answer_too_large"
 
 
+def _process_alive(pid: int) -> bool:
+    """Whether ``pid`` still runs (a zombie counts as gone). A process that
+    exits between the /proc check and the read is gone too: CI's ca7ad8d93
+    run failed on exactly that, ProcessLookupError out of the read."""
+    status = Path(f"/proc/{pid}/status")
+    try:
+        if status.exists():
+            return "State:\tZ" not in status.read_text()
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_process_gone_between_the_check_and_the_read_counts_as_gone(monkeypatch):
+    """The race forced: /proc/<pid>/status exists, then reading it raises
+    ESRCH (the process just went). Before, the helper raised."""
+    monkeypatch.setattr(Path, "exists", lambda self: True)
+
+    def gone(self, *a, **kw):
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(Path, "read_text", gone)
+    assert _process_alive(424242) is False
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups: POSIX")
 def test_the_whole_process_tree_is_killed(tmp_path):
     code = ("import subprocess, sys, time\n"
@@ -435,21 +464,10 @@ def test_the_whole_process_tree_is_killed(tmp_path):
         gs._exec([sys.executable, "-c", code], dict(os.environ), tmp_path, timeout=2.0,
                  watch_dir=tmp_path, max_bytes=10**8, max_stdout=10**6)
     pid = int((tmp_path / "child").read_text())
-
-    def alive() -> bool:
-        status = Path(f"/proc/{pid}/status")
-        if status.exists():
-            return "State:\tZ" not in status.read_text()
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        return True
-
     end = time.monotonic() + 3
-    while alive() and time.monotonic() < end:
+    while _process_alive(pid) and time.monotonic() < end:
         time.sleep(0.05)
-    assert not alive()
+    assert not _process_alive(pid)
 
 
 def test_work_folders_are_removed_and_swept(monkeypatch, tmp_path):
