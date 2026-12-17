@@ -304,6 +304,34 @@ async def test_stopping_a_stuck_listener_removes_its_container(listener, monkeyp
         assert removed == [1]
 
 
+async def test_a_listener_is_stopped_by_closing_its_pipe_not_by_waiting_out_sigterm(listener, monkeypatch) -> None:
+    """Security, retests 8 and 9: the listener (PID 1 in its container)
+    ignores SIGTERM, so every stop waited Docker's 10 s with Tor still up.
+    It stops when core's pipe closes, so that comes first."""
+    import time
+
+    removed: list[int] = []
+
+    async def remove():
+        removed.append(1)
+
+    monkeypatch.setattr(lrt, "remove", remove)
+    # Like the listener: SIGTERM ignored, exits when stdin closes.
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import signal, sys; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                              "print('up', flush=True); sys.stdin.read()",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    await proc.stdout.readline()
+    monkeypatch.setitem(svc._LISTENER, "proc", proc)
+    t0 = time.monotonic()
+    await svc._stop_listener()
+    assert proc.returncode is not None
+    # No SIGTERM wait, no kill. (Linux shows the old code's 10 s; on Windows
+    # terminate already ends a process, so this can't fail there.)
+    assert time.monotonic() - t0 < 3.0
+    assert removed == []
+
+
 # ─── the container guard ─────────────────────────────────────────────────
 
 
