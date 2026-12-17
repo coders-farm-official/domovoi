@@ -1140,6 +1140,10 @@ def _reached(row_id: str) -> None:
 _WHY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:'()-")
 
 
+#: connect.dial's refusal while this house's DFH2 readiness is still unknown.
+NOT_READY_FOR_DFH2 = "this house isn't ready for DFH2 yet"
+
+
 def _why_words(why: str) -> str:
     """A failure's reason for the log. Every reason that reaches it is this
     house's own wording (the Unreachable, SessionRefused and PairingRefused
@@ -1166,8 +1170,15 @@ def _unreached(row_id: str, why: str = "", *, what: str = "a request or accept")
         log.info("Friend Houses: %s didn't get through (%s); a try is already due", what, _why_words(why))
         return
 
-    log.info("Friend Houses: %s didn't get through (%s); it will be tried again in %d s",
-             what, _why_words(why), int(QUICK_RETRY_SEC[n]))
+    if why.startswith(NOT_READY_FOR_DFH2):
+        # Retest 13: this try goes again when this house speaks DFH2
+        # (service._pq_changed), usually within seconds; the timer is the
+        # latest it waits. Saying only "in 30 s" read as a 30 s wait.
+        log.info("Friend Houses: %s didn't get through (%s); it will be tried again as soon as this house "
+                 "speaks DFH2, at the latest in %d s", what, _why_words(why), int(QUICK_RETRY_SEC[n]))
+    else:
+        log.info("Friend Houses: %s didn't get through (%s); it will be tried again in %d s",
+                 what, _why_words(why), int(QUICK_RETRY_SEC[n]))
 
     async def later() -> None:
         await asyncio.sleep(QUICK_RETRY_SEC[n])
