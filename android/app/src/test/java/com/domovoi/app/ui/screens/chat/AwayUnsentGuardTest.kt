@@ -112,7 +112,10 @@ class AwayUnsentGuardTest {
         // forget the active server, forget a server, wipe an enrolment, forgetAway
         assertTrue(Regex("AwayLinks\\.houseGone\\(").findAll(prefs).count() >= 4)
         val app = File(root, "com/domovoi/app/AppContainer.kt").readText()
-        assertTrue(app.contains("code == \"revoked\" || code == \"away_off\""))
-        assertTrue(app.contains("AwayLinks.houseGone(server)"))
+        // revoked empties the shelf; away_off and internet_off (the house turned chat off, maybe
+        // for a while) do not: a house turned off and on again keeps the person's message.
+        val line = app.lines().first { it.contains("AwayLinks.houseGone(server)") }
+        assertTrue(line, line.contains("code == \"revoked\""))
+        assertFalse(line, line.contains("away_off") || line.contains("internet_off"))
     }
 }
