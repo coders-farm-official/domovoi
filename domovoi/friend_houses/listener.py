@@ -1074,7 +1074,10 @@ async def read_answers(reader: asyncio.StreamReader, state: State, away: Any = N
             # rewritten, so check every open away connection now and say
             # BYE (away_off, revoked) before Tor drops it (retest 8, S4).
             if away is not None:
-                away.watch_once()
+                try:
+                    away.watch_once()
+                except Exception:  # noqa: BLE001 - as the periodic watch: never ends the reader
+                    log.exception("away: the phone check failed")
             continue
         if line.startswith(b"away "):
             if away is not None:
