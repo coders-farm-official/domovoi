@@ -55,6 +55,8 @@ class AwaySession(
     /** A connection worked: the house's away link is up (its enrolment's
      *  state is `ready` from now on). */
     private val onReady: (server: String) -> Unit = {},
+    /** The house answered: a connection kept, or a reply/answer on it ([noteHouseAnswered]). */
+    private val onAnswered: (server: String) -> Unit = {},
     private val graceMs: Long = STOP_AFTER_MS,
     /** Opens a connection to the house: (a way to open streams, the
      *  enrolment, whether the house is pinned to DAC2). Null: [AwayDial]. */
@@ -163,6 +165,16 @@ class AwaySession(
         // A house still coming up has its time kept with the enrolment
         // ([AwayEnrolment.stateAt]); anything else ends the stale failure.
         if (!AwayText.starting(state)) clearStaleFailure()
+    }
+
+    /** The house answered on the connection this phone has now (a reply, an
+     *  answer, or picking one up): the notes of an earlier off, not-answering
+     *  or getting-ready state are stale. */
+    fun noteHouseAnswered() {
+        val server = currentServer()
+        if (server.isNotBlank()) runCatching { onAnswered(server) }
+        _readyAt.value = null
+        clearStaleFailure()
     }
 
     /** A failure line from an earlier try, with nothing connecting now: gone. */
@@ -417,6 +429,7 @@ class AwaySession(
             _readyAt.value = null
             runCatching { onReady(server) }
         }
+        runCatching { onAnswered(server) }
         scope.launch {
             val c = conn.closed.first { it != null } ?: return@launch
             synchronized(this@AwaySession) { if (current === conn) { current = null; _hybrid.value = false } }

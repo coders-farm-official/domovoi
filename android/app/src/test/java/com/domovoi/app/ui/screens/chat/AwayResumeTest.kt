@@ -107,3 +107,29 @@ class AwayResumeTest {
         assertEquals("the 'earlier messages' item comes first", 3, awayLastItemIndex(3, more = true))
     }
 }
+
+/** A reply, an answer or a resume is the house answering: stale status goes. */
+class AwayAnsweredTest {
+    private fun follower(answered: () -> Unit) = AwayReplyFollower(mutableListOf(), { true }, {}, {}, noteAnswered = answered)
+
+    @Test fun storedTextEndAndNothingRunningAreAnswers() = runBlocking {
+        listOf(
+            SendUpdate.Stored(1, 2, kotlinx.serialization.json.JsonObject(emptyMap())),
+            SendUpdate.Delta("hi"),
+            SendUpdate.Done(null, false),
+            SendUpdate.NotRunning,
+        ).forEach { u ->
+            var n = 0
+            follower { n++ }.resume(7, flowOf(u))
+            assertTrue(u.toString(), n > 0)
+        }
+    }
+
+    @Test fun aDropOrAnOffRefusalIsNot() = runBlocking {
+        listOf(SendUpdate.Dropped(null), SendUpdate.Refused("away_off", "", null)).forEach { u ->
+            var n = 0
+            follower { n++ }.resume(7, flowOf(u))
+            assertEquals(u.toString(), 0, n)
+        }
+    }
+}

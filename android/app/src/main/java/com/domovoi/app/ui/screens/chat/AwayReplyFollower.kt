@@ -17,6 +17,8 @@ internal class AwayReplyFollower(
     private val loadHistory: suspend (Long) -> Boolean,
     private val noteAiOff: (Boolean) -> Unit,
     private val setLine: (String?) -> Unit,
+    /** The house answered something (a stored message, text, an end, or "nothing running"). */
+    private val noteAnswered: () -> Unit = {},
 ) {
     /** Follow a reply into [reply]'s bubble. */
     suspend fun follow(updates: Flow<SendUpdate>, reply: () -> LiveMessage?, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? {
@@ -79,6 +81,7 @@ internal class AwayReplyFollower(
             is SendUpdate.NotRunning -> reload(id, bubble)
             // The house said no to picking it up: what it has stays, and why.
             is SendUpdate.Refused -> {
+                // A refusal is still the house answering (busy, not away-off).
                 reload(id, bubble)
                 if (last.code == "ai_off") noteAiOff(true)
                 if (last.code != "not_found") setLine(awaySendRefusalLine(last.code, last.detail))
