@@ -50,3 +50,10 @@ internal fun awayPark(e: AwayEntry) {
 
 /** The line under a message that didn't go. */
 internal fun awayNotSentHeadline(e: AwayEntry): String = if (e.mayHaveSent) AwayText.MAY_HAVE_BEEN_SENT else NOT_SENT_LINE
+
+/** Opening [house]'s [chat]: what was parked for it comes back into [entries]
+ *  as "Not sent" / "May have been sent". It is only shown: it does not go to
+ *  the outbox, so nothing is sent until the person taps (send again, same id). */
+internal fun awayRestore(shelf: AwayUnsentShelf<AwayEntry>, house: String, chat: Long?, entries: MutableList<AwayEntry>) {
+    entries.addAll(shelf.take(house, chat))
+}
