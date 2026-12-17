@@ -342,6 +342,7 @@ const FhMadeFile = ({ made, fire, onDone }) => {
       {made.file ? (
         <>
           <div><strong>Your friend file is ready.</strong>{made.label ? <> ({String(made.label)})</> : null} It works until {fhDay(made.expires_at)}.</div>
+          <div>Your friend’s house may need a few minutes to reach this file after you send it.</div>
           <div>Anyone who gets this file can ask to be your friend. Nothing happens unless you accept.</div>
           {made.file.older_houses_cannot_use ? (
             <div>A house on Domovoi 1.5 or older can’t open this file. Ask them to update, or to make a friend file and send it to you.</div>
@@ -360,7 +361,7 @@ const FhMadeFile = ({ made, fire, onDone }) => {
       ) : (
         <div style={fhRow}>
           <StatusDot tone="warn" live/>
-          <span>Setting up this friend file's address… usually under a minute, a few minutes the first time.</span>
+          <span>Setting up this friend file's address… this can take a few minutes.</span>
         </div>
       )}
     </div>
@@ -666,6 +667,9 @@ const FhOutgoing = ({ req, fire, onChanged }) => {
     )}
     {!req.trying && req.state === 'unsent' && req.last_error && (
       <div style={fhMuted}>{String(req.last_error)}</div>
+    )}
+    {req.state === 'unsent' && (
+      <div style={fhMuted}>Their house may still be getting ready — this can take a few minutes. We’ll keep trying.</div>
     )}
     {req.expires_at && <div style={fhMuted}>the request ends {fhDay(req.expires_at)}</div>}
   </div>
