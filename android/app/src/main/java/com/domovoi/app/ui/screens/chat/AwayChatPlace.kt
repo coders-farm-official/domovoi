@@ -227,7 +227,7 @@ private class AwayChatPlace(
  *  sent keeps what a retry needs: its [clientId] (a resend after a drop
  *  passes the same one, so nothing posts twice: §8 item 3), its [text] and
  *  [picture]. */
-private class AwayEntry(
+internal class AwayEntry(
     val m: LiveMessage,
     val pictures: Int = 0,
     val held: ByteArray? = null,
@@ -370,64 +370,20 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         false
     }
 
-    /** Follow a reply into [reply]'s bubble: a send's, or one picked up again. */
-    suspend fun follow(updates: kotlinx.coroutines.flow.Flow<SendUpdate>, reply: () -> LiveMessage?, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? {
-        var last: SendUpdate? = null
-        updates.collect { u ->
-            last = u
-            when (u) {
-                is SendUpdate.Stored -> onStored(u)
-                is SendUpdate.Delta -> reply()?.appendStreamed(u.text)
-                is SendUpdate.Done -> reply()?.let { r ->
-                    r.pending = false
-                    r.doneAtMs = System.currentTimeMillis()
-                    u.message?.takeIf { !u.tooLarge }?.let { r.finishWith(awayMessageRow(it)) }
-                    if (r.stats?.ai_off_notice == true) session.noteAiOff(true)
-                }
-                is SendUpdate.Failed -> reply()?.let { r ->
-                    r.pending = false
-                    if (u.code == "ai_off") {
-                        // The house's own sentence, as the reply (nothing stored).
-                        session.noteAiOff(true)
-                        r.content = u.detail.ifBlank { AwayText.AI_OFF }
-                    } else {
-                        r.error = u.detail.ifBlank { AwayText.WRONG }
-                        r.errorCode = u.code
-                        u.message?.takeIf { !u.tooLarge }?.let { r.finishWith(awayMessageRow(it)) }
-                    }
-                }
-                else -> Unit
-            }
-        }
-        return last
-    }
+    val replies = AwayReplyFollower(entries, { loadHistory(it) }, session::noteAiOff, { line = it })
+
+    suspend fun follow(updates: kotlinx.coroutines.flow.Flow<SendUpdate>, reply: () -> LiveMessage?, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? =
+        replies.follow(updates, reply, onStored)
 
     /** Pick up this phone's reply still being written in this chat. */
-    suspend fun resume(id: Long): SendUpdate? {
-        var bubble: LiveMessage? = entries.lastOrNull()?.m?.takeIf { it.role != "user" && it.pending }
-        val last = follow(session.client.stream(id), { bubble }) {
-            if (bubble == null) {
-                bubble = LiveMessage("assistant", "", pending = true).also { entries.add(AwayEntry(it)) }
-            }
-            // The stream's first delta is everything so far.
-            bubble?.content = ""
-        }
-        when (last) {
-            is SendUpdate.Done -> if (last.tooLarge) loadHistory(id)
-            is SendUpdate.Failed -> if (last.tooLarge || last.detail.isBlank()) loadHistory(id)
-            is SendUpdate.Dropped -> entries.lastOrNull { it.m === bubble }?.note = AwayText.forBye(last.byeCode)
-            else -> Unit
-        }
-        bubble?.pending = false
-        return last
-    }
+    suspend fun resume(id: Long): SendUpdate? = replies.resume(id, session.client.stream(id))
 
     // A chat opened from the list: its newest page, then any reply still running.
     LaunchedEffect(thread?.id) {
         val id = thread?.id ?: return@LaunchedEffect
         if (loadHistory(id)) resume(id)
     }
-    LaunchedEffect(entries.size) { if (entries.isNotEmpty()) listState.animateScrollToItem(entries.lastIndex) }
+    LaunchedEffect(entries.size) { if (entries.isNotEmpty()) listState.animateScrollToItem(awayLastItemIndex(entries.size, more)) }
 
     // The house's retry_after hold (read by the outbox before each try).
     val holdUntil = remember { java.util.concurrent.atomic.AtomicLong(0L) }
@@ -522,7 +478,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         (if (reply.content.isEmpty()) entry else replyEntry).note = AwayText.forBye(l.byeCode)
                     }
                 }
-                is SendUpdate.Done -> chatId?.let { if (l.tooLarge || entry.attempts > 1) loadHistory(it) }
+                is SendUpdate.Done -> chatId?.let { if (awayDoneNeedsHistory(l, reply) || entry.attempts > 1) replies.reload(it, reply) }
                 // An error whose row didn't fit (too_large): history has it.
                 is SendUpdate.Failed -> chatId?.let { if (l.tooLarge || l.detail.isBlank()) loadHistory(it) }
                 else -> Unit
