@@ -360,7 +360,7 @@ class AwayClient(
     /** Whether a send or a stream holds this phone's one reply now. */
     val replyHeld: Boolean get() = replyLock.isLocked
 
-    private suspend fun single(request: JsonObject): JsonObject = connection().exchange(request) { replies ->
+    private suspend fun single(request: JsonObject, via: AwayCarrier? = null): JsonObject = connection().also { via?.house = it.house }.exchange(request) { replies ->
         for (r in replies) {
             when (r) {
                 is HouseReply.Resp -> return@exchange r.body
@@ -377,8 +377,8 @@ class AwayClient(
 
     /** `chat.list`: `{threads, next}`, newest first (and, from a newer
      *  house, `ai_off` / `ai_off_notice`: [heardAiOff]). */
-    suspend fun list(archived: Boolean = false, cursor: String? = null): JsonObject =
-        single(AwayWire.list(archived = archived, cursor = cursor)).also(::hearAiOff)
+    suspend fun list(archived: Boolean = false, cursor: String? = null, via: AwayCarrier? = null): JsonObject =
+        single(AwayWire.list(archived = archived, cursor = cursor), via).also(::hearAiOff)
 
     private fun hearAiOff(answer: JsonObject) {
         AwayAiOff.of(answer)?.let(heardAiOff)
@@ -598,7 +598,8 @@ class AwayClient(
         emit(SendUpdate.Dropped(null))
     }
 
-    private companion object {
+    companion object {
+        /** The logcat tag of every away line (`adb logcat -s AwayChat`). */
         const val TAG = "AwayChat"
     }
 }

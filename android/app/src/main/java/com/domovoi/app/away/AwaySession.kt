@@ -192,6 +192,47 @@ class AwaySession(
         }
     }
 
+    /** The house that is active now (the key an automatic check's spacing is kept under). */
+    fun activeHouse(): String = currentServer()
+
+    /**
+     * One light, read-only check (the chat list's first page) over the away
+     * link, for the foreground re-check ([AwayRecheck]). The connection hands
+     * out its own house ([AwayCarrier]), and that is the house noted as
+     * answering, never the one active when the answer lands. A line clears
+     * only when the house answers over this link (a kept connection, or the
+     * answer); a failed check never clears or softens one ([awayKeepWorse]).
+     * True when the house answered with the list.
+     */
+    suspend fun lightCheck(): Boolean {
+        val before = _link.value
+        val via = AwayCarrier()
+        return try {
+            client.list(archived = false, via = via)
+            via.house?.let(::noteHouseAnswered)
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: AwayRefused) {
+            // A refusal is still the house answering, except that it is off.
+            if (e.code != "away_off" && e.code != "internet_off") via.house?.let(::noteHouseAnswered)
+            keepWorseFailure(before)
+            false
+        } catch (e: Exception) {
+            keepWorseFailure(before)
+            false
+        }
+    }
+
+    private fun keepWorseFailure(before: AwayLink) {
+        synchronized(this) {
+            if (current != null) return
+            val now = _link.value
+            val keep = awayKeepWorse(before, now)
+            if (keep != now) _link.value = keep
+        }
+    }
+
     /** Whether a house that last said it was coming up could still be
      *  publishing: [WINDOW_MS] from the time kept with the enrolment
      *  ([AwayEnrolment.stateAt], so it survives a restart of the app; a time
