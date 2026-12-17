@@ -749,6 +749,7 @@ class AppContainer(context: Context) {
             scope = scope,
             onSilence = { server, code ->
                 prefs.setAwayRecheck(server, true)
+                if (code == "revoked" || code == "away_off") com.domovoi.app.away.AwayLinks.houseGone(server)
                 when (code) {
                     "revoked" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.NOT_SET_UP)
                     "away_off" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.AWAY_OFF)

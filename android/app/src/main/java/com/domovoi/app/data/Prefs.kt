@@ -813,6 +813,7 @@ class Prefs(
         _serverUrl.value = ""
         AdminSessions.forgetAll()
         com.domovoi.app.away.AwayLinks.stopAll()
+        com.domovoi.app.away.AwayLinks.houseGone(ServerCredentials.normalize(url))
         _deviceToken.value = null
         identityTouched()
         scope.launch { context.dataStore.edit { it[kServer] = "" } }
@@ -827,6 +828,7 @@ class Prefs(
         // The pinned identity names the house, and goes below: note it first.
         val pinnedBefore = pinForServer(url)?.fingerprint
         untrustServer(url)
+        com.domovoi.app.away.AwayLinks.houseGone(ServerCredentials.normalize(url))
         setDeviceTokenFor(url, null)
         if (ServerCredentials.clearsPinOf(url, _serverUrl.value)) {
             clearPinFor(url)
@@ -1416,6 +1418,7 @@ class Prefs(
     override fun rememberAwayEnrolment(server: String, e: com.domovoi.app.away.AwayEnrolment?): Boolean {
         val clean = ServerCredentials.normalize(server)
         if (e == null) awayWipes++
+        if (e == null) com.domovoi.app.away.AwayLinks.houseGone(clean)
         // Any wipe of the enrolment (chat off, unpair, ...) resets the DAC2 pin.
         if (e == null) clearAwayPin(clean)
         if (clean.isBlank()) return false
@@ -1460,6 +1463,7 @@ class Prefs(
         // Even with nothing kept yet: an enrolment in flight is not kept.
         awayWipes++
         if (clean.isBlank()) return
+        com.domovoi.app.away.AwayLinks.houseGone(clean)
         // Pairing again starts over: the DAC2 pin goes with the keys.
         setAwayPqState(clean, null)
         if (clean in _awayPins.value) {
