@@ -846,7 +846,7 @@ async def test_a_block_mid_move_renews_every_running_address_the_friend_knew(mon
     the address the friend knew (moving_from) still runs and must be renewed."""
     asked: list[set] = []
 
-    async def reconcile():
+    async def reconcile(*_why):
         asked.append(set(svc._STATE.get("new_address") or ()))
         svc._STATE["onions"] = {0: b"\x09" * 32}   # the old address got its new onion
 

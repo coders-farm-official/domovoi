@@ -46,7 +46,7 @@ async def house(tmp_path, monkeypatch, db_session):
     async def hello_for(peer):
         return fs.Hello(us.address_statement(bytes([8]) * 32, int(time.time())), b"\x01" * 8)
 
-    async def reconcile():
+    async def reconcile(*_why):
         calls.append("reconcile")
 
     async def reconcile_within(timeout=60.0):

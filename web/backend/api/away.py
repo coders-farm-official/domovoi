@@ -110,10 +110,14 @@ async def _caller(request: Request, s: Any) -> tuple[str, str] | JSONResponse:
     return device_id, chat_access.device_key_hash(presented)
 
 
-async def tell_core(request: Request | None) -> bool:
-    """Ask the core to apply the phones and the setting now (its watch
-    would within a minute anyway). Best effort; False when it didn't
-    answer."""
+#: When the core didn't answer, it is asked again after these delays (s),
+#: so a change never waits for the core's 30 s watch (retest 9, item 3a;
+#: Security: the 5 s give-up left it to the watch).
+TELL_CORE_RETRY_SEC: tuple[float, ...] = (2.0, 5.0, 10.0)
+_RETRYING: dict[str, Any] = {"task": None}
+
+
+async def _post_reconcile() -> bool:
     import httpx
 
     headers = await service_auth_headers()
@@ -121,9 +125,32 @@ async def tell_core(request: Request | None) -> bool:
         async with httpx.AsyncClient(timeout=5.0) as client:
             r = await client.post(f"{domovoi_url().rstrip('/')}/v1/away/reconcile", headers=headers)
         return r.status_code == 200
-    except Exception as e:  # noqa: BLE001 — the core's watch catches up
+    except Exception as e:  # noqa: BLE001 — asked again below, and the core's watch catches up
         log.info("away chat: the core wasn't told (%s)", type(e).__name__)
         return False
+
+
+async def _tell_core_again() -> None:
+    """Ask again on :data:`TELL_CORE_RETRY_SEC` until the core answers."""
+    for delay in TELL_CORE_RETRY_SEC:
+        await asyncio.sleep(delay)
+        if await _post_reconcile():
+            log.info("away chat: the core was told on a later try")
+            return
+
+
+async def tell_core(request: Request | None) -> bool:
+    """Ask the core to apply the phones and the setting now. Best effort:
+    False when it didn't answer, and then it is asked again in the
+    background a few times (one retry run at a time; each asks for the
+    newest state, since the core reads the database itself)."""
+    if await _post_reconcile():
+        return True
+    running = _RETRYING["task"]
+    if running is None or running.done():
+        _RETRYING["task"] = asyncio.get_running_loop().create_task(_tell_core_again(),
+                                                                   name="away-tell-core-again")
+    return False
 
 
 #: What the core last said about the hybrid protocol (``pq`` in

@@ -1731,7 +1731,7 @@ async def test_r17_unfriending_stops_shares_at_once_and_tells_the_friend(fh, mon
 
     monkeypatch.setattr(shares, "before_unfriend", before)
 
-    async def reconcile():
+    async def reconcile(*_why):
         return None
 
     monkeypatch.setattr(friending, "_service", lambda: SimpleNamespace(reconcile=reconcile,
