@@ -626,6 +626,17 @@ public struct ChatTranscript: Equatable, Sendable {
         messages[index].error = text
     }
 
+    /// The live reply starts over, as a resumed stream's first `delta` carries
+    /// everything written so far (away chat): its words and its error go, so
+    /// the resumed words do not double what the dropped stream had given.
+    public mutating func restartLive() {
+        guard let index = liveIndex, messages.indices.contains(index) else { return }
+        messages[index].content = ""
+        messages[index].error = nil
+        messages[index].errorCode = nil
+        messages[index].pending = true
+    }
+
     /// A send that never reached the house (away chat, core-0098): the
     /// pending reply goes, and the person's own message is marked not sent,
     /// with `line` directly under it. Returns that message's ordinal.
