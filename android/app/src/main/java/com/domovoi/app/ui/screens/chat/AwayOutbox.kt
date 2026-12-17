@@ -2,6 +2,9 @@ package com.domovoi.app.ui.screens.chat
 
 import com.domovoi.app.away.AwayText
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -101,6 +104,10 @@ class AwayOutbox<T : Any>(
     private var current: Slot<T>? = null
     private var currentJob: Job? = null
     private var retrying = false
+
+    /** Wakes the pause between two tries ([retryNow]). */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var pausing = false
     private val _waiting = MutableStateFlow(0)
 
     /** How many messages can't reach the house yet: the one being tried again
@@ -127,6 +134,20 @@ class AwayOutbox<T : Any>(
             else queue.removeAll { it.item === item }
             publish()
         }
+    }
+
+    /**
+     * Cut the pause short: the message being tried again goes now (the
+     * network came back, the app resumed), with the same client id. Does
+     * nothing unless a message is waiting between tries: one that was taken
+     * back, ran out its window, or isn't in the line is never started by
+     * this, and the retry window's end and the house's `retry_after` hold are
+     * unchanged. True when a pause was cut short.
+     */
+    fun retryNow(): Boolean = synchronized(lock) {
+        val live = pausing && retrying && current != null && currentJob?.isActive == true
+        if (live) wake.trySend(Unit)
+        live
     }
 
     /** Stop everything (the chat closed, or away chat was turned off). */
@@ -190,9 +211,36 @@ class AwayOutbox<T : Any>(
                         retrying = true
                         publish()
                     }
-                    pause(awayRetryDelayMs(retry++, jitter(), left))
+                    val woken = pauseOrWake(awayRetryDelayMs(retry++, jitter(), left))
+                    // Woken by a trigger after the window ran out: no try
+                    // (the timer's own end still makes the window's last one).
+                    if (woken && slot.deadline - now() <= 0) {
+                        gaveUp(slot.item)
+                        return
+                    }
                 }
             }
+        }
+    }
+
+    /** The backoff pause, ended early by [retryNow]. */
+    private suspend fun pauseOrWake(ms: Long): Boolean {
+        wake.tryReceive() // an old, unused wake-up is not for this pause
+        pausing = true
+        try {
+            return coroutineScope {
+                val timer = async { pause(ms) }
+                val wakeUp = async { wake.receive() }
+                val woken = select<Boolean> {
+                    timer.onAwait { false }
+                    wakeUp.onAwait { true }
+                }
+                timer.cancel()
+                wakeUp.cancel()
+                woken
+            }
+        } finally {
+            pausing = false
         }
     }
 }
