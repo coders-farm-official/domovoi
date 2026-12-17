@@ -194,6 +194,11 @@ _PLAY_RANDOM_RE = re.compile(
         r"|any song|any track|any music"
         r"|something random|anything random"
         r"|some random music|some random song|some random songs|some random tracks"
+        # A generic word alone, with or without "a/some/the/any": "play
+        # song" (STT dropped the "a" from the owner's "play a song", and
+        # "song" went to the title search: "Did you mean SING, or
+        # Songer?"), "play music", "play songs", "play some tunes".
+        r"|(?:a |some |the |any )?(?:songs?|music|tracks?|tunes?)"
     r")"
     r"|shuffle(?: my (?:library|music))?"
     r"|surprise me"
@@ -220,6 +225,17 @@ _RANDOM_TITLE_ALIASES = frozenset({
     "some random music", "some random song",
     "some random songs", "some random tracks",
 })
+# The generic words alone (_GENERIC_PHRASES): never a fuzzy title search. A
+# library track whose title is exactly one of the nouns ("Song", "Music",
+# case and punctuation aside) is asked about instead: "Do you want the song
+# called Music?" "Something" / "anything" keep shuffling as before, even
+# with a track called "Something" (the most common request stays one step).
+_GENERIC_NOUNS = ("song", "songs", "music", "track", "tracks", "tune", "tunes")
+_GENERIC_PHRASES = frozenset(f"{d}{n}" for d in ("", "a ", "some ", "the ", "any ") for n in _GENERIC_NOUNS)
+_RANDOM_TITLE_ALIASES = _RANDOM_TITLE_ALIASES | _GENERIC_PHRASES
+#: The yes/no asked when a generic word is also a track's exact title.
+GENERIC_OR_TITLE_KIND = "core.music_generic_or_title"
+GENERIC_OR_TITLE_TTL_SEC = 60.0
 _PLAY_ANY_RE = re.compile(r"^play (.+)$")
 
 # Leading recency qualifier stripped before a podcast-title match, so
@@ -446,7 +462,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
     priority_band = 300
     # "Did you mean …?" (music_choice.py), and "the song, or that in the
     # garage?" (music_rooms.py). Only the first takes a free-text reply.
-    confirmation_kinds = (MUSIC_CHOICE_KIND, ROOM_OR_TITLE_KIND)
+    confirmation_kinds = (MUSIC_CHOICE_KIND, ROOM_OR_TITLE_KIND, GENERIC_OR_TITLE_KIND)
     choice_kinds = (MUSIC_CHOICE_KIND,)
     display = HandlerDisplay(label="Music", tone="media")
     example_phrases = (
@@ -596,7 +612,7 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             # Explicit "play something / anything / a random song" → shuffle
             # the local library rather than search for that literal string.
             if title_clean in _RANDOM_TITLE_ALIASES:
-                return await self._play_random(ctx, session)
+                return await self._vague_play(title_clean, ctx, session)
             if title and artist_clean:
                 return await self._play({"title": title, "artist": artist_clean}, ctx, session)
             if title:
@@ -676,7 +692,86 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
         return await self._play({"any": _clean_capture(m.group(1))}, ctx, session)
 
     async def _play_random_from_match(self, m, ctx, session):
+        phrase = re.sub(r"^play (?:me )?", "", m.group(0).strip().lower())
+        return await self._vague_play(phrase, ctx, session)
+
+    # ── "play song", "play music": play something (never a title search) ──
+    async def _vague_play(self, phrase: str, ctx: Context, session: AsyncSession) -> Response:
+        """A request that names no song: shuffle the library, as "play
+        something" does. A generic word alone ("song", "music") that is
+        ALSO a track's exact title is asked about first (never fuzzy:
+        "song" no longer offers "SING" or "Songer")."""
+        key = " ".join(re.sub(r"[^\w\s]", " ", (phrase or "").lower()).split())
+        if key in _GENERIC_PHRASES:
+            track = await self._exact_title(key.split()[-1], session)
+            if track is not None:
+                return await self._ask_generic_or_title(track, key.split()[-1], ctx, session)
         return await self._play_random(ctx, session)
+
+    async def _exact_title(self, noun: str, session: AsyncSession) -> dict[str, Any] | None:
+        """A library track titled exactly ``noun`` (case and punctuation
+        aside), or None."""
+        try:
+            row = (await session.execute(text(
+                "SELECT id, title, artist FROM library_tracks "
+                "WHERE btrim(regexp_replace(lower(title), '[^[:alnum:]]+', ' ', 'g')) = :t "
+                "ORDER BY id LIMIT 1"), {"t": noun})).first()
+        except Exception as e:  # noqa: BLE001 - no question then; shuffle as before
+            log.info("music: the exact-title check failed (%s)", type(e).__name__)
+            return None
+        if row is None:
+            return None
+        return {"id": int(row[0]), "title": str(row[1] or ""), "artist": row[2]}
+
+    async def _ask_generic_or_title(
+        self, track: dict[str, Any], noun: str, ctx: Context, session: AsyncSession,
+    ) -> Response:
+        import time
+
+        from domovoi.confirmations import request_confirmation
+        from domovoi.handlers.shared.library_match import EntityRef
+
+        what = "some music" if noun == "music" else "something"
+        # A question, with what a no does (domovoi/asking.py).
+        prompt = f"Do you want the song called {track['title']}? Say yes for that song, or no for {what}."
+        ref = EntityRef(type="track", key=str(track["id"]), label=track["title"],
+                        artist_label=track.get("artist") or None)
+        try:
+            await request_confirmation(
+                session, ctx.session_id, kind=GENERIC_OR_TITLE_KIND, handler=self.name,
+                data={"ref": ref.to_dict(), "expires_at": time.time() + GENERIC_OR_TITLE_TTL_SEC},
+                prompt=prompt,
+            )
+        except Exception as e:  # noqa: BLE001 - no question then; shuffle as before
+            log.warning("music: couldn't park the song-or-shuffle question: %s", e)
+            return await self._play_random(ctx, session)
+        return Response(text=prompt, session_id=ctx.session_id, matched_handler=self.name,
+                        expect_followup=True)
+
+    async def _answer_generic_or_title(
+        self, data: dict[str, Any], affirmative: bool, ctx: Context, session: AsyncSession,
+    ) -> Response:
+        import time
+
+        from domovoi.handlers.shared import library_match
+        from domovoi.handlers.shared.library_match import EntityRef
+
+        try:
+            expired = time.time() > float(data.get("expires_at"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            expired = True
+        if not affirmative or expired:
+            return await self._play_random(ctx, session)
+        ref = EntityRef.from_dict(data.get("ref"))
+        cand = await library_match.candidate_from_ref(session, ref) if ref is not None else None
+        if cand is None:
+            return await self._play_random(ctx, session)
+        return await self.play_candidate(cand, ctx, session)
+
+    async def handle_confirmation(self, kind, data, affirmative, ctx, session):
+        if kind == GENERIC_OR_TITLE_KIND:
+            return await self._answer_generic_or_title(data, affirmative, ctx, session)
+        return await super().handle_confirmation(kind, data, affirmative, ctx, session)
 
     async def _pause_from_match(self, m, ctx, session):
         return await self._simple_ack("pause", ctx)
