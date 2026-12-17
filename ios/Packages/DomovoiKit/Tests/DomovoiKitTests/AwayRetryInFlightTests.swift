@@ -82,4 +82,94 @@ final class AwayRetryInFlightTests: XCTestCase {
         XCTAssertEqual(kept?.notSent, "")
         XCTAssertFalse(m.transcript.messages.contains { $0.waiting })
     }
+
+    // MARK: once a try may have written it, it is never "taken back" (R8M)
+
+    /// A message whose in-flight try was stopped by "Don't send", marked
+    /// "May have been sent", then tapped to retry with the house still down.
+    private func markedAndRetried(_ m: ChatModel, _ link: AwayRetryTests.HouseLink, _ waits: AwayRetryTests.ManualWaits,
+                                  text: String = "lights") async -> ChatLiveMessage? {
+        XCTAssertTrue(m.send(text))
+        _ = await awayEventually { waits.pending == 1 }
+        link.stall = true
+        waits.releaseAllOnce()
+        _ = await awayEventually { link.attempts.count == 2 }
+        guard let msg = m.transcript.messages.first(where: { $0.content == text }) else { return nil }
+        _ = m.deleteWaiting(msg)
+        link.stall = false
+        _ = await awayEventually { !m.sending }
+        guard let kept = m.transcript.messages.first(where: { $0.content == text }), kept.notSent != nil else { return nil }
+        return kept
+    }
+
+    func testARetryWithTheHouseDownThenDontSendBetweenTriesKeepsIt() async {
+        let link = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let m = model(link, waits)
+        guard let kept = await markedAndRetried(m, link, waits) else { return XCTFail("not marked") }
+        XCTAssertTrue(m.retryUnsent(kept))
+        let waiting = await awayEventually { waits.pending == 1 && m.transcript.messages.contains { $0.waiting } }
+        XCTAssertTrue(waiting)
+        guard let again = m.transcript.messages.first(where: { $0.content == "lights" }) else { return XCTFail("gone") }
+        _ = m.deleteWaiting(again)
+        let still = m.transcript.messages.first { $0.content == "lights" }
+        XCTAssertNotNil(still, "an earlier try may have written it: never shown as taken back")
+        XCTAssertEqual(still?.notSent, "")
+        XCTAssertEqual(still?.notSentRetryable, true)
+        XCTAssertEqual(still?.mayHaveBeenSent, true)
+        XCTAssertEqual(Set(link.attempts.map(\.id)).count, 1)
+        // And "Tap to retry" on it again still carries the same id and lands once.
+        link.up = true
+        XCTAssertTrue(m.retryUnsent(still!))
+        let done = await awayEventually { !m.sending && link.delivered == ["lights"] }
+        XCTAssertTrue(done)
+        XCTAssertEqual(Set(link.attempts.map(\.id)).count, 1)
+    }
+
+    func testTheSameWithAnotherMessageQueuedKeepsIt() async {
+        let link = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let m = model(link, waits)
+        guard let kept = await markedAndRetried(m, link, waits) else { return XCTFail("not marked") }
+        // Another message is waiting for the house, and the marked one is retried behind it.
+        XCTAssertTrue(m.send("two"))
+        _ = await awayEventually { waits.pending == 1 }
+        XCTAssertTrue(m.retryUnsent(kept))
+        guard let queued = m.transcript.messages.first(where: { $0.content == "lights" && $0.waiting }) else { return XCTFail("not queued") }
+        _ = m.deleteWaiting(queued)
+        let still = m.transcript.messages.first { $0.content == "lights" }
+        XCTAssertNotNil(still, "the queue's Don't send doesn't remove a message that may have been written")
+        XCTAssertEqual(still?.notSent, "")
+        XCTAssertEqual(still?.waiting, false)
+        XCTAssertEqual(still?.mayHaveBeenSent, true)
+    }
+
+    func testTheSameWhenTheWindowEndsSaysMayHaveBeenSentNotNotSent() async {
+        let link = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let m = model(link, waits)
+        guard let kept = await markedAndRetried(m, link, waits) else { return XCTFail("not marked") }
+        XCTAssertTrue(m.retryUnsent(kept))
+        _ = await awayEventually { waits.pending == 1 }
+        waits.releaseAll()
+        let over = await awayEventually { !m.sending && m.transcript.messages.first { $0.content == "lights" }?.notSent != nil }
+        XCTAssertTrue(over)
+        let msg = m.transcript.messages.first { $0.content == "lights" }
+        XCTAssertEqual(msg?.notSent, "", "not \"Can't reach your house.\" / Not sent: it may have been written")
+        XCTAssertEqual(msg?.notSentRetryable, true)
+        XCTAssertEqual(msg?.mayHaveBeenSent, true)
+    }
+
+    func testTheSameWhenTheChatClosesBetweenTries() async {
+        let link = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let m = model(link, waits)
+        guard let kept = await markedAndRetried(m, link, waits) else { return XCTFail("not marked") }
+        XCTAssertTrue(m.retryUnsent(kept))
+        _ = await awayEventually { waits.pending == 1 }
+        m.stop()
+        let msg = m.transcript.messages.first { $0.content == "lights" }
+        XCTAssertEqual(msg?.notSent, "")
+        XCTAssertEqual(msg?.mayHaveBeenSent, true)
+    }
 }
