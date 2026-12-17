@@ -57,9 +57,8 @@ class AwayStaleStatusTest {
             onAnswered = { s -> AwayEnroll.noteHouseAnswered(books, null, s) },
             currentServer = { active },
         )
-        val startedFor = session.houseNow()   // the request starts
-        active = "http://new"                 // the person switches houses
-        session.noteHouseAnswered(startedFor) // the old house's answer lands
+        active = "http://new"                         // the person switches houses
+        session.noteHouseAnswered("http://old")       // the old house's answer lands (its connection's house)
         assertNull("old house cleared", books.note["http://old"])
         assertEquals("new house untouched", AwayText.AWAY_OFF, books.note["http://new"])
         assertNull("new house not marked ready", books.state["http://new"])

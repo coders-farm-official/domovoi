@@ -167,15 +167,12 @@ class AwaySession(
         if (!AwayText.starting(state)) clearStaleFailure()
     }
 
-    /** The house this phone is set to talk to right now. A request reads it
-     *  once, when it STARTS, and hands it back to [noteHouseAnswered]. */
-    fun houseNow(): String = currentServer()
-
     /** The house [server] answered (a reply, an answer, or picking one up):
      *  the notes of an earlier off, not-answering or getting-ready state are
-     *  stale. [server] is the house the request was started for, never read
-     *  when the answer lands: a person who switched houses meanwhile must not
-     *  have the new house marked ready by the old one. The enrolment's note
+     *  stale. [server] is the house whose connection carried the request
+     *  ([AwayConnection.house], via [AwayCarrier]), never the house read when
+     *  the answer lands or when the request started: a switch meanwhile must
+     *  not have the other house marked ready. The enrolment's note
      *  and state are written for [server] only; the link's own line and
      *  countdown belong to the house that is active, so they change only if
      *  it is still [server]. */
@@ -426,6 +423,7 @@ class AwaySession(
                 users == 0 -> false.also { queueStop(conn, unlessInUse = true) }
                 else -> true.also {
                     current = conn
+                    conn.house = server
                     silenceReported = false
                     _link.value = AwayLink.Connected
                     _hybrid.value = conn.hybrid

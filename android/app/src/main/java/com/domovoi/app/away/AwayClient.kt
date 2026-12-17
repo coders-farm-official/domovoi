@@ -328,6 +328,12 @@ sealed interface SendUpdate {
     data class Dropped(val byeCode: String?) : SendUpdate
 }
 
+/** Which house's connection actually carried one request: set (once) when the
+ *  connection is handed out, null for a request that never got one. */
+class AwayCarrier {
+    @Volatile var house: String? = null
+}
+
 /**
  * The requests (§4) over one [AwayConnection], with the phone's half of
  * §4.6: one running reply at a time on this phone ([replyLock]: a send, or
@@ -448,6 +454,7 @@ class AwayClient(
          *  written: from then on the house may have the message (never called
          *  for a try that failed to connect or was refused here). */
         onWriting: () -> Unit = {},
+        via: AwayCarrier? = null,
     ): Flow<SendUpdate> =
         flow {
             if (AwayWire.codePoints(text) > AwayWire.MAX_TEXT) {
@@ -460,7 +467,7 @@ class AwayClient(
             }
             val info = picture?.let { PictureInfo.jpeg(it) }
             val conn = try {
-                connection()
+                connection().also { via?.house = it.house }
             } catch (e: AwayDropped) {
                 // Never reached the house (silence, Tor, no keys): said, not thrown.
                 emit(SendUpdate.Dropped(e.byeCode))
@@ -489,9 +496,9 @@ class AwayClient(
 
     /** `chat.stream`: pick up this phone's reply still being written in
      *  [chatId] (after a drop, or reopening the chat). */
-    fun stream(chatId: Long): Flow<SendUpdate> = flow {
+    fun stream(chatId: Long, via: AwayCarrier? = null): Flow<SendUpdate> = flow {
         val conn = try {
-            connection()
+            connection().also { via?.house = it.house }
         } catch (e: AwayDropped) {
             emit(SendUpdate.Dropped(e.byeCode))
             return@flow
@@ -513,9 +520,9 @@ class AwayClient(
      * reply on this phone, and the reply streams in as a send's does (its
      * [SendUpdate.Stored] names the card's row).
      */
-    fun lookup(chatId: Long, messageId: Long, decision: String): Flow<SendUpdate> = flow {
+    fun lookup(chatId: Long, messageId: Long, decision: String, via: AwayCarrier? = null): Flow<SendUpdate> = flow {
         val conn = try {
-            connection()
+            connection().also { via?.house = it.house }
         } catch (e: AwayDropped) {
             emit(SendUpdate.Dropped(e.byeCode))
             return@flow
