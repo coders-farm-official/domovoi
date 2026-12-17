@@ -1090,11 +1090,17 @@ async def drop_friend(friend_id: str, *, removed_by_them: bool = False, reconcil
 
 _DELIVERING = {"lock": None, "again": False}
 
-#: A request or accept that couldn't reach the other house goes again at
-#: +30 s and +90 s, before the 5-minute pass (Testing r25 M2: Tor reloads
-#: or restarts around an accept, on either house, and the friendship showed
-#: on the other house only ~5.5 min later). Per request row.
-QUICK_RETRY_SEC: tuple[float, ...] = (30.0, 90.0)
+#: A request or accept that couldn't reach the other house goes again on its
+#: own ladder, not only at the 5-minute pass: +30, +60, +120 s, then every
+#: 120 s, for about 11 minutes in all; after that the 5-minute pass takes
+#: it. Per request row. (Testing r25 M2: Tor reloads or restarts around an
+#: accept, and the friendship showed ~5.5 min later; retest 9: a new
+#: house's pairing address took ~4.5 min to be reachable, and the request
+#: then waited for the next 5-minute pass, 304 s in all.) Every try is one
+#: deliver_pending pass under its lock, so dials never stack: a try asked
+#: for while a pass (or a 180 s dial) runs makes that pass go once more.
+RETRY_LADDER_SEC: tuple[float, ...] = (30.0, 60.0, 120.0, 120.0, 120.0, 120.0, 120.0)
+QUICK_RETRY_SEC: tuple[float, ...] = RETRY_LADDER_SEC
 _QUICK_FAILS: dict[str, int] = {}
 _QUICK: dict[str, asyncio.Task] = {}
 

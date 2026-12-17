@@ -371,10 +371,13 @@ friend (Testing r24: the first chat to the accepting house waited
 reload, because an onion's first client added by reload leaves it open for
 a while (spike S1), and the core logs why at info.
 
-A friend request and an accept that can't reach the other house go again
-after 30 s and 90 s too, before the 5-minute pass (Testing r25: Tor reloads
-or restarts around an accept, and the asking house listed the friendship
-about 5.5 minutes later). A request the other house broke off partway is
+A friend request and an accept that can't reach the other house go again on
+their own ladder, +30, +60, +120 s and then every 120 s for about 11 minutes,
+before the 5-minute pass takes over (Testing r25: Tor reloads or restarts
+around an accept, and the asking house listed the friendship about 5.5
+minutes later; retest 9: a new house's pairing address took about 4.5
+minutes to be reachable, and the request then waited for the next pass).
+Each try is one delivery pass under its lock, so tries never stack. A request the other house broke off partway is
 not tried again. The asking house's listener answers an accept's `ACCEPT`
 with `ACCEPT_OK` only once its core says it stored it (a `stored <id>` line
 on the listener's stdin, the id the first 16 bytes of SHA-256 over
