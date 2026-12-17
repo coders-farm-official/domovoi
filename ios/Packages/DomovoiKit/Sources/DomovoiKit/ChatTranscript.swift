@@ -293,6 +293,16 @@ public struct ChatTranscript: Equatable, Sendable {
         return messages[liveIndex]
     }
 
+    /// What the chat scrolls to the foot on: moves on every new row (the
+    /// newest row's ordinal, so two equal messages still count), on a growing
+    /// reply and when it stops pending. Not the last row's words alone: a
+    /// thread opened, or a message sent, whose words match the last one's
+    /// moved nothing and left the list at its old place.
+    public var followKey: String {
+        let last = messages.last
+        return "\(messages.count):\(last?.ordinal ?? -1):\(last?.content.count ?? 0):\(last?.pending ?? false)"
+    }
+
     /// Whether a stream is running.
     public var streaming: Bool { liveIndex != nil }
 
