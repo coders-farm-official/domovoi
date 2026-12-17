@@ -293,9 +293,14 @@ public final class AwayChatController {
     /// Open the session's first connection. While the house is getting ready
     /// (B1) a connect that fails is tried again every ``readyRetrySec``, as
     /// long as this session is the one that is wanted.
-    private func connect(_ session: AwaySession, token: Int, server: String) {
+    ///
+    /// - Parameter quiet: this is one of those retries. The header already
+    ///   says what the last try found ("getting ready", or the house isn't
+    ///   answering) and a retry never replaces it with "Connecting…"; only
+    ///   the try's own result (ready, or a failure) changes it.
+    private func connect(_ session: AwaySession, token: Int, server: String, quiet: Bool = false) {
         let keys = keys
-        phase = keys.gettingReady(server) && inReadyWindow(server) ? .gettingReady : .connecting
+        if !quiet { phase = keys.gettingReady(server) && inReadyWindow(server) ? .gettingReady : .connecting }
         Task { @MainActor [weak self] in
             do {
                 _ = try await session.connection()
@@ -319,7 +324,7 @@ public final class AwayChatController {
                     let wait = self.readyRetry
                     try? await clock.sleep(wait)
                     guard self.sessionToken == token, self.wanted, self.session === session else { return }
-                    self.connect(session, token: token, server: server)
+                    self.connect(session, token: token, server: server, quiet: true)
                     return
                 }
                 if error as? AwayClosed == .silent || error as? AwayClosed == .dac2Unanswered { keys.markRecheck(server) }
