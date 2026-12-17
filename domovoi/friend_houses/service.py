@@ -349,20 +349,30 @@ def listener_files_soon(*, onion: bool = False) -> None:
         spawn(write_listener_files(), "friend-houses-files")
 
 
-def schedule_reconcile() -> None:
+def schedule_reconcile(why: str = "scheduled") -> None:
     """The reapply hook for ``friend_houses_enabled`` and ``internet_access``,
     and the boot start. A no-op without a running loop."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(reconcile(), name="friend-houses-reconcile")
+    task = loop.create_task(reconcile(why), name="friend-houses-reconcile")
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
 
 
-async def reconcile() -> None:
+async def reconcile(why: str = "") -> None:
+    """Make Tor, the listener and their files say what the database says.
+    One at a time (``_LOCK``). Its start (who asked, how long it waited for
+    the lock) and its end (how long, the action taken) are logged, with no
+    content: a slow change can then be read from the log (Security,
+    retest 9, item 3a, which had no timed line for 26 s)."""
+    asked = time.monotonic()
     async with _LOCK:
+        began = time.monotonic()
+        _STATE["last_action"] = "none"
+        log.info("Friend Houses: reconcile starts (%s; waited %.1f s for the lock)",
+                 why or "unnamed", began - asked)
         try:
             await _reconcile()
         except Exception as e:  # noqa: BLE001 — reported on the status, and retried
@@ -376,6 +386,8 @@ async def reconcile() -> None:
             else:
                 log.exception("Friend Houses: reconcile failed")
             _retry_reconcile_later()
+        log.info("Friend Houses: reconcile done in %.1f s (%s)", time.monotonic() - began,
+                 _STATE.get("last_action") or "none")
     # Fast transfer's helper follows the same switches (Friend Houses, the
     # internet answer): it reconciles itself, never under this lock.
     from domovoi.friend_houses import direct_service
@@ -686,6 +698,7 @@ async def _reconcile() -> None:
         action = "start"
         _STATE["was_on"] = False
 
+    _STATE["last_action"] = action   # for the reconcile's log line
     if not w.run:
         _stop_retries()  # first: nothing below may keep the house on Tor (R6 FH-2)
         _stop_away_watch()
@@ -820,6 +833,7 @@ async def _reconcile() -> None:
         # put off: the pairing onion's keys may have gone since (a file
         # withdrawn, then a new one made), which the digest doesn't see.
         action = "none"
+    _STATE["last_action"] = action
     if w.away_onion and _AWAY["state"] != "ready":
         _AWAY["state"] = "starting"
     reload_roles: tuple[str, ...] = rt.ROLES
@@ -858,6 +872,7 @@ async def _reconcile() -> None:
                 # seen while the client Tor never read its key).
                 await rt.reload((rt.CLIENT,))
             _reload_later(wait)
+            _STATE["last_action"] = "reload put off"
             return
     if enabled:
         _STATE.update(status="starting", detail=None)
@@ -1261,7 +1276,7 @@ async def _away_watch() -> None:
             log.warning("away chat: checking the phones failed (%s)", type(e).__name__)
             continue
         if _away_fingerprint(on, phones) != _AWAY["phones"]:
-            schedule_reconcile()
+            schedule_reconcile("away watch")
         elif _AWAY.get("pq_written") != (away_pq_ready(), away_pq_pending()):
             # phones.json says something else about DAC2 than the house
             # does now (a rewrite failed, or a check came in meanwhile).
@@ -2092,8 +2107,11 @@ async def _away_off_first(before: Any, w: Any) -> bool:
     whether it waited."""
     if before is None or not getattr(before, "away_onion", False) or w.away_onion:
         return False
+    began = time.monotonic()
     try:
         await write_listener_files()
+        if time.monotonic() - began > 1.0:   # where a slow away-off spends its time (Security)
+            log.info("away chat: writing the listener's files took %.1f s", time.monotonic() - began)
     except Exception as e:  # noqa: BLE001 - the listener's own 2 s check still runs
         log.warning("away chat: the phone list couldn't be written before taking it down (%s)",
                     type(e).__name__)

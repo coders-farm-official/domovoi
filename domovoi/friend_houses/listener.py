@@ -1086,6 +1086,21 @@ async def read_answers(reader: asyncio.StreamReader, state: State, away: Any = N
         state.answer(line.decode("ascii", errors="ignore")[:80])
 
 
+async def until_stopped(reader: asyncio.StreamReader, state: State, away: Any,
+                        stop: asyncio.Event) -> str:
+    """Read core's lines until its pipe closes or ``stop`` is set (SIGTERM),
+    whichever comes first; the other is cancelled. Says which it was."""
+    reading = asyncio.ensure_future(read_answers(reader, state, away))
+    stopping = asyncio.ensure_future(stop.wait())
+    try:
+        done, _ = await asyncio.wait({reading, stopping}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in (reading, stopping):
+            if not t.done():
+                t.cancel()
+    return "SIGTERM" if stopping in done and reading not in done else "core closed the pipe"
+
+
 async def serve(main_socket: Path | None, pairing_socket: Path | None, state: State,
                 away_socket: Path | None = None, away: Any = None,
                 shards: int = 1) -> None:  # pragma: no cover
@@ -1107,18 +1122,29 @@ async def serve(main_socket: Path | None, pairing_socket: Path | None, state: St
     try:
         for server in servers:
             await server.start_serving()
-        # Serve until core goes away: its pipe closing is the signal to
-        # stop, so a listener never outlives the core that started it.
-        await read_answers(stdin, state, away)
-        log.info("core closed the pipe; stopping")
+        # Serve until core goes away (its pipe closing) or a SIGTERM: the
+        # listener is PID 1 in its container, where SIGTERM is ignored
+        # unless handled, and a stop then waited Docker's 10 s with Tor up
+        # (Security, retests 8 and 9).
+        stop = asyncio.Event()
+        try:
+            import signal
+
+            loop.add_signal_handler(signal.SIGTERM, stop.set)
+        except (NotImplementedError, RuntimeError, AttributeError):
+            pass  # no signal handlers here (Windows): the pipe still stops it
+        why = await until_stopped(stdin, state, away, stop)
+        log.info("%s; stopping", why)
     finally:
+        # Fails closed: no new connection is taken from here on (the
+        # sockets close first), then the open ones hear their BYEs.
+        for server in servers:
+            server.close()
+        if watch is not None:
+            watch.cancel()
         if away is not None:
             away.shutdown()
             await asyncio.sleep(0.5)  # the BYEs out
-        if watch is not None:
-            watch.cancel()
-        for server in servers:
-            server.close()
 
 
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover — run by core

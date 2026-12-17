@@ -34,9 +34,11 @@ async def _reconcile_until_settled() -> None:
     may have read the phones and the setting before that change)."""
     from domovoi.friend_houses import service
 
+    first = True
     while True:
         _KICK["again"] = False
-        await service.reconcile()
+        await service.reconcile("away chat" if first else "away chat, once more")
+        first = False
         if not _KICK["again"]:
             return
 
@@ -44,6 +46,13 @@ async def _reconcile_until_settled() -> None:
 #: How long the listener's word may take (it is best effort: the reconcile
 #: that follows does the same).
 LISTENER_NOW_SEC = 2.5
+#: A listener word slower than this is logged (Security: if a slow write is
+#: where the time goes, the log must say so).
+SLOW_WORD_SEC = 1.0
+#: The listener's word in flight, and whether another came meanwhile: one
+#: running and one more after is all correctness needs, since the writer
+#: reads the database fresh (Security, read of 724872844).
+_NOW: dict[str, Any] = {"task": None, "again": False}
 
 
 async def _listener_now() -> None:
@@ -52,16 +61,43 @@ async def _listener_now() -> None:
     database fresh), then told to check its connections, so a phone removed
     or away chat turned off is refused and hears its BYE at once, even
     while a reconcile is busy (retest 9, item 3a: 26 s of a phone still
-    admitted). Tor follows in the reconcile. Never raises."""
+    admitted). Tor follows in the reconcile. Goes once more if words came
+    while it ran. Never raises."""
+    import asyncio
+    import time
+
+    from domovoi.friend_houses import service
+
+    while True:
+        _NOW["again"] = False
+        began = time.monotonic()
+        try:
+            await service.write_listener_files()
+            wrote = time.monotonic() - began
+            await asyncio.wait_for(service.send_listener_line("away-check"), LISTENER_NOW_SEC)
+            if time.monotonic() - began > SLOW_WORD_SEC:
+                log.info("away chat: the listener's word took %.1f s (the files %.1f s)",
+                         time.monotonic() - began, wrote)
+        except Exception as e:  # noqa: BLE001 - the reconcile does the same right after
+            log.info("away chat: the listener wasn't told at once (%s, after %.1f s)",
+                     type(e).__name__, time.monotonic() - began)
+        if not _NOW["again"]:
+            return
+
+
+def _listener_soon() -> None:
+    """Start the listener's word, or mark the running one to go once more."""
     import asyncio
 
     from domovoi.friend_houses import service
 
-    try:
-        await service.write_listener_files()
-        await asyncio.wait_for(service.send_listener_line("away-check"), LISTENER_NOW_SEC)
-    except Exception as e:  # noqa: BLE001 - the reconcile does the same right after
-        log.info("away chat: the listener wasn't told at once (%s)", type(e).__name__)
+    task = _NOW["task"]
+    if task is not None and not task.done():
+        _NOW["again"] = True
+        return
+    _NOW["task"] = asyncio.get_running_loop().create_task(_listener_now(), name="away-chat-listener-now")
+    service._PENDING.add(_NOW["task"])
+    _NOW["task"].add_done_callback(service._PENDING.discard)
 
 
 def kick() -> None:
@@ -76,13 +112,13 @@ def kick() -> None:
 
     from domovoi.friend_houses import service
 
-    now = asyncio.get_running_loop().create_task(_listener_now(), name="away-chat-listener-now")
-    service._PENDING.add(now)
-    now.add_done_callback(service._PENDING.discard)
+    _listener_soon()
     task = _KICK["task"]
     if task is not None and not task.done():
         _KICK["again"] = True
+        log.info("away chat: a reconcile is running; it goes once more after")
         return
+    log.info("away chat: reconcile asked for")
     _KICK["task"] = asyncio.get_running_loop().create_task(_reconcile_until_settled(),
                                                             name="away-chat-reconcile")
     service._PENDING.add(_KICK["task"])
@@ -92,9 +128,9 @@ def kick() -> None:
 @router.post("/reconcile", dependencies=[Depends(require_device_after_setup)])
 async def away_reconcile() -> dict[str, Any]:
     """Apply the enrolled phones and "Chat from away" now: the listener's
-    phone list at once, Tor's keys in the next batched reload (the first
-    phone: a restart). Asked again while one asked here hasn't finished,
-    nothing more is queued (:func:`kick`)."""
+    phone list at once, Tor's keys in the reconcile that follows (a reload).
+    Asked again while one asked here is running, that one goes once more
+    (:func:`kick`)."""
     kick()
     return {"ok": True}
 

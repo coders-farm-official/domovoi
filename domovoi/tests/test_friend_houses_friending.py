@@ -50,7 +50,7 @@ async def house(tmp_path, monkeypatch, db_session):
     async def apply_soon():
         calls.append("reconcile")
 
-    async def reconcile():
+    async def reconcile(*_why):
         calls.append("reconcile")
 
     async def hello_for(peer):

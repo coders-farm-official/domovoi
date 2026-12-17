@@ -27,6 +27,42 @@ from domovoi.tests.test_friend_houses_service import _friend, house  # noqa: F40
 TOR_KEY = "R5AMLLNWR4SWESXFWIKOU5T2N3EU3AU5HV5V4GWRXJXT4IJYFBPQ"
 
 
+@pytest.fixture(autouse=True)
+async def _away_words_settled(monkeypatch):
+    """No listener word or kicked reconcile outlives a test, and the
+    listener-files lock is this test's own: a module-level asyncio.Lock
+    binds to the loop it first had a waiter in, so a test where two writers
+    meet (a held reconcile and the at-once word) bound it to its own loop
+    and the next test to contend failed."""
+    import asyncio as _asyncio
+
+    from domovoi.away import routes
+
+    monkeypatch.setattr(svc, "_FILES_LOCK", _asyncio.Lock())
+    routes._NOW.update(task=None, again=False)
+    routes._KICK.update(task=None, again=False)
+    yield
+    import asyncio
+
+    for d in (routes._NOW, routes._KICK):
+        task = d.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:  # noqa: BLE001 - cancelled on purpose
+                pass
+        d.update(task=None, again=False)
+    # And whatever else a reconcile spawned (its listener-file writes): let
+    # it finish here, so no lock is left held into the next test's loop.
+    me = asyncio.current_task()
+    for _ in range(200):
+        others = [t for t in asyncio.all_tasks() if t is not me and not t.done()]
+        if not others:
+            break
+        await asyncio.sleep(0.01)
+
+
 def _plain(doc: dict) -> dict:
     """The file without the not-ready-yet flag (R8-DAC2-1), which a fresh test process always has."""
     doc.pop("pq_wait", None)
@@ -191,6 +227,22 @@ async def test_a_second_phone_is_a_batched_reload_and_removal_too(away) -> None:
     assert {p.stem for p in (_tor(away) / "hs-away" / "authorized_clients").glob("*.auth")} == {_phone(2).file_id}
 
 
+async def test_a_reconcile_logs_who_asked_its_lock_wait_and_what_it_did(away, caplog) -> None:
+    """Security, retest 9, item 3a: 26 s with no timed line. A reconcile now
+    logs its start (who asked, the lock wait) and its end (time, action),
+    and nothing else about the house."""
+    caplog.set_level("INFO", logger=svc.__name__)
+    away.phones.append(_phone(1))
+    await svc.reconcile("away chat")
+    text = caplog.text
+    assert "reconcile starts (away chat; waited " in text
+    assert "reconcile done in " in text and "(start)" in text
+    assert "android-1" not in text                         # no phone named
+    caplog.clear()
+    await svc.reconcile()
+    assert "reconcile starts (unnamed; waited " in caplog.text and "(none)" in caplog.text
+
+
 async def test_away_off_or_never_takes_it_away(away) -> None:
     away.phones.append(_phone(1))
     await svc.reconcile()
@@ -281,7 +333,7 @@ async def test_the_listener_hears_at_once_even_while_a_reconcile_is_busy(monkeyp
 
     busy = asyncio.Event()
 
-    async def reconcile():
+    async def reconcile(*_why):
         await busy.wait()                          # a reconcile stuck on something
 
     monkeypatch.setattr(svc, "reconcile", reconcile)
@@ -309,7 +361,7 @@ async def test_a_failing_listener_word_never_stops_the_reconcile(monkeypatch) ->
 
     ran: list[int] = []
 
-    async def reconcile():
+    async def reconcile(*_why):
         ran.append(1)
 
     monkeypatch.setattr(svc, "write_listener_files", broken)
@@ -333,7 +385,7 @@ async def test_words_during_a_reconcile_share_one_more_run_and_none_is_dropped(m
 
     gate, calls = asyncio.Event(), []
 
-    async def reconcile():
+    async def reconcile(*_why):
         calls.append(1)
         await gate.wait()
 
@@ -362,7 +414,7 @@ async def test_a_setting_changed_during_a_reconcile_is_applied_right_after(monke
     seen: list[bool] = []
     first = asyncio.Event()
 
-    async def reconcile():
+    async def reconcile(*_why):
         seen.append(setting["on"])                # what this run read
         if len(seen) == 1:
             await first.wait()
@@ -921,6 +973,48 @@ async def test_away_off_by_reload_tells_the_listener_after_the_files_and_before_
     assert "hs-away" not in (_tor(away) / "torrc").read_text()
 
 
+async def test_a_change_during_a_long_reconcile_reaches_phones_json_at_once(away, monkeypatch) -> None:
+    """Security's condition for retest 9, 3a: with a reconcile held in its
+    Tor step, away chat switched off is on disk for the listener at once
+    (well before that reconcile ends), and one more reconcile follows."""
+    import asyncio
+
+    from domovoi.away import routes
+    from domovoi.friend_houses import tor_runtime as rt
+
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.extend([_phone(1), _phone(2)])
+    await svc.reconcile()
+    held = asyncio.Event()
+    entered = asyncio.Event()
+    real_reload = rt.reload
+
+    async def slow_reload(roles=rt.ROLES):
+        entered.set()
+        await held.wait()                                  # a long Tor step
+        await real_reload(roles)
+
+    monkeypatch.setattr(rt, "reload", slow_reload)
+    monkeypatch.setitem(routes._KICK, "task", None)
+    monkeypatch.setitem(routes._KICK, "again", False)
+    away.phones.pop()                                      # one phone leaves: a reload, held
+    routes.kick()
+    await asyncio.wait_for(entered.wait(), 5)
+    away.away["on"] = False                                # the admin turns away chat off meanwhile
+    routes.kick()
+    phones = away.root / "friend-houses" / "listener" / al.PHONES_FILE
+    for _ in range(200):
+        if not json.loads(phones.read_text()).get("on"):
+            break
+        await asyncio.sleep(0.01)
+    assert _plain(json.loads(phones.read_text())) == {"on": False, "phones": {}}   # on disk, at once
+    assert not routes._KICK["task"].done()                 # the held reconcile is still running
+    held.set()
+    await asyncio.wait_for(routes._KICK["task"], 10)
+    assert "hs-away" not in (_tor(away) / "torrc").read_text()   # the one more reconcile took it away
+
+
 async def test_away_off_by_stop_tells_the_listener_before_the_stop(away, monkeypatch) -> None:
     away.phones.append(_phone(1))
     await svc.reconcile()
@@ -1028,3 +1122,109 @@ async def test_a_failing_check_on_away_check_never_ends_the_reader() -> None:
     await fl.read_answers(reader, SimpleNamespace(answer=answered.append),
                           SimpleNamespace(watch_once=broken, from_core=lambda b: None))
     assert answered == ["stored 00\n"]                          # the next line was still read
+
+
+# ─── the fold's asks (Security and Core, retest 9) ───────────────────────
+
+
+async def test_listener_words_meanwhile_share_one_more_run(monkeypatch) -> None:
+    """One word running and one more after: a burst of words (status polls)
+    never piles up tasks on the writer's lock (Security's option)."""
+    import asyncio
+
+    from domovoi.away import routes
+
+    gate, writes = asyncio.Event(), []
+
+    async def write(*a, **kw):
+        writes.append(1)
+        if len(writes) == 1:
+            await gate.wait()
+
+    async def tell(line):
+        return True
+
+    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "send_listener_line", tell)
+    routes._listener_soon()
+    await asyncio.sleep(0)
+    for _ in range(5):
+        routes._listener_soon()                                  # five words while it runs
+    gate.set()
+    await routes._NOW["task"]
+    assert writes == [1, 1]                                      # one more run, not five
+
+
+async def test_a_slow_listener_word_says_where_the_time_went(monkeypatch, caplog) -> None:
+    import asyncio
+
+    from domovoi.away import routes
+
+    caplog.set_level("INFO", logger=routes.__name__)
+    monkeypatch.setattr(routes, "SLOW_WORD_SEC", 0.05)
+
+    async def slow_write(*a, **kw):
+        await asyncio.sleep(0.1)
+
+    async def tell(line):
+        return True
+
+    monkeypatch.setattr(svc, "write_listener_files", slow_write)
+    monkeypatch.setattr(svc, "send_listener_line", tell)
+    routes._listener_soon()
+    await routes._NOW["task"]
+    assert "the listener's word took" in caplog.text and "(the files" in caplog.text
+
+
+async def test_a_web_word_the_core_missed_is_sent_again_soon(monkeypatch) -> None:
+    """Core's ask: the web gives up on the core after 5 s; the word is then
+    sent again in the background, not left to the core's 30 s watch."""
+    import asyncio
+
+    from web.backend.api import away as wa
+
+    tries: list[int] = []
+
+    async def post():
+        tries.append(1)
+        return len(tries) >= 2                                   # the first try fails
+
+    monkeypatch.setattr(wa, "_post_reconcile", post)
+    monkeypatch.setattr(wa, "TELL_CORE_RETRY_SEC", (0.01, 0.01, 0.01))
+    monkeypatch.setitem(wa._RETRYING, "task", None)
+    assert await wa.tell_core(None) is False
+    await asyncio.wait_for(wa._RETRYING["task"], 2)
+    assert tries == [1, 1]                                       # told on the next try, then stopped
+
+
+async def test_a_web_word_that_reaches_the_core_starts_no_retry(monkeypatch) -> None:
+    from web.backend.api import away as wa
+
+    async def post():
+        return True
+
+    monkeypatch.setattr(wa, "_post_reconcile", post)
+    monkeypatch.setitem(wa._RETRYING, "task", None)
+    assert await wa.tell_core(None) is True and wa._RETRYING["task"] is None
+
+
+@pytest.mark.parametrize("how", ["sigterm", "pipe"])
+async def test_the_listener_stops_on_sigterm_or_its_pipe_closing(how) -> None:
+    """Core's ask: the listener (PID 1 in its container) stops promptly on
+    SIGTERM as on its pipe closing; serve() then closes its sockets first
+    and says its BYEs."""
+    import asyncio
+
+    from domovoi.friend_houses import listener as fl
+
+    reader = asyncio.StreamReader()
+    stop = asyncio.Event()
+    state = SimpleNamespace(answer=lambda line: None)
+    if how == "sigterm":
+        asyncio.get_running_loop().call_later(0.05, stop.set)
+        why = await asyncio.wait_for(fl.until_stopped(reader, state, None, stop), 2)
+        assert why == "SIGTERM"
+    else:
+        reader.feed_eof()
+        why = await asyncio.wait_for(fl.until_stopped(reader, state, None, stop), 2)
+        assert why == "core closed the pipe"
