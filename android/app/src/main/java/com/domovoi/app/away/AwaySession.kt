@@ -386,7 +386,11 @@ class AwaySession(
         // "Getting ready" only while a house that said it was coming up
         // could still be publishing; after that it is just not answering.
         val starting = stateStarting && startingWindowOpen(e)
-        _link.value = AwayLink.Connecting(starting)
+        // A failure line that is shown stays through the try (outbox retries,
+        // wake-ups, the re-check's read, a stream catch-up): "Connecting…" over
+        // it and back is a flicker, and it would soften "turned off". It goes
+        // when the house answers (Connected) or is replaced by the worse line.
+        synchronized(this) { if (_link.value !is AwayLink.Failed) _link.value = AwayLink.Connecting(starting) }
         stopping?.join()
         // R7-TOR-4: the chat may have closed while an earlier stop ran, and
         // its own grace stop, queued behind that one, found nothing to stop;
@@ -423,14 +427,14 @@ class AwaySession(
             // that refused this phone, so no re-check; keep saying so.
             val coming = (stateStarting && startingWindowOpen(e))
             if (!coming && held(server)) reportSilenceOnce(server)
-            _link.value = AwayLink.Failed(unreachable(stateStarting, coming))
+            setFailed(unreachable(stateStarting, coming))
             throw AwayDropped(null)
         } catch (x: OnionRefused) {
             // F4/F5: the descriptor needs a client-auth key this phone
             // doesn't hold (any more). Like silence: re-check at home.
             val coming = (stateStarting && startingWindowOpen(e))
             if (!coming && held(server) && (x.socksCode == 0xF4 || x.socksCode == 0xF5)) reportSilenceOnce(server)
-            _link.value = AwayLink.Failed(unreachable(stateStarting, coming))
+            setFailed(unreachable(stateStarting, coming))
             throw AwayDropped(null)
         } catch (x: TorStopped) {
             // Our own stop (or a newer start) won: quiet, no "can't reach".
@@ -441,7 +445,7 @@ class AwaySession(
                 _link.value = AwayLink.Idle
                 throw AwayDropped(null)
             }
-            _link.value = AwayLink.Failed(unreachable(stateStarting, (stateStarting && startingWindowOpen(e))))
+            setFailed(unreachable(stateStarting, (stateStarting && startingWindowOpen(e))))
             throw AwayDropped(null)
         } catch (x: kotlinx.coroutines.CancellationException) {
             if (_link.value is AwayLink.Connecting) _link.value = AwayLink.Idle
@@ -449,7 +453,7 @@ class AwaySession(
         } catch (x: Throwable) {
             // Anything else from the transport (a native library that won't
             // load, say) is a house that can't be reached, never a crash.
-            _link.value = AwayLink.Failed(unreachable(stateStarting, (stateStarting && startingWindowOpen(e))))
+            setFailed(unreachable(stateStarting, (stateStarting && startingWindowOpen(e))))
             throw AwayDropped(null)
         }
         // Again once Tor is up, and kept only in the same breath as the
@@ -494,6 +498,12 @@ class AwaySession(
             }
         }
         conn
+    }
+
+    /** A failed try's line: never softer than the failure already shown
+     *  ([awayKeepWorse]: turned off > not answering > can't reach). */
+    private fun setFailed(line: String) {
+        synchronized(this) { _link.value = awayKeepWorse(_link.value, AwayLink.Failed(line)) }
     }
 
     private suspend fun dial(e: AwayEnrolment, server: String, callerMayRetry: () -> Boolean = { true }): AwayConnection {
