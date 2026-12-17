@@ -29,6 +29,12 @@ case "$(uname -m)" in
   *) arch=other ;;
 esac
 
+# gcc (Linux hosts, e.g. gcc 13): see dc_compile in sources.sh. clang, Apple
+# clang and the phone toolchains are left exactly as they were.
+if "$cc" --version 2>/dev/null | head -1 | grep -qv -i clang && "$cc" --version 2>/dev/null | grep -qi 'free software foundation\|gcc'; then
+  export DC_HOST_GCC=1
+fi
+
 dc_sources "$here"
 rm -rf "$out"
 mkdir -p "$out"
