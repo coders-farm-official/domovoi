@@ -31,6 +31,12 @@ struct AwayChatView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var pickingPhoto = false
     @State private var preparing = false
+    /// Away chat looks again by itself (``ChatModel/awayTrigger(_:headerFailed:)``)
+    /// when the network comes back, the app becomes active or this screen
+    /// appears. The path monitor runs only while this screen is on and the app
+    /// is active; nothing here runs in the background.
+    @State private var pathWatch = AwayPathWatch()
+    @Environment(\.scenePhase) private var scenePhase
 
     private var controller: AwayChatController { model.away.controller }
 
@@ -64,10 +70,21 @@ struct AwayChatView: View {
         .onAppear {
             controller.chatOpened()
             if let link = controller.link { chat?.useAway(link) }
+            watchPath()
+            recheck(.appeared)
         }
         .onDisappear {
+            pathWatch.stop()
             controller.chatClosed()
             chat?.stop()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                watchPath()
+                recheck(.activation)
+            } else {
+                pathWatch.stop()
+            }
         }
         .onChange(of: chat == nil) { _, _ in
             if let link = controller.link { chat?.useAway(link) }
@@ -88,6 +105,23 @@ struct AwayChatView: View {
             model.showToast(said)
             chat?.setToast(nil)
         }
+    }
+
+    // MARK: - looking again
+
+    private var headerFailed: Bool {
+        if case .failed = controller.phase { return true }
+        return false
+    }
+
+    private func recheck(_ trigger: AwayRecheck.Trigger) {
+        guard controller.link != nil else { return }
+        chat?.awayTrigger(trigger, headerFailed: headerFailed)
+    }
+
+    private func watchPath() {
+        guard scenePhase == .active else { return }
+        pathWatch.start { recheck(.pathReturn) }
     }
 
     // MARK: - the header
