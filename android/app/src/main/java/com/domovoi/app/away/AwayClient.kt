@@ -317,8 +317,11 @@ sealed interface SendUpdate {
     /** `chat.stream` found nothing running: the reply is in history. */
     data object NotRunning : SendUpdate
 
-    /** The house refused the request (an ERR): nothing was sent. */
-    data class Refused(val code: String, val detail: String, val retryAfter: Long?) : SendUpdate
+    /** The house refused the request (an ERR): nothing was sent.
+     *  [local]: this phone refused it itself (a reply already being written
+     *  here, a message or picture over the limit) and it never reached the
+     *  house, so it says nothing about the house answering. */
+    data class Refused(val code: String, val detail: String, val retryAfter: Long?, val local: Boolean = false) : SendUpdate
 
     /** The connection dropped mid-reply: the house goes on and stores it;
      *  `chat.stream` picks it up after reconnecting. */
@@ -530,7 +533,7 @@ class AwayClient(
 
     private fun refusedHere(code: String, detail: String): SendUpdate.Refused {
         log("refused on this phone: $code")
-        return SendUpdate.Refused(code, detail, null)
+        return SendUpdate.Refused(code, detail, null, local = true)
     }
 
     private fun op(request: JsonObject): String = (request["op"] as? JsonPrimitive)?.contentOrNull ?: "?"

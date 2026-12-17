@@ -52,7 +52,7 @@ class AwayResumeTest {
     @Test fun aDropThenNothingRunningShowsTheStoredReply() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        val last = s.follower.resume(7, flowOf(SendUpdate.NotRunning))
+        val last = s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.NotRunning))
         assertEquals(SendUpdate.NotRunning, last)
         assertEquals(stored, s.texts())
         assertTrue("no empty bubble left", s.entries.none { it.m.content.isEmpty() })
@@ -62,7 +62,7 @@ class AwayResumeTest {
     @Test fun anUnreadableHistoryLeavesNoEmptyBubbleEither() = runBlocking {
         val s = Screen(stored, readable = false)
         s.sentAndDropped()
-        s.follower.resume(7, flowOf(SendUpdate.NotRunning))
+        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.NotRunning))
         assertEquals(listOf("user" to "set a timer"), s.texts())
         assertEquals("history unreadable", s.line)
     }
@@ -72,7 +72,7 @@ class AwayResumeTest {
         // finished between the two.
         val s = Screen(stored)
         s.entries.add(AwayEntry(LiveMessage("user", "set a timer")))
-        s.follower.resume(7, flowOf(SendUpdate.NotRunning))
+        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.NotRunning))
         assertEquals(1, s.reads)
         assertEquals(stored, s.texts())
     }
@@ -80,7 +80,7 @@ class AwayResumeTest {
     @Test fun aRefusalShowsTheHistoryAndSaysWhy() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        s.follower.resume(7, flowOf(SendUpdate.Refused("busy", "", null)))
+        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.Refused("busy", "", null)))
         assertEquals(stored, s.texts())
         assertEquals(AwayText.BUSY, s.line)
         assertTrue(s.entries.none { it.m.pending })
@@ -89,14 +89,14 @@ class AwayResumeTest {
     @Test fun aDoneWithNoRowAndNothingStreamedReadsTheHistory() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        s.follower.resume(7, flowOf(SendUpdate.Done(null, false)))
+        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.Done(null, false)))
         assertEquals(stored, s.texts())
     }
 
     @Test fun aDoneWithNoRowAfterStreamedTextKeepsIt() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        s.follower.resume(7, flowOf(SendUpdate.Delta("Timer set."), SendUpdate.Done(null, false)))
+        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.Delta("Timer set."), SendUpdate.Done(null, false)))
         assertEquals(0, s.reads)
         assertEquals("Timer set.", s.entries.last().m.content)
         assertFalse(s.entries.last().m.pending)
@@ -110,7 +110,7 @@ class AwayResumeTest {
 
 /** A reply, an answer or a resume is the house answering: stale status goes. */
 class AwayAnsweredTest {
-    private fun follower(answered: () -> Unit) = AwayReplyFollower(mutableListOf(), { true }, {}, {}, noteAnswered = answered)
+    private fun follower(answered: () -> Unit) = AwayReplyFollower(mutableListOf(), { true }, {}, {}, noteAnswered = { answered() })
 
     @Test fun storedTextEndAndNothingRunningAreAnswers() = runBlocking {
         listOf(
@@ -120,7 +120,7 @@ class AwayAnsweredTest {
             SendUpdate.NotRunning,
         ).forEach { u ->
             var n = 0
-            follower { n++ }.resume(7, flowOf(u))
+            follower { n++ }.resume(7, flowOf(u), "http://house")
             assertTrue(u.toString(), n > 0)
         }
     }
@@ -128,8 +128,32 @@ class AwayAnsweredTest {
     @Test fun aDropOrAnOffRefusalIsNot() = runBlocking {
         listOf(SendUpdate.Dropped(null), SendUpdate.Refused("away_off", "", null)).forEach { u ->
             var n = 0
-            follower { n++ }.resume(7, flowOf(u))
+            follower { n++ }.resume(7, flowOf(u), "http://house")
             assertEquals(u.toString(), 0, n)
         }
+    }
+
+    @Test fun refusalsMadeOnThisPhoneNeverCountAsTheHouseAnswering() = runBlocking {
+        listOf("busy", "too_long", "picture_too_large").forEach { code ->
+            var n = 0
+            follower { n++ }.resume(7, flowOf(SendUpdate.Refused(code, "", null, local = true)), "http://house")
+            assertEquals("local $code", 0, n)
+        }
+    }
+
+    @Test fun aRefusalFromTheHouseStillCounts() = runBlocking {
+        listOf("busy", "too_long", "ai_off", "not_found").forEach { code ->
+            var n = 0
+            follower { n++ }.resume(7, flowOf(SendUpdate.Refused(code, "", null)), "http://house")
+            assertTrue("house $code", n > 0)
+        }
+    }
+
+    @Test fun theNoteIsForTheHouseTheRequestStartedFor() = runBlocking {
+        val seen = mutableListOf<String>()
+        val f = AwayReplyFollower(mutableListOf(), { true }, {}, {}, noteAnswered = { seen += it })
+        f.resume(7, flowOf(SendUpdate.NotRunning), "http://old")
+        f.follow(flowOf(SendUpdate.Delta("hi")), { null }, "http://old")
+        assertEquals(listOf("http://old", "http://old"), seen)
     }
 }
