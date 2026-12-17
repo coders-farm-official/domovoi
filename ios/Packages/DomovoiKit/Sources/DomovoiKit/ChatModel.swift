@@ -178,7 +178,9 @@ public final class ChatModel {
 
     /// Told after each away request, with its failure (nil: it worked), so
     /// the header can follow (``AwayChatController/linkAnswered()``).
-    @ObservationIgnored public var awayAnswered: (@MainActor (Error?) -> Void)?
+    @ObservationIgnored public var awayAnswered: (@MainActor (Error?) -> Void)? {
+        didSet { awayBox.answered = awayAnswered }
+    }
 
     /// The open chat's away history said `lookup_cards: true` (1.6.0): the
     /// house answers a lookup card's buttons from away (`chat.lookup`).
@@ -304,7 +306,7 @@ public final class ChatModel {
         // and a re-claim brings them back), so any identity change empties
         // the lists at once (``PersonScope``).
         self.threads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
-            if let link = away.link { return try await link.threads(archived: false) }
+            if let link = away.link { return try await Self.answered(away, try await link.threads(archived: false)) }
             // The admin's filter goes only with the admin's Bearer
             // (``ChatCaller``): signed out on the way, the phone's own list.
             let wantAll = scope.showingAll
@@ -315,7 +317,7 @@ public final class ChatModel {
             }
         }
         self.archivedThreads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
-            if let link = away.link { return try await link.threads(archived: true) }
+            if let link = away.link { return try await Self.answered(away, try await link.threads(archived: true)) }
             // The admin's filter goes only with the admin's Bearer
             // (``ChatCaller``): signed out on the way, the phone's own list.
             let wantAll = scope.showingAll
@@ -623,6 +625,13 @@ public final class ChatModel {
             self.toast = said
             self.refreshLists()
         }
+    }
+
+    /// A list read over the link that worked is the house answering: the
+    /// header's old "turned off" or "not answering" line goes.
+    nonisolated static func answered<T: Sendable>(_ box: ChatAwayBox, _ value: T) async -> T {
+        if let told = box.answered { await MainActor.run { told(nil) } }
+        return value
     }
 
     private func refreshLists() {
@@ -1396,6 +1405,12 @@ struct AwayUnsent: Sendable {
 /// The away link, readable from the reads `init` builds (any thread).
 final class ChatAwayBox: Sendable {
     private let box = Mutex<(any ChatAwayLink)?>(nil)
+    private let told = Mutex<(@MainActor (Error?) -> Void)?>(nil)
+    /// ``ChatModel/awayAnswered``, readable from the reads `init` builds.
+    var answered: (@MainActor (Error?) -> Void)? {
+        get { told.withLock { $0 } }
+        set { told.withLock { $0 = newValue } }
+    }
     var link: (any ChatAwayLink)? {
         get { box.withLock { $0 } }
         set { box.withLock { $0 = newValue } }

@@ -1,6 +1,7 @@
 import DomovoiKit
 import PhotosUI
 import SwiftUI
+import UIKit
 
 /// Chat from away (1.5.0): the house's chats over Tor while the phone is off
 /// the home network, opened from the phone's own shell when the house is out
@@ -226,15 +227,32 @@ struct AwayChatView: View {
                             .frame(maxWidth: .infinity, alignment: message.role == "user" ? .trailing : .leading)
                             .id(message.ordinal)
                         }
+                        // A zero-height foot: `anchor: .bottom` on it is the end of
+                        // the content even when the last reply is taller than the
+                        // screen.
+                        Color.clear.frame(height: 1).id("away-chat-foot")
                     }
                     .padding(12)
                 }
-                .onChange(of: chat.transcript.messages.last?.content) { _, _ in
-                    if let last = chat.transcript.messages.last { proxy.scrollTo(last.ordinal, anchor: .bottom) }
+                .scrollDismissesKeyboard(.immediately)
+                // Every new row, a growing reply, a thread opened or returned
+                // to (``ChatTranscript/followKey``).
+                .onChange(of: chat.transcript.followKey) { _, _ in follow(proxy) }
+                .onAppear { follow(proxy) }
+                // The keyboard coming up shrinks the viewport: the newest
+                // item stays in view.
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    follow(proxy)
                 }
             }
             composer(chat)
         }
+    }
+
+    /// Scroll to the end of the conversation, after the layout has settled.
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard chat?.transcript.messages.isEmpty == false else { return }
+        DispatchQueue.main.async { proxy.scrollTo("away-chat-foot", anchor: .bottom) }
     }
 
     /// Under a message still being sent while the house can't be reached:

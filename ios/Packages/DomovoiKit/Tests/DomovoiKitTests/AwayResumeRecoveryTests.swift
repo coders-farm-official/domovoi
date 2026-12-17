@@ -146,4 +146,30 @@ final class AwayResumeRecoveryTests: XCTestCase {
         XCTAssertFalse(t.load([], thisDeviceID: nil))
         XCTAssertNotNil(t.live)
     }
+
+    /// A thread list that worked is an answer: the header's old "turned off"
+    /// failure follows it (``AwayChatController/linkAnswered()``).
+    func testAThreadListThatWorkedCountsAsTheHouseAnswering() async {
+        let link = Link(histories: [answered])
+        let m = model()
+        var told: [Bool] = []
+        m.awayAnswered = { error in told.append(error == nil) }
+        m.useAway(link)
+        let heard = await awayEventually { told.contains(true) }
+        XCTAssertTrue(heard, "a list read that worked must clear a stale away-off line")
+    }
+
+    /// The scroll follows a new message even when its words equal the last
+    /// one's, and a different thread's rows, not only a longer last reply.
+    func testTheFollowKeyMovesOnEveryNewRow() {
+        var t = ChatTranscript()
+        t.load([], thisDeviceID: nil)
+        let empty = t.followKey
+        _ = t.beginSend(content: "ok", atISO: "2026-01-01T00:00:00Z")
+        let first = t.followKey
+        XCTAssertNotEqual(empty, first)
+        t.finishStream(atISO: "2026-01-01T00:00:01Z")
+        _ = t.beginSend(content: "ok", atISO: "2026-01-01T00:00:02Z")
+        XCTAssertNotEqual(first, t.followKey)
+    }
 }
