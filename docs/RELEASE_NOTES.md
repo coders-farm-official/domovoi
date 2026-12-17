@@ -4,11 +4,26 @@ Newest first. Only things an operator has to KNOW go here — a change that
 needs an action, changes an answer a client depends on, or is invisible in
 a way that would otherwise get reported as a bug.
 
-## 1.6.0 (unreleased)
+## 2026-12-16 — 1.6.0
 
-Built on the integration branch `wf/160`; it lands on main after 1.5.1.
-Entries are gathered by area; migration numbers are renumbered when it
-lands.
+Version 1.6.0: the server, the Windows Setup (1.6.0, with the Windows
+satellite Setup beside it), the Mac server's installer and, released with
+it under its own version, the Android app 1.6.0 (docs/CONTRIBUTING.md,
+"Releasing"): rooms ring phones at home and from away, friend houses send
+each other photos and files over a fast direct link, connections add a
+post-quantum key exchange, and the house gains Routines, Recipes, a
+whole-house backup and phone backup. It follows 1.5.1 (2026-12-07) and
+holds every change merged since, gathered here by area (the entries
+written as "1.6.0 (unreleased)" and the fixes merged on main after 1.5.1).
+Migrations V095 to V126 run by themselves during the update. The
+plain-language summary is `docs/release/v1.6.0.md`. The iPhone app has
+its own version and ships separately.
+
+### Highlights
+
+- Rooms can ring your phone, at home and from away, with no cloud
+- Send photos and files to friend houses over a fast, direct link
+- Routines, recipes and a whole-house backup you can move
 
 ### In short
 
@@ -197,6 +212,11 @@ lands.
   in without asking, up to a size. Files' downloads now always carry the
   sandbox header for anything that isn't a picture, sound, video, PDF or
   plain text.
+* **Turning away chat off tells the phones:** when an admin turns away
+  chat off, a phone that is connected from away is told so before the
+  house's away address goes, and says away chat is off instead of
+  "Connecting to your house…". The step waits at most a few seconds and
+  never keeps Tor from stopping or reloading.
 * **Voice and chat:** "remember to …" without a time offers a reminder;
   "let them know …" goes to the person just asked about; "what time is it
   in the kitchen" answers locally; away chat can answer the web-lookup
@@ -315,7 +335,7 @@ lands.
   the update). `ollama_keep_alive` is now the Always ready value and the
   most Smart ever asks for; a pinned `OLLAMA_KEEP_ALIVE` still caps it.
 
-## Unreleased — security fixes from the 1.5.1 review, plugin checks, Windows Setup follow-ups
+### Since 1.5.1: security fixes from its review, plugin checks, Windows Setup follow-ups
 
 Hardening from the review of 1.5.1 (all rated Low, no known misuse):
 
@@ -358,8 +378,9 @@ Hardening from the review of 1.5.1 (all rated Low, no known misuse):
   memory.
 - **The dashboard loads React's production build** (the same version), so
   pages are lighter and faster.
-- **The phone apps' Tor library** lists serde_json 1.0.157 (three
-  advisories); the rebuilt library ships with the next app release.
+- **The phone apps' Tor library** is rebuilt with serde_json 1.0.157,
+  which fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659
+  (1.0.154 had all three). The 1.6.0 apps carry it.
 
 Windows Setup:
 
