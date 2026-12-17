@@ -17,9 +17,9 @@ internal sealed interface AwayScroll {
  * the top ([keepPlace]) and an empty list leave it where it is (null).
  */
 internal fun awayScrollPlan(previousCount: Int, count: Int, more: Boolean, keepPlace: Boolean = false): AwayScroll? {
-    if (count == 0) return null
+    if (count == 0 || keepPlace) return null
     val last = awayLastItemIndex(count, more)
-    return AwayScroll.Animate(last)
+    return if (previousCount == 0 || count - previousCount > 2 || count < previousCount) AwayScroll.Jump(last) else AwayScroll.Animate(last)
 }
 
 /**
@@ -27,4 +27,4 @@ internal fun awayScrollPlan(previousCount: Int, count: Int, more: Boolean, keepP
  * the list got shorter): keep the newest item in view when it was in view.
  */
 internal fun awayKeepNewestInView(previousViewport: Int, viewport: Int, newestWasShown: Boolean): Boolean =
-    false
+    newestWasShown && viewport != previousViewport && previousViewport > 0

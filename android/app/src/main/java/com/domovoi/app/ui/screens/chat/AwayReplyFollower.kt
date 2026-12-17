@@ -25,6 +25,7 @@ internal class AwayReplyFollower(
         var last: SendUpdate? = null
         updates.collect { u ->
             last = u
+            if (u !is SendUpdate.Dropped && u !is SendUpdate.Refused) noteAnswered()
             when (u) {
                 is SendUpdate.Stored -> onStored(u)
                 is SendUpdate.Delta -> reply()?.appendStreamed(u.text)
@@ -82,6 +83,7 @@ internal class AwayReplyFollower(
             // The house said no to picking it up: what it has stays, and why.
             is SendUpdate.Refused -> {
                 // A refusal is still the house answering (busy, not away-off).
+                if (last.code != "away_off" && last.code != "internet_off") noteAnswered()
                 reload(id, bubble)
                 if (last.code == "ai_off") noteAiOff(true)
                 if (last.code != "not_found") setLine(awaySendRefusalLine(last.code, last.detail))

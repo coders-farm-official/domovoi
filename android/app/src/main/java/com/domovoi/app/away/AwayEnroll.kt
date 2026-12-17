@@ -441,6 +441,10 @@ object AwayEnroll {
      * and the countdown is gone. [session] null: the book only.
      */
     fun noteHouseAnswered(book: AwayStateBook, session: AwaySession?, server: String) {
+        if (book.awayNoteFor(server) in STALE_WHEN_ANSWERING) book.setAwayNote(server, null)
+        book.setAwayState(server, "ready")
+        session?.noteSecondsLeft(null)
+        session?.clearStaleFailure()
     }
 
     /** `GET /api/away/status?challenge=…` (a fresh challenge every time). */
