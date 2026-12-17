@@ -308,8 +308,11 @@ public final class ChatModel {
         // and a re-claim brings them back), so any identity change empties
         // the lists at once (``PersonScope``).
         self.threads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
+            // The epoch first, then the link: ``useAway`` bumps the epoch
+            // before it swaps the link, so an old link never pairs with a new
+            // epoch (the other way round only stays quiet).
+            let epoch = away.epoch
             if let link = away.link {
-                let epoch = away.epoch
                 return try await Self.answered(away, epoch, try await link.threads(archived: false))
             }
             // The admin's filter goes only with the admin's Bearer
@@ -322,8 +325,11 @@ public final class ChatModel {
             }
         }
         self.archivedThreads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
+            // The epoch first, then the link: ``useAway`` bumps the epoch
+            // before it swaps the link, so an old link never pairs with a new
+            // epoch (the other way round only stays quiet).
+            let epoch = away.epoch
             if let link = away.link {
-                let epoch = away.epoch
                 return try await Self.answered(away, epoch, try await link.threads(archived: true))
             }
             // The admin's filter goes only with the admin's Bearer
