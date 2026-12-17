@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import com.domovoi.app.ui.screens.chat.AwayReplyFollower
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -61,11 +63,11 @@ class AwayDialServerTest {
         }
     }
 
-    /** core-0320: a request reads its house before it waits for the session
-     *  lock, and the connection picks its house after. A switch during that
-     *  wait sends the request to the new house, whose answer must not be
-     *  noted for the house the request started for. */
-    @Test fun anAnswerCarriedByTheOtherHousesConnectionIsNotNotedForTheFirst() = runBlocking {
+    /** A request waits for the session lock, and the connection picks its
+     *  house inside it. A switch during that wait sends the request to the
+     *  new house: the connection handed out says so ([AwayConnection.house]),
+     *  the request's carrier takes it, and only that house is noted. */
+    @Test fun aConnectionHandedOutAfterASwitchDuringTheLockWaitIsTheOtherHouses() = runBlocking {
         FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
             var active = "A"
             val answered = CopyOnWriteArrayList<String>()
@@ -89,14 +91,68 @@ class AwayDialServerTest {
             s.acquire()
             val first = async { runCatching { s.connection() } }
             withTimeout(5_000) { firstEntered.await() }
-            val startedFor = s.houseNow()          // the request starts, for A
-            val second = async { s.connection() }  // and waits for the lock
+            val second = async { s.connection() }  // the request waits for the lock, still meaning A
             active = "B"                           // the person switches houses meanwhile
             firstGate.complete(Unit)
             withTimeout(5_000) { first.await() }
-            withTimeout(10_000) { second.await() } // the lock goes to it: B's connection
-            s.noteHouseAnswered(startedFor)        // B's answer lands
-            assertEquals("only B answered, on its own connection: $answered", listOf("B"), answered.toList())
+            val conn = withTimeout(10_000) { second.await() } // the lock goes to it: B's connection
+            assertEquals("B", conn.house)
+            assertEquals("B's own handshake is the house answering: $answered", listOf("B"), answered.toList())
+            val via = AwayCarrier().also { it.house = conn.house } // as AwayClient does
+            via.house?.let(s::noteHouseAnswered)   // B's answer lands
+            assertEquals("B only, its handshake and then its answer; never A: $answered", listOf("B", "B"), answered.toList())
+            s.stopNow().join()
+        }
+    }
+
+    /** The gap a session-wide "last served house" left: a request is carried
+     *  by B's connection, the person goes back to A and a NEW A connection is
+     *  handed out, and only then the first request's answer lands. It is B's
+     *  answer; A (the house the request started for, and the house served now)
+     *  must not be noted by it. */
+    @Test fun aLateAnswerFromTheOtherHousesConnectionDoesNotNoteTheHouseSwitchedBackTo() = runBlocking {
+        FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
+            var active = "A"
+            val answered = CopyOnWriteArrayList<String>()
+            val firstEntered = CompletableDeferred<Unit>()
+            val firstGate = CompletableDeferred<Unit>()
+            var calls = 0
+            val s = AwaySession(
+                AwaySessionTest.Loop(house), { server -> enrolment(house).takeIf { server in listOf("A", "B") } }, "1.6.0", scope,
+                onAnswered = { server -> answered += server },
+                opener = { _, _, _ ->
+                    if (++calls == 1) {
+                        firstEntered.complete(Unit)
+                        firstGate.await()
+                        throw AwaySilence("nothing")
+                    }
+                    AwayConnection.openHybrid(house.stream(), phone, house.housePublic, "1.6.0", timeoutMs = 5_000)
+                },
+                currentServer = { active },
+            )
+            s.acquire()
+            val first = async { runCatching { s.connection() } }
+            withTimeout(5_000) { firstEntered.await() }
+            val request = async { s.connection() } // request 1 starts for A, waits for the lock
+            active = "B"
+            firstGate.complete(Unit)
+            withTimeout(5_000) { first.await() }
+            val connB = withTimeout(10_000) { request.await() }
+            val via = AwayCarrier().also { it.house = connB.house } // request 1 went to B
+            assertEquals("B", via.house)
+            // The person switches back to A; B's connection ends, so the next
+            // request dials A anew.
+            active = "A"
+            connB.close()
+            val connA = withTimeout(10_000) { s.connection() }
+            assertEquals("A", connA.house)
+            assertEquals("a second dial, for A", 3, calls)
+            // Only now does request 1's answer land.
+            val follower = AwayReplyFollower(mutableListOf(), { true }, {}, {}, noteAnswered = s::noteHouseAnswered)
+            follower.follow(flowOf(SendUpdate.Delta("hi")), { null }, via)
+            // B's handshake, A's new handshake, then request 1's answer: B's.
+            // (de97cf172's rule noted A here: [B, A, A].)
+            assertEquals("B's late answer notes B and never A: $answered", listOf("B", "A", "B"), answered.toList())
             s.stopNow().join()
         }
     }

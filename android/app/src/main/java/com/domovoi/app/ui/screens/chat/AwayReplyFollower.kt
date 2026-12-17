@@ -1,5 +1,6 @@
 package com.domovoi.app.ui.screens.chat
 
+import com.domovoi.app.away.AwayCarrier
 import com.domovoi.app.away.AwayText
 import com.domovoi.app.away.SendUpdate
 import kotlinx.coroutines.flow.Flow
@@ -18,16 +19,17 @@ internal class AwayReplyFollower(
     private val noteAiOff: (Boolean) -> Unit,
     private val setLine: (String?) -> Unit,
     /** The house answered something (a stored message, text, an end, or
-     *  "nothing running"): the house the request was started for. */
+     *  "nothing running"): the house whose connection carried the request. */
     private val noteAnswered: (house: String) -> Unit = {},
 ) {
-    /** Follow a reply into [reply]'s bubble. [house]: the house the request
-     *  was started for (read when it started, never when an answer lands). */
-    suspend fun follow(updates: Flow<SendUpdate>, reply: () -> LiveMessage?, house: String, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? {
+    /** Follow a reply into [reply]'s bubble. [via]: the request's carrier,
+     *  which names the house whose connection carried it (null house: the
+     *  request never got a connection, so nothing is noted). */
+    suspend fun follow(updates: Flow<SendUpdate>, reply: () -> LiveMessage?, via: AwayCarrier, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? {
         var last: SendUpdate? = null
         updates.collect { u ->
             last = u
-            if (u !is SendUpdate.Dropped && u !is SendUpdate.Refused) noteAnswered(house)
+            if (u !is SendUpdate.Dropped && u !is SendUpdate.Refused) via.house?.let(noteAnswered)
             when (u) {
                 is SendUpdate.Stored -> onStored(u)
                 is SendUpdate.Delta -> reply()?.appendStreamed(u.text)
@@ -66,9 +68,9 @@ internal class AwayReplyFollower(
     }
 
     /** Pick up this phone's reply still being written in this chat. */
-    suspend fun resume(id: Long, stream: Flow<SendUpdate>, house: String): SendUpdate? {
+    suspend fun resume(id: Long, stream: Flow<SendUpdate>, via: AwayCarrier): SendUpdate? {
         var bubble: LiveMessage? = entries.lastOrNull()?.m?.takeIf { it.role != "user" && it.pending }
-        val last = follow(stream, { bubble }, house) {
+        val last = follow(stream, { bubble }, via) {
             if (bubble == null) {
                 bubble = LiveMessage("assistant", "", pending = true).also { entries.add(AwayEntry(it)) }
             }
@@ -86,7 +88,7 @@ internal class AwayReplyFollower(
             is SendUpdate.Refused -> {
                 // A refusal from the house is still the house answering (busy,
                 // not away-off); one made on this phone never reached it.
-                if (!last.local && last.code != "away_off" && last.code != "internet_off") noteAnswered(house)
+                if (!last.local && last.code != "away_off" && last.code != "internet_off") via.house?.let(noteAnswered)
                 reload(id, bubble)
                 if (last.code == "ai_off") noteAiOff(true)
                 if (last.code != "not_found") setLine(awaySendRefusalLine(last.code, last.detail))
