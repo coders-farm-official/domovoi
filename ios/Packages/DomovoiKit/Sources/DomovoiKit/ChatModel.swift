@@ -264,7 +264,9 @@ public final class ChatModel {
     /// gives — "a `fetch` that ignores cancellation can still return". Two
     /// half-mechanisms would be worse than one that holds everywhere, and the
     /// stream (the one task with a real handle) is cancelled as well.
-    private var houseEpoch = 0
+    private var houseEpoch = 0 {
+        didSet { awayBox.epoch = houseEpoch }
+    }
 
     /// Whether a task that took ``houseEpoch`` before its await still owns
     /// what it is about to write.
@@ -306,7 +308,10 @@ public final class ChatModel {
         // and a re-claim brings them back), so any identity change empties
         // the lists at once (``PersonScope``).
         self.threads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
-            if let link = away.link { return try await Self.answered(away, try await link.threads(archived: false)) }
+            if let link = away.link {
+                let epoch = away.epoch
+                return try await Self.answered(away, epoch, try await link.threads(archived: false))
+            }
             // The admin's filter goes only with the admin's Bearer
             // (``ChatCaller``): signed out on the way, the phone's own list.
             let wantAll = scope.showingAll
@@ -317,7 +322,10 @@ public final class ChatModel {
             }
         }
         self.archivedThreads = ApiRead(in: container, identity: .person, eventTypes: Self.listEvents) {
-            if let link = away.link { return try await Self.answered(away, try await link.threads(archived: true)) }
+            if let link = away.link {
+                let epoch = away.epoch
+                return try await Self.answered(away, epoch, try await link.threads(archived: true))
+            }
             // The admin's filter goes only with the admin's Bearer
             // (``ChatCaller``): signed out on the way, the phone's own list.
             let wantAll = scope.showingAll
@@ -628,9 +636,14 @@ public final class ChatModel {
     }
 
     /// A list read over the link that worked is the house answering: the
-    /// header's old "turned off" or "not answering" line goes.
-    nonisolated static func answered<T: Sendable>(_ box: ChatAwayBox, _ value: T) async -> T {
-        if let told = box.answered { await MainActor.run { told(nil) } }
+    /// header's old "turned off" or "not answering" line goes. `epoch` is
+    /// ``houseEpoch`` as the read **started** (``ChatAwayBox/epoch``): an
+    /// answer from a house the phone has since left is told to no one, or it
+    /// would mark the new house ready.
+    nonisolated static func answered<T: Sendable>(_ box: ChatAwayBox, _ epoch: Int, _ value: T) async -> T {
+        await MainActor.run {
+            if box.epoch == epoch { box.answered?(nil) }
+        }
         return value
     }
 
@@ -1406,6 +1419,13 @@ struct AwayUnsent: Sendable {
 final class ChatAwayBox: Sendable {
     private let box = Mutex<(any ChatAwayLink)?>(nil)
     private let told = Mutex<(@MainActor (Error?) -> Void)?>(nil)
+    private let house = Mutex<Int>(0)
+    /// ``ChatModel``'s house epoch, readable from the reads `init` builds: the
+    /// read takes it when it starts and tells the header only while it holds.
+    var epoch: Int {
+        get { house.withLock { $0 } }
+        set { house.withLock { $0 = newValue } }
+    }
     /// ``ChatModel/awayAnswered``, readable from the reads `init` builds.
     var answered: (@MainActor (Error?) -> Void)? {
         get { told.withLock { $0 } }
@@ -1949,6 +1969,8 @@ extension ChatModel {
                 guard !Task.isCancelled, stillHome(epoch) else { break }
                 react(to: transcript.apply(event))
             }
+            // A stream of a house the phone has left ends too: it says nothing.
+            guard stillHome(epoch) else { return false }
             awayAnswered?(nil)
             return true
         } catch {
