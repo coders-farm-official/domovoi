@@ -127,6 +127,10 @@ class AwayConnection private constructor(
 
     val isOpen: Boolean get() = _closed.value == null
 
+    /** The server this connection was dialled for, set by [AwaySession] when it
+     *  keeps it. Null for a connection made outside a session. */
+    @Volatile var house: String? = null
+
     private class Pending(
         val channel: Channel<HouseReply>,
         /** A `chat.lookup` (1.6.0): its RESP is always followed by the

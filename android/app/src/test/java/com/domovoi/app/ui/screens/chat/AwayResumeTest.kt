@@ -1,5 +1,6 @@
 package com.domovoi.app.ui.screens.chat
 
+import com.domovoi.app.away.AwayCarrier
 import com.domovoi.app.away.AwayText
 import com.domovoi.app.away.SendUpdate
 import kotlinx.coroutines.flow.flowOf
@@ -14,6 +15,9 @@ import org.junit.Test
  * was opening) is read from the house's history, never left as an empty
  * bubble; a refusal to pick it up keeps what the house has and says why.
  */
+/** A carrier whose request went out on [house]'s connection. */
+private fun carried(house: String?) = AwayCarrier().also { it.house = house }
+
 class AwayResumeTest {
     private class Screen(history: List<Pair<String, String>>, private val readable: Boolean = true) {
         val entries = mutableListOf<AwayEntry>()
@@ -52,7 +56,7 @@ class AwayResumeTest {
     @Test fun aDropThenNothingRunningShowsTheStoredReply() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        val last = s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.NotRunning))
+        val last = s.follower.resume(7, via = carried("http://house"), stream = flowOf(SendUpdate.NotRunning))
         assertEquals(SendUpdate.NotRunning, last)
         assertEquals(stored, s.texts())
         assertTrue("no empty bubble left", s.entries.none { it.m.content.isEmpty() })
@@ -62,7 +66,7 @@ class AwayResumeTest {
     @Test fun anUnreadableHistoryLeavesNoEmptyBubbleEither() = runBlocking {
         val s = Screen(stored, readable = false)
         s.sentAndDropped()
-        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.NotRunning))
+        s.follower.resume(7, via = carried("http://house"), stream = flowOf(SendUpdate.NotRunning))
         assertEquals(listOf("user" to "set a timer"), s.texts())
         assertEquals("history unreadable", s.line)
     }
@@ -72,7 +76,7 @@ class AwayResumeTest {
         // finished between the two.
         val s = Screen(stored)
         s.entries.add(AwayEntry(LiveMessage("user", "set a timer")))
-        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.NotRunning))
+        s.follower.resume(7, via = carried("http://house"), stream = flowOf(SendUpdate.NotRunning))
         assertEquals(1, s.reads)
         assertEquals(stored, s.texts())
     }
@@ -80,7 +84,7 @@ class AwayResumeTest {
     @Test fun aRefusalShowsTheHistoryAndSaysWhy() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.Refused("busy", "", null)))
+        s.follower.resume(7, via = carried("http://house"), stream = flowOf(SendUpdate.Refused("busy", "", null)))
         assertEquals(stored, s.texts())
         assertEquals(AwayText.BUSY, s.line)
         assertTrue(s.entries.none { it.m.pending })
@@ -89,14 +93,14 @@ class AwayResumeTest {
     @Test fun aDoneWithNoRowAndNothingStreamedReadsTheHistory() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.Done(null, false)))
+        s.follower.resume(7, via = carried("http://house"), stream = flowOf(SendUpdate.Done(null, false)))
         assertEquals(stored, s.texts())
     }
 
     @Test fun aDoneWithNoRowAfterStreamedTextKeepsIt() = runBlocking {
         val s = Screen(stored)
         s.sentAndDropped()
-        s.follower.resume(7, house = "http://house", stream = flowOf(SendUpdate.Delta("Timer set."), SendUpdate.Done(null, false)))
+        s.follower.resume(7, via = carried("http://house"), stream = flowOf(SendUpdate.Delta("Timer set."), SendUpdate.Done(null, false)))
         assertEquals(0, s.reads)
         assertEquals("Timer set.", s.entries.last().m.content)
         assertFalse(s.entries.last().m.pending)
@@ -120,7 +124,7 @@ class AwayAnsweredTest {
             SendUpdate.NotRunning,
         ).forEach { u ->
             var n = 0
-            follower { n++ }.resume(7, flowOf(u), "http://house")
+            follower { n++ }.resume(7, flowOf(u), carried("http://house"))
             assertTrue(u.toString(), n > 0)
         }
     }
@@ -128,7 +132,7 @@ class AwayAnsweredTest {
     @Test fun aDropOrAnOffRefusalIsNot() = runBlocking {
         listOf(SendUpdate.Dropped(null), SendUpdate.Refused("away_off", "", null)).forEach { u ->
             var n = 0
-            follower { n++ }.resume(7, flowOf(u), "http://house")
+            follower { n++ }.resume(7, flowOf(u), carried("http://house"))
             assertEquals(u.toString(), 0, n)
         }
     }
@@ -136,7 +140,7 @@ class AwayAnsweredTest {
     @Test fun refusalsMadeOnThisPhoneNeverCountAsTheHouseAnswering() = runBlocking {
         listOf("busy", "too_long", "picture_too_large").forEach { code ->
             var n = 0
-            follower { n++ }.resume(7, flowOf(SendUpdate.Refused(code, "", null, local = true)), "http://house")
+            follower { n++ }.resume(7, flowOf(SendUpdate.Refused(code, "", null, local = true)), carried("http://house"))
             assertEquals("local $code", 0, n)
         }
     }
@@ -144,7 +148,7 @@ class AwayAnsweredTest {
     @Test fun aRefusalFromTheHouseStillCounts() = runBlocking {
         listOf("busy", "too_long", "ai_off", "not_found").forEach { code ->
             var n = 0
-            follower { n++ }.resume(7, flowOf(SendUpdate.Refused(code, "", null)), "http://house")
+            follower { n++ }.resume(7, flowOf(SendUpdate.Refused(code, "", null)), carried("http://house"))
             assertTrue("house $code", n > 0)
         }
     }
@@ -152,8 +156,16 @@ class AwayAnsweredTest {
     @Test fun theNoteIsForTheHouseTheRequestStartedFor() = runBlocking {
         val seen = mutableListOf<String>()
         val f = AwayReplyFollower(mutableListOf(), { true }, {}, {}, noteAnswered = { seen += it })
-        f.resume(7, flowOf(SendUpdate.NotRunning), "http://old")
-        f.follow(flowOf(SendUpdate.Delta("hi")), { null }, "http://old")
+        f.resume(7, flowOf(SendUpdate.NotRunning), carried("http://old"))
+        f.follow(flowOf(SendUpdate.Delta("hi")), { null }, carried("http://old"))
         assertEquals(listOf("http://old", "http://old"), seen)
+    }
+
+    @Test fun aRequestThatNeverGotAConnectionNotesNothing() = runBlocking {
+        var n = 0
+        val f = follower { n++ }
+        f.resume(7, flowOf(SendUpdate.NotRunning), carried(null))
+        f.follow(flowOf(SendUpdate.Delta("hi")), { null }, carried(null))
+        assertEquals(0, n)
     }
 }
