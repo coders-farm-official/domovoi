@@ -332,6 +332,54 @@ async def test_an_unreachable_request_goes_again_soon_but_a_broken_off_one_does_
     assert spawned == ["friend-houses-deliver-soon"] and req_id not in fr._QUICK_FAILS
 
 
+def test_the_friends_page_promises_no_time_it_cant_keep() -> None:
+    """Retest 9 measured ~4.5 min before a new friend file is reachable; the
+    page said "usually under a minute". It now says what is true, and the
+    asking house is told its request may take a few minutes."""
+    from pathlib import Path
+
+    jsx = (Path(__file__).resolve().parents[2] / "web/static/friend_houses.jsx").read_text(encoding="utf-8")
+    assert "usually under a minute" not in jsx
+    assert "Setting up this friend file's address… this can take a few minutes." in jsx
+    assert "Your friend’s house may need a few minutes to reach this file after you send it." in jsx
+    assert "Their house may still be getting ready — this can take a few minutes. We’ll keep trying." in jsx
+
+
+def test_the_retry_ladder_tries_often_for_about_ten_minutes() -> None:
+    """Retest 9: a new house's pairing address took ~4.5 min to be reachable,
+    and the request then waited for the 5-minute pass (304 s). The ladder
+    keeps trying at most 2 min apart for about 10 min first."""
+    ladder = fr.RETRY_LADDER_SEC
+    assert ladder[:3] == (30.0, 60.0, 120.0)
+    assert max(ladder) <= 120.0
+    assert 600.0 <= sum(ladder) <= 720.0
+
+
+async def test_a_row_follows_the_ladder_then_leaves_it_to_the_pass(house, monkeypatch) -> None:
+    _a, text_ = _their_file(house.tmp)
+    await fr.send_request(text_, local_name="Smiths")
+    req_id = (await fr.list_requests())[0]["id"]
+    spawned: list[str] = []
+    fake = fr._service()
+
+    def spawn(coro, name):
+        spawned.append(name)
+        coro.close()
+
+    monkeypatch.setattr(fake, "spawn", spawn)
+    monkeypatch.setattr(fr, "QUICK_RETRY_SEC", fr.RETRY_LADDER_SEC)
+
+    async def unreachable(socks, *, onion, timeout=0):
+        raise fc.Unreachable("no route")
+
+    monkeypatch.setattr(fc, "open_stream", unreachable)
+    for _ in range(len(fr.RETRY_LADDER_SEC) + 3):
+        fr._QUICK.clear()                                  # the last try ran
+        await fr.deliver_pending()
+    assert spawned == ["friend-houses-deliver-soon"] * len(fr.RETRY_LADDER_SEC)   # then the 5-minute pass
+    assert fr._QUICK_FAILS[req_id] == len(fr.RETRY_LADDER_SEC) + 3
+
+
 @pytest.mark.parametrize("name", ["", "   ", "‮"])
 async def test_a_friend_needs_a_name(house, name) -> None:
     made = await fr.make_invite()
