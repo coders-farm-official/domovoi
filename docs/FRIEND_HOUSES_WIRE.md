@@ -390,6 +390,11 @@ whose `CAPS` hadn't yet said fast transfer go as soon as that `CAPS` is
 stored, not at the next pass (Testing r25: a share made right after a
 re-friend waited 5-12 minutes).
 
+Accepting a new friend reloads the client Tor (SIGHUP), and Tor drops its
+used circuits when it reloads: messages to existing friends can pause
+once, for up to about 44 s (Testing R3), then go on by themselves.
+Avoiding it would need Tor's control port, which Domovoi doesn't open.
+
 Removing and re-friending the same house many times in a row can delay
 requests and accepts between the two by up to about an hour. Every
 re-friend's connects and accept count against that house's hourly event
