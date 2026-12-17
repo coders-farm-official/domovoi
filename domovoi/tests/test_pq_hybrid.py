@@ -1839,3 +1839,24 @@ async def test_a_not_ready_house_may_call_a_v2_friend_it_has_an_allowance_for(tm
         with pytest.raises(fs.SessionRefused):
             await fc.dial(connect, keys=them.keys, me=them.h1, friend=plan.friend)
     assert calls == [port]
+
+
+
+@pytest.mark.parametrize(("house", "words"), [
+    ({"core": True, "listener": None, "key_problem": None}, "isn't ready for DFH2 yet"),   # listener not heard yet
+    ({"core": True, "listener": False, "key_problem": None}, "can't speak DFH2"),         # its check failed
+    ({"core": False, "listener": True, "key_problem": None}, "can't speak DFH2"),
+    ({"core": True, "listener": True, "key_problem": "missing"}, "can't speak DFH2"),     # no ML-DSA key
+], ids=["not-heard-yet", "listener-failed", "core-failed", "key-missing"])
+async def test_the_refusal_says_whether_this_house_is_not_ready_yet_or_cannot(tmp_path, monkeypatch, seams,
+                                                                               house, words) -> None:
+    """Security's nit on 780fb7163: a house settled as unable to speak DFH2
+    says so, not "isn't ready yet"."""
+    monkeypatch.setattr(hybrid, "_HOUSE", dict(house))
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    plan = hybrid.plan_for(_friend_pq_of(us, pinned=True), ready=False)
+    _plan(monkeypatch, plan, None)
+    connect, calls = _connector(1)
+    with pytest.raises(fs.SessionRefused, match=words):
+        await fc.dial(connect, keys=them.keys, me=them.h1, friend=plan.friend)
+    assert calls == []

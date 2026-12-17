@@ -283,15 +283,18 @@ async def open_session(
     from domovoi.friend_houses import back_lookup
 
     began = time.monotonic()
-    # Any dial to a house onion, whatever it ends in, may fetch its
-    # descriptor: a record for a re-add (READD-RESTART.md). Starts nothing.
-    back_lookup.note_dial(friend.house_key, began)
     # After a friend's "I'm back", a SOCKS request Tor leaves unanswered for
     # 45 s is reported early (back_lookup.DialWatch); Tor's own answer ends
     # the watch, whichever it is.
     watch = back_lookup.DialWatch(friend.house_key, began)
 
     async def _connect() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        # Any connect to a house onion, whatever it ends in, may fetch its
+        # descriptor: a record for a re-add (READD-RESTART.md). Taken here,
+        # not when the dial begins, so a dial refused before connecting (a
+        # v2-only friend while this house can't speak DFH2) leaves none.
+        # Starts nothing.
+        back_lookup.note_dial(friend.house_key, time.monotonic())
         try:
             reader, writer = await asyncio.open_unix_connection(str(socks_path))
         except OSError as exc:
@@ -333,6 +336,16 @@ async def open_session(
         raise
     finally:
         watch.close()   # a dial that ended before Tor answered leaves no timer behind
+
+
+def _why_not_dfh1() -> str:
+    """The refusal of a DFH1 call to a v2-only friend, saying which case this
+    is: a house settled as unable to speak DFH2, or one not ready yet."""
+    from domovoi.friend_houses import hybrid
+
+    if hybrid.house_unable():
+        return "this house can't speak DFH2 (its check failed or its key is missing); not calling a friend on DFH1 that would be refused"
+    return "this house isn't ready for DFH2 yet; not calling a friend on DFH1 that would be refused"
 
 
 def _v2_only(friend: fs.Friend) -> bool:
@@ -396,8 +409,7 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
         # reports its check, and the plan is a classical one. A failed call
         # now, with no connect; the deliveries go again as soon as this house
         # speaks DFH2 (service._pq_changed).
-        raise fs.SessionRefused("this house isn't ready for DFH2 yet; not calling a friend on DFH1 "
-                                "that would be refused")
+        raise fs.SessionRefused(_why_not_dfh1())
     reader, writer = await connect()
     try:
         sess = await fs.initiate(reader, writer, keys=keys, me=me, friend=friend)
