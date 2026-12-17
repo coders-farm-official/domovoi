@@ -435,8 +435,25 @@ async def test_a_friend_file_reserves_its_shard_and_the_friend_lands_on_it(dbhou
         assert (await store.invite(s, fifth["id"]))["shard"] == 2  # the expired file's place is free again
 
 
+def _asker_onion(asker: fid.HouseKeys) -> bytes:
+    import hashlib
+
+    return hashlib.sha256(b"test asker onion" + asker.house_key).digest()
+
+
+def test_asker_onions_never_clash_with_each_other_or_this_house() -> None:
+    """The helper's onions: distinct per house, never one of this house's."""
+    keys = [fid.HouseKeys(bytes([i]) * 32, bytes([i + 1]) * 32, None, None) for i in range(1, 200)]
+    onions = {_asker_onion(k) for k in keys}
+    assert len(onions) == len(keys) and not onions & ({PAIRING} | set(ONIONS.values()))
+
+
 def _request_event(invite_id: str, asker: fid.HouseKeys, code: str = "123456") -> dict:
-    onion = bytes([5 + asker.house_key[0] % 100]) * 32   # each asking house has an onion of its own
+    # Each asking house has an onion of its own, from its whole house key (CI
+    # on 874178eda: bytes([5 + key[0] % 100]) * 32 gave two random askers the
+    # same onion, or this house's own pairing onion, about once in 50 runs,
+    # and the accept was refused as an address clash).
+    onion = _asker_onion(asker)
     return {"event": "request", "invite": invite_id,
             "statement": asker.address_statement(onion, int(time.time())).to_bytes().hex(),
             "reach_private": (b"\x09" * 32).hex(), "name": "The Patels", "code": code}
