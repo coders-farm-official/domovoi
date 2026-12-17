@@ -302,7 +302,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     // move what is parked into the other house's chat.
     val house = remember { session.activeHouse() }
     // Messages left unsent when this chat was closed before come back as "Not sent".
-    val entries = remember { mutableStateListOf<AwayEntry>().also { it.addAll(awayUnsentShelf.take(house, thread?.id)) } }
+    val entries = remember { mutableStateListOf<AwayEntry>().also { awayRestore(awayUnsentShelf, house, thread?.id, it) } }
     var more by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var picture by remember { mutableStateOf<ByteArray?>(null) }
