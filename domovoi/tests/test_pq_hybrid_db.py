@@ -327,3 +327,13 @@ async def test_nothing_is_removed_when_the_old_key_cant_be_set_aside(house, monk
     with pytest.raises(OSError):
         await hybrid.make_new_key()
     assert fid.load().mldsa_seed == keys.mldsa_seed                # still in the key file
+
+
+
+@pytest.mark.parametrize("problem", ["unknown", None])
+async def test_make_new_key_refuses_unless_the_key_is_known_missing(house, problem) -> None:
+    """Its own precondition, whoever calls it (Security on 6710bb2b2)."""
+    keys = await hybrid.ensure_own_key(fid.load())
+    hybrid._HOUSE["key_problem"] = problem
+    assert await hybrid.make_new_key() is False
+    assert fid.load().mldsa_seed == keys.mldsa_seed and not (house.tmp / "us" / hybrid.OLD_KEYS_DIR).exists()
