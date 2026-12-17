@@ -140,11 +140,8 @@ private val awayKeysChecked: MutableSet<String> = java.util.Collections.synchron
 
 /** A status read's state, kept for Chat away too, and its countdown
  *  (`seconds_left`, core-0107; none clears it). No answer changes nothing. */
-private fun noteStatus(app: AppContainer, server: String, st: AwayHouseStatus?) {
-    st ?: return
-    if (st.enrolled && st.state != null) app.prefs.setAwayState(server, st.state)
-    app.away.noteSecondsLeft(st.secondsLeft.takeIf { st.enrolled && AwayText.starting(st.state) })
-}
+private fun noteStatus(app: AppContainer, server: String, st: AwayHouseStatus?) =
+    AwayEnroll.noteHomeStatus(app.prefs, app.away, server, st)
 
 /** Set away chat up for the active server, now, on the home network. */
 internal suspend fun enrollAway(app: AppContainer): EnrollResult {
@@ -152,7 +149,10 @@ internal suspend fun enrollAway(app: AppContainer): EnrollResult {
     val r = AwayEnroll.enroll(app.awayHttp(), app.prefs, server, app.awayTrust(server))
     // A house still starting set nothing up: the offer stays open for later.
     if (!(r is EnrollResult.Refused && r.houseStarting)) app.prefs.setAwayOffered(server, true)
-    if (r is EnrollResult.Ok) app.away.noteSecondsLeft(r.secondsLeft.takeIf { AwayText.starting(r.enrolment.state) })
+    if (r is EnrollResult.Ok) {
+        app.away.noteSecondsLeft(r.secondsLeft.takeIf { AwayText.starting(r.enrolment.state) })
+        app.away.noteHouseState(r.enrolment.state)
+    }
     return r
 }
 

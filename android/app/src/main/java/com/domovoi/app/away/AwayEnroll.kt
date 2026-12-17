@@ -167,6 +167,13 @@ interface AwayRecheckBook {
     fun forgetAway(url: String)
 }
 
+/** What a status read at home may change about the enrolment's state and note. */
+interface AwayStateBook {
+    fun setAwayState(server: String, state: String?)
+    fun setAwayNote(server: String, line: String?)
+    fun awayNoteFor(server: String): String?
+}
+
 /** How setting away chat up went. */
 sealed interface EnrollResult {
     /** [secondsLeft]: the answer's `seconds_left` (core-0107), or null. */
@@ -397,6 +404,29 @@ object AwayEnroll {
     fun applyRecheck(book: AwayRecheckBook, server: String, st: AwayHouseStatus, holdsKeys: Boolean) {
         book.setAwayRecheck(server, false)
         book.setAwayNote(server, if (!st.enrolled && st.house == "on" && holdsKeys) AwayText.MAY_NOT_BE_SET_UP else st.line)
+    }
+
+    /**
+     * What a status read at home teaches the phone ([st] null: no answer,
+     * nothing changes). A house that says `away_off` is off: the note says so
+     * and the enrolment no longer says "still coming up", so neither
+     * "getting ready" nor "isn't answering" is left standing. Otherwise the
+     * state and countdown are kept, and a house still coming up (re)starts
+     * the "getting ready" window ([AwaySession.noteHouseState]).
+     */
+    fun noteHomeStatus(book: AwayStateBook, session: AwaySession, server: String, st: AwayHouseStatus?) {
+        st ?: return
+        if (st.house == "away_off") {
+            book.setAwayNote(server, AwayText.AWAY_OFF)
+            if (st.enrolled) book.setAwayState(server, null)
+            session.noteSecondsLeft(null)
+            session.noteHouseState(null)
+            return
+        }
+        if (book.awayNoteFor(server) == AwayText.AWAY_OFF) book.setAwayNote(server, null)
+        if (st.enrolled && st.state != null) book.setAwayState(server, st.state)
+        session.noteSecondsLeft(st.secondsLeft.takeIf { st.enrolled && AwayText.starting(st.state) })
+        if (st.enrolled) session.noteHouseState(st.state)
     }
 
     /** `GET /api/away/status?challenge=…` (a fresh challenge every time). */
