@@ -2469,17 +2469,34 @@ def _stop_away_relays() -> None:
     bridge.stop_all()
 
 
+#: How long a listener gets to stop after its pipe closes, before SIGTERM.
+LISTENER_PIPE_STOP_SEC = 3.0
+
+
 async def _stop_listener() -> None:
     _LISTENER["stopping"] = True
     _stop_away_relays()
     proc = _LISTENER["proc"]
     if proc is not None and proc.returncode is None:
-        proc.terminate()  # the docker CLI passes it on to the container
+        # The listener stops when its pipe from core closes (it says its
+        # BYEs and exits): that first. A SIGTERM alone waited out Docker's
+        # 10 s every time, since the listener is PID 1 in its container and
+        # PID 1 ignores SIGTERM without a handler, and Tor stayed up
+        # meanwhile, "never" included (Security, retest 8 and 9).
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except Exception:  # noqa: BLE001 - the signals below still stop it
+                pass
         try:
-            await asyncio.wait_for(proc.wait(), 10)
+            await asyncio.wait_for(proc.wait(), LISTENER_PIPE_STOP_SEC)
         except asyncio.TimeoutError:
-            proc.kill()
-            await _remove_listener_container()
+            proc.terminate()  # the docker CLI passes it on to the container
+            try:
+                await asyncio.wait_for(proc.wait(), 10)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await _remove_listener_container()
     task = _LISTENER["task"]
     if task is not None:
         try:
