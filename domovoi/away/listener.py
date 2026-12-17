@@ -386,6 +386,9 @@ class AwayState:
     def bye(self, conn: Conn, code: str) -> None:
         if code in BYE_CODES and not conn.closed:
             conn.push(wire.encode_message(wire.HOUSE_BYE, 0, wire.dump({"code": code})))
+            # The code only, never which phone (retest 8, S4: the BYE itself
+            # couldn't be seen from either end).
+            log.info("away: closing a phone's connection: BYE %s", code)
         conn.close()
 
     @staticmethod
