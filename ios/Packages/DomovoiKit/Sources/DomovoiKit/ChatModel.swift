@@ -1535,7 +1535,12 @@ extension ChatModel {
 
     /// The message waiting at the head, when it is still inside its window.
     private func carriableHead() -> (head: (ordinal: Int, draft: AwayUnsent), started: Int64)? {
-        guard let head = awayHead, let started = awayStartedMs[head.draft.clientID],
+        // The house the message was written for must be the house this new
+        // link is for: the link doesn't carry its address, so it is the saved
+        // server, read in the same main-actor step as the swap. Another
+        // house's session never sends it.
+        guard let head = awayHead, awayOutboxServer == server,
+              let started = awayStartedMs[head.draft.clientID],
               Double(nowMs() - started) < AwayRetry.window * 1000 else { return nil }
         return (head, started)
     }
@@ -1556,7 +1561,7 @@ extension ChatModel {
     /// for reply`.
     public func awayTrigger(_ trigger: AwayRecheck.Trigger, headerFailed: Bool) {
         guard awayBox.link != nil else { return }
-        let waking = awayHead != nil && (awayWake.map { !$0.isCancelled } ?? false)
+        let waking = awayHead != nil && awayOutboxServer == server && (awayWake.map { !$0.isCancelled } ?? false)
         let need = AwayRecheck.Need(
             pendingSend: waking,
             replyDropped: awayReplyDropped && !sending && openThread != nil,
