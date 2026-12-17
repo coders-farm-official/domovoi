@@ -755,6 +755,7 @@ class AppContainer(context: Context) {
                 }
             },
             onReady = { server -> prefs.setAwayState(server, "ready") },
+            onAnswered = { server -> com.domovoi.app.away.AwayEnroll.noteHouseAnswered(prefs, null, server) },
             pinned = { server -> prefs.awayPinFor(server) != null },
             // A DAC2 handshake completed with a house not pinned yet: pinned now,
             // and on disk before the connection is handed out (a kill right

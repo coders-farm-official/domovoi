@@ -370,7 +370,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         false
     }
 
-    val replies = AwayReplyFollower(entries, { loadHistory(it) }, session::noteAiOff, { line = it })
+    val replies = AwayReplyFollower(entries, { loadHistory(it) }, session::noteAiOff, { line = it }, noteAnswered = { session.noteHouseAnswered() })
 
     suspend fun follow(updates: kotlinx.coroutines.flow.Flow<SendUpdate>, reply: () -> LiveMessage?, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? =
         replies.follow(updates, reply, onStored)
@@ -383,7 +383,45 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         val id = thread?.id ?: return@LaunchedEffect
         if (loadHistory(id)) resume(id)
     }
-    LaunchedEffect(entries.size) { if (entries.isNotEmpty()) listState.animateScrollToItem(awayLastItemIndex(entries.size, more)) }
+    // The newest item stays where the person looks: on open and on return
+    // (the list may still be at an old position), when entries are added, and
+    // when the keyboard shrinks the list.
+    var loadingEarlier by remember { mutableStateOf(false) }
+    var shownCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(entries.size, more) {
+        val plan = awayScrollPlan(shownCount, entries.size, more, keepPlace = loadingEarlier)
+        loadingEarlier = false
+        shownCount = entries.size
+        when (plan) {
+            is AwayScroll.Jump -> listState.scrollToItem(plan.index)
+            is AwayScroll.Animate -> listState.animateScrollToItem(plan.index)
+            null -> Unit
+        }
+    }
+    val screenLifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(screenLifecycle) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME && entries.isNotEmpty()) {
+                scope.launch { listState.scrollToItem(awayLastItemIndex(entries.size, more)) }
+            }
+        }
+        screenLifecycle.addObserver(obs)
+        onDispose { screenLifecycle.removeObserver(obs) }
+    }
+    LaunchedEffect(listState) {
+        var before = 0 to false
+        androidx.compose.runtime.snapshotFlow {
+            val info = listState.layoutInfo
+            val height = info.viewportEndOffset - info.viewportStartOffset
+            val shown = info.visibleItemsInfo.lastOrNull()?.index == info.totalItemsCount - 1
+            height to shown
+        }.collect { now ->
+            if (awayKeepNewestInView(before.first, now.first, before.second) && entries.isNotEmpty()) {
+                listState.scrollToItem(awayLastItemIndex(entries.size, more))
+            }
+            before = now.first to (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index == listState.layoutInfo.totalItemsCount - 1)
+        }
+    }
 
     // The house's retry_after hold (read by the outbox before each try).
     val holdUntil = remember { java.util.concurrent.atomic.AtomicLong(0L) }
@@ -669,7 +707,14 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                     TextButton(onClick = {
                         val id = chatId ?: return@TextButton
                         val first = entries.firstOrNull()?.m?.id ?: return@TextButton
-                        scope.launch { loadHistory(id, first) }
+                        scope.launch {
+                            // Earlier messages go in above: the place stays (the
+                            // scroll effect clears this when the entries change).
+                            val had = entries.size
+                            loadingEarlier = true
+                            loadHistory(id, first)
+                            if (entries.size == had) loadingEarlier = false
+                        }
                     }) { Text("earlier messages") }
                 }
                 itemsIndexed(entries) { i, e ->
