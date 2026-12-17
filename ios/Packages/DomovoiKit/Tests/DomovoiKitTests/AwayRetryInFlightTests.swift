@@ -172,4 +172,34 @@ final class AwayRetryInFlightTests: XCTestCase {
         XCTAssertEqual(msg?.notSent, "")
         XCTAssertEqual(msg?.mayHaveBeenSent, true)
     }
+
+    /// A refusal speaks for the try it answers, not for an earlier one that
+    /// may have written the message (the house sends some refusals before it
+    /// looks up the client_id).
+    func testARefusalDoesNotClearTheMarkOfAnEarlierTry() async {
+        let link = AwayRetryTests.HouseLink()
+        let waits = AwayRetryTests.ManualWaits()
+        let m = model(link, waits)
+        guard let kept = await markedAndRetried(m, link, waits) else { return XCTFail("not marked") }
+        // A retry the house answers "unavailable" (before it looks at the id).
+        link.refusal = AwayErr(code: "unavailable")
+        XCTAssertTrue(m.retryUnsent(kept))
+        let refused = await awayEventually { !m.sending && m.transcript.messages.first { $0.content == "lights" }?.notSent != nil }
+        XCTAssertTrue(refused)
+        link.refusal = nil
+        guard let after = m.transcript.messages.first(where: { $0.content == "lights" }) else { return XCTFail("gone") }
+        XCTAssertEqual(after.mayHaveBeenSent, true, "an earlier try may have written it: still marked")
+        XCTAssertEqual(after.notSent, AwayStrings.unavailable, "and the house's reason is shown with it")
+        // Another retry, the house down: it waits.
+        XCTAssertTrue(m.retryUnsent(after))
+        let waiting = await awayEventually { waits.pending == 1 && m.transcript.messages.contains { $0.waiting } }
+        XCTAssertTrue(waiting)
+        guard let again = m.transcript.messages.first(where: { $0.content == "lights" }) else { return XCTFail("gone") }
+        _ = m.deleteWaiting(again)
+        let still = m.transcript.messages.first { $0.content == "lights" }
+        XCTAssertNotNil(still, "the house may have it: Don't send never makes it disappear")
+        XCTAssertEqual(still?.mayHaveBeenSent, true)
+        XCTAssertEqual(still?.notSentRetryable, true)
+        XCTAssertEqual(Set(link.attempts.map(\.id)).count, 1)
+    }
 }
