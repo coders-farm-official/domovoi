@@ -335,6 +335,13 @@ async def open_session(
         watch.close()   # a dial that ended before Tor answered leaves no timer behind
 
 
+def _v2_only(friend: fs.Friend) -> bool:
+    """A friend this house takes only on a v2 statement (it showed one, and
+    no admin allowance lets DFH1 through): a DFH1 call to it is answered with
+    a v1 statement, which session._check_peer refuses, so it is never made."""
+    return bool(friend.v2_seen) and not friend.classical_ok
+
+
 async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend, plan: Any = None) -> fs.Session:
     """The calling rules of PQ-HYBRID 5.2 over ``connect()`` (a fresh
     stream each time it is called):
@@ -360,7 +367,7 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
             sess = await fs.initiate(reader, writer, keys=keys, me=me_v2, friend=friend, hybrid=True)
         except fs.ClosedBeforeAnswer:
             writer.close()
-            if not plan.fallback:
+            if not plan.fallback or _v2_only(friend):
                 raise
             # Remembered only once the friend has shown it is older (below):
             # a close can be the network's, or an upgraded friend's busy
@@ -378,6 +385,16 @@ async def dial(connect, *, keys: fid.HouseKeys, me: fs.Hello, friend: fs.Friend,
         # restart). A pinned friend is never called classically and ungated:
         # this is a failed call, tried again later.
         raise fs.SessionRefused("this house isn't ready for DFH2 yet; not calling a pinned friend classically")
+    if plan is not None and plan.hybrid_first and me_v2 is None and _v2_only(friend):
+        # Retest 12: just after this house's listener (re)started (a first
+        # friend adds this house's own address), its DFH2 hello isn't written
+        # until the new listener has reported its check. A DFH1 call to a
+        # friend that showed a v2 statement can only end in this house's own
+        # "an older statement from a friend that showed a newer one" after a
+        # whole connect: a failed call now instead, and the deliveries go
+        # again as soon as the hello is written (service._pq_changed).
+        raise fs.SessionRefused("this house isn't ready for DFH2 yet; not calling a friend on DFH1 "
+                                "that would be refused")
     reader, writer = await connect()
     try:
         sess = await fs.initiate(reader, writer, keys=keys, me=me, friend=friend)
