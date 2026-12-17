@@ -44,7 +44,8 @@ public final class AwayChatController {
     /// getting ready.
     public static let readyRetrySec: Double = 15
     /// How long a connect that can't find the onion is still called "getting
-    /// ready", counted from the first failure of the session: the time a
+    /// ready", counted from when the house last said it wasn't ready (stored
+    /// with the flag, wall clock, so it outlives the session): the time a
     /// house that has just started or restarted needs to publish it (the
     /// house's own countdown is a minute or two), with room to spare. After
     /// it the chat says ``AwayStrings/houseNotAnswering``.
@@ -87,9 +88,6 @@ public final class AwayChatController {
     private var session: AwaySession?
     private var client: AwayChatClient?
     private var sessionToken = 0
-    /// When this session's connect first failed to find the onion, on
-    /// ``clock``: the window of "getting ready" runs from it.
-    private var firstMissAt: Double?
     private var stopping: Task<Void, Never>?
     /// The last session's stop, still running or done (B3): the next session
     /// opens nothing until it has finished.
@@ -297,14 +295,13 @@ public final class AwayChatController {
     /// long as this session is the one that is wanted.
     private func connect(_ session: AwaySession, token: Int, server: String) {
         let keys = keys
-        phase = keys.gettingReady(server) ? .gettingReady : .connecting
+        phase = keys.gettingReady(server) && inReadyWindow(server) ? .gettingReady : .connecting
         Task { @MainActor [weak self] in
             do {
                 _ = try await session.connection()
                 guard let self, self.sessionToken == token else { return }
                 keys.connected(server)
                 self.readyBy = nil
-                self.firstMissAt = nil
                 self.phase = .ready
             } catch {
                 guard let self, self.sessionToken == token else { return }
@@ -318,10 +315,7 @@ public final class AwayChatController {
                     // restarted may still be publishing; after the window the
                     // onion missing means the house isn't answering.
                     let clock = self.clock
-                    let first = self.firstMissAt ?? clock.now()
-                    self.firstMissAt = first
-                    self.phase = clock.now() - first > self.readyWindow
-                        ? .failed(AwayStrings.houseNotAnswering) : .gettingReady
+                    self.phase = self.inReadyWindow(server) ? .gettingReady : .failed(AwayStrings.houseNotAnswering)
                     let wait = self.readyRetry
                     try? await clock.sleep(wait)
                     guard self.sessionToken == token, self.wanted, self.session === session else { return }
@@ -332,6 +326,15 @@ public final class AwayChatController {
                 self.phase = .failed(awayFailureLine(error))
             }
         }
+    }
+
+    /// The house said "not ready" within ``readyWindow`` seconds of now
+    /// (stored with the flag, so reopening the chat doesn't restart it), or
+    /// its countdown says it is still on its way. No stored time: expired.
+    private func inReadyWindow(_ server: String) -> Bool {
+        guard let since = keys.gettingReadySince(server) else { return false }
+        let now = keys.wallClock()
+        return now < since + readyWindow || (secondsLeft ?? 0) > 0
     }
 
     /// A connect that may work once the house's onion is published: not
@@ -406,7 +409,6 @@ public final class AwayChatController {
         if session != nil, transport.available {
             keys.connected(server())
             readyBy = nil
-            firstMissAt = nil
             phase = .ready
         }
     }
@@ -415,7 +417,6 @@ public final class AwayChatController {
         stopping?.cancel()
         stopping = nil
         sessionToken += 1
-        firstMissAt = nil
         let s = session
         session = nil
         client = nil

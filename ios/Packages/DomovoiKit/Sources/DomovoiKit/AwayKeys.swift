@@ -172,6 +172,11 @@ public final class AwayKeyStore: @unchecked Sendable {
     private var wipes = 0
     private var lastActive: String?
 
+    /// Wall-clock seconds since 1970, for when the house last said it was
+    /// getting ready: that has to outlive the app, so the monotonic
+    /// ``AwayClock`` can't carry it. Tests set it.
+    public var wallClock: @Sendable () -> Double = { Date().timeIntervalSince1970 }
+
     /// Told after the enrolment comes or goes.
     public var changed: (@Sendable () -> Void)?
 
@@ -581,6 +586,9 @@ public final class AwayKeyStore: @unchecked Sendable {
         /// The house's last word on its onion for this phone wasn't `ready`
         /// (B1): the chat says it is getting ready and keeps connecting.
         var gettingReady: String?
+        /// When the house said so (wall clock). Nil on a flag kept by an
+        /// older build: that counts as expired.
+        var gettingReadyAt: Double?
         /// An unsigned status said `enrolled: false` while this phone holds
         /// keys there (R7F-IOS-ID-1): the keys are KEPT (an unsigned answer
         /// never destroys them) and Settings says it may not be set up any
@@ -592,7 +600,7 @@ public final class AwayKeyStore: @unchecked Sendable {
         flags.read().flatMap { try? JSONDecoder().decode(Flags.self, from: $0) } ?? Flags()
     }
 
-    private func setFlags(_ f: Flags) {
+    func setFlags(_ f: Flags) {
         if let data = try? JSONEncoder().encode(f) { flags.write(data) }
     }
 
@@ -647,9 +655,29 @@ public final class AwayKeyStore: @unchecked Sendable {
         guard let state else { return }
         var f = readFlags()
         let want = AwayStatus.gettingReady(state) ? ServerCredentials.normalize(server) : nil
-        guard f.gettingReady != want else { return }
+        // Every "not ready" word from the house is fresh: the window runs
+        // from it. A flag that is already right changes only for that.
+        let at: Double? = want == nil ? nil : wallClock()
+        guard f.gettingReady != want || want != nil else { return }
         f.gettingReady = want
+        f.gettingReadyAt = at
         setFlags(f)
+    }
+
+    /// When the house last said it was getting ready, never later than now (a
+    /// time in the future, or a clock that jumped back, is stored as now); nil
+    /// for no flag, or a flag with no time (kept by an older build).
+    func gettingReadySince(_ server: String) -> Double? {
+        let f = readFlags()
+        guard f.gettingReady == ServerCredentials.normalize(server), let at = f.gettingReadyAt, at.isFinite else { return nil }
+        let now = wallClock()
+        guard at > now else { return at }
+        // Future-dated: kept as now, so the window runs from here and ends
+        // (rather than sliding on with the clock).
+        var fixed = f
+        fixed.gettingReadyAt = now
+        setFlags(fixed)
+        return now
     }
 
     /// The house said away chat is off (or the internet is): it isn't
@@ -658,6 +686,7 @@ public final class AwayKeyStore: @unchecked Sendable {
         var f = readFlags()
         guard f.gettingReady != nil else { return }
         f.gettingReady = nil
+        f.gettingReadyAt = nil
         setFlags(f)
     }
 
