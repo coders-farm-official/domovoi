@@ -155,6 +155,21 @@ async def test_the_early_report_is_not_a_stuck_tor_count(house, monkeypatch):  #
     assert fc._TOR == {"since": None, "failures": 0}
 
 
+async def test_a_house_removed_and_re_added_again_and_again_takes_only_its_share(house, monkeypatch):  # noqa: F811
+    """Security on #515: arming on "friend added" must not let one house,
+    removed and re-added over and over, take more than its per-friend cap
+    (the count is by house key, and a removal keeps it)."""
+    _warm(monkeypatch)
+    for _ in range(bl.FRIEND_DAILY_MAX + 3):
+        bl.note_friend_added(KEY)                  # re-added
+        bl.dial_failed(KEY, time.monotonic(), "timed out")
+        await _settle()
+        bl.forget(KEY)                             # removed again
+        svc._TOR_RESTARTED["at"] = -1e9
+        _warm(monkeypatch)
+    assert len(house.calls) == bl.FRIEND_DAILY_MAX
+
+
 async def test_the_clock_starts_at_the_socks_request_not_the_dial(reports, monkeypatch):
     """Security's read of 87aafd5a8: dial() reads the database before any
     SOCKS request. A slow read is not Tor failing to answer; only time

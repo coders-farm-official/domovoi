@@ -647,6 +647,9 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
         await store.update_request(s, request_id, state="accepted", local_name=name,
                                    reach_public=gift.public, reach_gift=gift.private)
     await _new_friend(name)
+    from domovoi.friend_houses import back_lookup
+
+    back_lookup.note_friend_added(statement.house_key)   # our accept may meet a locked-out onion
     await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
     return {"friend_id": friend_id, "name": name}
@@ -802,6 +805,9 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
     if settled is not None:
         await settled()
     await _new_friend(name)
+    from domovoi.friend_houses import back_lookup
+
+    back_lookup.note_friend_added(statement.house_key)
     await _service().reconcile()
     _caps_soon(new_id)
     return True
