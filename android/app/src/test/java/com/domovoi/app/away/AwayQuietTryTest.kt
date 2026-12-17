@@ -131,4 +131,51 @@ class AwayQuietTryTest {
             assertEquals(AwayLink.Failed(AwayText.STARTING), s.link.value)
         }
     }
+
+    // The line the saved note shows when the session has been reset (the chat
+    // closed for over 20 s): the list shows the note while the link is idle.
+    private fun shown(link: AwayLink, note: String?) = com.domovoi.app.ui.screens.chat.awayListLine(link, note)
+
+    @Test(timeout = 30_000) fun aTurnedOffNoteIsTheLineShownThroughAFailedAutomaticCheck() = runBlocking {
+        FakeHouse { }.use { house ->
+            val note = AwayText.AWAY_OFF
+            val s = AwaySession(Flaky(house), { enrolment(house) }, "1.5.0", scope, savedLine = { note })
+            s.acquire()
+            assertEquals("reset session: nothing held, the note shows", note, shown(s.link.value, note))
+            val seen = record(s)
+            assertFalse(s.lightCheck())
+            fails(s)
+            val texts = seen.map { shown(it, note) }.toSet()
+            assertEquals("turned off the whole time: $seen", setOf(note), texts)
+            assertEquals(note, shown(s.link.value, note))
+        }
+    }
+
+    @Test(timeout = 30_000) fun anAnsweringHouseClearsTheLinkAndTheNoteThroughNoteHouseAnswered() = runBlocking {
+        FakeHouse { c ->
+            while (true) {
+                val m = c.next(3_000) ?: break
+                c.send(AwayWire.RESP, m.req, """{"threads":[],"next":null}""")
+            }
+        }.use { house ->
+            var note: String? = AwayText.AWAY_OFF
+            val book = object : AwayStateBook {
+                override fun setAwayState(server: String, state: String?, at: Long?) {}
+                override fun setAwayNote(server: String, line: String?) { note = line }
+                override fun awayNoteFor(server: String): String? = note
+            }
+            val t = Flaky(house).also { it.down = false }
+            val s = AwaySession(
+                t, { enrolment(house) }, "1.5.0", scope, savedLine = { note },
+                onAnswered = { AwayEnroll.noteHouseAnswered(book, null, it) },
+            )
+            s.acquire()
+            val seen = record(s)
+            assertTrue(s.lightCheck())
+            assertTrue("never Connecting: $seen", seen.none { it is AwayLink.Connecting })
+            assertEquals(AwayLink.Connected, s.link.value)
+            assertEquals(null, note)
+            assertEquals(null, shown(s.link.value, note))
+        }
+    }
 }

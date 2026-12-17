@@ -112,7 +112,7 @@ class AwayNetworkEdge {
  *  answering, which outranks plain "can't reach". */
 internal fun awayLineRank(line: String): Int = when (line) {
     AwayText.AWAY_OFF, AwayText.NOT_SET_UP, AwayText.INTERNET_OFF -> 2
-    AwayText.NOT_ANSWERING -> 1
+    AwayText.NOT_ANSWERING, AwayText.MAY_NOT_BE_SET_UP -> 1
     else -> 0
 }
 

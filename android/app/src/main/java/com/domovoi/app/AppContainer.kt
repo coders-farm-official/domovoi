@@ -745,11 +745,13 @@ class AppContainer(context: Context) {
             // with another house active by then.
             enrolment = { server -> prefs.awayEnrolmentFor(server) },
             currentServer = { prefs.serverUrl.value },
+            savedLine = { server -> prefs.awayNoteFor(server) },
             version = BuildConfig.VERSION_NAME,
             scope = scope,
             onSilence = { server, code ->
                 prefs.setAwayRecheck(server, true)
-                if (code == "revoked" || code == "away_off") com.domovoi.app.away.AwayLinks.houseGone(server)
+                // Only a revoked phone drops its parked messages; a house that turned chat off may come back.
+                if (code == "revoked") com.domovoi.app.away.AwayLinks.houseGone(server)
                 when (code) {
                     "revoked" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.NOT_SET_UP)
                     "away_off" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.AWAY_OFF)
