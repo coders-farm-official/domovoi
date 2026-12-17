@@ -1702,3 +1702,80 @@ async def test_a_house_with_no_friends_answers_v3_friend_requests(tmp_path, monk
                          name="A", version=ff.VERSION_PQ).to_text())
     service._write_invites({invite_id.hex(): _time.time() + 86400}, {invite_id.hex(): ff.VERSION_PQ})
     assert isinstance(await _ask_listener(tmp_path, state_off, f, _house(tmp_path, "x")), fp.PairingRefused)
+
+
+# ─── Retest 12: no DFH1 call to a friend that showed a v2 statement ──────
+
+
+async def test_dial_never_calls_a_v2_friend_on_dfh1_while_our_hello2_is_missing(tmp_path, monkeypatch, seams) -> None:
+    """Retest 12: a first accept right after this house's listener restarted
+    (its DFH2 hello not yet written) called the new friend on DFH1, got the
+    v1 statement every DFH1 answer carries, and refused it itself ("an
+    older statement from a friend that showed a newer one"). Now a failed
+    call with no connect at all."""
+    import dataclasses
+
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    seen = dataclasses.replace(us.friend, v2_seen=True)            # not pinned: its statement had no DFH2 flag
+    _plan(monkeypatch, hybrid.DialPlan(True, True, True, seen), None)
+    connect, calls = _connector(1)
+    with pytest.raises(fs.SessionRefused, match="isn't ready for DFH2 yet"):
+        await fc.dial(connect, keys=them.keys, me=them.h1, friend=seen)
+    assert calls == []
+
+
+async def test_dial_never_falls_back_to_dfh1_for_a_v2_friend(tmp_path, monkeypatch, seams) -> None:
+    import dataclasses
+
+    us, them = _house(tmp_path, "us"), _house(tmp_path, "them")
+    seen = dataclasses.replace(us.friend, v2_seen=True)
+    cutter = await _cutter()
+    _plan(monkeypatch, hybrid.DialPlan(True, True, True, seen), them.h2)
+    port = _port(cutter)
+    connect, calls = _connector(port)
+    async with cutter:
+        with pytest.raises(fs.ClosedBeforeAnswer):
+            await fc.dial(connect, keys=them.keys, me=them.h1, friend=seen)
+    assert calls == [port] and ("fell_back",) not in seams          # one call, no DFH1 after it
+
+
+async def test_a_v2_friend_with_an_allowance_may_still_be_called_on_dfh1(tmp_path, monkeypatch, seams) -> None:
+    """The admin's allowance is what lets DFH1 through (_check_peer): the
+    rule above leaves it alone."""
+    import dataclasses
+
+    us = _house(tmp_path, "us")
+    allowed = dataclasses.replace(us.friend, v2_seen=True, classical_ok=True)
+    assert not fc._v2_only(allowed) and fc._v2_only(dataclasses.replace(allowed, classical_ok=False))
+    assert not fc._v2_only(us.friend)                               # a friend that never showed v2: as before
+
+
+def test_pq_ready_again_sends_pending_deliveries_after_the_hellos(monkeypatch) -> None:
+    """Retest 12: the 30 s retry waited for the DFH2 hello; now the pending
+    requests and accepts go once it is written."""
+    import asyncio
+
+    from domovoi.friend_houses import service as svc
+
+    order: list[str] = []
+
+    async def write(onion=None):
+        order.append("hellos")
+
+    monkeypatch.setattr(svc, "write_listener_files", write)
+    monkeypatch.setattr(svc, "schedule_deliveries", lambda: order.append("deliver"))
+    monkeypatch.setitem(svc._STATE, "onions", {0: b"\x01" * 32})
+    tasks: list = []
+    monkeypatch.setattr(svc, "spawn", lambda coro, name: tasks.append(asyncio.ensure_future(coro)))
+
+    async def go(ready: bool) -> None:
+        monkeypatch.setattr(svc, "pq_ready", lambda: ready)
+        svc._pq_changed()
+        await asyncio.gather(*tasks)
+        tasks.clear()
+
+    asyncio.run(go(True))
+    assert order == ["hellos", "deliver"]
+    order.clear()
+    asyncio.run(go(False))                                          # readiness went off: no deliveries
+    assert order == ["hellos"]

@@ -326,7 +326,7 @@ def _pq_changed() -> None:
     """Readiness changed: CAPS says 3 or 4 from now on, and the listener's
     files (hello2.bin, the invites' versions) are written again."""
     fs.HOUSE["pq"] = pq_ready()
-    listener_files_soon(onion=True)
+    listener_files_soon(onion=True, then_deliver=pq_ready())
 
 
 def _listener_checked(ok: bool | None) -> None:
@@ -344,17 +344,26 @@ def _listener_checked(ok: bool | None) -> None:
         listener_files_soon()
 
 
-def listener_files_soon(*, onion: bool = False) -> None:
+def listener_files_soon(*, onion: bool = False, then_deliver: bool = False) -> None:
     """Rewrite the listener's files soon (a friend was pinned, an allowance
-    began or ended). With ``onion``, the hellos too."""
+    began or ended). With ``onion``, the hellos too; with ``then_deliver``,
+    pending requests and accepts go again once they are written (this
+    house's DFH2 hello is back: retest 12, a first accept waited out the
+    30 s retry for it)."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return  # no loop (a test or a shutdown): the next reconcile writes them
     if onion and _STATE.get("onions"):
-        spawn(write_listener_files(onion=dict(_STATE["onions"])), "friend-houses-hellos")
+        spawn(_hellos_then(dict(_STATE["onions"]), then_deliver), "friend-houses-hellos")
     else:
         spawn(write_listener_files(), "friend-houses-files")
+
+
+async def _hellos_then(onions: dict[int, bytes], deliver: bool) -> None:
+    await write_listener_files(onion=onions)
+    if deliver:
+        schedule_deliveries()
 
 
 def schedule_reconcile(why: str = "scheduled") -> None:
