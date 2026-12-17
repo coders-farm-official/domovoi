@@ -74,6 +74,15 @@ internal class AwayReplyFollower(
             is SendUpdate.Done -> if (awayDoneNeedsHistory(last, bubble)) reload(id, bubble)
             is SendUpdate.Failed -> if (last.tooLarge || last.detail.isBlank()) reload(id, bubble)
             is SendUpdate.Dropped -> entries.lastOrNull { it.m === bubble }?.note = AwayText.forBye(last.byeCode)
+            // Nothing running any more: the reply finished while the phone was
+            // away, so it is in the house's history.
+            is SendUpdate.NotRunning -> reload(id, bubble)
+            // The house said no to picking it up: what it has stays, and why.
+            is SendUpdate.Refused -> {
+                reload(id, bubble)
+                if (last.code == "ai_off") noteAiOff(true)
+                if (last.code != "not_found") setLine(awaySendRefusalLine(last.code, last.detail))
+            }
             else -> Unit
         }
         bubble?.pending = false
@@ -84,7 +93,7 @@ internal class AwayReplyFollower(
 /** Whether a finished reply must be read from the house's history: its row
  *  was too large, or it came with no row and nothing was streamed. */
 internal fun awayDoneNeedsHistory(done: SendUpdate.Done, bubble: LiveMessage?): Boolean =
-    done.tooLarge
+    done.tooLarge || (done.message == null && (bubble == null || bubble.content.isEmpty()))
 
 /** The LazyColumn item to scroll to for the newest entry. */
-internal fun awayLastItemIndex(entryCount: Int, more: Boolean): Int = entryCount - 1
+internal fun awayLastItemIndex(entryCount: Int, more: Boolean): Int = entryCount - 1 + if (more) 1 else 0
