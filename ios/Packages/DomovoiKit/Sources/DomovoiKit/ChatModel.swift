@@ -1478,7 +1478,24 @@ extension ChatModel {
     private func resumeAway(_ id: Int64, link: any ChatAwayLink, epoch: Int) {
         guard !sending else { return }
         stream = Task { @MainActor [weak self] in
-            guard let events = try? await link.resume(id) else { return }
+            let found: AsyncThrowingStream<ServerEvent, Error>?
+            do { found = try await link.resume(id) } catch {
+                // A refusal (busy, rate) keeps the stored rows and says why;
+                // the reply may have finished meanwhile, so read them again.
+                guard let self, self.stillHome(epoch), self.openThread == id, !Task.isCancelled else { return }
+                if error is AwayErr {
+                    self.toast = awayFailureLine(error)
+                    self.rereadIfReplyMissing(id)
+                }
+                return
+            }
+            guard let events = found else {
+                // "Not running": the reply may have finished between the
+                // history read and this answer, so read the history again.
+                guard let self, self.stillHome(epoch), self.openThread == id, !Task.isCancelled else { return }
+                self.rereadIfReplyMissing(id)
+                return
+            }
             guard let self, self.stillHome(epoch), self.openThread == id, !Task.isCancelled,
                   self.transcript.beginResume() else { return }
             self.sending = true
@@ -1486,6 +1503,35 @@ extension ChatModel {
             guard self.stillHome(epoch) else { return }
             self.endStream()
             if !Task.isCancelled, self.openThread == id { self.loadMessages(id) }
+        }
+    }
+
+    /// The rows end on the person's own turn, so a reply may have been stored
+    /// since they were read: read them again (without resuming).
+    private func rereadIfReplyMissing(_ id: Int64) {
+        guard !sending, !transcript.streaming, transcript.messages.last?.role == "user" else { return }
+        loadMessages(id)
+    }
+
+    /// A send's stream ended without its `done` (the connection dropped once
+    /// the house had stored the message, or the stream closed empty): ask the
+    /// house for the reply again. Returns whether the stored rows should be
+    /// read now: false only when the house could not be reached.
+    private func recoverAway(_ id: Int64, link: any ChatAwayLink, epoch: Int, hadPicture: Bool) async -> Bool {
+        do {
+            if let events = try await link.resume(id) {
+                guard stillHome(epoch), !Task.isCancelled, openThread == id else { return false }
+                transcript.restartLive()
+                return await consumeAway(events, epoch: epoch, hadPicture: hadPicture)
+            }
+            return true
+        } catch {
+            guard stillHome(epoch) else { return false }
+            if error is AwayErr {
+                toast = awayFailureLine(error)
+                return true
+            }
+            return false
         }
     }
 
@@ -1638,8 +1684,17 @@ extension ChatModel {
             } else if self.openThread != chatID {
                 return
             }
-            let ok = await self.consumeAway(start.events, epoch: epoch, hadPicture: picture != nil)
+            var ok = await self.consumeAway(start.events, epoch: epoch, hadPicture: picture != nil)
             guard self.stillHome(epoch) else { return }
+            if let live = self.transcript.live, !Task.isCancelled, self.openThread == start.chatID,
+               !ok || live.error == nil {
+                // No `done` came: the house has the reply (or finished it).
+                ok = await self.recoverAway(start.chatID, link: link, epoch: epoch, hadPicture: picture != nil)
+                guard self.stillHome(epoch) else { return }
+                if let live = self.transcript.live, live.content.isEmpty, live.error == nil {
+                    self.transcript.failLive(AwayStrings.somethingWrong)
+                }
+            }
             self.endStream()
             if ok, !Task.isCancelled, self.openThread == start.chatID { self.loadMessages(start.chatID) }
             if !Task.isCancelled { self.pumpAway(link) }
