@@ -170,14 +170,18 @@ public enum AwayStrings {
     /// Whether sending a refused or dropped message again could work (the
     /// "Tap to retry" marker), as Android's `awayRetryable`: not for a
     /// message too long, a picture refused, a forbidden chat or AI off, and
-    /// not after the house's goodbye with a reason.
+    /// not after the house's goodbye with a reason (except that it is off).
     public static func retryable(_ error: any Error) -> Bool {
         switch error {
         case let err as AwayErr:
             return !["too_long", "too_large", "picture_too_large", "unsupported_picture", "forbidden", "ai_off"]
                 .contains(err.code)
         case let closed as AwayClosed:
-            if case .bye = closed { return false }
+            // The house turned away chat off (or its internet setting
+            // doesn't allow it): it may be turned on again, and the message
+            // stays with its way to send it once it is. Any other goodbye
+            // with a reason (revoked) ends it.
+            if case .bye(let reason) = closed { return ["away_off", "internet_off"].contains(reason) }
             return true
         case is AwayWireError:
             return false
