@@ -193,6 +193,17 @@ def set_aside(path: Any, doc: dict[str, Any]) -> Any:
         os.fsync(fd)
     finally:
         os.close(fd)
+    # The folder's entry for it on disk too, before the seed leaves the key
+    # file (a directory can't be opened this way on Windows: none there).
+    try:
+        dfd = os.open(folder, os.O_RDONLY)
+    except OSError:
+        dfd = None
+    if dfd is not None:
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     return target
 
 
@@ -204,6 +215,10 @@ async def make_new_key() -> bool:
     import json
     import os
 
+    if _HOUSE["key_problem"] != "missing":
+        # Its own precondition, not only the route's (Security): it replaces
+        # the key friends saw, so only a key known to be missing.
+        return False
     keys = fid.load()
     if keys is None:
         return False
