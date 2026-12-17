@@ -400,11 +400,15 @@ async def test_a_removed_phone_is_cut_off_with_bye_revoked(house) -> None:
         await house.phone(house.key).connect(house.port)
 
 
-async def test_away_turned_off_says_bye_away_off(house) -> None:
+async def test_away_turned_off_says_bye_away_off(house, caplog) -> None:
+    caplog.set_level("INFO", logger=al.__name__)
     phone = await _phone(house)
     house.set_phones({_pub(house.key): "android-alex"}, on=False)
     house.state.watch_once()
     assert (await phone.recv()).json() == {"code": "away_off"}
+    # Retest 8, S4: the house says which BYE it sent, and never which phone.
+    assert "away: closing a phone's connection: BYE away_off" in caplog.text
+    assert "android-alex" not in caplog.text
 
 
 async def test_a_frame_after_removal_is_answered_with_bye(house) -> None:
