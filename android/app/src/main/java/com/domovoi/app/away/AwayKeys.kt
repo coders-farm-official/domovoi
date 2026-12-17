@@ -39,6 +39,10 @@ data class AwayEnrolment(
      *  [AwayText.starting]); from the enrolment's answer, a status read at
      *  home, or `ready` once a connection worked. */
     val state: String? = null,
+    /** Wall-clock ms the house was last heard coming up (`starting` /
+     *  `publishing`); null with any other state. A coming-up [state] with no
+     *  time (kept by an older build) counts as long expired. */
+    val stateAt: Long? = null,
 ) {
     fun torPrivateBytes(): ByteArray = Base64.getDecoder().decode(torPrivate)
     fun noisePrivateBytes(): ByteArray = Base64.getDecoder().decode(noisePrivate)

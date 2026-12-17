@@ -95,7 +95,7 @@ class Prefs(
     ) { Log.w(TAG, it.replace("token", "ring key")) },
 ) : IdentityGate.PinStore, DeveloperOptions.Store, TokenHealth.RejectedBook, ClaimBook,
     com.domovoi.app.calendarshare.CalendarKeys, com.domovoi.app.net.GrantShelf, DeviceKeyBook,
-    com.domovoi.app.away.AwayKeyBook, com.domovoi.app.away.AwayRecheckBook, com.domovoi.app.net.ClaimWaitingBook, com.domovoi.app.net.AdminPhoneMarks {
+    com.domovoi.app.away.AwayKeyBook, com.domovoi.app.away.AwayRecheckBook, com.domovoi.app.away.AwayStateBook, com.domovoi.app.net.ClaimWaitingBook, com.domovoi.app.net.AdminPhoneMarks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Who hears that a server was forgotten ([onServerForgotten]). */
@@ -1442,11 +1442,12 @@ class Prefs(
      *  `starting`, `publishing`, …), kept with its enrolment; nothing else
      *  about it changes (no re-check or note is cleared). */
     @Synchronized
-    fun setAwayState(server: String, state: String?) {
+    override fun setAwayState(server: String, state: String?, at: Long?) {
         val clean = ServerCredentials.normalize(server)
         val e = awayEnrolmentFor(clean) ?: return
-        if (e.state == state) return
-        val next = ServerCredentials.withToken(awayRecords, clean, com.domovoi.app.away.AwayKeys.encode(e.copy(state = state)))
+        val stamp = at.takeIf { com.domovoi.app.away.AwayText.starting(state) }
+        if (e.state == state && e.stateAt == stamp) return
+        val next = ServerCredentials.withToken(awayRecords, clean, com.domovoi.app.away.AwayKeys.encode(e.copy(state = state, stateAt = stamp)))
         awayRecords = next
         _awayChanged.value += 1
         awayWrites.submit { writeAwayVault() }
@@ -1506,7 +1507,7 @@ class Prefs(
     }
 
     /** The away line kept for [server] (a status re-check's answer). */
-    fun awayNoteFor(server: String): String? = _awayNotes.value[ServerCredentials.normalize(server)]
+    override fun awayNoteFor(server: String): String? = _awayNotes.value[ServerCredentials.normalize(server)]
 
     @Synchronized
     override fun setAwayNote(server: String, line: String?) {

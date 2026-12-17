@@ -133,6 +133,11 @@ object AwayText {
      *  `publishing`, or one this phone doesn't know): keep connecting. */
     const val STARTING = "Your house is getting ready. This can take a minute or two."
 
+    /** The house said it was coming up, the "getting ready" window has passed
+     *  and its onion still can't be found: away chat may have been turned
+     *  off while the phone wasn't connected, which only the house at home can tell. */
+    const val NOT_ANSWERING = "Your house isn't answering. Away chat may be off — check at home."
+
     /** [STARTING] once the house said how long (`seconds_left`, core-0107)
      *  and that time has run out. */
     const val STARTING_ALMOST = "Your house is getting ready. Almost there."
