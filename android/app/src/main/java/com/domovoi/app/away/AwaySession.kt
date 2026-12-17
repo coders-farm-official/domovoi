@@ -88,12 +88,6 @@ class AwaySession(
 
     private val lock = Mutex()
     @Volatile private var current: AwayConnection? = null
-    /** The house [current] was dialled for (set with it, under [lock]). */
-    @Volatile private var currentHouse: String? = null
-    /** The house of the connection [connection] last handed out, read inside
-     *  [lock]: what a request actually went to, which [noteHouseAnswered]
-     *  checks against the house the request started for. */
-    @Volatile private var servedHouse: String? = null
     private var users = 0
 
     /** [onSilence] was called for the current stretch of unreachable tries:
@@ -173,25 +167,17 @@ class AwaySession(
         if (!AwayText.starting(state)) clearStaleFailure()
     }
 
-    /** The house this phone is set to talk to right now. A request reads it
-     *  once, when it STARTS, and hands it back to [noteHouseAnswered]. */
-    fun houseNow(): String = currentServer()
-
     /** The house [server] answered (a reply, an answer, or picking one up):
      *  the notes of an earlier off, not-answering or getting-ready state are
-     *  stale. [server] is the house the request was started for, never read
-     *  when the answer lands: a person who switched houses meanwhile must not
-     *  have the new house marked ready by the old one. The enrolment's note
+     *  stale. [server] is the house whose connection carried the request
+     *  ([AwayConnection.house], via [AwayCarrier]), never the house read when
+     *  the answer lands or when the request started: a switch meanwhile must
+     *  not have the other house marked ready. The enrolment's note
      *  and state are written for [server] only; the link's own line and
      *  countdown belong to the house that is active, so they change only if
      *  it is still [server]. */
     fun noteHouseAnswered(server: String) {
         if (server.isBlank() || enrolment(server) == null) return
-        // The request read [server] before it waited for [lock]; a switch
-        // during that wait sends it to the other house. An answer carried by
-        // another house's connection says nothing about [server].
-        val served = servedHouse
-        if (served != null && served != server) return
         runCatching { onAnswered(server) }
         if (currentServer() == server) {
             _readyAt.value = null
@@ -344,7 +330,7 @@ class AwaySession(
      *  Throws [AwayDropped] (with the line set) when the house can't be
      *  reached or refuses this phone. */
     suspend fun connection(): AwayConnection = lock.withLock {
-        current?.takeIf { it.isOpen }?.let { servedHouse = currentHouse; return it }
+        current?.takeIf { it.isOpen }?.let { return it }
         if (!inUse) throw AwayDropped(null)
         // Before the enrolment is read: a hard stop after this point may
         // have ended (or never seen) what this connection is about to start.
@@ -437,8 +423,7 @@ class AwaySession(
                 users == 0 -> false.also { queueStop(conn, unlessInUse = true) }
                 else -> true.also {
                     current = conn
-                    currentHouse = server
-                    servedHouse = server
+                    conn.house = server
                     silenceReported = false
                     _link.value = AwayLink.Connected
                     _hybrid.value = conn.hybrid

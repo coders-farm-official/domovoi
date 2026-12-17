@@ -87,4 +87,36 @@ class AwayLookupTest {
         assertEquals("allowed_chat", AwayText.lookupState("chat"))
         assertEquals("declined", AwayText.lookupState("no"))
     }
+
+    /** The carrier names the house of the connection that carried the request. */
+    @Test fun aCarrierTakesTheConnectionsHouseForSendStreamAndLookup() = runBlocking {
+        FakeHouse { c ->
+            while (true) {
+                val m = c.next() ?: break
+                c.send(AwayWire.RESP, m.req, """{"chat_id":1,"message_id":2}""")
+                c.send(AwayWire.EVENT, m.req, """{"type":"done","message":{"id":3,"role":"assistant","content":"ok"}}""")
+            }
+        }.use { house ->
+            val conn = connect(house).also { it.house = "A" }
+            val client = AwayClient(log = {}) { conn }
+            val sent = AwayCarrier()
+            client.send(1, "hi", via = sent).toList()
+            assertEquals("A", sent.house)
+            val streamed = AwayCarrier()
+            client.stream(1, streamed).toList()
+            assertEquals("A", streamed.house)
+            val looked = AwayCarrier()
+            client.lookup(1, 2, "once", looked).toList()
+            assertEquals("A", looked.house)
+        }
+    }
+
+    @Test fun aRequestThatNeverGotAConnectionLeavesTheCarrierNull() = runBlocking {
+        val client = AwayClient(log = {}) { throw AwayDropped(null) }
+        val via = AwayCarrier()
+        assertEquals(listOf(SendUpdate.Dropped(null)), client.send(1, "hi", via = via).toList())
+        assertEquals(listOf(SendUpdate.Dropped(null)), client.stream(1, via).toList())
+        assertEquals(listOf(SendUpdate.Dropped(null)), client.lookup(1, 2, "once", via).toList())
+        assertNull(via.house)
+    }
 }

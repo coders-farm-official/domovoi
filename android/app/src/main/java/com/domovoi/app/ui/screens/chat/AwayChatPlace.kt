@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
+import com.domovoi.app.away.AwayCarrier
 import com.domovoi.app.away.AwayDropped
 import com.domovoi.app.away.AwayLink
 import com.domovoi.app.away.AwayPicture
@@ -372,17 +373,20 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
 
     val replies = AwayReplyFollower(entries, { loadHistory(it) }, session::noteAiOff, { line = it }, noteAnswered = { house -> session.noteHouseAnswered(house) })
 
-    suspend fun follow(updates: kotlinx.coroutines.flow.Flow<SendUpdate>, reply: () -> LiveMessage?, house: String, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? =
-        replies.follow(updates, reply, house, onStored)
+    suspend fun follow(updates: kotlinx.coroutines.flow.Flow<SendUpdate>, reply: () -> LiveMessage?, via: AwayCarrier, onStored: (SendUpdate.Stored) -> Unit = {}): SendUpdate? =
+        replies.follow(updates, reply, via, onStored)
 
     /** Pick up this phone's reply still being written in this chat. */
-    suspend fun resume(id: Long, house: String = session.houseNow()): SendUpdate? = replies.resume(id, session.client.stream(id), house)
+    suspend fun resume(id: Long): SendUpdate? {
+        // A new request, maybe on a new connection: its own carrier.
+        val via = AwayCarrier()
+        return replies.resume(id, session.client.stream(id, via), via)
+    }
 
     // A chat opened from the list: its newest page, then any reply still running.
     LaunchedEffect(thread?.id) {
         val id = thread?.id ?: return@LaunchedEffect
-        val house = session.houseNow()
-        if (loadHistory(id)) resume(id, house)
+        if (loadHistory(id)) resume(id)
     }
     // The newest item stays where the person looks: on open and on return
     // (the list may still be at an old position), when entries are added, and
@@ -445,11 +449,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         entries.add(at + 1, replyEntry)
         entry.attempts++
         var outcome = AwayAttempt.Reached
-        // The house this try is for, read now: an answer that lands after a switch is that house's.
-        val house = session.houseNow()
+        // Names the house whose connection carries this try (set when it is handed out).
+        val via = AwayCarrier()
         try {
             var stored = false
-            var last = follow(session.client.send(chatId, text, pic, entry.clientId!!, onWriting = { entry.mayHaveSent = true }), { reply }, house) { s ->
+            var last = follow(session.client.send(chatId, text, pic, entry.clientId!!, onWriting = { entry.mayHaveSent = true }, via = via), { reply }, via) { s ->
                 stored = true
                 entry.sending = false
                 sending = true
@@ -466,7 +470,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             // (Only once the house had stored the message: one that never got
             // there is tried again, and "Not sent" after the window.)
             if (last is SendUpdate.Dropped && stored && chatId != null && last.byeCode == null) {
-                last = runCatching { resume(chatId!!, house) }.getOrNull() ?: last
+                last = runCatching { resume(chatId!!) }.getOrNull() ?: last
                 if (last !is SendUpdate.Dropped) last = null
             }
             when (val l = last) {
@@ -630,13 +634,13 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         val reply = LiveMessage("assistant", "", pending = true).also { it.sentAtMs = System.currentTimeMillis() }
         val replyEntry = AwayEntry(reply).also { entries.add(it) }
         frame.onSent()
-        val house = session.houseNow()
+        val via = AwayCarrier()
         scope.launch {
             var stored = false
-            var last = follow(session.client.lookup(id, messageId, decision), { reply }, house) { stored = true }
+            var last = follow(session.client.lookup(id, messageId, decision, via), { reply }, via) { stored = true }
             // Dropped after the house took the answer: pick the reply up.
             if (last is SendUpdate.Dropped && stored && last.byeCode == null) {
-                last = runCatching { resume(id, house) }.getOrNull() ?: last
+                last = runCatching { resume(id) }.getOrNull() ?: last
                 if (last !is SendUpdate.Dropped) last = null
             }
             when (val l = last) {
