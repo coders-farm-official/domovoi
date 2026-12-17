@@ -97,10 +97,12 @@ def house_ready() -> bool:
 
 
 def house_unable() -> bool:
-    """This house has settled as unable to speak DFH2 (a check failed, or its
-    ML-DSA key is missing), as opposed to not having heard yet (a listener
-    that just started). The Friend Houses page says the same (house_state)."""
-    return _HOUSE["core"] is False or _HOUSE["listener"] is False or _HOUSE["key_problem"] is not None
+    """This house has settled as unable to speak DFH2: a check failed, or its
+    ML-DSA key is missing. Anything not known yet is NOT unable: a listener
+    that hasn't reported (None), or a key state that couldn't be read this
+    start ("unknown", decided again at the next one). CI on 251426847 read
+    "unknown" as "can't"."""
+    return _HOUSE["core"] is False or _HOUSE["listener"] is False or _HOUSE["key_problem"] == "missing"
 
 
 def house_state() -> dict[str, Any]:
