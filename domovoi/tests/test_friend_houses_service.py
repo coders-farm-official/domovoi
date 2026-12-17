@@ -979,3 +979,21 @@ async def test_a_readd_with_a_spaced_serving_reload_still_restarts_the_client(re
     readd.friends.append(f)
     await svc.reconcile()
     assert readd.docker.restarted[-1] == ("client",) and svc._STATE["last_action"] == "reload put off"
+
+
+@linux_only
+async def test_an_error_deciding_a_readd_still_reloads_and_the_reconcile_finishes(readd, monkeypatch) -> None:
+    """Security, push B: an error while deciding (the friend read) is a
+    "no": the same single SIGHUP as before, and the reconcile completes."""
+    async def broken(_s, key):
+        raise OSError("db down")
+
+    monkeypatch.setattr(store, "friend_by_house", broken)
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+    assert svc._STATE["status"] != "error" and svc._STATE["last_action"] == "reload"
