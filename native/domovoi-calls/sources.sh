@@ -200,6 +200,20 @@ dc_compile() {
   for group in sodium opus uv udx dc; do
     printf -v "F_$group" '%s' "$(dc_cflags "$group" "$platform" "$arch" "$gen" | tr '\n' ' ')"
   done
+  # A host build with gcc (build-host.sh sets DC_HOST_GCC=1; the phone builds
+  # never do, so their flags and bytes are unchanged): gcc has no
+  # -Wno-everything, so the upstream libraries get -w instead (their warnings
+  # stay non-fatal and quiet), and our own code keeps -Werror except for
+  # -Wsign-compare, which gcc 13 raises at dc_link.c's STUN_RESEND_MS compare
+  # (correct with its positive constants; the cast waits for the next source
+  # release, since src/ is pinned).
+  if [ "${DC_HOST_GCC:-}" = 1 ]; then
+    for group in sodium opus uv udx; do
+      gf=F_$group
+      printf -v "F_$group" '%s' "${!gf//-Wno-everything/-w}"
+    done
+    F_dc="$F_dc -Wno-error=sign-compare"
+  fi
   {
     echo ".SUFFIXES:"
     echo "all:"
