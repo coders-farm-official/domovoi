@@ -415,6 +415,11 @@ the next reload. A new friend file (with its pairing address) is
 only handed out once Tor has that address; until then the page says it is
 being set up.
 
+Accepting a new friend reloads the client Tor (SIGHUP), and Tor drops its
+used circuits when it reloads: messages to existing friends can pause
+once, for up to about 44 s (Testing R3), then go on by themselves.
+Avoiding it would need Tor's control port, which Domovoi doesn't open.
+
 Tor's container has no restart policy: only the core starts it, with the
 settings in force then (Testing r24: with `on-failure`, Docker brought it
 back after a reboot with an old internet answer). The core checks every
