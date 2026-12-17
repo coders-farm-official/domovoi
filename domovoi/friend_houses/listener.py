@@ -1068,6 +1068,14 @@ async def read_answers(reader: asyncio.StreamReader, state: State, away: Any = N
             continue
         if not line:
             return
+        if line.strip() == b"away-check":
+            # Core is about to take hs-away down (away chat off, the last
+            # phone gone, internet "never"): phones.json is already
+            # rewritten, so check every open away connection now and say
+            # BYE (away_off, revoked) before Tor drops it (retest 8, S4).
+            if away is not None:
+                away.watch_once()
+            continue
         if line.startswith(b"away "):
             if away is not None:
                 away.from_core(line[5:])
