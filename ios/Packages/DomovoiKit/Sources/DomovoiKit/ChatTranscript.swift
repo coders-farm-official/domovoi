@@ -293,6 +293,16 @@ public struct ChatTranscript: Equatable, Sendable {
         return messages[liveIndex]
     }
 
+    /// What the chat scrolls to the foot on: moves on every new row (the
+    /// newest row's ordinal, so two equal messages still count), on a growing
+    /// reply and when it stops pending. Not the last row's words alone: a
+    /// thread opened, or a message sent, whose words match the last one's
+    /// moved nothing and left the list at its old place.
+    public var followKey: String {
+        let last = messages.last
+        return "\(messages.count):\(last?.ordinal ?? -1):\(last?.content.count ?? 0):\(last?.pending ?? false)"
+    }
+
     /// Whether a stream is running.
     public var streaming: Bool { liveIndex != nil }
 
@@ -624,6 +634,17 @@ public struct ChatTranscript: Equatable, Sendable {
     public mutating func failLive(_ text: String) {
         guard let index = liveIndex, messages.indices.contains(index) else { return }
         messages[index].error = text
+    }
+
+    /// The live reply starts over, as a resumed stream's first `delta` carries
+    /// everything written so far (away chat): its words and its error go, so
+    /// the resumed words do not double what the dropped stream had given.
+    public mutating func restartLive() {
+        guard let index = liveIndex, messages.indices.contains(index) else { return }
+        messages[index].content = ""
+        messages[index].error = nil
+        messages[index].errorCode = nil
+        messages[index].pending = true
     }
 
     /// A send that never reached the house (away chat, core-0098): the
