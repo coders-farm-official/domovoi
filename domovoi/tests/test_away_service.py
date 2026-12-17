@@ -810,6 +810,60 @@ async def test_going_with_the_reload_put_off_the_torrc_and_keys_are_already_righ
     assert svc._STATE["reload_owed"] is True
 
 
+async def test_away_back_on_right_after_off_reloads_at_once_once_per_window(away, monkeypatch) -> None:
+    """Retest 10: a quick off and on left the away address out for the 60 s
+    reload spacing, though the listener was back in under 5 s. Coming back
+    on reloads at once; a second quick toggle within the window waits the
+    spacing as before (never more than one extra reload per window)."""
+    import time as _time
+
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    later: list[float] = []
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
+    monkeypatch.setattr(svc, "_reload_later", lambda wait: later.append(wait))
+    svc._STATE["last_reload"] = 0.0
+    away.phones.clear()                                       # off: Tor drops the away address
+    await svc.reconcile()
+    assert later == [] and svc._STATE["last_action"] == "reload"
+    assert not svc._STATE["applied"].away_onion
+    assert svc._STATE["last_reload"] > _time.monotonic() - 60  # inside the spacing now
+    away.phones.append(_phone(1))                             # on again at once
+    await svc.reconcile()
+    assert later == [] and svc._STATE["last_action"] == "reload"
+    assert svc._STATE["applied"].away_onion
+    assert "hs-away" in (_tor(away) / "torrc").read_text()
+    assert svc._STATE["away_early_at"] is not None
+    svc._STATE["last_reload"] = 0.0
+    away.phones.clear()                                       # a second quick toggle ...
+    await svc.reconcile()
+    assert later == [] and not svc._STATE["applied"].away_onion
+    away.phones.append(_phone(1))                             # ... inside the window: spaced again
+    await svc.reconcile()
+    assert later and svc._STATE["last_action"] == "reload put off"
+
+
+async def test_a_reload_with_away_already_on_is_still_spaced(away, monkeypatch) -> None:
+    """Only away chat coming back skips the spacing: another change while it
+    is on (a second phone) waits as before."""
+    import time as _time
+
+    away.enable()
+    away.friends.append(_friend(1))
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    later: list[float] = []
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
+    monkeypatch.setattr(svc, "_reload_later", lambda wait: later.append(wait))
+    svc._STATE["last_reload"] = _time.monotonic()
+    away.phones.append(_phone(2))
+    await svc.reconcile()
+    assert later and svc._STATE["last_action"] == "reload put off"
+    assert svc._STATE["away_early_at"] is None
+
+
 @pytest.mark.parametrize("raw", [
     bytes(32),                                                                       # zero
     bytes([1]) + bytes(31),                                                          # one

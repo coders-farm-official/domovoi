@@ -73,6 +73,13 @@ log = logging.getLogger(__name__)
 
 GUARD_HOLD = "core:friend-houses"
 RELOAD_MIN_INTERVAL_SEC = 60.0
+#: Away chat turned back on (its onion coming back after an "off", or on for
+#: the first time) reloads at once rather than after the spacing above, at
+#: most once in this many seconds (retest 10: a quick off and on left the
+#: away address out for 60 s though the listener was back in under 5 s).
+#: A toggle faster than that waits the spacing as before, so a rapid
+#: off/on/off/on never reloads Tor more than one extra time per window.
+AWAY_ON_EARLY_EVERY_SEC = 600.0
 ONION_WAIT_SEC = 90.0
 
 _LOCK = asyncio.Lock()
@@ -82,6 +89,7 @@ _STATE: dict[str, Any] = {
     "applied_digest": None,  # tc.TorFolder.config_digest() of what Tor was last given
     "applied_roles": None,   # tc.TorFolder.role_digests() of the same, per Tor
     "last_reload": 0.0,
+    "away_early_at": None,  # monotonic time of the last away-on reload let past the spacing
     "status": "off",        # off | starting | on | stopped | unavailable | error
     "detail": None,
     "onion": None,          # the lowest running shard's onion: "Tor serves this house"
@@ -682,6 +690,12 @@ async def _reconcile() -> None:
         await _away_pq_start()
     before = _STATE["applied"]
     action = tc.plan_change(before, w)
+    # Friends just added hand this reconcile their one chance to restart the
+    # client Tor instead of a SIGHUP (READD-RESTART.md); taken now, used or
+    # not, so no later reconcile can use them.
+    from domovoi.friend_houses import back_lookup
+
+    readds = back_lookup.take_readds()
     fh_wanted = w.main_onion or w.pairing_onion or w.outbound
     if not w.run:
         # Off, "never", or nothing to do: a crash loop seen before is over.
@@ -849,7 +863,15 @@ async def _reconcile() -> None:
     # Reloads of the serving Tor are spaced (each briefly makes this
     # house's onions unreachable); the client's aren't (they touch none).
     if action == "reload" and rt.SERVE in reload_roles:
-        wait = RELOAD_MIN_INTERVAL_SEC - (time.monotonic() - _STATE["last_reload"])
+        now = time.monotonic()
+        wait = RELOAD_MIN_INTERVAL_SEC - (now - _STATE["last_reload"])
+        early_at = _STATE.get("away_early_at")
+        if (wait > 0 and w.away_onion and not (before is not None and before.away_onion)
+                and (early_at is None or now - early_at >= AWAY_ON_EARLY_EVERY_SEC)):
+            # Away chat coming back: its phones are waiting on it now.
+            _STATE["away_early_at"] = now
+            log.info("Friend Houses: away chat is back on; reloading now, not in %d s", int(wait))
+            wait = 0.0
         if wait > 0:
             # Reloads are spaced (S1: each one briefly makes the onions
             # unreachable). The files above are written, the listener
@@ -870,7 +892,8 @@ async def _reconcile() -> None:
                 # this house): a new friend's key is read now, not with the
                 # serving reload (retest 5: a friend took ten minutes to be
                 # seen while the client Tor never read its key).
-                await rt.reload((rt.CLIENT,))
+                if not await _restart_for_readds(readds):
+                    await rt.reload((rt.CLIENT,))
             _reload_later(wait)
             _STATE["last_action"] = "reload put off"
             return
@@ -898,11 +921,15 @@ async def _reconcile() -> None:
                 # this it never read it, and the friend's onion couldn't be
                 # opened (retest 5: "Fail to decrypt descriptor ... client
                 # authorization" until a manual SIGHUP).
-                await rt.reload((rt.CLIENT,))
+                if not await _restart_for_readds(readds):
+                    await rt.reload((rt.CLIENT,))
         elif action == "reload":
             if rt.SERVE in reload_roles:
                 await _away_off_first(before, w)   # hs-away going: phones hear BYE first
-            await rt.reload(reload_roles)
+            if rt.CLIENT in reload_roles and await _restart_for_readds(readds):
+                reload_roles = tuple(r for r in reload_roles if r != rt.CLIENT)   # the restart read them
+            if reload_roles:
+                await rt.reload(reload_roles)
             if rt.SERVE in reload_roles:
                 _STATE["last_reload"] = time.monotonic()
     if action != "none":
@@ -2093,6 +2120,22 @@ PIPE_WRITE_SEC = 5.0
 #: How long the house lets an away BYE travel to the phone before Tor takes
 #: hs-away down (:func:`_away_off_first`).
 AWAY_BYE_FLUSH_SEC = 2.5
+
+
+async def _restart_for_readds(readds: list[tuple[bytes, float, float | None]]) -> bool:
+    """Where the client Tor would get a SIGHUP to read its changed files (a
+    new friend's key): for a friend just added whose house onion this
+    client dialled before the add and since it last started, restart it
+    instead, which reads them too and looks the friend up afresh
+    (READD-RESTART.md; retest 10 item 4). Through every automatic restart's
+    checks and caps. False: the caller's SIGHUP, exactly as before. Under
+    ``_LOCK``, the key files already written."""
+    from domovoi.friend_houses import back_lookup
+
+    for key, set_at, began in readds:
+        if await back_lookup.restart_for_readd(key, set_at, began):
+            return True
+    return False
 
 
 async def _away_off_first(before: Any, w: Any) -> bool:

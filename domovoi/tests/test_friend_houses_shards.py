@@ -468,7 +468,7 @@ async def test_a_request_this_house_sends_holds_a_shard_and_says_that_shards_add
     assert [r["shard"] for r in rows] == [0, 1]       # the first holds shard 0, so the second goes to 1
     said: list[bytes] = []
 
-    async def open_stream(socks, *, onion, timeout=0):
+    async def open_stream(socks, *, onion, timeout=0, own_cut=False):
         return None, SimpleNamespace(close=lambda: None)
 
     async def ask(r, w, *, file, keys, statement, reach_private, name):
