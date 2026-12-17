@@ -300,6 +300,9 @@ final class FakeAwayTransport: AwayTransport, @unchecked Sendable {
         get { lock.lock(); defer { lock.unlock() }; return _failOpens }
         set { lock.lock(); _failOpens = newValue; lock.unlock() }
     }
+    /// Called at the start of every open, before it succeeds or fails: a test
+    /// samples what the header says at that moment.
+    var onOpen: (@Sendable () async -> Void)?
     private func takeFailure() -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard _failOpens > 0 else { return false }
@@ -320,6 +323,7 @@ final class FakeAwayTransport: AwayTransport, @unchecked Sendable {
     func open(_ endpoint: AwayEndpoint, clientAuth: AwayClientAuthKey) async throws -> any AwayByteStream {
         guard available else { throw AwayTransportError.notAvailable }
         count(open: true)
+        await onOpen?()
         if takeFailure() { throw AwayTransportError.unreachable("the house's onion wasn't found") }
         let (phone, houseEnd) = AwayPipeEnd.pair(phoneWriteDelay: phoneWriteDelay)
         await house.serve(houseEnd)

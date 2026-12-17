@@ -183,4 +183,29 @@ final class AwayResumeCarryTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(b.attempts.isEmpty)
     }
+
+    /// Another house's session never SENDS a message carried from the first:
+    /// the clear that normally runs first (person scope) has not run here, so
+    /// the carry's own house check is what stops it.
+    func testAnotherHousesSessionNeverSendsTheCarriedMessage() async {
+        let a = AwayRetryTests.HouseLink()
+        let b = AwayRetryTests.HouseLink()
+        b.up = true
+        let waits = AwayRetryTests.ManualWaits()
+        let clock = TestClock()
+        let m = model(waits, clock, first: a)
+        XCTAssertTrue(m.send("lights"))
+        _ = await awayEventually { waits.pending == 1 }
+        store?.trustServer("http://192.168.1.30:6369")
+        XCTAssertEqual(store?.setServerURL("http://192.168.1.30:6369"), true)
+        XCTAssertTrue(m.awayReconnecting, "the message is still waiting: no clear has run")
+        m.useAway(b)
+        for t in [AwayRecheck.Trigger.pathReturn, .activation, .appeared] {
+            clock.advance(seconds: 31)
+            m.awayTrigger(t, headerFailed: true)
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(b.attempts.isEmpty, "another house never gets the message")
+        XCTAssertNil(mine(m, "lights"))
+    }
 }

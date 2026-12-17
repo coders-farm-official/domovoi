@@ -60,6 +60,37 @@ final class AwayReadyWindowTests: XCTestCase {
         XCTAssertEqual(c.phase, .failed(AwayStrings.houseNotAnswering))
     }
 
+    /// The quiet retries after the window never put "Connecting…" over the
+    /// line: the header is sampled at the start of every try, not polled.
+    func testQuietRetriesNeverShowConnectingOverTheNotAnsweringLine() async {
+        let clock = HandClock()
+        let (m, transport, _, _) = await setUpAway(clock)
+        transport.failOpens = 1_000
+        let c = m.controller
+        let seen = PhaseLog()
+        transport.onOpen = { await MainActor.run { seen.add(c.phase) } }
+        c.homeChanged(atHome: false)
+        c.chatOpened()
+        _ = await awayEventually { transport.opens >= 2 }
+        clock.advance(601)
+        let said = await awayEventually { c.phase == .failed(AwayStrings.houseNotAnswering) }
+        XCTAssertTrue(said, "phase \(c.phase)")
+        let mark = seen.count
+        let kept = await awayEventually { transport.opens >= mark + 3 }
+        XCTAssertTrue(kept)
+        let after = seen.phases.dropFirst(mark)
+        XCTAssertFalse(after.isEmpty)
+        for phase in after {
+            XCTAssertEqual(phase, .failed(AwayStrings.houseNotAnswering), "a quiet retry flickered to \(phase)")
+        }
+    }
+
+    final class PhaseLog: @unchecked Sendable {
+        private(set) var phases: [AwayChatController.Phase] = []
+        var count: Int { phases.count }
+        @MainActor func add(_ p: AwayChatController.Phase) { phases.append(p) }
+    }
+
     func testALaterSuccessfulConnectClearsIt() async {
         let clock = HandClock()
         let (m, transport, keys, _) = await setUpAway(clock)
