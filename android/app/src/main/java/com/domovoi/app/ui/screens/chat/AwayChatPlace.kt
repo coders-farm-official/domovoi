@@ -298,7 +298,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     var chatId by remember { mutableStateOf(thread?.id) }
     var title by remember { mutableStateOf(thread?.title ?: NEW_CHAT) }
     var writable by remember { mutableStateOf(thread?.can_write != false) }
-    val entries = remember { mutableStateListOf<AwayEntry>() }
+    // The house this conversation is for, read once: a switch later must not
+    // move what is parked into the other house's chat.
+    val house = remember { session.activeHouse() }
+    // Messages left unsent when this chat was closed before come back as "Not sent".
+    val entries = remember { mutableStateListOf<AwayEntry>().also { it.addAll(awayUnsentShelf.take(house, thread?.id)) } }
     var more by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var picture by remember { mutableStateOf<ByteArray?>(null) }
@@ -578,7 +582,15 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         )
     }
     val reconnecting by outbox.waiting.collectAsState()
-    DisposableEffect(outbox) { onDispose { outbox.close() } }
+    // Closing the chat parks what is still unsent (under this house and chat) before the outbox stops.
+    DisposableEffect(outbox) {
+        onDispose {
+            val unsent = awayUnsentOf(entries)
+            unsent.forEach(::awayPark)
+            awayUnsentShelf.park(house, chatId, unsent)
+            outbox.close()
+        }
+    }
     // Nothing waits any more (sent, given up, deleted): the next unreachable
     // try asks for a status check at home again.
     LaunchedEffect(reconnecting) { if (reconnecting == 0) session.endUnreachableStretch() }
@@ -809,7 +821,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                             }
                         }
                         e.failed?.let { why ->
-                            NotSentMarker(why, e.retryable && writable, if (e.mayHaveSent) AwayText.MAY_HAVE_BEEN_SENT else NOT_SENT_LINE) { send(e.text, e.picture, again = e) }
+                            NotSentMarker(why, e.retryable && writable, awayNotSentHeadline(e)) { send(e.text, e.picture, again = e) }
                         }
                         e.note?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 3.dp))

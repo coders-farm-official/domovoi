@@ -277,7 +277,8 @@ class AwayOutboxTest {
         val src = File(root, "com/domovoi/app/ui/screens/chat/AwayChatPlace.kt").readText()
         assertTrue(src.contains("onWriting = { entry.mayHaveSent = true }"))
         assertTrue(src.contains("catch (c: kotlinx.coroutines.CancellationException)"))
-        assertTrue(src.contains("if (e.mayHaveSent) AwayText.MAY_HAVE_BEEN_SENT else NOT_SENT_LINE"))
+        // The marker's headline comes from awayNotSentHeadline (AwayUnsent.kt: MAY_HAVE_BEEN_SENT when a try may have written it).
+        assertTrue(src.contains("awayNotSentHeadline(e)"))
     }
 
     @Test fun theRetryDelaysAndTheLine() {
