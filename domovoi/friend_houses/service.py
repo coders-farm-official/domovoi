@@ -2099,14 +2099,20 @@ async def _away_off_first(before: Any, w: Any) -> bool:
                     type(e).__name__)
     # The whole step is bounded: a listener that is dead, hung or slow never
     # holds the reload or the stop past AWAY_BYE_FLUSH_SEC (Security).
+    # Nothing here may keep the stop or the reload from happening (Security,
+    # read of 293efbea0): any failure ends the step and Tor goes ahead.
     started = time.monotonic()
     try:
         told = await asyncio.wait_for(send_listener_line("away-check"), AWAY_BYE_FLUSH_SEC)
+        if not told:
+            return False
+        await asyncio.sleep(max(0.0, AWAY_BYE_FLUSH_SEC - (time.monotonic() - started)))
     except asyncio.TimeoutError:
         return True
-    if not told:
+    except Exception as e:  # noqa: BLE001 - the house's off switch never fails on this step
+        log.warning("away chat: telling the listener before taking it down failed (%s); going ahead",
+                    type(e).__name__)
         return False
-    await asyncio.sleep(max(0.0, AWAY_BYE_FLUSH_SEC - (time.monotonic() - started)))
     return True
 
 

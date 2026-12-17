@@ -887,3 +887,43 @@ async def test_the_listener_runs_its_check_on_away_check_and_ignores_other_lines
     await fl.read_answers(reader, state, away_state)
     assert checks == [1]                                        # only the exact line
     assert all("away-check" not in a.lower() or a.strip() != "away-check" for a in answers)
+
+
+@pytest.mark.parametrize("error", [OSError("pipe"), ValueError("odd")])
+@pytest.mark.parametrize("path", ["stop", "reload"])
+async def test_a_tell_that_raises_never_keeps_tor_from_the_stop_or_the_reload(away, monkeypatch, error, path) -> None:
+    """Security, read of 293efbea0: before, an exception from the tell left
+    Tor running (stop) or the reload unsent, retried 120 s later."""
+    if path == "reload":
+        away.enable()
+        away.friends.append(_friend(1))
+    away.phones.append(_phone(1))
+    await svc.reconcile()
+    events = _order(away, monkeypatch)
+
+    async def raises(line):
+        raise error
+
+    monkeypatch.setattr(svc, "send_listener_line", raises)
+    away.away["on"] = False
+    await svc.reconcile()
+    assert path in events
+    assert svc._STATE["status"] != "error"
+
+
+async def test_a_failing_check_on_away_check_never_ends_the_reader() -> None:
+    import asyncio
+
+    from domovoi.friend_houses import listener as fl
+
+    def broken():
+        raise RuntimeError("phones.json unreadable")
+
+    answered: list[str] = []
+    reader = asyncio.StreamReader()
+    for line in (b"away-check\n", b"stored 00\n"):
+        reader.feed_data(line)
+    reader.feed_eof()
+    await fl.read_answers(reader, SimpleNamespace(answer=answered.append),
+                          SimpleNamespace(watch_once=broken, from_core=lambda b: None))
+    assert answered == ["stored 00\n"]                          # the next line was still read
