@@ -146,6 +146,19 @@ def note_back(house_key: object) -> None:
     _prune(now)
 
 
+def note_friend_added(house_key: object) -> None:
+    """A friend was just added here (this house accepted it, or its accept
+    arrived). Its onion is one this house's Tor may already be locked out
+    of: retest 8 (S1a round 3) re-friended a house removed a minute before,
+    whose removal notice had been tried while its address was restarting,
+    and the accept then couldn't reach it for 7 minutes (it never says
+    "I'm back": it didn't restart). Armed exactly like an "I'm back": the
+    same window, conditions and caps; the per-friend cap is by house key, so
+    a house removed and re-added again and again takes no more than its
+    share (Security, #515)."""
+    note_back(house_key)
+
+
 def forget(house_key: object) -> None:
     """The friend was removed or blocked: its "I'm back" and "didn't help"
     marks go (a removal notice still dials it; that dial must not count).

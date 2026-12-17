@@ -458,6 +458,41 @@ async def test_an_accept_nobody_asked_for_is_dropped(house) -> None:
     assert await fr.list_friends() == [] and house.announced == []
 
 
+async def test_a_friend_added_either_way_arms_the_lookup_trigger(house, monkeypatch) -> None:
+    """Retest 8, S1a round 3: a house re-friended a minute after its removal
+    couldn't be reached for 7 minutes (a lookup lockout), and nothing armed
+    the client-Tor restart because it never said "I'm back". Adding a
+    friend now arms it, both when this house accepts and when an accept
+    arrives (back_lookup.note_friend_added)."""
+    from domovoi.friend_houses import back_lookup as bl
+
+    bl._reset_for_tests()
+    made = await fr.make_invite()
+    b = _other(house.tmp, "b")
+    await fr.on_request(_request_event(made["id"], b))
+    await fr.accept((await fr.list_requests())[0]["id"], local_name="Patels")
+    assert b.house_key in bl._BACK                            # this house accepted
+
+    a, text_ = _their_file(house.tmp)
+    await fr.send_request(text_, local_name="Smiths")
+
+    async def open_stream(socks, *, onion, timeout=0):
+        return None, SimpleNamespace(close=lambda: None)
+
+    async def ask(r, w, *, file, keys, statement, reach_private, name):
+        return "567890"
+
+    monkeypatch.setattr(fc, "open_stream", open_stream)
+    monkeypatch.setattr(fp, "ask", ask)
+    await fr.deliver_pending()
+    statement = a.address_statement(ONION, int(time.time()))
+    assert await fr.on_accepted({"event": "accepted", "house": a.house_key.hex(),
+                                 "statement": statement.to_bytes().hex(),
+                                 "reach_private": (b"\x44" * 32).hex()}) is True
+    assert a.house_key in bl._BACK                            # its accept arrived
+    bl._reset_for_tests()
+
+
 async def test_unfriending_removes_the_friend(house, monkeypatch) -> None:
     made = await fr.make_invite()
     await fr.on_request(_request_event(made["id"], _other(house.tmp, "b")))
