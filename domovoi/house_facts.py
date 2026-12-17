@@ -1845,6 +1845,14 @@ async def chat_reply(
         if who_kind is not None:
             return admin_who_answer(who_kind, admin=admin)
         return admin_answer(admin_kind, chat=True, admin=admin)
+    self_kind = self_question(t)
+    if self_kind == "name":
+        return name_answer()
+    if self_kind == "version":
+        return version_answer()
+    if self_kind == "wake":
+        # A typed chat comes from no room.
+        return CHAT_WAKE
     if PLUGINS_QUESTION_RE.match(t):
         return await plugins_answer(scope=scope)
     household = household_question(t)
@@ -1868,3 +1876,92 @@ async def chat_reply(
     # A proven admin hears the steps in a "how to get it" clause (N1).
     return await capability_answer(cap[0], f, scope=scope, admin=await _is_proven_admin(admin_check))
 
+
+# ─── About itself: its wake word, its name, its version (1.6.0) ──────────
+# "What's your wake word right now?" went to the Q&A model, which offered
+# the internet (#1584). These are answered from the house's own settings,
+# never a model and never the internet. Whole questions only. "How do I
+# change the wake word" stays help_desk's; "what room is this" is
+# voice_profile's, "what voice are you using" the voice handler's.
+_SELF_TAIL = r"(?: (?:right now|now|again|here|in here|in this room|today))?"
+SELF_RE = re.compile(
+    r"^(?:(?:so|and|ok|okay|hey|well)[,\s]+)?(?:"
+    r"(?P<wake>"
+    r"what(?:'s| is) (?:your|the|this room's|the room's) wake ?words?"
+    r"|what are (?:your|the|this room's) wake ?words"
+    r"|(?:what|which) wake ?words? (?:do|does|did) (?:you|this room|it) (?:use|answer to|listen for|respond to|have)"
+    r"|(?:what|which) wake ?words? (?:are|is) (?:you|this room) (?:using|listening for)"
+    r"|what do i (?:call you|say to wake you(?: up)?)"
+    r"|what (?:should|do) i say to wake you(?: up)?"
+    r")"
+    r"|(?P<name>what(?:'s| is) your name|what are you called|what should i call you)"
+    r"|(?P<version>"
+    r"what version (?:are you|is this|of domovoi (?:is this|are you|is running|am i (?:on|running)))"
+    r"|which version (?:are you|is this)"
+    r"|what(?:'s| is) your version(?: number)?"
+    r"|what(?:'s| is) (?:the|this) (?:domovoi )?version(?: number)?"
+    r")"
+    rf"){_SELF_TAIL}\Z"
+)
+
+#: Where a room's wake word is set, said when it can't be told.
+WAKE_WHERE = "Each room's wake word is on the dashboard: Settings → Voice → Wake words."
+CHAT_WAKE = f"A typed chat isn't in a room, so there's no wake word here. {WAKE_WHERE}"
+
+
+def self_question(transcript: str) -> str | None:
+    """"wake", "name" or "version" for a whole question about itself."""
+    m = SELF_RE.match(" ".join((transcript or "").lower().replace("’", "'").split()).rstrip("?.! "))
+    if m is None:
+        return None
+    return next(k for k in ("wake", "name", "version") if m.group(k))
+
+
+def _and_list(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+async def wake_answer(app: Any, room_id: str | None, scope: Any) -> str:
+    """The word(s) THIS room's device wakes on, from what it reported and
+    the server's record (domovoi/wake_default.py): never a guess."""
+    from domovoi import wake_default
+
+    reported = (getattr(getattr(app, "state", None), "satellite_wake_word", None) or {}).get(room_id) \
+        if room_id else None
+    if not room_id or (not reported and str(room_id).startswith("phone")):
+        return f"I can't tell which room you're asking from, so I can't say its wake word. {WAKE_WHERE}"
+    lists = getattr(getattr(app, "state", None), "satellite_wake_words", None) or {}
+    try:
+        async with (scope or _default_scope())() as s:
+            row = (await wake_default.room_states(s, room_id)).get(room_id)
+            names = await wake_default.word_names(s)
+    except Exception:  # noqa: BLE001 - what the device said is still known
+        row, names = None, {}
+    rw = wake_default.room_word(reported, row, names, reported_list=lists.get(room_id))
+    if rw["source"] == "unknown":
+        return f"I don't know this room's wake word yet: its device hasn't said. {WAKE_WHERE}"
+    if rw["source"] == "pending":
+        return f"This room is still waiting for its wake word, {rw['name']}. {WAKE_WHERE}"
+    running = [w["name"] for w in rw["words"] if w["running"]] or [rw["name"]]
+    out = f"This room wakes on {_and_list(running)}."
+    if rw.get("pending_name"):
+        out += f" It's waiting to switch to {rw['pending_name']}."
+    return out
+
+
+def name_answer() -> str:
+    from domovoi.config import settings
+
+    return f"I'm {(settings.bot_name or '').strip() or 'Domovoi'}."
+
+
+def version_answer() -> str:
+    try:
+        from domovoi.house_backup.contents import domovoi_version
+
+        v = (domovoi_version() or "").strip()
+    except Exception:  # noqa: BLE001
+        v = ""
+    if not v or v == "unknown":
+        return "I can't read my version number right now. It's on the dashboard: Settings → About & updates."
+    return f"This is Domovoi {v}."

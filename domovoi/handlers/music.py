@@ -203,7 +203,7 @@ _PLAY_RANDOM_RE = re.compile(
     r"|shuffle(?: my (?:library|music))?"
     r"|surprise me"
     # "pick [me] <random-thing> [for me]" — natural alternative verb.
-    r"|pick (?:me )?(?:something|anything|a song|a track|a tune|one)(?: for me)?"
+    r"|pick (?:me )?(?:something|anything|one|(?:a |any )?(?:song|track|tune))(?: for me)?"
     r")$"
 )
 
@@ -252,27 +252,33 @@ def _podcast_show_candidate(query: dict) -> str:
     the subscription-title LIKE match lands cleanly."""
     cand = (query.get("artist") or query.get("any") or query.get("title") or "").strip()
     return _RECENCY_PREFIX_RE.sub("", cand).strip()
-_PAUSE_RE = re.compile(r"^(?:pause|pause the music|pause music)$")
+# The room-less forms of music_rooms.CONTROL_ALIASES ("pause the song",
+# "stop playing", "skip the song", "what song is playing") and their
+# dropped-word forms are the same controls (1.6.0).
+_PAUSE_RE = re.compile(r"^(?:pause|pause (?:the )?(?:music|song|track))$")
 # A bare "play" after a pause is "carry on" (owner, 2026-11-15: "Domovoi,
 # play" fell through to Q&A). Never "play music" / "play something", which
 # the random paths own.
 _RESUME_RE = re.compile(
     r"^(?:resume|resume the music|continue|continue the music|continue playing"
-    r"|unpause|unpause the music|resume playing"
+    r"|unpause|unpause the music|resume playing|resume music"
     r"|start the music again|play the music again)$"
 )
 # Bare "play" / "play again" resume too, but as their own path: inside the
 # room-control pattern built from _RESUME_RE, "play in the garage" would
 # steal a song called "In the Garage".
 _PLAY_BARE_RE = re.compile(r"^(?:play|play again)$")
-_STOP_RE = re.compile(r"^(?:stop|stop the music|stop music)$")
+_STOP_RE = re.compile(
+    r"^(?:stop|stop (?:the )?(?:music|song)|stop playing"
+    r"|(?:turn|shut) off (?:the )?music|(?:turn|shut) (?:the )?music off)$"
+)
 # Includes "skip this / skip it / skip this one / skip this song / skip
 # this track" — voice-natural ways of saying "next" without saying the
 # word "next." Same dispatch as _NEXT.
 _NEXT_RE = re.compile(
     r"^(?:"
-    r"next|skip|next song|next track"
-    r"|skip (?:this|it|this one|this song|this track)"
+    r"next|skip|next song|next track|next one"
+    r"|skip (?:this|it|this one|this song|this track|song|track|the song|the track|that song)"
     r")$"
 )
 # "skip this" alone: the same skip, on the longer hold, because it also
@@ -289,6 +295,7 @@ _PREV_RE = re.compile(r"^(?:previous|back|previous song|previous track|go back)$
 # model answered a member room's "who is this?" with a made-up singer).
 _NOW_PLAYING_RE = re.compile(
     r"^(?:what(?:'s| is) playing|what song is this|what is this song|who sang that|who sings this"
+    r"|what song is playing"
     r"|who(?:'s| is) this|who(?:'s| is) singing|who(?:'s| is) this singing"
     r"|what am i listening to)$"
 )
@@ -303,14 +310,14 @@ _VOLUME_SET_RE = re.compile(r"^(?:set (?:the )?volume to|volume) (\d{1,3})$")
 _VOLUME_UP_RE = re.compile(
     r"^(?:volume up"
     r"|louder"
-    r"|turn (?:it|the volume|the music|the sound) up"
-    r"|turn up the (?:volume|music|sound))$"
+    r"|turn (?:it|(?:the )?(?:volume|music|sound)) up"
+    r"|turn up (?:the )?(?:volume|music|sound))$"
 )
 _VOLUME_DOWN_RE = re.compile(
     r"^(?:volume down"
     r"|quieter|softer"
-    r"|turn (?:it|the volume|the music|the sound) down"
-    r"|turn down the (?:volume|music|sound))$"
+    r"|turn (?:it|(?:the )?(?:volume|music|sound)) down"
+    r"|turn down (?:the )?(?:volume|music|sound))$"
 )
 
 # The same controls for a named room: "stop the music in the garage",
@@ -760,8 +767,12 @@ class MusicHandler(MusicRoomsMixin, MusicQueueMixin, MusicChoiceMixin, Handler):
             expired = time.time() > float(data.get("expires_at"))  # type: ignore[arg-type]
         except (TypeError, ValueError):
             expired = True
-        if not affirmative or expired:
+        if not affirmative:
             return await self._play_random(ctx, session)
+        if expired:
+            # A late "yes" meant the song: say so rather than shuffle.
+            return Response(text="I've lost track of that one. What would you like to hear?",
+                            session_id=ctx.session_id, matched_handler=self.name)
         ref = EntityRef.from_dict(data.get("ref"))
         cand = await library_match.candidate_from_ref(session, ref) if ref is not None else None
         if cand is None:
