@@ -167,12 +167,20 @@ internal fun rememberAwayChatPlace(): ChatPlace {
     val app = LocalApp.current
     val session = app.away
     HoldAwaySession(session)
+    val hooks = remember { AwayRecheckHooks() }
     var reads by remember { mutableIntStateOf(0) }
     var threads by remember { mutableStateOf<List<ThreadRow>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     val awayTick by app.prefs.awayChanged.collectAsState()
     val server by app.prefs.serverUrl.collectAsState()
     val enrolled = remember(server, awayTick) { app.prefs.holdsAway(server) }
+    // A stale failure / off line is re-checked when the screen resumes, and
+    // pending work is caught up when the network comes back (AwayRecheck.kt).
+    val linkNow by session.link.collectAsState()
+    val notesNow by app.prefs.awayNotes.collectAsState()
+    AwayRecheckEffect(session, hooks, enabled = enrolled) {
+        linkNow is AwayLink.Failed || notesNow[com.domovoi.app.data.ServerCredentials.normalize(server)] != null
+    }
     LaunchedEffect(reads, enrolled) {
         // Not set up (any more): nothing to ask; the list says why.
         if (!enrolled) {
@@ -192,7 +200,7 @@ internal fun rememberAwayChatPlace(): ChatPlace {
             // link), and Chat doesn't open a new chat as if there were none.
         }
     }
-    return AwayChatPlace(app, session, threads, loaded) { reads++ }
+    return AwayChatPlace(app, session, threads, loaded, hooks) { reads++ }
 }
 
 private class AwayChatPlace(
@@ -200,6 +208,7 @@ private class AwayChatPlace(
     private val session: AwaySession,
     private val threads: List<ThreadRow>,
     override val loaded: Boolean,
+    private val hooks: AwayRecheckHooks,
     private val reread: () -> Unit,
 ) : ChatPlace {
     override val kind = ChatPlaceKind.Server
@@ -219,7 +228,7 @@ private class AwayChatPlace(
     @Composable
     override fun Conversation(row: ChatRow?, frame: ChatFrame) {
         val thread = row?.let { r -> threads.firstOrNull { it.id.toString() == r.id } ?: r.id.toLongOrNull()?.let { ThreadRow(id = it, title = r.title) } }
-        AwayConversation(session, thread, frame, onCreated = reread)
+        AwayConversation(session, thread, frame, hooks, onCreated = reread)
     }
 }
 
@@ -279,7 +288,7 @@ internal fun awayTopLine(link: AwayLink, line: String?, failedUnderMessage: Bool
     } ?: line
 
 @Composable
-private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: ChatFrame, onCreated: () -> Unit) {
+private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: ChatFrame, hooks: AwayRecheckHooks, onCreated: () -> Unit) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val context = LocalContext.current
@@ -289,13 +298,21 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     var chatId by remember { mutableStateOf(thread?.id) }
     var title by remember { mutableStateOf(thread?.title ?: NEW_CHAT) }
     var writable by remember { mutableStateOf(thread?.can_write != false) }
-    val entries = remember { mutableStateListOf<AwayEntry>() }
+    // The house this conversation is for, read once: a switch later must not
+    // move what is parked into the other house's chat.
+    val house = remember { session.activeHouse() }
+    // Messages left unsent when this chat was closed before come back as "Not sent".
+    val entries = remember { mutableStateListOf<AwayEntry>().also { awayRestore(awayUnsentShelf, house, thread?.id, it) } }
     var more by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var picture by remember { mutableStateOf<ByteArray?>(null) }
     var preparing by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var line by remember { mutableStateOf<String?>(null) }
+    // A chat whose reply was lost mid-way, or whose history couldn't be read:
+    // the re-check asks the house for it (never sends the message again).
+    var catchUpChat by remember { mutableStateOf<Long?>(null) }
+    var catchUpHistory by remember { mutableStateOf(false) }
     // The house takes answers to web-lookup cards away (1.6.0: chat.history's
     // `lookup_cards: true`); an older house leaves it out, and its cards say
     // they work at home.
@@ -386,7 +403,14 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     // A chat opened from the list: its newest page, then any reply still running.
     LaunchedEffect(thread?.id) {
         val id = thread?.id ?: return@LaunchedEffect
-        if (loadHistory(id)) resume(id)
+        if (loadHistory(id)) {
+            catchUpHistory = false
+            val r = resume(id)
+            catchUpChat = if (r is SendUpdate.Dropped && r.byeCode == null) id else null
+        } else {
+            catchUpChat = id
+            catchUpHistory = true
+        }
     }
     // The newest item stays where the person looks: on open and on return
     // (the list may still be at an old position), when entries are added, and
@@ -473,6 +497,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 last = runCatching { resume(chatId!!) }.getOrNull() ?: last
                 if (last !is SendUpdate.Dropped) last = null
             }
+            // A reply still lost after the one try to pick it up: the re-check asks again.
+            catchUpChat = if (stored && last is SendUpdate.Dropped && last.byeCode == null) chatId else null
+            catchUpHistory = false
             when (val l = last) {
                 is SendUpdate.Refused -> {
                     entries.remove(replyEntry)
@@ -555,7 +582,15 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         )
     }
     val reconnecting by outbox.waiting.collectAsState()
-    DisposableEffect(outbox) { onDispose { outbox.close() } }
+    // Closing the chat parks what is still unsent (under this house and chat) before the outbox stops.
+    DisposableEffect(outbox) {
+        onDispose {
+            val unsent = awayUnsentOf(entries)
+            unsent.forEach(::awayPark)
+            awayUnsentShelf.park(house, chatId, unsent)
+            outbox.close()
+        }
+    }
     // Nothing waits any more (sent, given up, deleted): the next unreachable
     // try asks for a status check at home again.
     LaunchedEffect(reconnecting) { if (reconnecting == 0) session.endUnreachableStretch() }
@@ -571,6 +606,40 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 it.failed = AwayText.NOT_SET_UP
                 it.retryable = false
             }
+        }
+    }
+
+    // The foreground re-check's view of this conversation (AwayRecheck.kt).
+    DisposableEffect(hooks, outbox) {
+        hooks.pendingSend = { outbox.waiting.value > 0 }
+        hooks.lostReply = { catchUpChat != null && !sending }
+        hooks.line = { line != null }
+        hooks.retrySend = { outbox.retryNow() }
+        hooks.askReply = {
+            val id = catchUpChat
+            if (id != null) scope.launch {
+                val needHistory = catchUpHistory
+                var ok = false
+                try {
+                    if (!needHistory || loadHistory(id)) {
+                        catchUpHistory = false
+                        val r = resume(id)
+                        ok = !(r is SendUpdate.Dropped && r.byeCode == null)
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    // Still lost: the next trigger (spaced) asks again.
+                }
+                catchUpChat = if (ok) null else id
+            }
+        }
+        onDispose {
+            hooks.pendingSend = { false }
+            hooks.lostReply = { false }
+            hooks.line = { false }
+            hooks.retrySend = {}
+            hooks.askReply = {}
         }
     }
 
@@ -752,7 +821,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                             }
                         }
                         e.failed?.let { why ->
-                            NotSentMarker(why, e.retryable && writable, if (e.mayHaveSent) AwayText.MAY_HAVE_BEEN_SENT else NOT_SENT_LINE) { send(e.text, e.picture, again = e) }
+                            NotSentMarker(why, e.retryable && writable, awayNotSentHeadline(e)) { send(e.text, e.picture, again = e) }
                         }
                         e.note?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 3.dp))
