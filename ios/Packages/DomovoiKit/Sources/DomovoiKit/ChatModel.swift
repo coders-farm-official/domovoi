@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import Synchronization
 
 /// The Chat screen: the household's threads, the archived view, the search, the
@@ -93,6 +94,21 @@ public final class ChatModel {
     @ObservationIgnored private var awayWritten: Set<String> = []
     /// Scales each wait before a new try (1 is none); the tests fix it.
     @ObservationIgnored var awayJitter: @Sendable () -> Double = { Double.random(in: 0.8...1.2) }
+
+    /// The wait before the next try of the message at the head, while it runs.
+    /// A trigger (the network came back, the app became active) cancels it, so
+    /// the next try goes now; only that wait, never a try, never a new message.
+    @ObservationIgnored private var awayWake: Task<Void, any Error>?
+    /// When each waiting message was first tried (``nowMs``), by `client_id`:
+    /// a message carried to a new session is only kept inside
+    /// ``AwayRetry/window``.
+    @ObservationIgnored private var awayStartedMs: [String: Int64] = [:]
+    /// A reply was cut off while it was being written, and the rows have not
+    /// been read since: a trigger asks the house for it (never sends again).
+    @ObservationIgnored private var awayReplyDropped = false
+    /// The decision whether a trigger may make a request (spacing).
+    @ObservationIgnored private var awayRecheck = AwayRecheck()
+    private static let awayLog = Logger(subsystem: "org.codersfarm.domovoi", category: "away")
 
     /// The plain line the chat shows while a message waits for the house.
     public var awayReconnectingLine: String? { awayReconnecting ? AwayStrings.reconnecting : nil }
@@ -1079,11 +1095,19 @@ public final class ChatModel {
         refreshLists()
     }
 
-    private func cancelStream() {
+    /// - Parameter keepOutbox: a new session of the same house is taking over
+    ///   (``useAway(_:)``): the message waiting at the head stays waiting, to
+    ///   be sent again by the new link under the same `client_id`.
+    private func cancelStream(keepOutbox: Bool = false) {
         stream?.cancel()
         stream = nil
         sending = false
-        dropAwayOutbox()
+        awayWake = nil
+        if keepOutbox {
+            endAwayStretch()
+        } else {
+            dropAwayOutbox()
+        }
     }
 
     /// The thread to write to: the one open, or the one this message makes
@@ -1368,6 +1392,9 @@ public final class ChatModel {
         awayPictures = [:]
         unsentAway = [:]
         awayWritten = []
+        awayStartedMs = [:]
+        awayReplyDropped = false
+        awayRecheck = AwayRecheck()
         threadAiOff = nil
         awayAiOff = false
         awayHold?.cancel()
@@ -1456,9 +1483,15 @@ extension ChatModel {
     public func useAway(_ link: (any ChatAwayLink)?) {
         let was = awayBox.link
         guard (was as AnyObject?) !== (link as AnyObject?) else { return }
+        // A new session of the same house (the app came back from the
+        // background, the engine started again) keeps a message still inside
+        // its retry window: it goes again over the new link with the same
+        // `client_id`. A message the person took back is not at the head any
+        // more, and one past its window is already "Not sent".
+        let carried = link == nil ? nil : carriableHead()
         houseEpoch += 1
         debounce?.cancel()
-        cancelStream()
+        cancelStream(keepOutbox: carried != nil)
         awayBox.link = link
         filter = ""
         hits = nil
@@ -1467,13 +1500,69 @@ extension ChatModel {
         scope.showingAll = false
         unsharing = false
         threadAiOff = nil
-        unsentAway = [:]
-        awayWritten = []
+        awayReplyDropped = false
+        if carried == nil {
+            unsentAway = [:]
+            awayWritten = []
+            awayStartedMs = [:]
+        }
         resetAwayCards()
         refreshLists()
         if let openThread {
-            transcript.clear()
+            if carried == nil { transcript.clear() }
             loadMessages(openThread, resume: link != nil)
+        }
+        if let carried, let link {
+            awayHead = nil
+            awayReconnecting = false
+            let waited = Double(max(nowMs() - carried.started, 0)) / 1000
+            Self.awayLog.notice("away retry: pending send (new session)")
+            sendAway(carried.head.draft, link: link, existing: carried.head.ordinal, waited: waited)
+        }
+    }
+
+    /// The message waiting at the head, when it is still inside its window.
+    private func carriableHead() -> (head: (ordinal: Int, draft: AwayUnsent), started: Int64)? {
+        guard let head = awayHead, let started = awayStartedMs[head.draft.clientID],
+              Double(nowMs() - started) < AwayRetry.window * 1000 else { return nil }
+        return (head, started)
+    }
+
+    // MARK: - looking again by itself (R8M follow-up)
+
+    /// The network came back, the app became active, or the screen appeared:
+    /// see whether anything is stale and, at most once per
+    /// ``AwayRecheck/spacing``, ask. `headerFailed` is whether the header
+    /// shows any failure line. Nothing is sent that was not already being sent
+    /// (the same message, the same `client_id`); a lost reply is asked for, not
+    /// sent again; otherwise it is one thread-list read, over the link in use,
+    /// which clears the header only if the house answers.
+    ///
+    /// Log lines (subsystem `org.codersfarm.domovoi`, category `away`), never
+    /// with a message or an address: `away recheck: <trigger>`, `away recheck:
+    /// skipped (spacing)`, `away retry: pending send`, `away resume: asking
+    /// for reply`.
+    public func awayTrigger(_ trigger: AwayRecheck.Trigger, headerFailed: Bool) {
+        guard awayBox.link != nil else { return }
+        let waking = awayHead != nil && (awayWake.map { !$0.isCancelled } ?? false)
+        let need = AwayRecheck.Need(
+            pendingSend: waking,
+            replyDropped: awayReplyDropped && !sending && openThread != nil,
+            headerFailed: headerFailed)
+        switch awayRecheck.decide(need, now: Double(nowMs()) / 1000) {
+        case .healthy:
+            return
+        case .spacing:
+            Self.awayLog.notice("away recheck: skipped (spacing)")
+        case .run(.retryPending):
+            Self.awayLog.notice("away retry: pending send")
+            awayWake?.cancel()
+        case .run(.askForReply):
+            Self.awayLog.notice("away resume: asking for reply")
+            if let openThread { loadMessages(openThread, resume: true) }
+        case .run(.readList):
+            Self.awayLog.notice("away recheck: \(trigger.rawValue, privacy: .public)")
+            threads.refresh()
         }
     }
 
@@ -1500,6 +1589,7 @@ extension ChatModel {
                 // The rows are the house's word now: a card answered here
                 // reads back answered (or not, when the answer never landed).
                 self.awayCardAnswers = [:]
+                self.awayReplyDropped = false
                 self.awayAnswered?(nil)
                 if resume { self.resumeAway(id, link: link, epoch: epoch) }
             } catch {
@@ -1598,7 +1688,7 @@ extension ChatModel {
     ///
     /// - Parameter existing: the ordinal of a message already on screen,
     ///   waiting its turn behind another.
-    fileprivate func sendAway(_ draft: AwayUnsent, link: any ChatAwayLink, existing: Int? = nil) {
+    fileprivate func sendAway(_ draft: AwayUnsent, link: any ChatAwayLink, existing: Int? = nil, waited carriedWait: Double = 0) {
         let picture = draft.picture
         sending = true
         let ordinal: Int
@@ -1610,11 +1700,14 @@ extension ChatModel {
         let epoch = houseEpoch
         let chatID = draft.chatID
         let wait = self.wait
+        if awayStartedMs[draft.clientID] == nil {
+            awayStartedMs[draft.clientID] = nowMs() - Int64(carriedWait * 1000)
+        }
         stream = Task { @MainActor [weak self] in
             guard let self else { return }
             let start: AwaySendStart
             var tries = 0
-            var waited = 0.0
+            var waited = carriedWait
             // Set once the message has gone "Sending…" (the pending reply is
             // taken out while it waits).
             var suspended = false
@@ -1626,6 +1719,7 @@ extension ChatModel {
                     self.awayWritten.insert(draft.clientID)
                     start = try await link.send(chatID: chatID, clientID: draft.clientID, text: draft.content, picture: picture)
                     if !Task.isCancelled { self.awayWritten.remove(draft.clientID) }
+                    self.awayStartedMs[draft.clientID] = nil
                     break
                 } catch {
                     guard self.stillHome(epoch), !Task.isCancelled else { return }
@@ -1638,6 +1732,20 @@ extension ChatModel {
                         // earlier try may still have written it (the house
                         // sends some refusals before it looks up the id).
                         self.awayWritten.remove(draft.clientID)
+                    }
+                    // The session itself was stopped (the app went to the
+                    // background): not the house's word. A message inside its
+                    // window waits for the next session, which sends it again
+                    // under the same `client_id` (``useAway(_:)``).
+                    if Self.sessionStopped(error), let began = self.awayStartedMs[draft.clientID],
+                       Double(self.nowMs() - began) < AwayRetry.window * 1000 {
+                        if !suspended {
+                            self.transcript.suspendSend()
+                            self.awayHead = (ordinal, draft)
+                            self.awayReconnecting = true
+                        }
+                        self.endAwayStretch()
+                        return
                     }
                     // The house's silence is reported once per waiting
                     // stretch: by the first try, not by every one.
@@ -1654,7 +1762,17 @@ extension ChatModel {
                                                       remaining: AwayRetry.window - waited)
                         tries += 1
                         waited += seconds
-                        do { try await wait(Int64((seconds * 1000).rounded())) } catch { return }
+                        // A trigger may end this wait early (``awayTrigger``);
+                        // anything else that ends it ends the send's tries.
+                        let ms = Int64((seconds * 1000).rounded())
+                        let sleeper = Task { try await wait(ms) }
+                        self.awayWake = sleeper
+                        do {
+                            try await withTaskCancellationHandler { try await sleeper.value } onCancel: { sleeper.cancel() }
+                        } catch {
+                            if Task.isCancelled || !(error is CancellationError) { return }
+                        }
+                        self.awayWake = nil
                         guard self.stillHome(epoch), !Task.isCancelled else { return }
                         continue
                     }
@@ -1663,6 +1781,7 @@ extension ChatModel {
                         self.awayAnswered?(error)
                         self.endAwayStretch()
                     }
+                    self.awayStartedMs[draft.clientID] = nil
                     let err = error as? AwayErr
                     if err?.code == "not_found" {
                         self.endStream()
@@ -1784,6 +1903,11 @@ extension ChatModel {
             transcript.failWaiting(ordinal, line, retryable: retryable)
             if retryable { unsentAway[ordinal] = draft }
         }
+    }
+
+    /// Our own stop of the session (not a failure to reach the house).
+    private static func sessionStopped(_ error: any Error) -> Bool {
+        (error as? AwayTransportError) == .stopped || (error as? AwayClosed) == .closedHere
     }
 
     private func beginAwayStretch(_ link: any ChatAwayLink) {
@@ -1982,6 +2106,7 @@ extension ChatModel {
         } catch {
             guard stillHome(epoch) else { return false }
             awayAnswered?(error)
+            awayReplyDropped = true
             transcript.failLive(awayFailureLine(error, hadPicture: hadPicture))
             return false
         }
