@@ -17,7 +17,7 @@
   <a href="https://play.google.com/store/apps/details?id=com.domovoi.app"><img alt="Android app: the version on stable" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcoders-farm-official%2Fdomovoi%2Fstable%2Fandroid%2Frelease.json&query=%24.release.version_name&prefix=v&label=Android%20app&color=2EA043&style=flat-square&labelColor=1F1A14"></a>
   <a href="ios/README.md#install-it-on-your-own-iphone"><img alt="iPhone app: build it yourself" src="https://img.shields.io/badge/iPhone%20app-build%20it%20yourself-F2A618?style=flat-square&labelColor=1F1A14"></a>
   <br>
-  <a href="docs/CONTRIBUTING.md#running-the-tests"><img alt="tests: 41,300+ (server and rooms, Android app, Windows)" src="https://img.shields.io/badge/tests-41%2C300%2B-2EA043?style=flat-square&labelColor=1F1A14"></a>
+  <a href="docs/CONTRIBUTING.md#running-the-tests"><img alt="tests: 45,000+ (server and rooms, Android app, Windows)" src="https://img.shields.io/badge/tests-45%2C000%2B-2EA043?style=flat-square&labelColor=1F1A14"></a>
   <a href="https://github.com/coders-farm-official/domovoi/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI on main" src="https://img.shields.io/github/actions/workflow/status/coders-farm-official/domovoi/ci.yml?branch=main&label=CI&style=flat-square&labelColor=1F1A14"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/coders-farm-official/domovoi"><img alt="OpenSSF Scorecard" src="https://img.shields.io/ossf-scorecard/github.com/coders-farm-official/domovoi?label=OpenSSF%20Scorecard&style=flat-square&labelColor=1F1A14"></a>
   <a href="https://www.bestpractices.dev/projects/16748"><img alt="OpenSSF Best Practices: passing" src="https://img.shields.io/cii/level/16748?label=OpenSSF%20Best%20Practices&style=flat-square&labelColor=1F1A14"></a>
@@ -102,7 +102,7 @@ The full picture, with ports and containers, is in
 [How the pieces fit together](#how-the-pieces-fit-together).
 
 > **Status: released and maintained.** 1.0.0 shipped in October 2026 and
-> the current release is **1.5.1**. The USB stick for old PCs has been
+> the current release is **1.6.0**. The USB stick for old PCs has been
 > tested in virtual machines only: see
 > [Status and roadmap](#status-and-roadmap). Ask questions in
 > [Discussions](https://github.com/coders-farm-official/domovoi/discussions).
@@ -223,37 +223,31 @@ changed when is in the [release notes](docs/RELEASE_NOTES.md).
   machines; real computers are next
   ([old computers](docs/SPARE_DEVICE_SATELLITES.md#old-computers-usb-stick)).
 
-**This release: Domovoi v1.5.1**
+**This release: Domovoi v1.6.0**
 
-Version 1.5.1 follows [v1.5.0](https://github.com/coders-farm-official/domovoi/releases/tag/v1.5.0).
-It is a fix release for the server and Windows: the server, a Windows
-Setup (with the Windows satellite Setup beside it) and the Mac server's
-installer, with one `SHA256SUMS` for every file, software bills of
-materials, and GitHub build provenance for each file
+Version 1.6.0 follows [v1.5.1](https://github.com/coders-farm-official/domovoi/releases/tag/v1.5.1).
+It is a feature release: the server, a Windows Setup (with the Windows
+satellite Setup beside it), the Mac server's installer and the Android app
+1.6.0, with one `SHA256SUMS` for every file, software bills of materials,
+and GitHub build provenance for each file
 ([verifying a release](SECURITY.md#verifying-a-release)), published as
-described in [Releasing](docs/CONTRIBUTING.md#releasing). The Android app
-is unchanged and stays 1.5.0, on the v1.5.0 release. `stable` points at
-1.5.1, and new installs follow it. A plain-language summary is in
-[docs/release/v1.5.1.md](docs/release/v1.5.1.md); every change is in the
-[release notes](docs/RELEASE_NOTES.md). Since 1.5.0: voice answers that
-wait less for the AI models to get ready; a command said in one breath
-after the wake word, with no greeting in the way; a false wake that gives
-the music back after a few seconds; "Someone new" that waits for an admin,
-with a note for anyone not signed in as admin; Photos that lists photos
-only, with Faces as its People tab, and finds pictures by the words in
-them; friend houses by voice that ask for the message; an update that can
-roll back again; and pictures, videos and downloads on the dashboard that
-no longer carry the household key in their links.
+described in [Releasing](docs/CONTRIBUTING.md#releasing). `stable` points
+at 1.6.0, and new installs follow it. A plain-language summary is in
+[docs/release/v1.6.0.md](docs/release/v1.6.0.md); every change is in the
+[release notes](docs/RELEASE_NOTES.md). Since 1.5.1: a room that rings the
+phones a person said are theirs, at home and from away, and a phone that
+calls a room; photos and files sent between friend houses over a fast,
+direct, encrypted link; a post-quantum key exchange added to Friend Houses
+and chat from away; close friends; Routines; Recipes read one step at a
+time; a whole-house backup you can move to a new computer; phone backup;
+"is my house OK?"; Photos by timeline, album and place; a kids' room
+parents can listen in on; and plugins installed from any public git host.
 
 **Coming in the next release**
 
-The next feature release: listening along from Home's room cards, a
-reminder offered when you say "remember to …", photos and files shared
-over faster direct connections between friend houses, live calls from a
-room to your phone, routines, a backup of the whole house and more. The
-phone apps' side of "Someone new" (the note that someone is waiting, and
-an admin phone's notice) comes with the next app release. New changes are
-listed as "(unreleased)" in the
+Planned for 1.7.0, and still being designed: online games with friend
+houses, with no game servers, and avatars you build for each person. New
+changes are listed as "(unreleased)" in the
 [release notes](docs/RELEASE_NOTES.md) as they reach `main`.
 
 What's planned is in the [roadmap](docs/ROADMAP.md), and on their
