@@ -83,7 +83,9 @@ async def test_loopback_nacks_each_reason(house, tmp_path, monkeypatch) -> None:
         full = await pair.mail("games", b'{"a":"2"}')
         assert full.reason is fs.Nack.FULL and full.retry_after == pm.FULL_RETRY_SEC
         # unavailable: paused (the time left), or not loaded yet
-        await q("UPDATE friend_houses_plugin_pairs SET paused_until = now() + interval '1 hour'")
+        # On the core's own clock (pm._now), which the answer is measured by: the
+        # database's now() can be a second off it, and the bound is exact.
+        await q("UPDATE friend_houses_plugin_pairs SET paused_until = to_timestamp(:t)", t=pm._now() + 3600)
         paused = await pair.mail("games", b'{"a":"3"}')
         assert paused.reason is fs.Nack.UNAVAILABLE and 3500 < paused.retry_after <= 3601
         # rate: the listener's buckets
@@ -185,7 +187,9 @@ async def test_l13b_the_remaining_ttl_goes_on_the_wire_and_too_little_expires_he
     pair, core = await _sender_pair(tmp_path, house, monkeypatch, [])
     try:
         await pm.send("games", "fa", b'{"a":"1"}', ttl_s=3600)
-        await q("UPDATE friend_houses_plugin_outbox SET expires_at = now() + interval '100 seconds'")
+        # The sender measures the time left on the core's clock (pm._now), so
+        # the expiry is set on it too (the database's now() can be a second off).
+        await q("UPDATE friend_houses_plugin_outbox SET expires_at = to_timestamp(:t)", t=pm._now() + 100)
         await _round()
         env = bytes.fromhex(core.seen[0]["envelope"])
         from domovoi.friend_houses import envelope as fe
@@ -193,7 +197,7 @@ async def test_l13b_the_remaining_ttl_goes_on_the_wire_and_too_little_expires_he
         body = fe.parse(env, sender=pair.a.house_key, recipient=pair.b.house_key).plugin
         assert 95 <= body.ttl_s <= 100
         await pm.send("games", "fa", b'{"a":"2"}')
-        await q("UPDATE friend_houses_plugin_outbox SET expires_at = now() + interval '10 seconds'")
+        await q("UPDATE friend_houses_plugin_outbox SET expires_at = to_timestamp(:t)", t=pm._now() + 10)
         await _round()
         assert len(core.seen) == 1 and await q("SELECT 1 FROM friend_houses_plugin_outbox") == []
     finally:
