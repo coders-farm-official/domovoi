@@ -344,7 +344,8 @@ async def deliver_request(row: dict[str, Any]) -> bool:
             return False
         statement = hello2.statement
     try:
-        r, w = await fc.open_stream(_service().socks_path(), onion=f.pairing_address)
+        r, w = await fc.open_stream(_service().socks_path(), onion=f.pairing_address,
+                                    timeout=try_timeout(row["id"]), own_cut=True)
         code = await fp.ask(r, w, file=f, keys=keys, statement=statement,
                             reach_private=row["reach_gift"], name=await house_name())
         w.close()
@@ -650,6 +651,7 @@ async def accept(request_id: str, *, local_name: str, by: str | None = None) -> 
     from domovoi.friend_houses import back_lookup
 
     back_lookup.note_friend_added(statement.house_key)   # our accept may meet a locked-out onion
+    back_lookup.note_readd(statement.house_key)          # ... and the reconcile may restart for it
     await _service().apply_soon()  # Tor follows in the background (r24)
     _service().schedule_deliveries()
     return {"friend_id": friend_id, "name": name}
@@ -808,6 +810,7 @@ async def on_accepted(event: dict[str, Any], settled: Any = None) -> bool:
     from domovoi.friend_houses import back_lookup
 
     back_lookup.note_friend_added(statement.house_key)
+    back_lookup.note_readd(statement.house_key)
     await _service().reconcile()
     _caps_soon(new_id)
     return True
@@ -1103,6 +1106,24 @@ RETRY_LADDER_SEC: tuple[float, ...] = (30.0, 60.0, 120.0, 120.0, 120.0, 120.0, 1
 QUICK_RETRY_SEC: tuple[float, ...] = RETRY_LADDER_SEC
 _QUICK_FAILS: dict[str, int] = {}
 _QUICK: dict[str, asyncio.Task] = {}
+
+#: How long one try of a REQUEST (its dial to the other house's pairing
+#: address) may dial before it counts as a failed try and the ladder above
+#: takes over: 45 s, then 90 s, then the full dial. Escalating, so a slow
+#: but working rendezvous on a slow Tor is not cut short on every try. A
+#: cut-short try is a time-out of this house's own (not one of Tor's), so it
+#: never counts toward "Tor looks stuck"; it does give the next try a new
+#: circuit (connect.fresh_route). An ACCEPT's dial is never cut: it goes to
+#: the friend's house onion, which back_lookup watches, and cutting it would
+#: hide the restart signal a locked-out lookup needs (Security, push B;
+#: design-notes/1.6.0/READD-RESTART.md covers the accept side).
+DIAL_TRY_SEC: tuple[float, ...] = (45.0, 90.0, fc.CONNECT_TIMEOUT_SEC)
+
+
+def try_timeout(row_id: str) -> float:
+    """This try's dial limit, by how many tries of the row failed so far."""
+    n = _QUICK_FAILS.get(row_id, 0)
+    return DIAL_TRY_SEC[min(n, len(DIAL_TRY_SEC) - 1)]
 
 
 def _reached(row_id: str) -> None:

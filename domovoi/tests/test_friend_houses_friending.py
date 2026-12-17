@@ -312,14 +312,14 @@ async def test_an_unreachable_request_goes_again_soon_but_a_broken_off_one_does_
     monkeypatch.setattr(fake, "spawn", spawn)
     monkeypatch.setattr(fr, "QUICK_RETRY_SEC", (30.0, 90.0))
 
-    async def unreachable(socks, *, onion, timeout=0):
+    async def unreachable(socks, *, onion, timeout=0, own_cut=False):
         raise fc.Unreachable("no route")
 
     monkeypatch.setattr(fc, "open_stream", unreachable)
     await fr.deliver_pending()
     assert spawned == ["friend-houses-deliver-soon"] and fr._QUICK_FAILS[req_id] == 1
 
-    async def open_stream(socks, *, onion, timeout=0):
+    async def open_stream(socks, *, onion, timeout=0, own_cut=False):
         return None, SimpleNamespace(close=lambda: None)
 
     async def ask(r, w, **kw):
@@ -369,7 +369,7 @@ async def test_a_row_follows_the_ladder_then_leaves_it_to_the_pass(house, monkey
     monkeypatch.setattr(fake, "spawn", spawn)
     monkeypatch.setattr(fr, "QUICK_RETRY_SEC", fr.RETRY_LADDER_SEC)
 
-    async def unreachable(socks, *, onion, timeout=0):
+    async def unreachable(socks, *, onion, timeout=0, own_cut=False):
         raise fc.Unreachable("no route")
 
     monkeypatch.setattr(fc, "open_stream", unreachable)
@@ -424,7 +424,7 @@ async def test_asking_then_being_accepted(house, monkeypatch) -> None:
     with pytest.raises(fr.FriendingError, match="already asked"):
         await fr.send_request(text_, local_name="Smiths")
 
-    async def open_stream(socks, *, onion, timeout=0):
+    async def open_stream(socks, *, onion, timeout=0, own_cut=False):
         assert onion == fid.onion_address(PAIRING)
         return None, SimpleNamespace(close=lambda: None)
 
@@ -467,7 +467,7 @@ async def test_an_accept_that_beats_our_own_send_is_taken_on_its_next_try(house,
              "statement": statement.to_bytes().hex(), "reach_private": (b"\x44" * 32).hex()}
     early: list[bool] = []
 
-    async def open_stream(socks, *, onion, timeout=0):
+    async def open_stream(socks, *, onion, timeout=0, own_cut=False):
         return None, SimpleNamespace(close=lambda: None)
 
     async def ask(r, w, *, file, keys, statement, reach_private, name):
@@ -524,7 +524,7 @@ async def test_a_friend_added_either_way_arms_the_lookup_trigger(house, monkeypa
     a, text_ = _their_file(house.tmp)
     await fr.send_request(text_, local_name="Smiths")
 
-    async def open_stream(socks, *, onion, timeout=0):
+    async def open_stream(socks, *, onion, timeout=0, own_cut=False):
         return None, SimpleNamespace(close=lambda: None)
 
     async def ask(r, w, *, file, keys, statement, reach_private, name):
@@ -695,7 +695,7 @@ async def test_v2_a_request_imported_before_the_update_stops_with_the_message(ho
             friend_file=_v1_text(old), days=5)
     dialled: list = []
 
-    async def open_stream(socks, *, onion, timeout=0):
+    async def open_stream(socks, *, onion, timeout=0, own_cut=False):
         dialled.append(onion)
         raise fc.Unreachable("not expected")
 
@@ -741,7 +741,7 @@ async def test_a_request_broken_off_partway_is_not_retried_and_closes_the_file(
     await fr.send_request(text_, local_name="Smiths")
     tries: list[int] = []
 
-    async def open_stream(socks, *, onion, timeout=0):
+    async def open_stream(socks, *, onion, timeout=0, own_cut=False):
         return None, SimpleNamespace(close=lambda: None)
 
     async def ask(r, w, **kw):
@@ -825,3 +825,120 @@ def test_r21_the_listener_finishes_one_pairing_per_friend_file(tmp_path) -> None
     state._answered.add(invite)                # that run finished
     state.end_try(invite, counts=False)
     assert not state.start_try(invite)
+
+
+# ─── Each try's dial limit (retest 10, item 4) ────────────────────────────
+# The first accept dial waited out Tor's 120 s SocksTimeout before the
+# ladder began (157 s in all). A try now dials for 45 s, then 90 s, then
+# the full limit; a cut-short try is a failed try and feeds the ladder.
+
+
+async def test_an_accept_dial_is_never_cut_short(house, monkeypatch) -> None:
+    """An accept dials the friend's house onion with the full limit: a cut
+    there would hide back_lookup's restart signal (Security, push B)."""
+    made = await fr.make_invite()
+    await fr.on_request(_request_event(made["id"], _other(house.tmp, "b")))
+    await fr.accept((await fr.list_requests())[0]["id"], local_name="Patels")
+    req_id = (await fr.list_requests())[0]["id"]
+    monkeypatch.setattr(fr._service(), "spawn", lambda coro, name: coro.close())
+    monkeypatch.setattr(fr, "QUICK_RETRY_SEC", fr.RETRY_LADDER_SEC)
+    calls: list[dict] = []
+
+    async def pending(socks, *, onion, keys, me, friend, **kw):
+        calls.append(kw)
+        raise fc.Unreachable("timed out reaching the friend house")
+
+    monkeypatch.setattr(fc, "open_session", pending)
+    for _ in range(2):
+        fr._QUICK.clear()
+        await fr.deliver_pending()
+    assert calls == [{}, {}]                                  # the default (full) limit, no cut, every try
+    assert fr._QUICK_FAILS[req_id] == 2
+
+
+async def test_each_try_dials_longer_then_the_full_limit(house, monkeypatch) -> None:
+    """45 s, 90 s, then the full dial: a slow but working rendezvous on a
+    slow Tor is not cut short on every try."""
+    _a, text_ = _their_file(house.tmp)
+    await fr.send_request(text_, local_name="Smiths")
+    req_id = (await fr.list_requests())[0]["id"]
+    fake = fr._service()
+    monkeypatch.setattr(fake, "spawn", lambda coro, name: coro.close())
+    limits: list[float] = []
+
+    async def pending(socks, *, onion, timeout=fc.CONNECT_TIMEOUT_SEC, own_cut=False):
+        limits.append(timeout)
+        raise fc.Unreachable("timed out reaching the other house")
+
+    monkeypatch.setattr(fc, "open_stream", pending)
+    for _ in range(5):
+        fr._QUICK.clear()
+        await fr.deliver_pending()
+    assert limits == [45.0, 90.0, fc.CONNECT_TIMEOUT_SEC, fc.CONNECT_TIMEOUT_SEC, fc.CONNECT_TIMEOUT_SEC]
+    assert fr.try_timeout(req_id) == fc.CONNECT_TIMEOUT_SEC
+    fr._reached(req_id)
+    assert fr.try_timeout(req_id) == 45.0                     # reached: the next row starts short again
+
+
+async def test_tries_never_stack_two_dials_to_one_friend(house, monkeypatch) -> None:
+    """A try asked for while a dial is in flight (a ladder step, an import,
+    a reconcile) never opens a second dial: the running pass goes once
+    more after it."""
+    import asyncio
+
+    _a, text_ = _their_file(house.tmp)
+    await fr.send_request(text_, local_name="Smiths")
+    monkeypatch.setattr(fr._service(), "spawn", lambda coro, name: coro.close())
+    release = asyncio.Event()
+    in_flight = {"now": 0, "most": 0, "dials": 0}
+
+    async def slow(socks, *, onion, timeout=fc.CONNECT_TIMEOUT_SEC, own_cut=False):
+        in_flight["now"] += 1
+        in_flight["dials"] += 1
+        in_flight["most"] = max(in_flight["most"], in_flight["now"])
+        try:
+            await release.wait()
+            raise fc.Unreachable("timed out reaching the other house")
+        finally:
+            in_flight["now"] -= 1
+
+    monkeypatch.setattr(fc, "open_stream", slow)
+    first = asyncio.create_task(fr.deliver_pending())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    for _ in range(3):
+        await fr.deliver_pending()                            # asked again while dialling
+    release.set()
+    await first
+    assert in_flight["most"] == 1 and in_flight["dials"] == 2  # once more after, never alongside
+
+
+def test_a_cut_short_try_is_not_tor_looking_stuck(monkeypatch) -> None:
+    """The limit is this house's own: a try cut short under the full wait
+    never counts toward "Tor looks stuck" nor back_lookup's failures; a
+    full-length wait still does."""
+    import inspect
+
+    from domovoi.friend_houses import back_lookup
+
+    assert fr.DIAL_TRY_SEC[0] == 45.0 and fr.DIAL_TRY_SEC[1] == 90.0
+    assert fr.DIAL_TRY_SEC[-1] == fc.CONNECT_TIMEOUT_SEC
+    assert fc.CUT_SHORT not in fc.TOR_TIMEOUTS and fc.CUT_SHORT not in back_lookup.LOOKUP_FAILURES
+    routes: list[str] = []
+    monkeypatch.setattr(fc, "fresh_route", routes.append)
+    monkeypatch.setitem(fc._TOR, "since", None)
+    monkeypatch.setitem(fc._TOR, "failures", 0)
+    for _ in fr.DIAL_TRY_SEC[:-1]:
+        err = fc._timed_out("x.onion", True, "timed out reaching the friend house")
+        assert str(err) == fc.CUT_SHORT
+    assert fc._TOR["failures"] == 0 and fc._TOR["since"] is None
+    err = fc._timed_out("x.onion", False, "timed out reaching the friend house")
+    assert str(err) == "timed out reaching the friend house" and fc._TOR["failures"] == 1
+    assert routes == ["x.onion"] * len(fr.DIAL_TRY_SEC)              # a new circuit after every cut
+    src = inspect.getsource(fc.open_stream)                          # the request's dial opts in ...
+    assert "raise _timed_out(onion, own_cut and timeout < CONNECT_TIMEOUT_SEC," in src
+    assert inspect.signature(fc.open_stream).parameters["own_cut"].default is False
+    assert "own_cut" not in inspect.signature(fc.open_session).parameters   # ... a house-onion dial can't
+    assert 'raise _timed_out(onion, False, "timed out reaching the friend house")' in inspect.getsource(fc.open_session)
+    assert "own_cut=True" in inspect.getsource(fr.deliver_request)
+    assert "own_cut" not in inspect.getsource(fr.deliver_accept)

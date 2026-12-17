@@ -35,6 +35,15 @@ The restart is ``docker restart`` of the client container
 host, so its entry guards are kept. Its second-layer (vanguards-lite)
 guards are kept only in memory and are drawn anew, which is why the daily
 caps exist.
+
+A friend added again (READD-RESTART.md): a house this client Tor dialled
+within :data:`BACK_WINDOW_SEC`, since it last started, may have its
+descriptor lookups used up by that dial (the house's address then changed;
+retest 10 item 4: the removal notice got through, the house's Tor
+restarted twice, and the accept 67 s later waited 122 s for Tor's answer).
+When it is added again, the reconcile that loads its key restarts the
+client Tor instead of a SIGHUP (:func:`restart_for_readd`), through the
+same checks and caps as every other automatic restart.
 """
 
 from __future__ import annotations
@@ -101,6 +110,10 @@ _OK_AT: dict[bytes, float] = {}                   # friend -> its last dial that
 _WATCH_RESTARTS: list[float] = []                 # ... of which the stuck-Tor watch's
 _CAP_LOGGED: dict[str, float] = {}                # which cap line was last written, when
 _TASK: dict[str, asyncio.Task | None] = {"task": None}
+_DIALLED_AT: dict[bytes, float] = {}              # friend -> its house onion's latest dial began (monotonic)
+_READD: dict[bytes, tuple[float, float | None]] = {}   # friend -> (added at, its last dial before then)
+#: A hand-off no reconcile took within this long is dropped (today's SIGHUP).
+READD_HANDOFF_SEC = 5 * 60
 
 
 def _key(house_key: object) -> bytes | None:
@@ -128,9 +141,15 @@ def _prune(now: float) -> None:
     _WATCH_RESTARTS[:] = [t for t in _WATCH_RESTARTS if now - t < DAY_SEC]
     for k in [k for k, t in _OK_AT.items() if now - t > OTHER_OK_WITHIN_SEC]:
         del _OK_AT[k]
-    for table in (_BACK, _SPENT, _OK_AT):
+    for k in [k for k, t in _DIALLED_AT.items() if now - t > BACK_WINDOW_SEC]:
+        del _DIALLED_AT[k]
+    for k in [k for k, (t, _) in _READD.items() if now - t > READD_HANDOFF_SEC]:
+        del _READD[k]
+    for table in (_BACK, _SPENT, _OK_AT, _DIALLED_AT):
         while len(table) > MAX_MARKS:
             del table[min(table, key=table.__getitem__)]
+    while len(_READD) > MAX_MARKS:
+        del _READD[min(_READD, key=lambda k: _READD[k][0])]
     while len(_FRIEND_RESTARTS) > MAX_MARKS:
         del _FRIEND_RESTARTS[min(_FRIEND_RESTARTS, key=lambda k: _FRIEND_RESTARTS[k][-1])]
 
@@ -157,6 +176,52 @@ def note_friend_added(house_key: object) -> None:
     a house removed and re-added again and again takes no more than its
     share (Security, #515)."""
     note_back(house_key)
+
+
+def note_dial(house_key: object, began: float) -> None:
+    """A dial to a friend's HOUSE onion began (connect.open_session only;
+    a pairing address is another onion). Whatever it ends in (through,
+    failed, cut, cancelled), it may have fetched the descriptor. A record
+    only: it starts nothing."""
+    key = _key(house_key)
+    if key is not None:
+        _DIALLED_AT[key] = max(began, _DIALLED_AT.get(key, began))
+        _prune(time.monotonic())
+
+
+def note_readd(house_key: object) -> None:
+    """A friend was just added here (the same two places as
+    :func:`note_friend_added`): the next reconcile, which loads its key, may
+    restart the client Tor instead of a SIGHUP (:func:`restart_for_readd`).
+    The friend's last dial is read NOW: only a dial that began before the
+    add counts, never the add's own (its accept dial may begin before the
+    reconcile runs and would replace the record)."""
+    key = _key(house_key)
+    if key is not None:
+        now = time.monotonic()
+        _prune(now)
+        _READD[key] = (now, _DIALLED_AT.get(key))
+        _prune(now)
+
+
+def take_readds() -> list[tuple[bytes, float, float | None]]:
+    """The reconcile takes every live hand-off once, whatever it then does:
+    one add, one chance (a later reconcile finds none). Each is (friend,
+    added at, its last dial before the add or None)."""
+    _prune(time.monotonic())
+    out = sorted(((k, t, d) for k, (t, d) in _READD.items()), key=lambda x: x[1])
+    _READD.clear()
+    return out
+
+
+def dialled_before(began: float | None, set_at: float, client_age: float | None, now: float) -> bool:
+    """A dial to the friend's house onion (``began``, read at the add)
+    began before the add (``set_at``), within :data:`BACK_WINDOW_SEC`, and
+    after the client Tor last started by Docker's clock (an unknown age:
+    no)."""
+    if began is None or client_age is None:
+        return False
+    return began < set_at and now - began <= BACK_WINDOW_SEC and began > now - client_age
 
 
 def forget(house_key: object) -> None:
@@ -300,9 +365,7 @@ async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -
     whether it restarted."""
     from domovoi import egress
     from domovoi.friend_houses import connect as fc
-    from domovoi.friend_houses import messages
     from domovoi.friend_houses import service
-    from domovoi.friend_houses import store
     from domovoi.friend_houses import tor_runtime as rt
 
     async with service._LOCK:
@@ -310,38 +373,8 @@ async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -
         if service._STATE.get("status") != "on" or applied is None or not applied.run \
                 or not egress.internet_allowed():
             return False   # Friend Houses off, stopped, or "never": nothing to restart
-        now = time.monotonic()
-        _prune(now)
-        if now - service._TOR_RESTARTED["at"] < gap:
+        if not await _admit(gap=gap, friend=friend):
             return False
-        if len(_HOUSE_RESTARTS) >= HOUSE_DAILY_MAX:
-            _cap_line("house", now, "Friend Houses: not restarting the private connection: %d automatic "
-                      "restarts in the last 24 hours", len(_HOUSE_RESTARTS))
-            return False
-        if friend is None and len(_WATCH_RESTARTS) >= WATCH_DAILY_MAX:
-            _cap_line("watch", now, "Friend Houses: not restarting the private connection: it was "
-                      "restarted %d times in the last 24 hours for timing out", len(_WATCH_RESTARTS))
-            return False
-        if friend is not None:
-            if len(_FRIEND_RESTARTS.get(friend, ())) >= FRIEND_DAILY_MAX:
-                _cap_line("friend:" + friend.hex(), now, "Friend Houses: house %s caused %d restarts of "
-                          "the private connection in the last 24 hours; not another",
-                          friend.hex()[:12], FRIEND_DAILY_MAX)
-                return False
-            spent = _SPENT.get(friend)
-            if spent is not None and now - spent < SPENT_FOR_SEC:
-                return False
-            async with messages._db() as s:
-                row = await store.friend_by_house(s, friend)
-            if row is None or row.state != "active":
-                forget(friend)
-                return False
-            _SPENT[friend] = now
-            _FRIEND_RESTARTS.setdefault(friend, []).append(now)
-        service._TOR_RESTARTED["at"] = now
-        _HOUSE_RESTARTS.append(now)
-        if friend is None:
-            _WATCH_RESTARTS.append(now)
         fc.tor_ok()  # the streams the restart breaks are not "nothing but time-outs"
         log.warning("Friend Houses: %s; restarting its private connection", why)
         try:
@@ -349,6 +382,84 @@ async def restart_client(*, gap: float, why: str, friend: bytes | None = None) -
         except Exception as e:  # noqa: BLE001 - counted all the same; a later cause may try after the gap
             log.warning("Friend Houses: restarting the private connection failed (%s)", type(e).__name__)
             return False
+    return True
+
+
+async def _admit(*, gap: float, friend: bytes | None) -> bool:
+    """Every automatic client restart's checks and its record, in one
+    place (Security, READD-RESTART condition 1): the gap since the last
+    one, the house's daily cap, the watch's share, and for ``friend`` its
+    daily cap, its "didn't help" mark and that it is a current friend. The
+    caller holds ``service._LOCK`` and has checked that Friend Houses is on.
+    True: the restart is recorded and the caller makes it now."""
+    from domovoi.friend_houses import messages
+    from domovoi.friend_houses import service
+    from domovoi.friend_houses import store
+
+    now = time.monotonic()
+    _prune(now)
+    if now - service._TOR_RESTARTED["at"] < gap:
+        return False
+    if len(_HOUSE_RESTARTS) >= HOUSE_DAILY_MAX:
+        _cap_line("house", now, "Friend Houses: not restarting the private connection: %d automatic "
+                  "restarts in the last 24 hours", len(_HOUSE_RESTARTS))
+        return False
+    if friend is None and len(_WATCH_RESTARTS) >= WATCH_DAILY_MAX:
+        _cap_line("watch", now, "Friend Houses: not restarting the private connection: it was "
+                  "restarted %d times in the last 24 hours for timing out", len(_WATCH_RESTARTS))
+        return False
+    if friend is not None:
+        if len(_FRIEND_RESTARTS.get(friend, ())) >= FRIEND_DAILY_MAX:
+            _cap_line("friend:" + friend.hex(), now, "Friend Houses: house %s caused %d restarts of "
+                      "the private connection in the last 24 hours; not another",
+                      friend.hex()[:12], FRIEND_DAILY_MAX)
+            return False
+        spent = _SPENT.get(friend)
+        if spent is not None and now - spent < SPENT_FOR_SEC:
+            return False
+        async with messages._db() as s:
+            row = await store.friend_by_house(s, friend)
+        if row is None or row.state != "active":
+            forget(friend)
+            return False
+        _SPENT[friend] = now
+        _FRIEND_RESTARTS.setdefault(friend, []).append(now)
+    service._TOR_RESTARTED["at"] = now
+    _HOUSE_RESTARTS.append(now)
+    if friend is None:
+        _WATCH_RESTARTS.append(now)
+    return True
+
+
+async def restart_for_readd(key: bytes, set_at: float, began: float | None) -> bool:
+    """Called by the reconcile (under ``service._LOCK``, Friend Houses on,
+    the key file written) where it would SIGHUP the client Tor for a friend
+    just added: restart it instead when this client dialled the friend's
+    house onion before the add and since it last started. Through
+    :func:`_admit`, so every cap holds. False: the caller SIGHUPs, as
+    before (and :func:`note_friend_added` armed the detector)."""
+    from domovoi import egress
+    from domovoi.friend_houses import connect as fc
+    from domovoi.friend_houses import tor_runtime as rt
+
+    if not egress.internet_allowed():
+        return False
+    try:
+        age = await rt.client_age()
+    except Exception:  # noqa: BLE001 - unknown: no restart
+        age = None
+    if not dialled_before(began, set_at, age, time.monotonic()):
+        return False
+    if not await _admit(gap=RESTART_GAP_SEC, friend=key):
+        return False
+    fc.tor_ok()
+    log.warning("Friend Houses: house %s was added again soon after this house reached it; restarting "
+                "its private connection so it looks the house up afresh", key.hex()[:12])
+    try:
+        await rt.restart((rt.CLIENT,))
+    except Exception as e:  # noqa: BLE001 - counted all the same; the caller SIGHUPs so the key is read
+        log.warning("Friend Houses: restarting the private connection failed (%s)", type(e).__name__)
+        return False
     return True
 
 
@@ -396,5 +507,7 @@ def _reset_for_tests() -> None:
     _HOUSE_RESTARTS.clear()
     _WATCH_RESTARTS.clear()
     _OK_AT.clear()
+    _DIALLED_AT.clear()
+    _READD.clear()
     _CAP_LOGGED.clear()
     _TASK["task"] = None

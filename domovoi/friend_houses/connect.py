@@ -57,6 +57,15 @@ class Unreachable(Exception):
 #: SOCKS answers (and our own wait) that mean "Tor couldn't build the way".
 TOR_TIMEOUTS = frozenset({"timed out", "onion introduction timed out", "general failure",
                           "timed out reaching the friend house", "timed out reaching the other house"})
+#: A dial cut short by a caller's own per-try limit (``own_cut=True`` and
+#: a wait under :data:`CONNECT_TIMEOUT_SEC`: friending.DIAL_TRY_SEC, for a
+#: request's dial to a pairing address only; open_session has no such cut,
+#: so back_lookup's watch on a friend's house onion is never cut short).
+#: Not one of Tor's answers and not a full wait, so it never counts toward
+#: "Tor looks stuck" (nor back_lookup's failures): a slow but working Tor
+#: cut at 45 s must not get its client restarted. Every other caller's
+#: time-out (direct_service's 90 s, plugin_sender's) counts as before.
+CUT_SHORT = "no answer from the other house yet"
 TOR_STUCK_AFTER_SEC = 10 * 60
 TOR_STUCK_FAILURES = 4
 _TOR: dict[str, float | int | None] = {"since": None, "failures": 0}
@@ -75,6 +84,16 @@ def tor_failed(why: str, *, now: float | None = None) -> None:
     if _TOR["since"] is None:
         _TOR["since"] = now
     _TOR["failures"] = int(_TOR["failures"] or 0) + 1
+
+
+def _timed_out(onion: str, cut: bool, why: str) -> Unreachable:
+    """Our own wait ran out: a new circuit for the next try. A caller's own
+    per-try cut (``cut``) is not one of Tor's time-outs; any other is."""
+    fresh_route(onion)
+    if cut:
+        return Unreachable(CUT_SHORT)
+    tor_failed(why)
+    return Unreachable(why)
 
 
 def tor_looks_stuck(*, now: float | None = None) -> bool:
@@ -161,8 +180,8 @@ async def socks_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         raise Unreachable("the Tor daemon answered an unknown address type")
 
 
-async def open_stream(socks_path: Path, *, onion: str,
-                      timeout: float = CONNECT_TIMEOUT_SEC) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+async def open_stream(socks_path: Path, *, onion: str, timeout: float = CONNECT_TIMEOUT_SEC,
+                      own_cut: bool = False) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """A raw stream to ``onion:80`` through the local Tor daemon (the
     pairing exchange runs its own handshake on it)."""
     if sys.platform == "win32":  # pragma: no cover — the daemon runs on Linux
@@ -183,9 +202,8 @@ async def open_stream(socks_path: Path, *, onion: str,
     try:
         out = await asyncio.wait_for(_dial(), timeout)
     except asyncio.TimeoutError as exc:
-        fresh_route(onion)
-        tor_failed("timed out reaching the other house")
-        raise Unreachable("timed out reaching the other house") from exc
+        raise _timed_out(onion, own_cut and timeout < CONNECT_TIMEOUT_SEC,
+                         "timed out reaching the other house") from exc
     except Unreachable as exc:
         fresh_route(onion)
         tor_failed(str(exc))
@@ -265,6 +283,9 @@ async def open_session(
     from domovoi.friend_houses import back_lookup
 
     began = time.monotonic()
+    # Any dial to a house onion, whatever it ends in, may fetch its
+    # descriptor: a record for a re-add (READD-RESTART.md). Starts nothing.
+    back_lookup.note_dial(friend.house_key, began)
     # After a friend's "I'm back", a SOCKS request Tor leaves unanswered for
     # 45 s is reported early (back_lookup.DialWatch); Tor's own answer ends
     # the watch, whichever it is.
@@ -300,9 +321,7 @@ async def open_session(
         back_lookup.dial_ok(friend.house_key)
         return sess
     except asyncio.TimeoutError as exc:
-        fresh_route(onion)
-        tor_failed("timed out reaching the friend house")
-        raise Unreachable("timed out reaching the friend house") from exc
+        raise _timed_out(onion, False, "timed out reaching the friend house") from exc
     except Unreachable as exc:
         fresh_route(onion)
         # Tor won't look this onion up: after a friend's "I'm back", the

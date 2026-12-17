@@ -166,6 +166,7 @@ def house(tmp_path, monkeypatch):
     monkeypatch.setitem(svc._STATE, "applied_digest", None)
     monkeypatch.setitem(svc._STATE, "last_reload", 0.0)
     monkeypatch.setitem(svc._STATE, "reload_owed", False)
+    monkeypatch.setitem(svc._STATE, "away_early_at", None)
     # "Came online" is read from was_on: a test that ran earlier in this
     # worker (any order under xdist) must not leave the house already on.
     monkeypatch.setitem(svc._STATE, "was_on", False)
@@ -863,3 +864,118 @@ async def test_r8_only_a_pending_goodbye_runs_tor_without_any_onion(house, monke
     assert not tc.wanted(enabled=True, internet_policy="never", friends=0, open_invites=0,
                          outbound_only=1).run
     assert svc._why_stopped("always", 0).startswith("No friends")
+
+
+# ─── A friend added again: restart the client, not a SIGHUP (READD-RESTART) ──
+
+
+@pytest.fixture
+def readd(house, monkeypatch):
+    """The house above, plus what back_lookup's checks read: Docker's age
+    of the client Tor, the friend rows (every friend active), a clean slate
+    of restarts."""
+    import contextlib
+    import time as _time
+    from types import SimpleNamespace
+
+    from domovoi.friend_houses import back_lookup as bl
+    from domovoi.friend_houses import messages
+
+    bl._reset_for_tests()
+    monkeypatch.setattr(svc, "_TOR_RESTARTED", {"at": -1e9})
+
+    async def client_age():
+        return 3600.0
+
+    @contextlib.asynccontextmanager
+    async def db():
+        yield None
+
+    async def friend_by_house(_s, key):
+        return SimpleNamespace(state="active")
+
+    monkeypatch.setattr(rt, "client_age", client_age)
+    monkeypatch.setattr(messages, "_db", db)
+    monkeypatch.setattr(store, "friend_by_house", friend_by_house)
+    house.bl, house.now = bl, _time.monotonic
+    yield house
+    bl._reset_for_tests()
+
+
+async def _house_with_one_friend(house) -> None:
+    house.enable()
+    house.friends.append(_friend(1))
+    await svc.reconcile()
+
+
+def _new_friend(n: int = 3):
+    import dataclasses
+
+    return dataclasses.replace(_friend(n), onion_key=bytes([90 + n]) * 32)   # an onion of its own
+
+
+@linux_only
+async def test_readd_a_friend_dialled_before_restarts_the_client_not_a_sighup(readd) -> None:
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_dial(f.house_key, readd.now() - 60)   # the removal notice reached it a minute ago
+    readd.bl.note_readd(f.house_key)                    # ... and it is added again
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted[-1] == ("client",)    # a restart reads the key AND looks it up afresh
+    assert readd.docker.reloaded[-1] == ("serve",)      # the serving Tor's own reload as before
+    assert readd.bl._READD == {}                        # the hand-off is used up
+
+
+@linux_only
+async def test_a_first_friending_is_a_sighup_even_with_its_own_dial_begun(readd) -> None:
+    """Condition 8: the accept's own dial can begin before the reconcile."""
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_readd(f.house_key)
+    readd.bl.note_dial(f.house_key, readd.now())        # deliver_accept's dial, after the add
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+
+
+@linux_only
+async def test_an_unrelated_reconcile_cannot_use_a_spent_hand_off(readd) -> None:
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    await svc.reconcile()                               # a reconcile with nothing for the client to read
+    readd.friends.append(f)                             # the change comes later, with no hand-off
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+
+
+@linux_only
+async def test_a_capped_readd_falls_back_to_the_sighup(readd) -> None:
+    await _house_with_one_friend(readd)
+    f = _new_friend()
+    readd.bl._FRIEND_RESTARTS[f.house_key] = [readd.now() - 100] * readd.bl.FRIEND_DAILY_MAX
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted == [] and readd.docker.reloaded[-1] == ("serve", "client")
+
+
+@linux_only
+async def test_a_readd_with_a_spaced_serving_reload_still_restarts_the_client(readd, monkeypatch) -> None:
+    """The put-off branch reads the client's keys at once: a re-add there
+    restarts too, and the serving reload still waits its turn."""
+    import time as _time
+
+    monkeypatch.setattr(svc, "RELOAD_MIN_INTERVAL_SEC", 3600.0)
+    monkeypatch.setattr(svc, "_reload_later", lambda wait: None)
+    await _house_with_one_friend(readd)
+    svc._STATE["last_reload"] = _time.monotonic()
+    f = _new_friend(2)
+    readd.bl.note_dial(f.house_key, readd.now() - 60)
+    readd.bl.note_readd(f.house_key)
+    readd.friends.append(f)
+    await svc.reconcile()
+    assert readd.docker.restarted[-1] == ("client",) and svc._STATE["last_action"] == "reload put off"
