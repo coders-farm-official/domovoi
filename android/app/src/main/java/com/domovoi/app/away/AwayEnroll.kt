@@ -431,6 +431,22 @@ object AwayEnroll {
         if (st.enrolled) session.noteHouseState(st.state)
     }
 
+    /** Notes that said the house was off or not answering. */
+    private val STALE_WHEN_ANSWERING = setOf(AwayText.AWAY_OFF, AwayText.INTERNET_OFF, AwayText.MAY_NOT_BE_SET_UP)
+
+    /**
+     * The house answered over the away link (a connection, a reply, an answer
+     * or a resume): what an earlier off / not-answering / getting-ready state
+     * said is no longer true. The note is cleared, the enrolment says "ready"
+     * and the countdown is gone. [session] null: the book only.
+     */
+    fun noteHouseAnswered(book: AwayStateBook, session: AwaySession?, server: String) {
+        if (book.awayNoteFor(server) in STALE_WHEN_ANSWERING) book.setAwayNote(server, null)
+        book.setAwayState(server, "ready")
+        session?.noteSecondsLeft(null)
+        session?.clearStaleFailure()
+    }
+
     /** `GET /api/away/status?challenge=…` (a fresh challenge every time). */
     private suspend fun readStatus(http: AwayHttp, challenge: String): JsonObject? = runCatching {
         http.get("$STATUS?challenge=$challenge") as JsonObject
