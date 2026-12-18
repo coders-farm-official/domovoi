@@ -721,15 +721,41 @@ def recipe_from_html(page: str, page_url: str | None = None, *, microdata: bool 
 
 # ─── Cooklang ───────────────────────────────────────────────────────────────
 
-_CL_BLOCK_COMMENT_RE = re.compile(r"\[-.*?-\]", re.S)
 _CL_LINE_COMMENT_RE = re.compile(r"--.*$", re.M)
 _CL_META_RE = re.compile(r"^>>\s*([^:\n]{1,60}):\s*(.*)$")
-_CL_SECTION_RE = re.compile(r"^=+\s*(.*?)\s*=*$")
 _CL_TOKEN_RE = re.compile(
     r"(?P<kind>[@#~])(?:(?P<multi>[^@#~{}\n]{1,120}?)\{(?P<q1>[^{}\n]{0,80})\}"
     r"|\{(?P<q0>[^{}\n]{0,80})\}"
     r"|(?P<single>[^\W\d_][\w\-]*|\d[\w\-]*))"
 )
+
+
+def _cl_strip_block_comments(src: str) -> str:
+    r"""Each "[- ... -]" becomes one space; an unterminated "[-" and what
+    follows stay as they are. Linear: the regex it replaces
+    (r"\[-.*?-\]", re.S) was quadratic on "[-[-[-..." (CodeQL 191)."""
+    out: list[str] = []
+    i = 0
+    while True:
+        a = src.find("[-", i)
+        if a == -1:
+            break
+        b = src.find("-]", a + 2)
+        if b == -1:
+            break
+        out.append(src[i:a])
+        out.append(" ")
+        i = b + 2
+    out.append(src[i:])
+    return "".join(out)
+
+
+def _cl_section_title(s: str) -> str:
+    r"""A "= Title =" line's title: what r"^=+\s*(.*?)\s*=*$" took as
+    group(1), without the regex, which was quadratic on "=x" + a long run of
+    spaces + "y" (CodeQL 194/195). ``s`` is already stripped and starts with
+    "="."""
+    return s.lstrip("=").rstrip("=").strip()
 
 
 def _cl_amount(q: str | None) -> str:
@@ -754,7 +780,7 @@ def parse_cooklang(text: str, *, title: str | None = None) -> Recipe | None:
                 if sep and k.strip():
                     meta.setdefault(k.strip().lower(), v.strip().strip("\"'"))
             src = src[end + 4:]
-    src = _CL_BLOCK_COMMENT_RE.sub(" ", src)
+    src = _cl_strip_block_comments(src)
     src = _CL_LINE_COMMENT_RE.sub("", src)
 
     ingredients: list[str] = []
@@ -796,9 +822,9 @@ def parse_cooklang(text: str, *, title: str | None = None) -> Recipe | None:
         if mm:
             meta.setdefault(mm.group(1).strip().lower(), mm.group(2).strip())
             continue
-        if s.startswith("=") and _CL_SECTION_RE.match(s):
+        if s.startswith("="):
             flush()
-            section = clean_text(_CL_SECTION_RE.match(s).group(1), SECTION_MAX) or None
+            section = clean_text(_cl_section_title(s), SECTION_MAX) or None
             continue
         paragraph.append(s)
     flush()
