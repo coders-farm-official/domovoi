@@ -40,6 +40,10 @@ record=$repo/android/native/domovoi-tor
 install=no
 [ "${1:-}" = "--install" ] && install=yes
 die() { echo "build-android.sh: $*" >&2; exit 1; }
+# The Android hashes in android/native/ are the canonical ones: built on Linux
+# by two unlike builders and recorded by native/canonical/build.sh record
+# (native/canonical/README.md). A build here still compares with them.
+[ "$install" = yes ] && die "--install doesn't record Android libraries any more: native/canonical/build.sh builds them on Linux and its 'record' writes SHA256SUMS and BUILD-INFO.txt (native/canonical/README.md)"
 # shellcheck source=sources.sh
 . "$here/sources.sh"
 # --install records the source commit: refuse early, before the long build,

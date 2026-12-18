@@ -264,9 +264,20 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The phone's native libraries rebuilt from the release commit by both
+  # canonical builders and held to android/native/*/SHA256SUMS before any APK
+  # is signed (native/canonical/README.md). From main's workflow, which a
+  # pull request can't edit for this run.
+  native-libs:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.sign_app == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-libs.yml
+
   release:
     name: sign and publish (approval)
-    needs: [plan, build-app, sbom, build-mac, fh-direct]
+    needs: [plan, build-app, sbom, build-mac, fh-direct, native-libs]
     # build-app is skipped for a release that doesn't change the app; with
     # !cancelled(), not always(), a cancelled run stops this job too. The
     # sbom, build-mac and fh-direct checks matter: !cancelled() would
@@ -276,6 +287,8 @@ jobs:
       && needs.sbom.result == 'success' && needs.build-mac.result == 'success'
       && needs.fh-direct.result == 'success'
       && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped')
+      && (needs.native-libs.result == 'success'
+          || (needs.native-libs.result == 'skipped' && needs.plan.outputs.sign_app != 'true'))
     runs-on: windows-2025
     environment: release
     timeout-minutes: 150

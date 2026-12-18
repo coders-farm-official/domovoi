@@ -1,0 +1,211 @@
+"""The canonical build of the phone's native libraries (native/canonical/README.md).
+
+compare.py is the gate: it must fail closed on a wrong hash, a missing line,
+a missing library and two builds that disagree. The pins must be the ones
+the per-library build scripts check. The workflows must run both builders,
+the second with the network off, and "ci passed" must need them whenever
+the sources, the records or the gates change.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+CANON = REPO / "native" / "canonical"
+WF = REPO / ".github" / "workflows"
+
+
+def _compare():
+    spec = importlib.util.spec_from_file_location("canonical_compare", CANON / "compare.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+compare = _compare()
+
+
+def _fake(tmp: Path, *, tamper: str | None = None, drop_line: str | None = None,
+          drop_file: str | None = None) -> tuple[Path, Path]:
+    """A repository with records and a build that matches them."""
+    repo, out = tmp / "repo", tmp / "out"
+    for lib in compare.LIBS:
+        lines = []
+        for abi in compare.ABIS:
+            data = f"{lib}-{abi}".encode()
+            f = out / lib / "jniLibs" / abi / f"libdomovoi_{lib}.so"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            if drop_file != f"{lib}/{abi}":
+                f.write_bytes(data)
+            sha = hashlib.sha256(data).hexdigest()
+            if tamper == f"{lib}/{abi}":
+                sha = "0" * 64
+            if drop_line != f"{lib}/{abi}":
+                lines.append(f"{sha}  jniLibs/{abi}/libdomovoi_{lib}.so")
+        rec = repo / "android" / "native" / f"domovoi-{lib}" / "SHA256SUMS"
+        rec.parent.mkdir(parents=True, exist_ok=True)
+        rec.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return repo, out
+
+
+def test_a_build_equal_to_the_records_passes(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    assert compare.check([out], repo) == []
+
+
+def test_a_wrong_hash_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path, tamper="tor/arm64-v8a")
+    problems = compare.check([out], repo)
+    assert any("tor arm64-v8a" in p and "records" in p for p in problems), problems
+
+
+def test_a_missing_record_line_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path, drop_line="calls/x86")
+    assert any("no line for x86" in p for p in compare.check([out], repo))
+
+
+def test_a_missing_library_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path, drop_file="calls/armeabi-v7a")
+    assert any("no calls library for armeabi-v7a" in p for p in compare.check([out], repo))
+
+
+def test_a_missing_record_file_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    (repo / "android" / "native" / "domovoi-tor" / "SHA256SUMS").unlink()
+    assert any("unreadable" in p for p in compare.check([out], repo))
+
+
+def test_a_malformed_or_extra_line_fails(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    rec = repo / "android" / "native" / "domovoi-calls" / "SHA256SUMS"
+    rec.write_text(rec.read_text() + "deadbeef  jniLibs/arm64-v8a/libdomovoi_calls.so\n")
+    assert any("not a line" in p for p in compare.check([out], repo))
+
+
+def test_two_builds_that_differ_fail_even_if_one_matches(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    other = tmp_path / "other"
+    import shutil
+    shutil.copytree(out, other)
+    (other / "tor" / "jniLibs" / "x86" / "libdomovoi_tor.so").write_bytes(b"something else")
+    problems = compare.check([out, other], repo)
+    assert any("tor x86:" in p for p in problems), problems
+
+
+def test_no_build_fails() -> None:
+    assert compare.check([], REPO)
+
+
+def test_the_repository_records_are_well_formed() -> None:
+    want, problems = compare.expected(REPO)
+    assert problems == []
+    assert len(want) == len(compare.LIBS) * len(compare.ABIS)
+
+
+def _sh_var(path: Path, name: str) -> str:
+    m = re.search(rf"^{name}=([^\s#]+)", path.read_text(encoding="utf-8"), re.M)
+    assert m, f"{name} in {path}"
+    return m.group(1)
+
+
+def test_the_pins_are_the_build_scripts_pins() -> None:
+    pins = CANON / "pins.sh"
+    tor = REPO / "native" / "domovoi-tor" / "build-android.sh"
+    calls = REPO / "native" / "domovoi-calls" / "build-android.sh"
+    sherpa = REPO / "android" / "native" / "sherpa-onnx" / "build-native.sh"
+    assert _sh_var(pins, "RUST_VERSION") == _sh_var(tor, "RUST_VERSION")
+    assert _sh_var(pins, "CARGO_NDK_VERSION") == _sh_var(tor, "CARGO_NDK_VERSION")
+    for script in (tor, calls, sherpa):
+        assert _sh_var(pins, "NDK_REVISION") == _sh_var(script, "NDK_REVISION"), script
+    assert _sh_var(pins, "NDK_ZIP") == _sh_var(sherpa, "NDK_ZIP")
+    assert _sh_var(pins, "NDK_SHA256") == _sh_var(sherpa, "NDK_SHA256")
+    assert re.fullmatch(r"[0-9a-f]{40}", _sh_var(pins, "RUST_COMMIT"))
+
+
+def test_the_build_checks_the_compiler_and_goes_offline() -> None:
+    text = (CANON / "build.sh").read_text(encoding="utf-8")
+    assert "commit-hash: $RUST_COMMIT" in text
+    assert "sha256sum -c" in text and "$NDK_SHA256" in text
+    assert "cargo fetch --locked" in text
+    assert "CARGO_NET_OFFLINE=true" in text and "DC_NO_FETCH=1" in text
+    assert 'uname -s)" = Linux' in text
+
+
+def test_the_container_is_pinned_by_digest() -> None:
+    text = (CANON / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^FROM debian@sha256:[0-9a-f]{64}$", text, re.M)
+    assert re.search(r"snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z", text)
+
+
+def _wf(name: str) -> dict:
+    return yaml.safe_load((WF / name).read_text(encoding="utf-8"))
+
+
+def test_both_builders_and_the_comparison_run() -> None:
+    doc = _wf("native-libs.yml")
+    jobs = doc["jobs"]
+    assert set(jobs) == {"runner", "container", "agree"}
+    assert set(jobs["agree"]["needs"]) == {"runner", "container"}
+    steps = str(jobs["container"]["steps"])
+    assert "--network none" in steps and "build.sh build" in steps
+    assert "compare.py" in str(jobs["agree"]["steps"])
+    assert doc["permissions"] == {"contents": "read"}
+    on = doc.get("on") or doc.get(True)
+    assert {"workflow_call", "workflow_dispatch", "schedule"} <= set(on)
+
+
+def test_ci_passed_needs_the_native_libraries_when_they_change() -> None:
+    doc = _wf("ci.yml")
+    job = doc["jobs"]["native-libs"]
+    assert job["uses"] == "./.github/workflows/native-libs.yml"
+    assert job["if"] == "needs.changes.outputs.native_libs == 'true'"
+    assert "native-libs" in doc["jobs"]["ci-ok"]["needs"]
+    text = (WF / "ci.yml").read_text(encoding="utf-8")
+    m = re.search(r'echo "native_libs=\$\(has \'([^\']+)\'\)"', text)
+    assert m, "the native_libs filter"
+    rx = re.compile(m.group(1))
+    for path in ("native/domovoi-tor/Cargo.lock", "native/domovoi-calls/third_party/opus", ".gitmodules",
+                 "android/native/domovoi-tor/SHA256SUMS", "android/build-env/Dockerfile",
+                 "native/canonical/pins.sh", ".github/workflows/native-libs.yml", ".github/workflows/release.yml",
+                 ".github/workflows/ci.yml"):
+        assert rx.search(path), path
+    assert not rx.search("domovoi/main.py")
+
+
+def test_publishing_attests_on_main_only_and_holds_no_secret() -> None:
+    doc = _wf("native-libs-publish.yml")
+    on = doc.get("on") or doc.get(True)
+    assert set(on) == {"workflow_dispatch"}
+    assert doc["jobs"]["build"]["uses"] == "./.github/workflows/native-libs.yml"
+    prov = doc["jobs"]["provenance"]
+    assert "environment" not in prov and "secrets." not in str(prov)
+    attest = [s for s in prov["steps"] if "attest-build-provenance" in str(s.get("uses", ""))]
+    assert attest and attest[0]["if"] == "github.ref == 'refs/heads/main'"
+
+
+@pytest.mark.parametrize("lib", ["tor", "calls"])
+def test_the_build_script_takes_an_output_folder(lib: str) -> None:
+    text = (REPO / "native" / f"domovoi-{lib}" / "build-android.sh").read_text(encoding="utf-8")
+    assert f"DOMOVOI_{lib.upper()}_OUT" in text
+
+
+def test_a_release_rebuilds_the_libraries_before_signing() -> None:
+    doc = _wf("release.yml")
+    job = doc["jobs"]["native-libs"]
+    assert job["uses"] == "./.github/workflows/native-libs.yml"
+    assert job["permissions"] == {"contents": "read"}
+    assert "sign_app == 'true'" in job["if"]
+    rel = doc["jobs"]["release"]
+    assert "native-libs" in rel["needs"]
+    # Signing the app needs the rebuild to have passed; skipped is only fine
+    # when nothing is signed.
+    assert "needs.native-libs.result == 'success'" in rel["if"]
+    assert "needs.plan.outputs.sign_app != 'true'" in rel["if"]

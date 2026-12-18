@@ -133,6 +133,9 @@ jobs:
       # For the fh-natlab job: the helper, the lab, core's fast-transfer rules
       # and wire, or this workflow changed.
       natlab: ${{ steps.filter.outputs.natlab }}
+      # For the native-libs job: what the phone's native libraries are built
+      # from or held to (native/canonical/README.md).
+      native_libs: ${{ steps.filter.outputs.native_libs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +148,7 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          all() { for k in code harness android android_apk windows ios mac native natlab; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
+          all() { for k in code harness android android_apk windows ios mac native natlab native_libs; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
           if [ "$EVENT" != push ] && [ "$EVENT" != pull_request ]; then all "started by $EVENT"; exit 0; fi
           case "$BEFORE" in ''|0000000000000000000000000000000000000000) all "no previous commit to compare with"; exit 0 ;; esac
           if ! git fetch -q --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
@@ -178,6 +181,11 @@ jobs:
             echo "ios=$(has '^(ios/|native/|\.github/workflows/)')"
             echo "mac=$(has '^(mac/|\.github/workflows/)')"
             echo "native=$(has '^(native/|domovoi/tests/vectors/|\.github/workflows/)')"
+            # The sources (native/, Cargo.lock and the calls submodules'
+            # pointers with them), .gitmodules, the recorded hashes and build
+            # records (android/native/), the build image, and the workflows
+            # that build and gate them.
+            echo "native_libs=$(has '^(native/|\.gitmodules$|android/native/|android/build-env/|\.github/workflows/(ci|native-libs|native-libs-publish|release)\.yml$)')"
             echo "natlab=$(has '^(domovoi/fh_direct/|scripts/dev/fh_direct_natlab/|domovoi/friend_houses/direct(_service|_wire)?\.py$|\.github/ci-natlab-requirements\.txt$|\.github/workflows/ci\.yml$)')"
           } >>"$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -1233,10 +1241,17 @@ jobs:
   # The one check the branch rule on main requires. Every other job is listed
   # in `needs`; skipped is fine (nothing it checks changed), anything else
   # fails this job and so the pull request.
+  # The phone's native libraries rebuilt by two unlike builders and held to
+  # android/native/*/SHA256SUMS (native-libs.yml; native/canonical/README.md).
+  native-libs:
+    needs: changes
+    if: needs.changes.outputs.native_libs == 'true'
+    uses: ./.github/workflows/native-libs.yml
+
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, native-libs, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

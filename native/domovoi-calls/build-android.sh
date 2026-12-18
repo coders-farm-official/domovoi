@@ -43,6 +43,10 @@ install=no
 # Before the long build: --install records the source commit, so it needs a clean one.
 [ "$install" = yes ] && dc_source_line "$here" strict >/dev/null
 die() { echo "build-android.sh: $*" >&2; exit 1; }
+# The Android hashes in android/native/ are the canonical ones: built on Linux
+# by two unlike builders and recorded by native/canonical/build.sh record
+# (native/canonical/README.md). A build here still compares with them.
+[ "$install" = yes ] && die "--install doesn't record Android libraries any more: native/canonical/build.sh builds them on Linux and its 'record' writes SHA256SUMS and BUILD-INFO.txt (native/canonical/README.md)"
 
 ndk=${ANDROID_NDK_HOME:-}
 if [ -z "$ndk" ]; then

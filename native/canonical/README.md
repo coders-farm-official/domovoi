@@ -1,0 +1,88 @@
+# The phone's native libraries, built the canonical way
+
+The Android app ships two native libraries of ours:
+
+- `libdomovoi_tor.so`: away chat's Tor (Arti), from `native/domovoi-tor`;
+- `libdomovoi_calls.so`: calls, from `native/domovoi-calls` and its C submodules (libsodium, opus, libuv, libudx).
+
+Each comes for four ABIs (arm64-v8a, armeabi-v7a, x86_64, x86). The app doesn't build them. Gradle fetches the published files from a `coders-farm-official/domovoi-models` release, or with `-Pdomovoi.{tor,calls}.fromSource` takes a local build. Either way it holds every file to `android/native/domovoi-{tor,calls}/SHA256SUMS` and stops on any difference. That check has no switch to turn it off.
+
+## Why Linux, and why two builders
+
+Up to app 1.6.0 these files were built on the maintainer's Mac. Nobody else could make the same bytes, so the pinned hash was a promise rather than something anyone could check. F-Droid builds on Linux, and it must make exactly the bytes of our signed APK.
+
+A Linux build with the pins below is deterministic and independent of the checkout's path. The 2026-12-18 diagnostic showed this: two builds in different folders gave identical bytes for all eight files. So from app 1.6.1 the canonical files are the Linux ones.
+
+A hash is recorded only when **two unlike builders** made exactly those bytes from the same commit:
+
+| builder | where | network while building |
+|---|---|---|
+| runner | the bare GitHub Ubuntu runner | cargo offline (`CARGO_NET_OFFLINE`, `--locked`) |
+| container | `Dockerfile` here: Debian, pinned by digest, packages from one dated snapshot | none at all (`docker run --network none`) |
+
+The two share no userland. The container's offline build shows that nothing in the build needs or uses the network.
+
+## The pins (`pins.sh`)
+
+- **The NDK:** the r29 Linux zip, by SHA-256. It is the same file sherpa-onnx's rebuild pins.
+- **Rust:** 1.100.1, installed by rustup, which checks each component against the release manifest. The build then checks the compiler's commit hash (`rustc -vV`). A toolchain that only calls itself 1.100.1 is refused.
+- **cargo-ndk:** 4.1.2, from crates.io, built with `--locked`.
+- **The Tor crate's dependencies:** `cargo fetch --locked`, each checked against `native/domovoi-tor/Cargo.lock`. Only `sysinfo` is vendored, in `native/domovoi-tor/vendor/`.
+- **The calls library's C sources:** the submodule pins, checked by `native/domovoi-calls/sources.sh`.
+
+`domovoi/tests/test_native_canonical.py` holds these pins equal to the ones the per-library scripts check.
+
+## Building
+
+```bash
+bash native/canonical/build.sh fetch   # network: the NDK zip, Rust, cargo-ndk, sources, crates
+bash native/canonical/build.sh build   # no network needed
+python3 native/canonical/compare.py native/canonical/work/out
+```
+
+The build calls the per-library scripts (`native/domovoi-{tor,calls}/build-android.sh`) with an output folder of its own. It writes `out/SHA256SUMS` and `out/BUILD-INFO.txt`, which record the builder, the commit, `rustc -vV`, cargo-ndk, the NDK zip's SHA-256 and the submodule pins.
+
+## The checks
+
+- **`compare.py`** fails closed. Each of these is a failure, never a skip:
+  - a missing library;
+  - a missing, extra or malformed line in a `SHA256SUMS`;
+  - a hash that differs from the record;
+  - two builds that differ from each other.
+- **`native-libs.yml`** runs both builders and then `compare.py` on both. It runs:
+  - from `ci.yml` whenever the native sources, `.gitmodules`, `android/native/`, `android/build-env/` or the workflows that build and gate them change, and "ci passed" needs it then;
+  - weekly;
+  - by hand;
+  - from `release.yml`, which rebuilds before anything is signed.
+- **`native-libs-publish.yml`** runs by hand.
+  - It runs `native-libs.yml`, then hands the eight files over as the artifact `native-libs-publish`, under the names the app fetches, with `SHA256SUMS` and `BUILD-INFO.txt`.
+  - On `main` it also attests them (build provenance) and adds the Sigstore bundle.
+  - No token in it can publish.
+
+## Recording new hashes
+
+The per-library scripts' `--install` no longer records Android hashes. When a source or a pin changes:
+
+1. Push the change. The `native-libs` job fails, and its log lists each builder's eight hashes.
+2. When both builders agree, put those hashes in `android/native/domovoi-{tor,calls}/SHA256SUMS`. Put the builders' `BUILD-INFO.txt` in `android/native/domovoi-{tor,calls}/BUILD-INFO.txt`.
+3. Push again. The job must now pass.
+
+## Publishing
+
+The owner does this by hand. No workflow holds a token for `domovoi-models`.
+
+1. Run **Actions → native libraries, publish** on the branch with the new hashes, and download its artifact `native-libs-publish`.
+2. Create a **new** release in `coders-farm-official/domovoi-models`, for example `domovoi-tor-arti-0.49.0-pq1-linux1` and `domovoi-calls-1.0.2-linux1`. Upload `tor/*` and `calls/*` respectively. A published release is never replaced; the Mac-built releases stay, because app 1.6.0 pins them.
+3. Point `domovoiTorRelease` and `domovoiCallsRelease` in `android/app/build.gradle.kts` at the new releases.
+4. After the merge, run the publish workflow again **on main**. It rebuilds the same bytes and attests them. Add its `domovoi-native-libs.intoto.jsonl` to both releases, beside the files.
+
+## The iPhone
+
+The iPhone's `DomovoiTor.xcframework` and `DomovoiCalls.xcframework` are still built on the Mac (`build-ios.sh`), from the same source commit. Nobody else can reproduce them today. Only the Android files are canonical in the sense above.
+
+## What differed on the Mac
+
+The 2026-12-18 diagnostic compared Linux builds with the published Mac-built files:
+
+- **`libdomovoi_calls.so`:** only the GNU build-id differs. The code and data are identical. The build-id is computed before `llvm-strip`, over symbols that stripping removes.
+- **`libdomovoi_tor.so`:** the code differs. TO BE FILLED from the diagnostic's `.comment` and one-sided strings, before 1.6.1 ships.
