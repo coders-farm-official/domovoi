@@ -23,8 +23,6 @@ Builds:
     commit: 01368a20e663d28af0843c162deb0b865ecac0c0
     subdir: android/app
     submodules: true
-    srclibs:
-      - rustup@1.29.4
     sudo:
       - apt-get update
       - apt-get install -y cmake ninja-build
@@ -34,6 +32,8 @@ Builds:
     output: build/outputs/apk/release/app-armeabi-v7a-release-unsigned.apk
     binary: 
       https://github.com/coders-farm-official/domovoi/releases/download/app-%v/domovoi-%v-armeabi-v7a.apk
+    srclibs:
+      - rustup@1.29.4
     rm:
       - android/native/sherpa-onnx/jniLibs
       - android/native/sherpa-onnx/src/.github
@@ -50,11 +50,16 @@ Builds:
       - windows
       - domovoi/tests
       - domovoi/places/data/cities15000.tsv.gz
+    scanignore:
+      - native/domovoi-calls/third_party/libudx/package.json
+      - native/domovoi-calls/third_party/libuv/docs/src/static/diagrams.key/Index.zip
     build:
-      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1 --target armv7-linux-androideabi
+      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1
+        --target armv7-linux-androideabi
       - source $HOME/.cargo/env
       - cargo install cargo-ndk --version 4.1.2 --locked
-      - ABIS=armeabi-v7a ANDROID_NDK=$$NDK$$ SHERPA_SRC=../native/sherpa-onnx/src bash ../native/sherpa-onnx/build-native.sh
+      - ABIS=armeabi-v7a ANDROID_NDK=$$NDK$$ SHERPA_SRC=../native/sherpa-onnx/src
+        bash ../native/sherpa-onnx/build-native.sh
       - ABIS=armeabi-v7a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-tor/build-android.sh
       - ABIS=armeabi-v7a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-calls/build-android.sh
     ndk: r29
@@ -69,8 +74,6 @@ Builds:
     commit: 01368a20e663d28af0843c162deb0b865ecac0c0
     subdir: android/app
     submodules: true
-    srclibs:
-      - rustup@1.29.4
     sudo:
       - apt-get update
       - apt-get install -y cmake ninja-build
@@ -80,6 +83,8 @@ Builds:
     output: build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
     binary: 
       https://github.com/coders-farm-official/domovoi/releases/download/app-%v/domovoi-%v-arm64-v8a.apk
+    srclibs:
+      - rustup@1.29.4
     rm:
       - android/native/sherpa-onnx/jniLibs
       - android/native/sherpa-onnx/src/.github
@@ -96,11 +101,16 @@ Builds:
       - windows
       - domovoi/tests
       - domovoi/places/data/cities15000.tsv.gz
+    scanignore:
+      - native/domovoi-calls/third_party/libudx/package.json
+      - native/domovoi-calls/third_party/libuv/docs/src/static/diagrams.key/Index.zip
     build:
-      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1 --target aarch64-linux-android
+      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1
+        --target aarch64-linux-android
       - source $HOME/.cargo/env
       - cargo install cargo-ndk --version 4.1.2 --locked
-      - ABIS=arm64-v8a ANDROID_NDK=$$NDK$$ SHERPA_SRC=../native/sherpa-onnx/src bash ../native/sherpa-onnx/build-native.sh
+      - ABIS=arm64-v8a ANDROID_NDK=$$NDK$$ SHERPA_SRC=../native/sherpa-onnx/src bash
+        ../native/sherpa-onnx/build-native.sh
       - ABIS=arm64-v8a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-tor/build-android.sh
       - ABIS=arm64-v8a ANDROID_NDK_HOME=$$NDK$$ bash ../../native/domovoi-calls/build-android.sh
     ndk: r29
