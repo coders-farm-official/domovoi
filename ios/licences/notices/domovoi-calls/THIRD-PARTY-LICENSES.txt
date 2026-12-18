@@ -2,7 +2,8 @@ libdomovoi_calls (calls from away's native library, Domovoi's native/domovoi-cal
 ==================================================================================
 
 Domovoi's own code in it (src/, include/) is MIT, the Domovoi repository's
-LICENSE. Built into it, unmodified, from these exact commits:
+LICENSE. Built into it, unmodified except as said below, from these exact
+commits:
 
   libsodium  libsodium 1.0.21 (ISC), the commit sodium-native 5.2.2 builds
              https://github.com/jedisct1/libsodium at 79a59b7a0ace344ccf02e82e8609c88974e76a3b
@@ -12,6 +13,12 @@ LICENSE. Built into it, unmodified, from these exact commits:
              https://github.com/libuv/libuv at 5152db2cbfeb5582e9c27c5ea1dba2cd9e10759b
   libudx     libudx (Apache-2.0), the commit udx-native 1.22.2 builds
              https://github.com/holepunchto/libudx at 040a316f300aa47ed5223de53eea91d90d00748b
+
+The one change: the iPhone's build compiles libuv's src/unix/udp.c with a
+small patch (native/domovoi-calls/patches/libuv-darwin-no-sendmsg_x.patch)
+that takes out its use of Apple's undeclared sendmsg_x and recvmsg_x system
+calls, so it sends with sendmsg one datagram at a time. Android's build
+compiles every library as pinned.
 
 Every one is permissive (ISC, BSD-3-Clause, MIT, Apache-2.0). Their own
 licence files follow, each as the project ships it.
