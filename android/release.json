@@ -9,28 +9,28 @@
   ],
   "release": {
     "package": "com.domovoi.app",
-    "version_name": "1.5.0",
-    "version_code": 261130010,
-    "tag": "v1.5.0",
-    "commit": "ea10949b3fb6f6995afb105e68604ef869a3fc2d",
-    "published": "2026-12-01",
+    "version_name": "1.6.0",
+    "version_code": 261216010,
+    "tag": "v1.6.0",
+    "commit": "01368a20e663d28af0843c162deb0b865ecac0c0",
+    "published": "2026-12-18",
     "cert_sha256": "296b175ca65d173a65156330bceffca319dbcef355cf2cd500028ef43465d5db",
     "apks": [
       {
         "abi": "arm64-v8a",
-        "file": "domovoi-1.5.0-arm64-v8a.apk",
-        "url": "https://github.com/coders-farm-official/domovoi/releases/download/v1.5.0/domovoi-1.5.0-arm64-v8a.apk",
-        "sha256": "dc36a5ada5d03d1666dcf663893c2ec94a66ad6c5f4dad2d04b6526fbc684c31",
-        "size": 75856195,
-        "version_code": 261130012
+        "file": "domovoi-1.6.0-arm64-v8a.apk",
+        "url": "https://github.com/coders-farm-official/domovoi/releases/download/v1.6.0/domovoi-1.6.0-arm64-v8a.apk",
+        "sha256": "fcd6f25f1ae1de461788d24662607679bfd248e3d634e4362a4646bc8ba9bd02",
+        "size": 77106725,
+        "version_code": 261216012
       },
       {
         "abi": "armeabi-v7a",
-        "file": "domovoi-1.5.0-armeabi-v7a.apk",
-        "url": "https://github.com/coders-farm-official/domovoi/releases/download/v1.5.0/domovoi-1.5.0-armeabi-v7a.apk",
-        "sha256": "32ddb64aa1545251f7dbe3ac595915847f49d1096d76e31edeaad82ff2ed3d6b",
-        "size": 41203973,
-        "version_code": 261130011
+        "file": "domovoi-1.6.0-armeabi-v7a.apk",
+        "url": "https://github.com/coders-farm-official/domovoi/releases/download/v1.6.0/domovoi-1.6.0-armeabi-v7a.apk",
+        "sha256": "c11b346160d303f04885b48eedb96d666bc159754874606c1e975d10f49ea473",
+        "size": 42323433,
+        "version_code": 261216011
       }
     ]
   }
