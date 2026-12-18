@@ -641,7 +641,18 @@ public final class ShellModel {
     /// this is the address, which is also what Android shows for a server
     /// with no saved name (`AppShell.kt:1013`).
     public var serverLabel: String {
-        ServerCredentials.isBlank(inputs.serverURL) ? "" : ServerCredentials.address(inputs.serverURL)
+        #if DEBUG
+        // Store screenshots only (ios/scripts/store-screenshots.sh): a friendly
+        // name for the stub house, in place of its 127.0.0.1 address. Compiled
+        // out of Release; the argument is read from the launched process.
+        let arguments = ProcessInfo.processInfo.arguments
+        if let at = arguments.firstIndex(of: "-domovoi-server-label"),
+           arguments.index(after: at) < arguments.endIndex,
+           !ServerCredentials.isBlank(inputs.serverURL) {
+            return arguments[arguments.index(after: at)]
+        }
+        #endif
+        return ServerCredentials.isBlank(inputs.serverURL) ? "" : ServerCredentials.address(inputs.serverURL)
     }
 
     /// The connection dialog's server side.

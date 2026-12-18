@@ -9,7 +9,7 @@ at most (App Store Connect counts characters; checked by
 |---|---|---|---|---|
 | 1 (default) | Domovoi: Home Computer | 22 | Your music and files, at home | 29 |
 | 2 | Domovoi: your home, at home | 27 | Music, photos, calls, files | 27 |
-| 3 | Domovoi: Home Media & Files | 27 | Rooms, photos and calls at home | 31 |
+| 3 | Domovoi: Home Media & Files | 27 | Rooms, photos, calls at home | 28 |
 
 **Default until the owner picks: option 1.** `name.txt` and `subtitle.txt` hold
 it. It says what the product is ("home computer system", the same words the

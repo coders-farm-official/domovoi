@@ -118,7 +118,18 @@ struct DomovoiApp: App {
                 )
                 return InMemoryShellStore()
             }
-            return InMemoryShellStore(serverURL: url, token: value(after: "-domovoi-token"))
+            let store = InMemoryShellStore(serverURL: url, token: value(after: "-domovoi-token"))
+            // Store screenshots only: the stub house's identity key, pinned
+            // ahead of time, so its signed health answer reads "verified"
+            // rather than "unverified" (ios/scripts/store-screenshots.sh).
+            if let key = value(after: "-domovoi-server-pin-key"), let raw = Data(base64Encoded: key) {
+                var book = store.trustBook
+                book.trust(url, identity: ServerIdentity.Pin(
+                    publicKey: key, fingerprint: ServerIdentity.fingerprintOf(raw)
+                ))
+                store.trustBook = book
+            }
+            return store
         }
         #endif
         return SavedShellStore(vault: vault)

@@ -211,3 +211,15 @@ def test_owner_only_release_files_are_ignored() -> None:
     for rel in ("ios/release.local", "ios/.release/26111401/x.xcarchive"):
         proc = subprocess.run(["git", "check-ignore", "-q", rel], cwd=REPO)
         assert proc.returncode == 0, f"{rel} is not in .gitignore"
+
+
+def test_name_options_fit_and_their_counts_are_right() -> None:
+    """NAME-OPTIONS.md: every name and subtitle is at most 30 characters, the
+    counts in the table are true, and the default is what name.txt holds."""
+    rows = re.findall(r"^\|\s*\d+[^|]*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*$",
+                      (STORE / "NAME-OPTIONS.md").read_text(encoding="utf-8"), re.M)
+    assert len(rows) >= 2
+    for name, name_n, subtitle, subtitle_n in rows:
+        assert len(name) <= 30 and len(subtitle) <= 30, f"{name!r} / {subtitle!r} is over 30"
+        assert (len(name), len(subtitle)) == (int(name_n), int(subtitle_n)), f"{name!r}: the counts are wrong"
+    assert (_text("name.txt"), _text("subtitle.txt")) == rows[0][0:3:2]

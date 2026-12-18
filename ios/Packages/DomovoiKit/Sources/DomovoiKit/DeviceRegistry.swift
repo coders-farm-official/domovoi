@@ -812,6 +812,8 @@ public final class DeviceOwnerBook: ClaimBook, @unchecked Sendable {
     private let place: any SavedState
     private let vault: ClaimKeyVault
     private let state: Mutex<State>
+    /// Held only around ``place``'s write, never together with ``state``.
+    private let saveLock = Mutex<Void>(())
 
     public let line = ClaimLine()
 
@@ -885,6 +887,7 @@ public final class DeviceOwnerBook: ClaimBook, @unchecked Sendable {
     ) {
         let key = Self.k(server)
         guard !key.isEmpty else { return }
+        var ownerSaveNeeded = false
         let moved: Bool = state.withLock { s in
             // Forgotten since the caller read the count: its answer is stale
             // (integration fix B1). Checked in the same step as the write.
@@ -896,7 +899,14 @@ public final class DeviceOwnerBook: ClaimBook, @unchecked Sendable {
             var moved = false
             if next.owner != ownerBefore {
                 s.owners[key] = next.owner
-                if let blob = try? JSONEncoder().encode(s.owners) { place.write(blob) }
+                // The save is NOT made here. `UserDefaults.set` posts a
+                // notification at once, on this thread, and SwiftUI's
+                // observer of it waits for the update lock the main thread
+                // holds while it renders: and the render reads
+                // ``deviceOwner(for:)``, which waits for this lock. Found as a
+                // frozen iPad (a house answering a registration with an owner
+                // while Home was drawing the "who's using this phone" card).
+                ownerSaveNeeded = true
                 moved = true
             }
             // A read that FAILED is not "no key": the Keychain may still hold
@@ -909,6 +919,14 @@ public final class DeviceOwnerBook: ClaimBook, @unchecked Sendable {
                 moved = true
             }
             return moved
+        }
+        // Outside the state lock, for the reason above. One writer at a time,
+        // each writing what the book holds NOW, so racing saves end on the
+        // newest owners and never on a stale copy.
+        if ownerSaveNeeded {
+            saveLock.withLock { _ in
+                if let blob = state.withLock({ try? JSONEncoder().encode($0.owners) }) { place.write(blob) }
+            }
         }
         if moved { changed?() }
     }

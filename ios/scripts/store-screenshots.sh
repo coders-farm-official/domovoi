@@ -7,7 +7,7 @@
 # It boots each Simulator, installs a Debug build, starts the stub house on
 # 127.0.0.1, launches the app once per screen with the DEBUG-only launch
 # arguments (-domovoi-server, -domovoi-token, -domovoi-audit-push,
-# -domovoi-room-feed (an in-memory room store, so a Simulator that was once
+# -domovoi-server-label (a friendly name for the pill, DEBUG only), -domovoi-room-feed (an in-memory room store, so a Simulator that was once
 # a room is not photographed as one), -domovoi-audit-settings: see DomovoiApp.store(vault:) and
 # WorkspaceView.swift), and saves one PNG per screen, in a fixed order, into
 # an UNTRACKED folder. Nothing it makes is committed.
@@ -75,16 +75,18 @@ screens=(
 	"audiobooks|Audiobooks|"
 	"files|Files|"
 	"photos|Photos|"
+	"chat|Chat|"
 	"rooms|Satellites|"
 	"friend-houses|FriendHouses|"
 	"calendar|Calendar|"
 	"settings|Settings|"
+	"room-mode||"
 )
 
 port=6601
 token="storeshots-token-0000"
 mkdir -p "$out"
-python3 "$ios_dir/scripts/stub_house.py" --port "$port" 2>"$out/stub_house.log" &
+python3 "$ios_dir/scripts/stub_house.py" --port "$port" --verbose 2>"$out/stub_house.log" &
 stub_pid=$!
 booted_here=()
 cleanup() {
@@ -92,6 +94,8 @@ cleanup() {
 	for u in ${booted_here[@]+"${booted_here[@]}"}; do xcrun simctl shutdown "$u" 2>/dev/null || true; done
 }
 trap cleanup EXIT
+fingerprint="$(python3 "$ios_dir/scripts/stub_house.py" --print-fingerprint 2>/dev/null || true)"
+pin_key="$(python3 "$ios_dir/scripts/stub_house.py" --print-key 2>/dev/null || true)"
 sleep 1
 kill -0 "$stub_pid" 2>/dev/null || die "the stub house did not start (port $port busy?): $(cat "$out/stub_house.log")"
 
@@ -132,10 +136,20 @@ shoot() { # kind name expected_w expected_h
 		local file; file="$(printf '%s/%s/%02d-%s.png' "$out" "$kind" "$n" "$sname")"
 		local extra=(-domovoi-audit-push "$route" -domovoi-audit-push-delay 3)
 		if [ "$route" = "Home" ]; then extra=(); fi
+		if [ "$sname" = "room-mode" ]; then
+			# This phone as a room: the room code names the stub house, in memory
+			# (-domovoi-room), with quiet noise for a microphone.
+			local fp_enc; fp_enc="$(printf '%s' "$fingerprint" | sed 's/:/%3A/g; s/+/%2B/g; s/\//%2F/g')"
+			extra=(-domovoi-room "domovoi-room:1?core=http%3A%2F%2F127.0.0.1%3A$port&fp=$fp_enc&room=Kitchen"
+				-domovoi-room-key storeshots-room-key-0000)
+		fi
 		if [ -n "$skey" ]; then extra+=(-domovoi-audit-settings "$skey"); fi
 		xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 		xcrun simctl launch "$udid" "$bundle" \
 			-domovoi-server "127.0.0.1:$port" -domovoi-token "$token" \
+			-domovoi-server-label "Maple House" \
+			${pin_key:+-domovoi-server-pin-key "$pin_key"} \
+			-alerts.hint_dismissed YES \
 			-domovoi-room-feed \
 			-UIPreferredContentSizeCategoryName UICTContentSizeCategoryL \
 			${extra[@]+"${extra[@]}"} >/dev/null
