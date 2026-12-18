@@ -124,3 +124,18 @@ for lib in tor calls; do
     diff <(strings -n 6 "$a" | LC_ALL=C sort -u) <(strings -n 6 "$p" | LC_ALL=C sort -u) | grep '^[<>]' | head -80
   done
 done
+
+# Security's asks 2 and 3: the crates each side compiled in (under the
+# remapped /cargo/registry prefix), and the features cargo resolves for the
+# Android target here.
+for abi in arm64-v8a armeabi-v7a; do
+  for side in A published; do
+    strings -n 6 "$OUT/$side/libdomovoi_tor-$abi.so" \
+      | grep -oE '/cargo/registry/src/[^/]+/[A-Za-z0-9_.+-]+-[0-9][A-Za-z0-9_.+-]*' \
+      | sed 's#.*/##' | LC_ALL=C sort -u > "$OUT/crates-$side-$abi.txt"
+  done
+  echo; echo "======== crates tor $abi: $(wc -l < "$OUT/crates-A-$abi.txt") Linux, $(wc -l < "$OUT/crates-published-$abi.txt") Mac; only one side (< Linux, > Mac):"
+  diff "$OUT/crates-A-$abi.txt" "$OUT/crates-published-$abi.txt" | grep '^[<>]' || echo "(none)"
+done
+echo; echo "======== cargo tree -e features --target aarch64-linux-android (Linux), first 400 lines"
+( cd native/domovoi-tor && cargo tree --locked --target aarch64-linux-android -e features --prefix none 2>&1 | LC_ALL=C sort -u | head -400 )
