@@ -14,8 +14,8 @@ App Information
   Age rating:                      APP-PRIVACY-ANSWERS.md, "Age rating"
   Privacy policy URL:              privacy_url.txt
   App Privacy:                     APP-PRIVACY-ANSWERS.md, "App Privacy"
-  Encryption:                      answered by the build (ITSAppUsesNonExemptEncryption = NO);
-                                   APP-PRIVACY-ANSWERS.md, "Export compliance"
+  Encryption:                      OWNER DECISION PENDING (ITSAppUsesNonExemptEncryption is
+                                   still NO in the build); APP-PRIVACY-ANSWERS.md, "Export compliance"
 
 Version 1.0.0
   Promotional text (170 max):      promotional_text.txt
@@ -30,12 +30,12 @@ Version 1.0.0
   App Review contact:              the owner's name, phone and info@codersfarm.org
   Sign-in required:                No (the app creates no accounts)
   Review notes (4000 bytes max):   REVIEW-NOTES.txt
-  Attachment:                      the review video (about 3 minutes, filmed on the iPhone
-                                   with another device; plan 4.2 item 2)
+  Review video:                    the owner uploads it and puts its link in REVIEW-NOTES.txt
+                                   (DEMO VIDEO line); the shot list is DEMO-VIDEO-SCRIPT.md
 
 Screenshots
-  6.9" iPhone (1320x2868) and 13" iPad, Simulator captures against the stub
-  house, the same screens as android/play/screenshots/. Not made yet.
+  6.9" iPhone (1320x2868) and 13" iPad (2064x2752), Simulator captures against
+  the stub house: ios/scripts/store-screenshots.sh makes them (untracked output).
 
 domovoi/tests/test_ios_store.py checks the limits above, that the icon is a
 1024x1024 PNG with no alpha, and that the privacy manifest declares exactly the
