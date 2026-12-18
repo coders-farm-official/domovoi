@@ -1,4 +1,4 @@
-Domovoi is the home computer system that just works. Your music, movies, audiobooks, photos and files live on a computer in your own home, and play in every room and on your phone. A private AI runs at home too, when you want it. No account, no cloud, no subscription, no ads.
+Domovoi is the home computer system that just works. Your music, movies, audiobooks, photos and files live on a computer in your own home, and play in every room and on your phone. Your own server can answer questions too, when you want it. No account, no cloud, no subscription, no ads.
 
 WORKS ON ITS OWN, TOO: NO SERVER NEEDED
 • Play the music and videos on your phone, from your photos or from the folders you choose.
@@ -17,7 +17,7 @@ WITH YOUR DOMOVOI SERVER
 • The whole house at a glance: which rooms are playing, every timer counting down, and anything that needs attention.
 • Timer and reminder alerts on your phone when one goes off anywhere in the house.
 • Drop in on a room like an intercom, and take calls: a room can ring your phone while you are home.
-• Chat with your house, by voice or text. The answers come from your own server.
+• A private assistant, a feature of your server: ask it questions by voice or text through the chat. The phone itself has no chat; every answer comes from your house, on your own hardware.
 • Back up your phone's photos and videos to your house. It runs when the phone lets the app, usually on the charger, and only at home.
 
 AWAY FROM HOME
