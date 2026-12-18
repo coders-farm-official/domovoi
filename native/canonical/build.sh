@@ -128,10 +128,17 @@ manifest_components() {
   if grep -i 'hash' "$1" | grep -Evq '^[a-z_]*hash = "[0-9a-f]*"$'; then
     die "the release manifest has a hash line rustup doesn't write: not rustup's own copy"
   fi
+  # Table headers only in rustup's plain form: segments of letters, digits,
+  # "_" and "-" joined by dots, "*" in double quotes as a whole segment, in
+  # one or two pairs of brackets. A quoted or spaced header could name the
+  # same table another way, or another table the same way.
+  if grep '^\[' "$1" | grep -Evq '^\[\[?([A-Za-z0-9_-]+|"\*")(\.([A-Za-z0-9_-]+|"\*"))*\]\]?$'; then
+    die "the release manifest has a table header rustup doesn't write: not rustup's own copy"
+  fi
   awk '
     /^\[pkg\.[^]]+\.target\.[^]]+\]$/ {
       sec = substr($0, 6, length($0) - 6); i = index(sec, ".target.")
-      pkg = substr(sec, 1, i - 1); tgt = substr(sec, i + 8); gsub(/["\047]/, "", tgt); next
+      pkg = substr(sec, 1, i - 1); tgt = substr(sec, i + 8); gsub(/"/, "", tgt); next
     }
     /^\[/ { pkg = ""; next }
     pkg != "" && $1 ~ /hash$/ && $2 == "=" { v = $3; gsub(/"/, "", v); if (v != "") print pkg, tgt, $1, v }

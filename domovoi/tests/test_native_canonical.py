@@ -410,7 +410,23 @@ def test_the_rust_digest_refuses_a_file_rustup_did_not_write(tmp_path: Path, bad
     assert rc != 0 and "DIE" in out
 
 
-def test_the_rust_digest_reads_either_quote_on_a_target(tmp_path: Path) -> None:
-    a = _components(tmp_path, '[pkg.rust-src.target."*"]\nhash = "aa11"\n')
-    b = _components(tmp_path, "[pkg.rust-src.target.'*']\nhash = \"aa11\"\n")
-    assert a == b and a[1].strip() == "rust-src * hash aa11"
+def test_the_rust_digest_reads_rustups_star_target(tmp_path: Path) -> None:
+    rc, out = _components(tmp_path, '[pkg.rust-src.target."*"]\nhash = "aa11"\n')
+    assert rc == 0 and out.strip() == "rust-src * hash aa11"
+
+
+@pytest.mark.parametrize("header", [
+    "[pkg.rust-src.target.'*']",                          # single quotes
+    '[pkg.rustc."target".x86_64-unknown-linux-gnu]',      # a quoted segment
+    "[ pkg.rustc.target.x86_64-unknown-linux-gnu ]",      # spaces
+    "[pkg.rustc.target.'x86_64\"-unknown-linux-gnu']",   # a quote inside
+])
+def test_the_rust_digest_refuses_a_header_rustup_does_not_write(tmp_path: Path, header: str) -> None:
+    rc, out = _components(tmp_path, header + '\nhash = "aa11"\n')
+    assert rc != 0 and "table header" in out
+
+
+def test_rustups_own_headers_pass(tmp_path: Path) -> None:
+    rc, _out = _components(tmp_path, '[pkg.rust-std]\n[[artifacts.x]]\n[pkg.rust-std.target.aarch64-linux-android]\n'
+                                     'hash = "aa11"\n[renames.rls]\n[profiles]\n')
+    assert rc == 0
