@@ -311,3 +311,21 @@ def test_both_platforms_record_this_trees_sources(lib: str, parts: list[str]) ->
         tree = subprocess.run(["git", "-C", str(REPO), "rev-parse", f"HEAD:native/domovoi-{lib}/{part}"],
                               capture_output=True, text=True, check=True).stdout.strip()
         assert tree in android, f"{lib} {part}: this commit's {tree} isn't in the records ({android})"
+
+
+def test_an_apk_built_from_source_must_equal_the_published_one() -> None:
+    """Security condition 6: the APK with the canonical build's libraries
+    (from source, as F-Droid builds it) is held byte for byte to leg a."""
+    doc = _wf("ci.yml")
+    src = doc["jobs"]["android-repro-source"]
+    assert set(src["needs"]) == {"changes", "native-libs"}
+    assert "native_libs == 'true'" in src["if"] and "needs.native-libs.result == 'success'" in src["if"]
+    steps = str(src["steps"])
+    assert "native-libs-runner" in steps and "DOMOVOI_NATIVE_FROM=/native" in steps
+    cmp_job = doc["jobs"]["android-repro-compare"]
+    assert "android-repro-source" in cmp_job["needs"]
+    assert "others+=(source)" in str(cmp_job["steps"])
+    assert "android-repro-source" in doc["jobs"]["ci-ok"]["needs"]
+    apks = (REPO / "android" / "build-env" / "build-apks.sh").read_text(encoding="utf-8")
+    assert "-Pdomovoi.tor.fromSource=$DOMOVOI_NATIVE_FROM/tor" in apks
+    assert "-Pdomovoi.calls.fromSource=$DOMOVOI_NATIVE_FROM/calls" in apks

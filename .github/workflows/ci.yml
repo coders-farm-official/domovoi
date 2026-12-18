@@ -920,9 +920,48 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Security 1.6.1 condition 6: when the native libraries were rebuilt, one
+  # more APK build takes them from that build (from source, as F-Droid does)
+  # instead of the published files; android-repro-compare holds it to leg a.
+  android-repro-source:
+    name: android repro build from source
+    needs: [changes, native-libs]
+    if: needs.changes.outputs.android_apk == 'true' && needs.changes.outputs.native_libs == 'true' && needs.native-libs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-libs-runner
+          path: native
+      - name: Build the unsigned release APKs with the native libraries from source
+        env:
+          DOMOVOI_MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+        run: |
+          docker build --progress=plain -t domovoi-android-build-env src/android/build-env
+          mkdir -p out
+          docker run --rm -e DOMOVOI_MAVEN_MIRROR -e DOMOVOI_NATIVE_FROM=/native \
+            -v "$PWD/src:/build/domovoi" -v "$PWD/native:/native:ro" -v "$PWD/out:/out" \
+            domovoi-android-build-env \
+            bash -c 'umask 022; exec bash /build/domovoi/android/build-env/build-apks.sh /build/domovoi /out'
+          sudo chown -R "$(id -u):$(id -g)" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-repro-source
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
   android-repro-compare:
     name: android repro compare
-    needs: android-repro-build
+    needs: [android-repro-build, android-repro-source]
+    if: >-
+      !cancelled() && needs.android-repro-build.result == 'success'
+      && (needs.android-repro-source.result == 'success' || needs.android-repro-source.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -942,17 +981,23 @@ jobs:
             echo '| APK | SHA-256 | same |'
             echo '|---|---|---|'
           } >>"$GITHUB_STEP_SUMMARY"
+          # Leg b always; the from-source build too when it ran.
+          others=(b)
+          [ -d android-repro-source ] && others+=(source)
           for abi in arm64-v8a armeabi-v7a; do
             f="app-$abi-release-unsigned.apk"
-            left="android-repro-a/$f"; right="android-repro-b/$f"
-            if [ -f "$left" ] && [ -f "$right" ] && cmp -s "$left" "$right"; then
-              echo "| $f | \`$(sha256sum "$left" | cut -c1-64)\` | yes |" >>"$GITHUB_STEP_SUMMARY"
-            else
-              echo "| $f | | **NO** |" >>"$GITHUB_STEP_SUMMARY"
-              echo "::error::$f differs between leg a and leg b"
-              echo "$left $right" >>"$RUNNER_TEMP/pairs.txt"
-              bad=1
-            fi
+            left="android-repro-a/$f"
+            for other in "${others[@]}"; do
+              right="android-repro-$other/$f"
+              if [ -f "$left" ] && [ -f "$right" ] && cmp -s "$left" "$right"; then
+                echo "| $f (a = $other) | \`$(sha256sum "$left" | cut -c1-64)\` | yes |" >>"$GITHUB_STEP_SUMMARY"
+              else
+                echo "| $f (a = $other) | | **NO** |" >>"$GITHUB_STEP_SUMMARY"
+                echo "::error::$f differs between leg a and $other"
+                echo "$left $right" >>"$RUNNER_TEMP/pairs.txt"
+                bad=1
+              fi
+            done
             if ! cmp -s "android-repro-a/mapping-$abi.txt" "android-repro-b/mapping-$abi.txt"; then
               echo "::warning::R8's mapping-$abi.txt differs between the legs (it is not in the APK)"
             fi
@@ -1262,7 +1307,7 @@ jobs:
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, native-libs, harness, android, android-repro-build, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, native-libs, harness, android, android-repro-build, android-repro-source, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
