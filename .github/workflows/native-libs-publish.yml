@@ -45,7 +45,8 @@ jobs:
               cp "$RUNNER_TEMP/runner/$lib/jniLibs/$abi/libdomovoi_$lib.so" "$pub/$lib/libdomovoi_$lib-$abi.so"
             done
             ( cd "$RUNNER_TEMP/runner/$lib" && find jniLibs -name '*.so' | LC_ALL=C sort | xargs sha256sum ) > "$pub/$lib/SHA256SUMS"
-            cp "$RUNNER_TEMP/runner/BUILD-INFO.txt" "$pub/$lib/BUILD-INFO.txt"
+            # The per-library record, the same file the repository records.
+            cp "$RUNNER_TEMP/runner/$lib/BUILD-INFO.txt" "$pub/$lib/BUILD-INFO.txt"
           done
           ls -lR "$pub"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

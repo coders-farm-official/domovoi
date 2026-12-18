@@ -971,6 +971,8 @@ jobs:
           path: repro
       - name: The two legs' APKs are byte for byte the same
         id: compare
+        env:
+          SOURCE_RESULT: ${{ needs.android-repro-source.result }}
         run: |
           set -u
           cd repro
@@ -981,9 +983,13 @@ jobs:
             echo '| APK | SHA-256 | same |'
             echo '|---|---|---|'
           } >>"$GITHUB_STEP_SUMMARY"
-          # Leg b always; the from-source build too when it ran.
+          # Leg b always; the from-source build too when it ran (by the job's
+          # result: a success with no APKs is a failure, not a skip).
           others=(b)
-          [ -d android-repro-source ] && others+=(source)
+          if [ "$SOURCE_RESULT" = success ]; then
+            [ -d android-repro-source ] || { echo "::error::android-repro-source passed but left no APKs"; exit 1; }
+            others+=(source)
+          fi
           for abi in arm64-v8a armeabi-v7a; do
             f="app-$abi-release-unsigned.apk"
             left="android-repro-a/$f"

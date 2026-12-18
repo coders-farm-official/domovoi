@@ -97,3 +97,12 @@ platform=$(ls -d "$sdk"/platforms/android-* | LC_ALL=C sort | tail -1)
 echo "device: $("$adb" "${dev[@]}" shell getprop ro.product.model | tr -d '\r') abi $abi api $("$adb" "${dev[@]}" shell getprop ro.build.version.sdk | tr -d '\r') (${phone:+phone $phone}${avd:+AVD $avd})"
 "$adb" "${dev[@]}" shell "cd $dest && CLASSPATH=$dest/tests.dex:$dest/app.apk app_process -Djava.library.path=$dest /system/bin com.domovoi.app.away.HybridKemEmulatorMain $dest/mlkem768_vectors.json $dest/pq_hybrid.json" | tee "$work/out.txt"
 grep -q '"ok":true' "$work/out.txt"
+# The three must be one file: the library in the APK, the one the process
+# loaded, and the repository's SHA256SUMS line for this ABI.
+in_apk=$(sha "$lib")
+loaded=$(sed -n 's/^libdomovoi_tor\.so sha256: \([0-9a-f]\{64\}\) .*/\1/p' "$work/out.txt" | tr -d '\r' | head -1)
+recorded=$(awk -v f="jniLibs/$abi/libdomovoi_tor.so" '$2 == f { print $1 }' "$repo/android/native/domovoi-tor/SHA256SUMS")
+echo "libdomovoi_tor.so ($abi): APK $in_apk, loaded ${loaded:-?}, SHA256SUMS ${recorded:-?}"
+[ -n "$loaded" ] && [ "$in_apk" = "$loaded" ] && [ "$in_apk" = "$recorded" ] \
+  || { echo "the APK's, the loaded and the recorded libdomovoi_tor.so are not one file" >&2; exit 1; }
+echo "ok: one library (APK = loaded = SHA256SUMS)"

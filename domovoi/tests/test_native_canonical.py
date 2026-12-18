@@ -304,7 +304,9 @@ def test_both_platforms_record_this_trees_sources(lib: str, parts: list[str]) ->
     source trees, and they are this commit's (no library of other sources
     ships)."""
     import subprocess
-    android = _trees((REPO / "android" / "native" / f"domovoi-{lib}" / "BUILD-INFO.txt").read_text(encoding="utf-8"))
+    record = (REPO / "android" / "native" / f"domovoi-{lib}" / "BUILD-INFO.txt").read_text(encoding="utf-8")
+    assert "local changes" not in record, "a record of a build with local changes"
+    android = _trees(record)
     iphone = _trees((REPO / "ios" / "Vendor" / f"domovoi-{lib}" / "BUILD-INFO.txt").read_text(encoding="utf-8"))
     assert android == iphone
     for part in parts:
@@ -324,7 +326,7 @@ def test_an_apk_built_from_source_must_equal_the_published_one() -> None:
     assert "native-libs-runner" in steps and "DOMOVOI_NATIVE_FROM=/native" in steps
     cmp_job = doc["jobs"]["android-repro-compare"]
     assert "android-repro-source" in cmp_job["needs"]
-    assert "others+=(source)" in str(cmp_job["steps"])
+    assert "others+=(source)" in str(cmp_job["steps"]) and "SOURCE_RESULT" in str(cmp_job["steps"])
     assert "android-repro-source" in doc["jobs"]["ci-ok"]["needs"]
     apks = (REPO / "android" / "build-env" / "build-apks.sh").read_text(encoding="utf-8")
     assert "-Pdomovoi.tor.fromSource=$DOMOVOI_NATIVE_FROM/tor" in apks
@@ -356,3 +358,11 @@ def test_a_cut_short_file_fails_cleanly(tmp_path: Path, cut: int) -> None:
     f.write_bytes(f.read_bytes()[:cut])
     problems = compare.check([out], repo)
     assert any("can't be read as ELF" in p for p in problems), problems
+
+
+def test_a_canonical_build_is_of_a_clean_commit() -> None:
+    text = (CANON / "build.sh").read_text(encoding="utf-8")
+    assert "is not a git checkout" in text and "status --porcelain --untracked-files=no" in text
+    # The pin is checked before the toolchain runs.
+    body = text[text.index("check_rust() {"):]
+    assert body.index("rust_manifest_line") < body.index("rustc -vV")

@@ -17,11 +17,12 @@ NDK_SHA256=4abbbcdc842f3d4879206e9695d52709603e52dd68d3c1fff04b3b5e7a308ecf
 # that only calls itself 1.100.1 is refused.
 RUST_VERSION=1.100.1
 RUST_COMMIT=20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
-# The release manifest rustup installed from (it keeps it as
-# lib/rustlib/multirust-channel-manifest.toml), by SHA-256: every component's
-# hash is in it, so this one pin pins the whole toolchain. "unpinned" until
-# the first canonical run reports it; compare.py fails every build made
-# while it is.
+# The release manifest rustup installed from (its copy is
+# lib/rustlib/multirust-channel-manifest.toml): the SHA-256 of what it says
+# about every component (package, target, hash, xz_hash; one sorted line
+# each; build.sh manifest_components), so this one pin pins the whole
+# toolchain whichever rustup wrote the copy. "unpinned" until the first
+# canonical run reports it; compare.py fails every build made while it is.
 RUST_MANIFEST_SHA256=unpinned
 RUST_TARGETS=(aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android)
 

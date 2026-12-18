@@ -81,31 +81,55 @@ fetch() {
 }
 
 check_rust() {
+  # The pin first, so nothing from an unpinned toolchain runs.
+  rust_manifest_line > /dev/null
   local vv
   vv=$(rustc -vV)
   echo "$vv" | grep -qx "release: $RUST_VERSION" || die "rustc is not $RUST_VERSION: $vv"
   echo "$vv" | grep -qx "commit-hash: $RUST_COMMIT" || die "rustc's commit is not $RUST_COMMIT: $vv"
-  rust_manifest_line > /dev/null
 }
 
-# "rust manifest: <sha256> (pinned)", or "(UNPINNED)" while pins.sh says
-# unpinned (compare.py fails such a build); a manifest that differs from the
-# pin stops here.
+# "rust manifest: <digest> (pinned)", or "(UNPINNED)" while pins.sh says
+# unpinned (compare.py fails such a build); a digest that differs from the
+# pin stops here. The digest is of what the release manifest says about
+# every component (package, target, hash, xz_hash: one sorted line each),
+# not of the file: each rustup writes its own copy of the manifest, and only
+# those values are the release's.
 rust_manifest_line() {
-  local f got
+  local f got n
   f=$RUSTUP_HOME/toolchains/$RUST_VERSION-x86_64-unknown-linux-gnu/lib/rustlib/multirust-channel-manifest.toml
   [ -f "$f" ] || die "no release manifest in the toolchain ($f)"
-  got=$(sha256sum "$f" | cut -d' ' -f1)
+  manifest_components "$f" > "$WORK/rust-components.txt"
+  n=$(wc -l < "$WORK/rust-components.txt")
+  [ "$n" -ge 10 ] || die "the release manifest lists only $n component hashes ($f)"
+  got=$(sha256sum "$WORK/rust-components.txt" | cut -d' ' -f1)
   if [ "$RUST_MANIFEST_SHA256" = unpinned ]; then
-    echo "::warning::the Rust release manifest is not pinned yet: its SHA-256 is $got (pins.sh RUST_MANIFEST_SHA256)" >&2
+    echo "::warning::the Rust release manifest is not pinned yet: its component digest is $got ($n lines; pins.sh RUST_MANIFEST_SHA256)" >&2
     echo "rust manifest: $got (UNPINNED)"
   else
-    [ "$got" = "$RUST_MANIFEST_SHA256" ] || die "the Rust release manifest is $got, not the pinned $RUST_MANIFEST_SHA256"
+    [ "$got" = "$RUST_MANIFEST_SHA256" ] || die "the Rust release manifest's component digest is $got, not the pinned $RUST_MANIFEST_SHA256"
     echo "rust manifest: $got (pinned)"
   fi
 }
 
+# "<package> <target> hash|xz_hash <value>", sorted, from a release manifest.
+manifest_components() {
+  awk '
+    /^\[pkg\.[^]]+\.target\.[^]]+\]$/ {
+      sec = substr($0, 6, length($0) - 6); i = index(sec, ".target.")
+      pkg = substr(sec, 1, i - 1); tgt = substr(sec, i + 8); gsub(/"/, "", tgt); next
+    }
+    /^\[/ { pkg = ""; next }
+    pkg != "" && $1 ~ /^(hash|xz_hash)$/ && $2 == "=" { v = $3; gsub(/"/, "", v); if (v != "") print pkg, tgt, $1, v }
+  ' "$1" | LC_ALL=C sort
+}
+
 build() {
+  # The record names a commit: the sources must be that commit's, nothing
+  # more (WORK is outside git's view: untracked files don't count).
+  git -C "$repo" rev-parse --verify HEAD >/dev/null 2>&1 || die "$repo is not a git checkout: the record must name a commit"
+  [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] \
+    || die "the checkout has local changes not in commit $(git -C "$repo" rev-parse HEAD): a canonical build is of a commit"
   check_rust
   [ "$(cat "$WORK/ndk/.verified" 2>/dev/null)" = "$NDK_SHA256" ] || die "no verified NDK in $WORK: run fetch first"
   # Nothing from the network from here on: cargo works from what fetch

@@ -65,7 +65,7 @@ A canonical run starts from an empty `WORK`. If an NDK is already there, it is u
 
 The per-library scripts' `--install` no longer records Android hashes. When a source or a pin changes:
 
-1. Push the change. The `native-libs` job fails, and its log lists each builder's eight hashes.
+1. Push the change, and run **Actions → native libraries** on the branch itself. A pull request's run builds GitHub's temporary merge commit, which can't be fetched once the pull request closes, so the record must come from a run of the branch, whose commit stays. That run fails, and its log lists each builder's eight hashes.
 2. When both builders agree, put those hashes in `android/native/domovoi-{tor,calls}/SHA256SUMS`. Put the runner's `tor/BUILD-INFO.txt` and `calls/BUILD-INFO.txt` (from the job's artifact `native-libs-runner`) in `android/native/domovoi-{tor,calls}/BUILD-INFO.txt`.
 3. Push again. The job must now pass.
 
