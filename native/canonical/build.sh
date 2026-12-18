@@ -112,15 +112,29 @@ rust_manifest_line() {
   fi
 }
 
-# "<package> <target> hash|xz_hash <value>", sorted, from a release manifest.
+# "<package> <target> <kind> <value>", sorted, from a release manifest: every
+# key ending in "hash" in a target section (hash, xz_hash, zst_hash, and any
+# later kind), so an added download format changes the digest.
+#
+# This reads rustup's own rewrite of the manifest (it writes its parsed
+# struct back out, dropping unknown keys), never the server's bytes. The
+# tripwire stops on anything rustup doesn't write, a triple quote or a line
+# with "hash" in it not of the form  key = "hex" , so a file in some other
+# formatting can't pass for it.
 manifest_components() {
+  if grep -qE "'''|\"\"\"" "$1"; then
+    die "the release manifest holds a multi-line string: not rustup's own copy"
+  fi
+  if grep -i 'hash' "$1" | grep -Evq '^[a-z_]*hash = "[0-9a-f]*"$'; then
+    die "the release manifest has a hash line rustup doesn't write: not rustup's own copy"
+  fi
   awk '
     /^\[pkg\.[^]]+\.target\.[^]]+\]$/ {
       sec = substr($0, 6, length($0) - 6); i = index(sec, ".target.")
-      pkg = substr(sec, 1, i - 1); tgt = substr(sec, i + 8); gsub(/"/, "", tgt); next
+      pkg = substr(sec, 1, i - 1); tgt = substr(sec, i + 8); gsub(/["\047]/, "", tgt); next
     }
     /^\[/ { pkg = ""; next }
-    pkg != "" && $1 ~ /^(hash|xz_hash)$/ && $2 == "=" { v = $3; gsub(/"/, "", v); if (v != "") print pkg, tgt, $1, v }
+    pkg != "" && $1 ~ /hash$/ && $2 == "=" { v = $3; gsub(/"/, "", v); if (v != "") print pkg, tgt, $1, v }
   ' "$1" | LC_ALL=C sort
 }
 

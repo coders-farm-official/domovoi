@@ -366,3 +366,51 @@ def test_a_canonical_build_is_of_a_clean_commit() -> None:
     # The pin is checked before the toolchain runs.
     body = text[text.index("check_rust() {"):]
     assert body.index("rust_manifest_line") < body.index("rustc -vV")
+
+
+def _components(tmp: Path, manifest: str) -> tuple[int, str]:
+    """build.sh's manifest_components on a manifest text: (exit code, output)."""
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    f = tmp / "manifest.toml"
+    f.write_text(manifest, encoding="utf-8", newline="\n")
+    script = (CANON / "build.sh").read_text(encoding="utf-8")
+    body = script[script.index("manifest_components() {"):]
+    body = body[:body.index("\n}\n") + 3]
+    prog = 'die() { echo "DIE: $*"; exit 1; }\n' + body + 'manifest_components "$1"\n'
+    r = subprocess.run([bash, "-c", prog, "x", f.as_posix()], capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+HONEST = """manifest-version = "2"
+[pkg.cargo.target.x86_64-unknown-linux-gnu]
+available = true
+hash = "aa11"
+xz_hash = "bb22"
+"""
+
+
+def test_the_rust_digest_takes_every_hash_kind(tmp_path: Path) -> None:
+    rc, base = _components(tmp_path, HONEST)
+    assert rc == 0 and "xz_hash bb22" in base
+    rc, more = _components(tmp_path, HONEST + 'zst_hash = "cc33"\n')
+    assert rc == 0 and "zst_hash cc33" in more and more != base
+
+
+@pytest.mark.parametrize("bad", [
+    'hash="aa11"\n',                        # not how rustup writes it
+    'xz_hash = """\nbb22"""\n',             # a multi-line string
+    "note = '''hash = \"aa11\"'''\n",
+])
+def test_the_rust_digest_refuses_a_file_rustup_did_not_write(tmp_path: Path, bad: str) -> None:
+    rc, out = _components(tmp_path, "[pkg.cargo.target.x86_64-unknown-linux-gnu]\n" + bad)
+    assert rc != 0 and "DIE" in out
+
+
+def test_the_rust_digest_reads_either_quote_on_a_target(tmp_path: Path) -> None:
+    a = _components(tmp_path, '[pkg.rust-src.target."*"]\nhash = "aa11"\n')
+    b = _components(tmp_path, "[pkg.rust-src.target.'*']\nhash = \"aa11\"\n")
+    assert a == b and a[1].strip() == "rust-src * hash aa11"
