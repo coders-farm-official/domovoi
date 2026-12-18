@@ -194,12 +194,15 @@ targets:
         # sentence is the whole explanation the person gets.
         NSLocalNetworkUsageDescription:
           Domovoi looks for your home server on your Wi-Fi, the way a printer
-          app looks for your printer. Nothing is sent out of your house.
+          app looks for your printer. Away from home it reaches your own house
+          over Tor, and a call asks a public server for this phone's address.
+          Nothing else is sent to anyone but your own house.
 
         NSMicrophoneUsageDescription:
-          Domovoi uses the microphone when you hold the talk button, and when
-          this phone is set up as a room that listens. What you say is handled
-          by your own server or on this phone, and recordings are not kept.
+          Domovoi uses the microphone for the talk button, for calls and
+          drop-ins, and when this phone is set up as a room that listens. What
+          you say goes only to your own house or the person you call, and
+          recordings are not kept.
 
         # The camera is for the room-mode QR code and nothing else today.
         NSCameraUsageDescription:
@@ -233,8 +236,8 @@ targets:
         NSPhotoLibraryUsageDescription:
           Domovoi shows your own photos and videos so you can play them here
           or send one to your house, and backs them up to your house if you
-          turn on Phone backup. You choose what it can see, and it never sends
-          them anywhere else.
+          turn on Phone backup. A photo goes to a friend's house only when you
+          choose to send it. You choose what Domovoi can see.
 
         NSPhotoLibraryAddUsageDescription:
           Domovoi saves a photo or video from your house into your photos when
