@@ -97,3 +97,19 @@ for f in "$OUT"/A/*.so "$OUT"/B/*.so "$OUT"/published/*.so; do
   [ -z "$hits" ] || { note "-- $(basename "$(dirname "$f")")/$(basename "$f"):"; echo "$hits" | sed 's/^/   /' | tee -a "$RESULTS"; }
 done
 echo; echo "======== results"; cat "$RESULTS"
+
+# The reports in the log too (arm64-v8a and armeabi-v7a, A against the
+# published file), so reading them needs no download.
+for lib in tor calls; do
+  for abi in arm64-v8a armeabi-v7a; do
+    r=$OUT/diffoscope-$lib-$abi-A-vs-published.txt
+    [ -f "$r" ] || continue
+    echo; echo "======== diffoscope $lib $abi (A vs published): $(wc -l < "$r") lines; sections that differ:"
+    grep -E '^[│├└ ]*(├──|──) ' "$r" | head -60
+    echo "-------- first 150 lines"
+    head -150 "$r" | cut -c1-200
+    echo "-------- section headers (A, then published)"
+    diff <(awk '/^ *\[/{print $2, $3, $6}' "$OUT/sections-$lib-$abi-A.txt") \
+         <(awk '/^ *\[/{print $2, $3, $6}' "$OUT/sections-$lib-$abi-published.txt") | head -40
+  done
+done
