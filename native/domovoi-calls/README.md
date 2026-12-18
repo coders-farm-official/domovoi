@@ -236,7 +236,22 @@ Release build while `DOMOVOI_CALLS_XCFRAMEWORK` is set, or whose linked
 only warns), and `ios/scripts/release.sh` refuses the variable before it
 archives.
 
-Before the first App Store build with it: libuv's UDP code links Apple's
-`sendmsg_x`/`recvmsg_x` (system calls the SDK doesn't declare; libuv
-declares them itself), and its process code links `fork` and
-`posix_spawn`, never called here. Worth knowing if review asks.
+App Store review: libuv's Darwin UDP code batches datagrams with
+`sendmsg_x` and `recvmsg_x`, system calls Apple's SDK doesn't declare (libuv
+declares them itself), which review scanners can flag as private API. 1.0.3
+removes them: `patches/libuv-darwin-no-sendmsg_x.patch` takes `__APPLE__` out
+of libuv's sendmmsg/recvmmsg conditions in `src/unix/udp.c`, so Apple
+sends one datagram per `sendmsg` (libuv's own path wherever there is no
+sendmmsg) and never batch-receives (libudx doesn't ask for
+`UV_UDP_RECVMMSG`; it always read with `recvmsg`). The Apple builds
+(`dc_compile` in `sources.sh`, for iOS and the macOS test host) apply it to a
+copy of `udp.c` in the build folder, never to the submodule, and stop unless
+the file before and after is exactly the git blob `sources.sh` pins; the
+build also refuses a patched `udp.c` that still names either call. Android
+and the Linux host compile libuv untouched, so 1.0.3's Android libraries
+differ from 1.0.2's only by the version string. BUILD-INFO.txt records the
+patch. To check a binary: `nm -u` on the device slice must list neither
+`_sendmsg_x` nor `_recvmsg_x`. The slice still imports `_fork`, `_posix_spawn`
+and `_execvp` from libuv's process code, never called here, and `_dlopen`
+from libuv's `uv_dlopen` (libudx and libsodium don't call it); the app's
+linker drops the unused ones.
