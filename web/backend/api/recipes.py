@@ -38,6 +38,7 @@ An import's refusals are the core's (``domovoi/recipes/routes.py``):
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -142,8 +143,9 @@ async def import_recipe(request: Request, payload: RecipeImport):
 
 @router.post("/api/recipes/parse-cooklang", dependencies=DEVICE)
 async def parse_cooklang(payload: CooklangText) -> dict[str, Any]:
-    """Cooklang text as recipe fields, for the editor to show; nothing saved."""
-    recipe = P.parse_cooklang(payload.text, title=payload.title)
+    """Cooklang text as recipe fields, for the editor to show; nothing saved.
+    Parsed in a worker thread, so a large paste never holds up the event loop."""
+    recipe = await asyncio.to_thread(P.parse_cooklang, payload.text, title=payload.title)
     if recipe is None:
         raise HTTPException(status_code=422, detail={
             "code": "no_recipe", "message": "That text has no steps Domovoi could read as Cooklang."})
