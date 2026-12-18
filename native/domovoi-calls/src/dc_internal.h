@@ -11,7 +11,7 @@
 
 #include "domovoi_calls.h"
 
-#define DC_VERSION_TEXT "1.0.2"
+#define DC_VERSION_TEXT "1.0.3"
 
 /* ── crypto (dc_crypto.c) ─────────────────────────────────────────────── */
 

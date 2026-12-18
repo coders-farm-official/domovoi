@@ -199,6 +199,7 @@ if [ "$install" = yes ]; then
       IFS='|' read -r name _url commit desc <<<"$spec"
       echo "$name: $commit ($desc)"
     done
+    echo "patch: libuv src/unix/udp.c, $DC_UDP_PATCH (no sendmsg_x/recvmsg_x): git blob $DC_UDP_C_PRISTINE becomes $DC_UDP_C_PATCHED; patch file git blob $(git hash-object "$here/$DC_UDP_PATCH")"
   } > "$record/BUILD-INFO.txt"
   sed -i '' -E "s/^let checksum = \"[0-9a-f]{64}\"/let checksum = \"$zipsum\"/" "$record/Package.swift"
   grep -q "^let checksum = \"$zipsum\"" "$record/Package.swift" || die "couldn't set the checksum in $record/Package.swift"

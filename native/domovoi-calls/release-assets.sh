@@ -71,7 +71,7 @@ $so_rows
 
 \`SHA256SUMS\` lists every asset, and \`BUILD-INFO.txt\` says what built them (the NDK, Xcode, the deployment targets, and the exact commit of each library inside). The builds are reproducible: \`bash native/domovoi-calls/build-android.sh\` and \`bash native/domovoi-calls/build-ios.sh\` at the same commit, with the pinned toolchain, give the same bytes and say so. F-Droid builds the Android library from source this way and never downloads it.
 
-**What is inside, and its licence:** Domovoi's own code (MIT), libsodium 1.0.21 (ISC), libopus 1.5.2 (BSD-3-Clause), libuv 1.51.0 (MIT) and libudx (Apache-2.0), each unmodified at the commit the house's own fast-transfer helper uses. Every licence text is in \`THIRD-PARTY-LICENSES.txt\`.
+**What is inside, and its licence:** Domovoi's own code (MIT), libsodium 1.0.21 (ISC), libopus 1.5.2 (BSD-3-Clause), libuv 1.51.0 (MIT) and libudx (Apache-2.0), each at the commit the house's own fast-transfer helper uses. The Android libraries compile every one of them unmodified. The iPhone's libuv carries one small patch to src/unix/udp.c (native/domovoi-calls/patches/): Apple's builds send with sendmsg and never call the undeclared sendmsg_x or recvmsg_x system calls, which App Review's scanners can flag as private API (1.0.3; 1.0.2 and earlier linked them). Every licence text is in \`THIRD-PARTY-LICENSES.txt\`.
 NOTES
 
 echo "== $out"
