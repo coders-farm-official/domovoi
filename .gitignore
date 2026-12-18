@@ -287,6 +287,8 @@ ios/.build-device/
 # release.sh (the owner's): its archives and exports, and his team id file.
 ios/.release/
 ios/release.local
+# store-screenshots.sh: the Simulator captures. Never committed.
+ios/.store-shots/
 .build/
 DerivedData/
 *.xcuserstate
