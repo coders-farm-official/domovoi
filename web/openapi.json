@@ -15923,7 +15923,7 @@
           "recipes"
         ],
         "summary": "Parse Cooklang",
-        "description": "Cooklang text as recipe fields, for the editor to show; nothing saved.",
+        "description": "Cooklang text as recipe fields, for the editor to show; nothing saved.\nParsed in a worker thread, so a large paste never holds up the event loop.",
         "operationId": "parse_cooklang_api_recipes_parse_cooklang_post",
         "requestBody": {
           "content": {
