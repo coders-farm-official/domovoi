@@ -70,7 +70,7 @@ def _fake(tmp: Path, *, tamper: str | None = None, drop_line: str | None = None,
     for lib in compare.LIBS:
         lines = []
         for abi in compare.ABIS:
-            data = _elf(f"{lib}-{abi}", [RUSTC] if lib == "tor" else None)
+            data = _elf(f"{lib}-{abi}", [compare.CLANG21, RUSTC, compare.LLD21] if lib == "tor" else None)
             f = out / lib / "jniLibs" / abi / f"libdomovoi_{lib}.so"
             f.parent.mkdir(parents=True, exist_ok=True)
             if drop_file != f"{lib}/{abi}":
@@ -247,7 +247,7 @@ def test_a_library_built_in_part_by_another_compiler_fails(tmp_path: Path) -> No
     mac = ("Android (13989888, +pgo, -bolt, +lto, -mlgo, based on r563880c) clang version 21.0.0 "
            "(https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349)")
     f = out / "tor" / "jniLibs" / "arm64-v8a" / "libdomovoi_tor.so"
-    f.write_bytes(_elf("tor-arm64-v8a", [RUSTC, mac]))
+    f.write_bytes(_elf("tor-arm64-v8a", [compare.CLANG21, RUSTC, mac]))
     problems = compare.check([out], repo)
     assert any("isn't pinned" in p and "-mlgo" in p for p in problems), problems
 
@@ -329,3 +329,30 @@ def test_an_apk_built_from_source_must_equal_the_published_one() -> None:
     apks = (REPO / "android" / "build-env" / "build-apks.sh").read_text(encoding="utf-8")
     assert "-Pdomovoi.tor.fromSource=$DOMOVOI_NATIVE_FROM/tor" in apks
     assert "-Pdomovoi.calls.fromSource=$DOMOVOI_NATIVE_FROM/calls" in apks
+
+
+def test_rust_stds_clang_17_is_allowed_on_armv7_only(tmp_path: Path) -> None:
+    repo, out = _fake(tmp_path)
+    for abi, ok in (("armeabi-v7a", True), ("arm64-v8a", False)):
+        f = out / "tor" / "jniLibs" / abi / "libdomovoi_tor.so"
+        f.write_bytes(_elf(f"tor-{abi}", [compare.CLANG21, RUSTC, compare.CLANG17_STD]))
+    problems = compare.check([out], repo)
+    assert any("arm64-v8a" in p and "17.0.2" in p for p in problems)
+    assert not any("armeabi-v7a" in p and "17.0.2" in p for p in problems)
+
+
+def test_a_tor_library_without_its_idents_fails(tmp_path: Path) -> None:
+    """A change to stripping must not switch the guard off."""
+    repo, out = _fake(tmp_path)
+    (out / "tor" / "jniLibs" / "x86" / "libdomovoi_tor.so").write_bytes(_elf("tor-x86"))
+    problems = compare.check([out], repo)
+    assert any("tor x86 doesn't name" in p and "rustc" in p for p in problems), problems
+
+
+@pytest.mark.parametrize("cut", [10, 40, 70])
+def test_a_cut_short_file_fails_cleanly(tmp_path: Path, cut: int) -> None:
+    repo, out = _fake(tmp_path)
+    f = out / "tor" / "jniLibs" / "x86_64" / "libdomovoi_tor.so"
+    f.write_bytes(f.read_bytes()[:cut])
+    problems = compare.check([out], repo)
+    assert any("can't be read as ELF" in p for p in problems), problems

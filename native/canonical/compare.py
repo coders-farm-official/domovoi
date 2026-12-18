@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -26,28 +27,37 @@ LIBS = ("tor", "calls")
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 LINE = re.compile(r"^([0-9a-f]{64})  jniLibs/([A-Za-z0-9_-]+)/(libdomovoi_[a-z]+\.so)$")
 
-#: The toolchain idents a canonical library's ``.comment`` may hold, and no
-#: other (Security, condition 2): the pinned NDK r29 clang and LLD (as
-#: Google's linux-x86_64 build names them), the pinned rustc, and the clang
-#: 17 that built the Rust std objects shipped for armv7 (rust-std's own
-#: prebuilt compiler-builtins). Any other ident means another compiler took
-#: part (the Mac's NDK clang names itself "-bolt ... -mlgo"; a runner's own
-#: cc would name itself too). The calls library has no .comment (stripped).
-ALLOWED_IDENTS = frozenset({
-    "Android (13989888, +pgo, +bolt, +lto, +mlgo, based on r563880c) clang version 21.0.0 "
-    "(https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349)",
-    "Linker: LLD 21.0.0 (/mnt/disks/build-disk/src/googleplex-android/llvm-r563880-release/out/llvm-project/llvm "
-    "5e96669f06077099aa41290cdb4c5e6fa0f59349)",
-    "rustc version 1.100.1 (20ddd0171 2026-11-25)",
-    "Android (11349228, +pgo, +bolt, +lto, -mlgo, based on r487747e) clang version 17.0.2 "
-    "(https://android.googlesource.com/toolchain/llvm-project d9f89f4d16663d5012e5c09495f3b30ece3d2362)",
-})
+CLANG21 = ("Android (13989888, +pgo, +bolt, +lto, +mlgo, based on r563880c) clang version 21.0.0 "
+           "(https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349)")
+LLD21 = ("Linker: LLD 21.0.0 (/mnt/disks/build-disk/src/googleplex-android/llvm-r563880-release/out/llvm-project/llvm "
+         "5e96669f06077099aa41290cdb4c5e6fa0f59349)")
+RUSTC = "rustc version 1.100.1 (20ddd0171 2026-11-25)"
+#: NDK r26's clang: what built Rust's own prebuilt std objects for armv7
+#: (rust-std's compiler-builtins), seen there only (2026-12-18 diagnostic).
+CLANG17_STD = ("Android (11349228, +pgo, +bolt, +lto, -mlgo, based on r487747e) clang version 17.0.2 "
+               "(https://android.googlesource.com/toolchain/llvm-project d9f89f4d16663d5012e5c09495f3b30ece3d2362)")
+
+#: Security condition 2: the toolchain idents each canonical library's
+#: ``.comment`` may hold, by (library, ABI), and no other: the pinned NDK r29
+#: clang and LLD (Google's linux-x86_64 build), the pinned rustc, and r26's
+#: clang only where Rust's std brings it. Another ident means another
+#: compiler took part (the Mac's NDK clang names itself "-bolt ... -mlgo"; a
+#: runner's own cc or another NDK on it would name itself too).
+#: ``REQUIRED_IDENTS``: what must be there, so that a change to stripping
+#: can't switch the guard off. The calls library is stripped of .comment
+#: (llvm-strip --remove-section=.comment): the guard checks nothing there;
+#: two unlike hosts making the same bytes is what covers it.
+ALLOWED_IDENTS = {
+    ("tor", abi): frozenset({CLANG21, LLD21, RUSTC} | ({CLANG17_STD} if abi == "armeabi-v7a" else set()))
+    for abi in ABIS
+} | {("calls", abi): frozenset() for abi in ABIS}
+REQUIRED_IDENTS = {("tor", abi): frozenset({CLANG21, RUSTC}) for abi in ABIS} | {
+    ("calls", abi): frozenset() for abi in ABIS}
 
 
 def comment_idents(data: bytes) -> list[str] | None:
     """The NUL-separated strings of an ELF file's ``.comment`` section; None
     when it has none; raises ValueError for a file that isn't ELF."""
-    import struct
     if data[:4] != b"\x7fELF":
         raise ValueError("not an ELF file")
     is64 = data[4] == 2
@@ -150,12 +160,15 @@ def check(outs: list[Path], repo: Path = REPO) -> list[str]:
                     idents = comment_idents(f.read_bytes())
                 except OSError:
                     continue  # said above
-                except (ValueError, IndexError) as e:
+                except (ValueError, IndexError, struct.error) as e:
                     problems.append(f"{out}: {lib} {abi} can't be read as ELF: {e}")
                     continue
                 for ident in idents or []:
-                    if ident not in ALLOWED_IDENTS:
+                    if ident not in ALLOWED_IDENTS[(lib, abi)]:
                         problems.append(f"{out}: {lib} {abi} was built in part by a toolchain that isn't pinned: {ident!r}")
+                for ident in sorted(REQUIRED_IDENTS[(lib, abi)] - set(idents or [])):
+                    problems.append(f"{out}: {lib} {abi} doesn't name {ident!r} in its .comment "
+                                    "(was it stripped? the toolchain guard needs it)")
         for key, sha in sorted(got.items()):
             if key in want and want[key] != sha:
                 problems.append(f"{out}: {key[0]} {key[1]} is {sha}, the repository records {want[key]}")
